@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jobwatch"
+version = "0.3.0"
+description = "Local job-hunting assistant: finds every new SDE opening, scores it against your profile, alerts you, and fills applications in your own browser. Standard library only."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+apply = ["playwright>=1.44"]
+certs = ["truststore>=0.9"]
+
+[project.scripts]
+jobwatch = "jobwatch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+jobwatch = ["web/static/*", "sources/data/*.json"]

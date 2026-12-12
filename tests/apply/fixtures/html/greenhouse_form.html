@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer, Platform - Acme Corp</title>
+<style>.select__menu{border:1px solid #999} [hidden]{display:none !important}</style></head>
+<body>
+<h1>Software Engineer, Platform</h1>
+<form id="application-form" data-outcome="success" novalidate>
+  <div class="field"><label for="first_name">First Name<span>*</span></label><input id="first_name" name="first_name" type="text"></div>
+  <div class="field"><label for="last_name">Last Name<span>*</span></label><input id="last_name" name="last_name" type="text"></div>
+  <div class="field"><label for="email">Email<span>*</span></label><input id="email" name="email" type="text"></div>
+  <div class="field"><label for="phone">Phone<span>*</span></label><input id="phone" name="phone" type="tel"></div>
+  <div class="field"><label for="candidate-location">Location (City)<span>*</span></label>
+    <input id="candidate-location" type="text" role="combobox" aria-autocomplete="list" autocomplete="off" data-list="location-list"
+           data-suggestions='["Bengaluru, Karnataka, India","Bangalore Rural, Karnataka, India","Pune, Maharashtra, India"]'>
+    <ul id="location-list" role="listbox" hidden></ul></div>
+  <div class="field"><label for="resume">Resume/CV<span>*</span></label><input id="resume" type="file"><span id="resume_name"></span></div>
+  <div class="field"><label for="cover_letter">Cover Letter</label><input id="cover_letter" type="file"><span id="cover_letter_name"></span></div>
+  <div class="field"><label for="question_9000001">LinkedIn Profile</label><input id="question_9000001" type="text"></div>
+
+  <div class="field select-shell" data-multi="false">
+    <label for="question_9000003">Do you currently or have you previously worked for Acme Corp?<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><input id="question_9000003" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div>
+    <div class="select__menu" role="listbox" hidden>
+      <div role="option">I am currently employed by Acme Corp</div>
+      <div role="option">I was previously employed by Acme Corp</div>
+      <div role="option">I have never been employed by Acme Corp, nor have I performed services for Acme Corp as a contractor</div>
+    </div>
+  </div>
+
+  <div class="field select-shell" data-multi="false">
+    <label for="question_9000004">Privacy Notice<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><input id="question_9000004" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div>
+    <div class="select__menu" role="listbox" hidden><div role="option">I acknowledge that I have read the Privacy Notice</div></div>
+  </div>
+
+  <div class="field select-shell" data-multi="false">
+    <label for="question_9000005">Do you have more than 3+ years of experience?<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><input id="question_9000005" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div>
+    <div class="select__menu" role="listbox" hidden><div role="option">Yes</div><div role="option">No</div></div>
+  </div>
+
+  <div class="field select-shell" data-multi="true">
+    <label for="question_9000008">Are you subject to any of the following sanctions or restrictions?<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><input id="question_9000008" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div>
+    <div class="select__menu" role="listbox" hidden>
+      <div role="option">I am a sanctioned individual</div><div role="option">I am a restricted party</div><div role="option">None of the above</div>
+    </div>
+  </div>
+
+  <div class="field select-shell" data-multi="false">
+    <label for="question_9000009">What do you identify as?<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><input id="question_9000009" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div>
+    <div class="select__menu" role="listbox" hidden>
+      <div role="option">Man</div><div role="option">Woman</div><div role="option">Non-binary</div><div role="option">Prefer not to say</div>
+    </div>
+  </div>
+
+  <div class="field"><label for="question_9000010">Achievements you are proud of<span>*</span></label><textarea id="question_9000010"></textarea></div>
+  <div class="field"><label for="question_9000016">University<span>*</span></label><input id="question_9000016" type="text"></div>
+
+  <button type="submit">Submit application</button>
+</form>
+<div id="result" hidden><h2>Thank you for applying.</h2><p>We have received your application.</p></div>
+<div id="code-step" hidden><p>Enter the security code sent to your email to finish submitting.</p><input id="security-code" type="text"></div>
+<iframe id="captcha-frame" src="/captcha-frame.html?recaptcha=api2/bframe" width="400" height="500" hidden></iframe>
+<div id="errors" hidden>Some required fields are missing.</div>
+<script src="_shared.js"></script>
+</body></html>

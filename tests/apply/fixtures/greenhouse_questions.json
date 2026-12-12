@@ -1,0 +1,74 @@
+{
+  "id": 4000001,
+  "title": "Software Engineer, Platform",
+  "questions": [
+    {"label": "First Name", "required": true, "fields": [{"name": "first_name", "type": "input_text", "values": []}]},
+    {"label": "Last Name", "required": true, "fields": [{"name": "last_name", "type": "input_text", "values": []}]},
+    {"label": "Email", "required": true, "fields": [{"name": "email", "type": "input_text", "values": []}]},
+    {"label": "Phone", "required": true, "fields": [{"name": "phone", "type": "input_text", "values": []}]},
+    {"label": "Resume/CV", "required": true, "fields": [
+      {"name": "resume", "type": "input_file", "values": []},
+      {"name": "resume_text", "type": "textarea", "values": []}]},
+    {"label": "Cover Letter", "required": false, "fields": [
+      {"name": "cover_letter", "type": "input_file", "values": []},
+      {"name": "cover_letter_text", "type": "textarea", "values": []}]},
+    {"label": "LinkedIn Profile", "required": false, "fields": [{"name": "question_9000001", "type": "input_text", "values": []}]},
+    {"label": "Website", "required": false, "fields": [{"name": "question_9000002", "type": "input_text", "values": []}]},
+    {"label": "Do you currently or have you previously worked for Acme Corp?", "required": true, "fields": [
+      {"name": "question_9000003", "type": "multi_value_single_select", "values": [
+        {"label": "I am currently employed by Acme Corp", "value": 1},
+        {"label": "I was previously employed by Acme Corp", "value": 2},
+        {"label": "I have never been employed by Acme Corp, nor have I performed services for Acme Corp as a contractor", "value": 3}]}]},
+    {"label": "Privacy Notice", "required": true, "fields": [
+      {"name": "question_9000004", "type": "multi_value_single_select", "values": [
+        {"label": "I acknowledge that I have read the Privacy Notice", "value": 1}]}]},
+    {"label": "Do you have more than 3+ years of experience?", "required": true, "fields": [
+      {"name": "question_9000005", "type": "multi_value_single_select", "values": [{"label": "Yes", "value": 1}, {"label": "No", "value": 0}]}]},
+    {"label": "Are you legally authorized to work in India?", "required": true, "fields": [
+      {"name": "question_9000006", "type": "multi_value_single_select", "values": [{"label": "Yes", "value": 1}, {"label": "No", "value": 0}]}]},
+    {"label": "Will you now or in the future require visa sponsorship?", "required": true, "fields": [
+      {"name": "question_9000007", "type": "multi_value_single_select", "values": [{"label": "Yes", "value": 1}, {"label": "No", "value": 0}]}]},
+    {"label": "Are you subject to any of the following sanctions or restrictions?", "required": true, "fields": [
+      {"name": "question_9000008[]", "type": "multi_value_multi_select", "values": [
+        {"label": "I am a sanctioned individual", "value": 1},
+        {"label": "I am a restricted party", "value": 2},
+        {"label": "None of the above", "value": 3}]}]},
+    {"label": "What do you identify as?", "required": true, "fields": [
+      {"name": "question_9000009", "type": "multi_value_single_select", "values": [
+        {"label": "Man", "value": 1}, {"label": "Woman", "value": 2}, {"label": "Non-binary", "value": 3},
+        {"label": "Prefer not to say", "value": 4}]}]},
+    {"label": "Achievements you are proud of", "required": true, "fields": [{"name": "question_9000010", "type": "textarea", "values": []}]},
+    {"label": "What is your notice period?", "required": true, "fields": [
+      {"name": "question_9000011", "type": "multi_value_single_select", "values": [
+        {"label": "Immediate", "value": 1}, {"label": "Less than 30 days", "value": 2}, {"label": "30 days", "value": 3},
+        {"label": "31-60 days", "value": 4}, {"label": "More than 60 days", "value": 5}]}]},
+    {"label": "Expected CTC (INR per annum)", "required": true, "fields": [{"name": "question_9000012", "type": "input_text", "values": []}]},
+    {"label": "Current CTC", "required": false, "fields": [{"name": "question_9000013", "type": "input_text", "values": []}]},
+    {"label": "How did you hear about this job?", "required": true, "fields": [
+      {"name": "question_9000014", "type": "multi_value_single_select", "values": [
+        {"label": "LinkedIn", "value": 1}, {"label": "Job board", "value": 2}, {"label": "Referral", "value": 3}, {"label": "Other", "value": 4}]}]},
+    {"label": "Graduation Year", "required": false, "fields": [{"name": "question_9000015", "type": "input_text", "values": []}]},
+    {"label": "University", "required": true, "fields": [{"name": "question_9000016", "type": "input_text", "values": []}]},
+    {"label": "Highest degree", "required": true, "fields": [
+      {"name": "question_9000017", "type": "multi_value_single_select", "values": [
+        {"label": "Bachelor's degree", "value": 1}, {"label": "Master's degree", "value": 2}, {"label": "Doctorate", "value": 3}]}]},
+    {"label": "Are you willing to relocate?", "required": false, "fields": [
+      {"name": "question_9000018", "type": "multi_value_single_select", "values": [{"label": "Yes", "value": 1}, {"label": "No", "value": 0}]}]},
+    {"label": "If you answered yes to relocation, which city?", "required": false, "fields": [{"name": "question_9000019", "type": "input_text", "values": []}]},
+    {"label": "Years of experience with Kubernetes", "required": true, "fields": [{"name": "question_9000020", "type": "input_text", "values": []}]}
+  ],
+  "location_questions": [
+    {"label": "Location (City)", "required": true, "fields": [{"name": "job_application[location]", "type": "input_text", "values": []}]},
+    {"label": "Latitude", "required": false, "fields": [{"name": "latitude", "type": "input_hidden", "values": []}]},
+    {"label": "Longitude", "required": false, "fields": [{"name": "longitude", "type": "input_hidden", "values": []}]},
+    {"label": "Latitude", "required": true, "fields": [{"name": "job_application[latitude]", "type": "input_text", "values": []}]}
+  ],
+  "compliance": [
+    {"type": "eeoc", "description": "voluntary", "questions": [
+      {"label": "Gender", "required": false, "fields": [{"name": "gender", "type": "multi_value_single_select", "values": [
+        {"label": "Male", "value": 1}, {"label": "Female", "value": 2}, {"label": "Decline To Self Identify", "value": 3}]}]},
+      {"label": "Veteran Status", "required": true, "fields": [{"name": "veteran_status", "type": "multi_value_single_select", "values": [
+        {"label": "I am not a protected veteran", "value": 1}, {"label": "I don't wish to answer", "value": 2}]}]}
+    ]}
+  ]
+}

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.jobwatch/
+*.db
+answers.json
+profile.json
+applications.csv
+screenshots/
+browser/
+.claude/
+.omc/
+.env*
+.idea/
+.DS_Store

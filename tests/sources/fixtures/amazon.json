@@ -1,0 +1,27 @@
+{
+ "hits": 2,
+ "jobs": [
+  {
+   "id": "2900001",
+   "id_icims": "2900001",
+   "title": "Software Development Engineer II",
+   "job_path": "/en/jobs/2900001/software-development-engineer-ii",
+   "normalized_location": "Bengaluru, Karnataka, IND",
+   "location": "IN, KA, Bengaluru",
+   "posted_date": "December  8, 2026",
+   "description": "Build things.",
+   "basic_qualifications": "3+ years of non-internship professional software development experience",
+   "preferred_qualifications": "AWS"
+  },
+  {
+   "id": "2900002",
+   "title": "SDE Intern",
+   "job_path": "/en/jobs/2900002/sde-intern",
+   "normalized_location": "Hyderabad, Telangana, IND",
+   "posted_date": "December  1, 2026",
+   "description": "Intern.",
+   "basic_qualifications": "",
+   "preferred_qualifications": ""
+  }
+ ]
+}

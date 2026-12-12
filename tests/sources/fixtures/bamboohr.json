@@ -1,0 +1,38 @@
+{
+ "meta": {
+  "totalCount": 2
+ },
+ "result": [
+  {
+   "id": "27",
+   "jobOpeningName": "Backend Engineer",
+   "departmentLabel": "Engineering",
+   "employmentStatusLabel": "Regular - Full Time",
+   "location": {
+    "city": "Pune",
+    "state": "Maharashtra"
+   },
+   "atsLocation": {
+    "country": "India",
+    "state": null,
+    "province": null,
+    "city": null
+   },
+   "isRemote": null,
+   "locationType": "0"
+  },
+  {
+   "id": "28",
+   "jobOpeningName": "Remote QA Engineer",
+   "location": {
+    "city": null,
+    "state": null
+   },
+   "atsLocation": {
+    "country": null
+   },
+   "isRemote": true,
+   "locationType": "1"
+  }
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "0-legal-notice": "credit Remotive",
+ "job-count": 2,
+ "jobs": [
+  {
+   "id": 2091165,
+   "url": "https://remotive.com/remote-jobs/software-development/full-stack-developer-2091165",
+   "title": "Full-Stack Developer",
+   "company_name": "Acme",
+   "category": "Software Development",
+   "tags": [
+    "react"
+   ],
+   "job_type": "full_time",
+   "publication_date": "2026-11-29T18:56:57",
+   "candidate_required_location": "Worldwide",
+   "salary": "",
+   "description": "<p>Build UIs</p>"
+  },
+  {
+   "id": 2091171,
+   "url": "https://remotive.com/remote-jobs/customer-service/csr-2091171",
+   "title": "Customer Service Representative",
+   "company_name": "Acme",
+   "category": "Customer Service",
+   "publication_date": "2026-12-11T00:45:48",
+   "candidate_required_location": "USA",
+   "description": "x"
+  }
+ ]
+}

@@ -1,0 +1,39 @@
+[
+ {
+  "id": "abc123",
+  "friendly_id": "abc123-swe",
+  "name": "Software Engineer",
+  "url": "https://acme.breezy.hr/p/abc123-swe",
+  "published_date": "2026-12-02T23:54:11.102Z",
+  "type": {
+   "id": "fullTime",
+   "name": "Full-Time"
+  },
+  "location": {
+   "id": "l1",
+   "country": {
+    "name": "India",
+    "id": "IN"
+   },
+   "city": "Bengaluru",
+   "is_remote": false,
+   "name": "Bengaluru, IN"
+  },
+  "locations": [
+   {
+    "id": "l1",
+    "city": "Bengaluru",
+    "is_remote": false,
+    "name": "Bengaluru, IN"
+   },
+   {
+    "id": "l2",
+    "city": "",
+    "is_remote": true,
+    "name": "Remote"
+   }
+  ],
+  "department": "Eng",
+  "salary": "INR 20-30 LPA"
+ }
+]

@@ -1,0 +1,29 @@
+{
+ "offers": [
+  {
+   "id": 2861327,
+   "title": "Backend Engineer",
+   "status": "published",
+   "slug": "backend-engineer",
+   "careers_url": "https://acme.recruitee.com/o/backend-engineer",
+   "careers_apply_url": "https://acme.recruitee.com/o/backend-engineer/c/new",
+   "location": "Bengaluru, Karnataka, India",
+   "city": "Bengaluru",
+   "country": "India",
+   "remote": false,
+   "published_at": "2026-12-09 10:27:30 UTC",
+   "description": "<p>Build APIs</p>",
+   "requirements": "<ul><li>4 years experience</li></ul>"
+  },
+  {
+   "id": 2861328,
+   "title": "Draft Role",
+   "status": "draft",
+   "slug": "draft",
+   "careers_url": "https://acme.recruitee.com/o/draft",
+   "location": "Remote",
+   "remote": true,
+   "published_at": "2026-12-09 10:27:30 UTC"
+  }
+ ]
+}

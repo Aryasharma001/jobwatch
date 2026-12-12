@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme Corp</title>
+<style>._active{background:#cde} [hidden]{display:none !important}</style></head>
+<body>
+<h1>Backend Engineer</h1>
+<form id="application-form" data-outcome="success" novalidate>
+  <div class="field"><label for="_systemfield_name">Name</label><input id="_systemfield_name" name="_systemfield_name" type="text"></div>
+  <div class="field"><label for="_systemfield_email">Email</label><input id="_systemfield_email" name="_systemfield_email" type="email"></div>
+  <div class="field"><label for="11111111-aaaa-bbbb-cccc-000000000001">Phone</label><input id="11111111-aaaa-bbbb-cccc-000000000001" type="tel"></div>
+  <div class="field"><label for="_systemfield_location">Location</label>
+    <input id="_systemfield_location" type="text" role="combobox" aria-autocomplete="list" autocomplete="off" data-list="location-list"
+           data-suggestions='["Bengaluru, Karnataka, India","Pune, Maharashtra, India"]'>
+    <ul id="location-list" role="listbox" hidden></ul></div>
+  <div class="field"><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file"><span id="_systemfield_resume_name"></span></div>
+  <div class="field"><label for="11111111-aaaa-bbbb-cccc-000000000002">LinkedIn</label><input id="11111111-aaaa-bbbb-cccc-000000000002" type="text"></div>
+
+  <div class="field"><label>Are you legally authorized to work in India?</label>
+    <div id="22222222-aaaa-bbbb-cccc-000000000001" class="yesno"><button type="button">Yes</button><button type="button">No</button></div></div>
+  <div class="field"><label>Will you now or in the future require sponsorship for employment visa status?</label>
+    <div id="22222222-aaaa-bbbb-cccc-000000000002" class="yesno"><button type="button">Yes</button><button type="button">No</button></div></div>
+  <div class="field"><label>Do you have 3+ years of experience with distributed systems?</label>
+    <div id="22222222-aaaa-bbbb-cccc-000000000003" class="yesno"><button type="button">Yes</button><button type="button">No</button></div></div>
+  <div class="field"><label for="22222222-aaaa-bbbb-cccc-000000000004">Notice period</label>
+    <select id="22222222-aaaa-bbbb-cccc-000000000004"><option value="">Select...</option><option>Immediately</option><option>15 days</option>
+      <option>1 month</option><option>2 months</option><option>3 months or more</option></select></div>
+  <div class="field"><label for="33333333-aaaa-bbbb-cccc-000000000001">Gender</label>
+    <select id="33333333-aaaa-bbbb-cccc-000000000001"><option value="">Select...</option><option>Male</option><option>Female</option><option>Decline to self-identify</option></select></div>
+  <div class="field"><label for="22222222-aaaa-bbbb-cccc-000000000005">Why do you want to work at Acme Corp?</label><textarea id="22222222-aaaa-bbbb-cccc-000000000005"></textarea></div>
+
+  <button type="submit">Submit Application</button>
+</form>
+<div id="result" hidden><h2>Your application was successfully submitted.</h2></div>
+<div id="code-step" hidden><p>Enter the verification code we sent to your email.</p></div>
+<iframe id="captcha-frame" src="/captcha-frame.html?recaptcha=api2/bframe" width="400" height="500" hidden></iframe>
+<div id="errors" hidden>Missing entry for required field.</div>
+<script src="_shared.js"></script>
+</body></html>

@@ -1,0 +1,47 @@
+{
+  "data": {
+    "jobPosting": {
+      "id": "11111111-2222-3333-4444-555555555555",
+      "title": "Backend Engineer",
+      "applicationForm": {
+        "sections": [
+          {"title": "Contact", "fieldEntries": [
+            {"isRequired": true, "field": {"id": "f1", "path": "_systemfield_name", "title": "Name", "type": "String"}},
+            {"isRequired": true, "field": {"id": "f2", "path": "_systemfield_email", "title": "Email", "type": "Email"}},
+            {"isRequired": false, "field": {"id": "f3", "path": "11111111-aaaa-bbbb-cccc-000000000001", "title": "Phone", "type": "Phone"}},
+            {"isRequired": true, "field": {"id": "f4", "path": "_systemfield_location", "title": "Location", "type": "Location"}},
+            {"isRequired": true, "field": {"id": "f5", "path": "_systemfield_resume", "title": "Resume", "type": "File"}},
+            {"isRequired": false, "field": {"id": "f6", "path": "11111111-aaaa-bbbb-cccc-000000000002", "title": "LinkedIn", "type": "String"}}
+          ]},
+          {"title": "Questions", "fieldEntries": [
+            {"isRequired": true, "field": {"id": "q1", "path": "22222222-aaaa-bbbb-cccc-000000000001",
+              "title": "Are you legally authorized to work in India?", "type": "Boolean"}},
+            {"isRequired": true, "field": {"id": "q2", "path": "22222222-aaaa-bbbb-cccc-000000000002",
+              "title": "Will you now or in the future require sponsorship for employment visa status?", "type": "Boolean"}},
+            {"isRequired": true, "field": {"id": "q3", "path": "22222222-aaaa-bbbb-cccc-000000000003",
+              "title": "Do you have 3+ years of experience with distributed systems?", "type": "Boolean"}},
+            {"isRequired": true, "field": {"id": "q4", "path": "22222222-aaaa-bbbb-cccc-000000000004",
+              "title": "Notice period", "type": "ValueSelect",
+              "selectableValues": [{"label": "Immediately", "value": "a"}, {"label": "15 days", "value": "b"},
+                                   {"label": "1 month", "value": "c"}, {"label": "2 months", "value": "d"},
+                                   {"label": "3 months or more", "value": "e"}]}},
+            {"isRequired": true, "field": {"id": "q5", "path": "22222222-aaaa-bbbb-cccc-000000000005",
+              "title": "Why do you want to work at Acme Corp?", "type": "LongText"}},
+            {"isRequired": false, "field": {"id": "q6", "path": "22222222-aaaa-bbbb-cccc-000000000006",
+              "title": "Which of these have you worked with?", "type": "MultiValueSelect",
+              "selectableValues": [{"label": "Go", "value": "go"}, {"label": "Python", "value": "py"}]}},
+            {"isRequired": false, "field": {"id": "q7", "path": "22222222-aaaa-bbbb-cccc-000000000007",
+              "title": "Do you consent to be contacted about future opportunities by text message?", "type": "Boolean"}},
+            {"isRequired": true, "field": {"id": "q8", "path": "22222222-aaaa-bbbb-cccc-000000000008",
+              "title": "I confirm the information I provided is accurate", "type": "Boolean"}}
+          ]},
+          {"title": "Demographics", "fieldEntries": [
+            {"isRequired": false, "field": {"id": "e1", "path": "33333333-aaaa-bbbb-cccc-000000000001", "title": "Gender", "type": "ValueSelect",
+              "selectableValues": [{"label": "Male", "value": "m"}, {"label": "Female", "value": "f"}, {"label": "Decline to self-identify", "value": "d"}]}},
+            {"isRequired": false, "field": null}
+          ]}
+        ]
+      }
+    }
+  }
+}

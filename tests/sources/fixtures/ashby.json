@@ -1,0 +1,34 @@
+{
+ "apiVersion": "1",
+ "jobs": [
+  {
+   "id": "11111111-aaaa-bbbb-cccc-000000000001",
+   "title": "Software Engineer",
+   "location": "Bengaluru",
+   "secondaryLocations": [
+    {
+     "location": "Pune",
+     "address": {}
+    }
+   ],
+   "isListed": true,
+   "isRemote": false,
+   "workplaceType": "Hybrid",
+   "publishedAt": "2026-12-03T08:00:00.000+00:00",
+   "jobUrl": "https://jobs.ashbyhq.com/acme/11111111-aaaa-bbbb-cccc-000000000001",
+   "applyUrl": "https://jobs.ashbyhq.com/acme/11111111-aaaa-bbbb-cccc-000000000001/application",
+   "descriptionPlain": "Write code. 2+ years.",
+   "descriptionHtml": "<p>Write code</p>",
+   "compensation": {
+    "compensationTierSummary": "INR 20L - 35L"
+   }
+  },
+  {
+   "id": "11111111-aaaa-bbbb-cccc-000000000002",
+   "title": "Hidden Role",
+   "location": "Remote",
+   "isListed": false,
+   "jobUrl": "https://jobs.ashbyhq.com/acme/11111111-aaaa-bbbb-cccc-000000000002"
+  }
+ ]
+}

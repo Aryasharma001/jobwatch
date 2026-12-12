@@ -1,0 +1,27 @@
+{
+ "offset": 0,
+ "limit": 100,
+ "totalFound": 2,
+ "content": [
+  {
+   "id": "7440001",
+   "name": "Java Developer",
+   "releasedDate": "2026-12-05T09:00:00.000Z",
+   "location": {
+    "city": "Pune",
+    "country": "in",
+    "remote": false
+   }
+  },
+  {
+   "id": "7440002",
+   "name": "QA Engineer",
+   "releasedDate": "2026-12-06T09:00:00.000Z",
+   "location": {
+    "city": "Warsaw",
+    "country": "pl",
+    "remote": true
+   }
+  }
+ ]
+}

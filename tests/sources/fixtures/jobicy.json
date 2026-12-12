@@ -1,0 +1,29 @@
+{
+ "apiVersion": "2.4.1",
+ "jobCount": 2,
+ "jobs": [
+  {
+   "id": 168665,
+   "url": "https://jobicy.com/jobs/168665-principal-engineer-stack",
+   "jobTitle": "Principal Engineer, Stack",
+   "companyName": "Acme",
+   "jobIndustry": [
+    "Software Engineering"
+   ],
+   "jobGeo": "APAC,  EMEA,  USA",
+   "jobLevel": "Senior",
+   "jobExcerpt": "About",
+   "jobDescription": "<p>About the role</p>",
+   "pubDate": "2026-12-12T11:58:50+00:00"
+  },
+  {
+   "id": 168666,
+   "url": "https://jobicy.com/jobs/168666-sales-lead",
+   "jobTitle": "Sales Lead",
+   "companyName": "Acme",
+   "jobGeo": "Anywhere",
+   "jobDescription": "x",
+   "pubDate": "2026-12-12T10:00:00+00:00"
+  }
+ ]
+}

@@ -1,0 +1,54 @@
+{
+ "id": 50716606,
+ "type": "story",
+ "title": "Ask HN: Who is hiring? (December 2026)",
+ "children": [
+  {
+   "id": 50716612,
+   "author": "alice",
+   "created_at": "2026-12-01T16:02:00.000Z",
+   "parent_id": 50716606,
+   "text": "Acme | Senior Backend Engineer | REMOTE (India, EU) | Full-time | $80k<p>We build payments infrastructure. 5+ years experience. Email jobs@example.com",
+   "children": [
+    {
+     "id": 50716999,
+     "author": "bob",
+     "text": "reply",
+     "children": []
+    }
+   ]
+  },
+  {
+   "id": 50716613,
+   "author": "carol",
+   "created_at": "2026-12-01T16:03:00.000Z",
+   "parent_id": 50716606,
+   "text": "Globex (YC W20) | Marketing Manager | Berlin | ONSITE<p>Grow the brand",
+   "children": []
+  },
+  {
+   "id": 50716614,
+   "author": "dave",
+   "created_at": "2026-12-01T16:04:00.000Z",
+   "parent_id": 50716606,
+   "text": "Initech | Software Engineer, Full Stack | Bengaluru, India | ONSITE | Full-time<p>Ship features",
+   "children": []
+  },
+  {
+   "id": 50716615,
+   "author": null,
+   "created_at": "2026-12-01T16:05:00.000Z",
+   "parent_id": 50716606,
+   "text": null,
+   "children": []
+  },
+  {
+   "id": 50716616,
+   "author": "erin",
+   "created_at": "2026-12-01T16:06:00.000Z",
+   "parent_id": 50716606,
+   "text": "just a rambling comment with no pipes",
+   "children": []
+  }
+ ]
+}

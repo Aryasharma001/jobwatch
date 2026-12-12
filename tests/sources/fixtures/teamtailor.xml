@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:tt="https://teamtailor.com/locations"><channel><title>Acme</title>
+<item><title>Full Stack Developer</title><description>&lt;p&gt;Join us. 3+ years.&lt;/p&gt;</description><pubDate>Mon, 07 Dec 2026 11:31:06 +0100</pubDate>
+<link>https://acme.teamtailor.com/jobs/101-full-stack-developer</link><remoteStatus>fully</remoteStatus><guid>guid-101</guid>
+<tt:locations><tt:location><tt:name>Pune</tt:name><tt:city>Pune</tt:city><tt:country>India</tt:country></tt:location></tt:locations><tt:department>Engineering</tt:department></item>
+<item><title>Office Manager</title><description>x</description><pubDate>Mon, 07 Dec 2026 10:00:00 +0100</pubDate><link>https://acme.teamtailor.com/jobs/102-office-manager</link><remoteStatus>none</remoteStatus><guid>guid-102</guid></item></channel></rss>

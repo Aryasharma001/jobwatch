@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workzag-jobs><position><id>555</id><subcompany>Acme GmbH</subcompany><office>Berlin</office><additionalOffices><office>Munich</office></additionalOffices><department>Engineering</department>
+<name>Backend Developer (m/f/d)</name><jobDescriptions><jobDescription><name>Your role</name><value>&lt;p&gt;Build things&lt;/p&gt;</value></jobDescription></jobDescriptions>
+<employmentType>permanent</employmentType><createdAt>2026-12-03T10:48:56+00:00</createdAt></position></workzag-jobs>

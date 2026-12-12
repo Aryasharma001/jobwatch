@@ -1,0 +1,44 @@
+{
+ "comments": "search",
+ "updatedAt": 1797096267,
+ "offset": 0,
+ "limit": 20,
+ "totalCount": 2,
+ "jobs": [
+  {
+   "title": "Backend Software Engineer",
+   "excerpt": "Build",
+   "companyName": "Acme",
+   "companySlug": "acme",
+   "employmentType": "Full Time",
+   "minSalary": 40000,
+   "maxSalary": 60000,
+   "salaryPeriod": "year",
+   "currency": "USD",
+   "seniority": [
+    "Mid-level"
+   ],
+   "locationRestrictions": [
+    "India"
+   ],
+   "categories": [
+    "Software-Engineering"
+   ],
+   "description": "<p>Python services</p>",
+   "pubDate": 1797091565,
+   "expiryDate": 1802279586,
+   "applicationLink": "https://himalayas.app/companies/acme/jobs/backend-software-engineer-123",
+   "guid": "https://himalayas.app/companies/acme/jobs/backend-software-engineer-123"
+  },
+  {
+   "title": "Marketing Manager",
+   "excerpt": "x",
+   "companyName": "Acme",
+   "locationRestrictions": [],
+   "description": "x",
+   "pubDate": 1797091000,
+   "applicationLink": "https://himalayas.app/companies/acme/jobs/marketing-manager-9",
+   "guid": "https://himalayas.app/companies/acme/jobs/marketing-manager-9"
+  }
+ ]
+}

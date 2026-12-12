@@ -1,0 +1,46 @@
+[
+ {
+  "uuid": "u-1",
+  "name": "Software Engineer, Platform",
+  "department": {
+   "name": "Engineering"
+  },
+  "url": "https://ats.rippling.com/acme/jobs/u-1",
+  "workLocation": {
+   "label": "Bengaluru, India"
+  }
+ },
+ {
+  "uuid": "u-1",
+  "name": "Software Engineer, Platform",
+  "department": {
+   "name": "Engineering"
+  },
+  "url": "https://ats.rippling.com/acme/jobs/u-1",
+  "workLocation": {
+   "label": "Pune, India"
+  }
+ },
+ {
+  "uuid": "u-1",
+  "name": "Software Engineer, Platform",
+  "department": {
+   "name": "Engineering"
+  },
+  "url": "https://ats.rippling.com/acme/jobs/u-1",
+  "workLocation": {
+   "label": "Pune, India"
+  }
+ },
+ {
+  "uuid": "u-2",
+  "name": "Account Executive",
+  "department": {
+   "name": "Sales"
+  },
+  "url": "https://ats.rippling.com/acme/jobs/u-2",
+  "workLocation": {
+   "label": "Remote (US)"
+  }
+ }
+]

@@ -1,0 +1,60 @@
+{
+ "total": 2,
+ "results": [
+  {
+   "id": 1,
+   "shortcode": "ABC123DEF4",
+   "title": "Senior Software Engineer",
+   "remote": true,
+   "location": {
+    "city": "",
+    "country": "India",
+    "countryCode": "IN",
+    "region": null
+   },
+   "locations": [
+    {
+     "city": "",
+     "country": "India",
+     "countryCode": "IN",
+     "hidden": false,
+     "region": null
+    }
+   ],
+   "state": "published",
+   "isInternal": false,
+   "code": "",
+   "published": "2026-12-02T00:00:00.000Z",
+   "type": "full",
+   "language": "en",
+   "department": [
+    "Engineering"
+   ],
+   "workplace": "remote"
+  },
+  {
+   "id": 2,
+   "shortcode": "ZZZ999AAA1",
+   "title": "Internal Only",
+   "remote": false,
+   "location": {
+    "city": "Pune",
+    "country": "India",
+    "countryCode": "IN",
+    "region": "MH"
+   },
+   "locations": [
+    {
+     "city": "Pune",
+     "country": "India",
+     "countryCode": "IN",
+     "hidden": false,
+     "region": "MH"
+    }
+   ],
+   "state": "published",
+   "isInternal": true,
+   "published": "2026-12-02T00:00:00.000Z"
+  }
+ ]
+}

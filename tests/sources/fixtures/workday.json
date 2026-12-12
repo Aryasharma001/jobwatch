@@ -1,0 +1,62 @@
+{
+ "total": 3,
+ "jobPostings": [
+  {
+   "title": "Software Engineer 2",
+   "externalPath": "/job/India---Hyderabad/Software-Engineer-2_JR100",
+   "locationsText": "India - Hyderabad",
+   "postedOn": "Posted 3 Days Ago",
+   "bulletFields": [
+    "JR100"
+   ]
+  },
+  {
+   "title": "Sr Software Engineer",
+   "externalPath": "/job/2-Locations/Sr-Software-Engineer_JR101",
+   "locationsText": "2 Locations",
+   "postedOn": "Posted 30+ Days Ago",
+   "bulletFields": [
+    "JR101"
+   ]
+  },
+  {
+   "title": "Staff Engineer",
+   "externalPath": "/job/Remote/Staff-Engineer_JR102",
+   "locationsText": "Remote - US",
+   "postedOn": "Posted Today",
+   "bulletFields": [
+    "JR102"
+   ]
+  }
+ ],
+ "facets": [
+  {
+   "facetParameter": "locationCountry",
+   "descriptor": "Country",
+   "values": [
+    {
+     "descriptor": "United States of America",
+     "id": "id-us",
+     "count": 9
+    },
+    {
+     "descriptor": "India",
+     "id": "id-in",
+     "count": 2
+    }
+   ]
+  },
+  {
+   "facetParameter": "jobFamilyGroup",
+   "descriptor": "Job Category",
+   "values": [
+    {
+     "descriptor": "Engineering",
+     "id": "x",
+     "count": 3
+    }
+   ]
+  }
+ ],
+ "userAuthenticated": false
+}

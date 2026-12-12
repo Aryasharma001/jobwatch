@@ -1,0 +1,457 @@
+"""Rules-based question answering and form planning. No AI, no guessing.
+
+`resolve(question, answers)` returns a Fill when the answers bank (or a deterministic rule) gives a confident answer, else None.
+`build_plan(job, answers)` reads the form and sorts every question into fills / missing (required but unanswered) / skipped.
+
+Principles
+* Demographic/EEO questions are only ever answered by choosing a "decline to self-identify" option (never by profile data, never by a
+  saved rule other than "__skip__").
+* A required question without a confident answer goes to plan.missing so a human answers it. Optional ones are simply left blank.
+* Consent/privacy checkboxes are ticked only when answers["consent"] is true; marketing opt-ins are never ticked automatically.
+* Ambiguous option matches (two options fit equally well) are treated as "no answer", not resolved by picking the first.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .answers import SKIP
+from .forms import Question, read_form
+
+# --------------------------------------------------------------------------------------------------------------- dataclasses
+
+
+@dataclass
+class Fill:
+    label: str
+    kind: str
+    name: str
+    value: Any                       # text -> str, bool/checkbox -> bool, select -> option label, multiselect -> list, file -> path
+    option: Optional[str] = None     # the option label to choose (select/multiselect: first one chosen)
+    how: str = ""                    # human-readable provenance shown in the UI ("profile: yoe", "saved rule", ...)
+    required: bool = False
+    options: List[str] = field(default_factory=list)   # multiselect: every option to choose
+    skip: bool = False               # only ever returned by resolve() for `__skip__` rules; build_plan drops these
+
+    def asdict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Plan:
+    fills: List[Fill] = field(default_factory=list)
+    missing: List[Question] = field(default_factory=list)      # required questions nobody could answer confidently
+    questions: List[Question] = field(default_factory=list)    # every question read from the form
+    skipped: List[Question] = field(default_factory=list)      # dropped by a `__skip__` rule
+
+    @property
+    def ready(self) -> bool:
+        return not self.missing
+
+    def asdict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------------------------------------- option picking
+_UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.0, "year": 365.0, "yr": 365.0}
+_UNIT_YEARS = {"day": 1 / 365, "week": 7 / 365, "month": 1 / 12, "year": 1.0, "yr": 1.0}
+_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(days?|weeks?|months?|years?|yrs?)?", re.I)
+_INF = float("inf")
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s+]", " ", s.lower())).strip()
+
+
+def _range(opt: str, unit: Optional[str]) -> Optional[Tuple[float, float, bool, bool]]:
+    """Option text -> (lo, hi, lo_inclusive, hi_inclusive) in `unit` ("days" | "years" | None = plain numbers), or None."""
+    s = opt.lower().replace("–", "-").replace("—", "-")
+    toks = _NUM_RE.findall(s)
+    table = _UNIT_DAYS if unit == "days" else _UNIT_YEARS
+    if not toks:
+        return (0.0, 0.0, True, True) if re.search(r"\b(immediate|immediately|none|fresher|no experience|zero)\b", s) else None
+    units: List[Optional[str]] = [(u.lower().rstrip("s") if u else None) for _, u in toks]
+    carry = None
+    for i in range(len(units) - 1, -1, -1):          # "1-3 years": the unit belongs to both numbers
+        if units[i]:
+            carry = units[i]
+        else:
+            units[i] = carry
+    nums = [float(n) * (table.get(u or "", 1.0) if unit else 1.0) for (n, _), u in zip(toks, units)]
+    if re.search(r"less than|under|below|fewer than|<", s):
+        return (0.0, nums[0], True, False)
+    if re.search(r"up ?to|within|not more than|\bmax(imum)?\b", s):
+        return (0.0, nums[0], True, True)
+    if re.search(r"more than|\bover\b|above|exceed|>", s):
+        return (nums[0], _INF, False, True)
+    if "+" in s or re.search(r"at least|or more|and above|minimum|\bmin\b|\bplus\b|greater", s):
+        return (nums[0], _INF, True, True)
+    if len(nums) >= 2:
+        lo, hi = sorted(nums[:2])
+        return (lo, hi, True, True)
+    return (nums[0], nums[0], True, True)
+
+
+def _in(v: float, r: Tuple[float, float, bool, bool]) -> bool:
+    lo, hi, li, hinc = r
+    return (v >= lo if li else v > lo) and (v <= hi if hinc else v < hi)
+
+
+def _to_float(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(str(value).strip())
+    except ValueError:
+        return None
+
+
+def pick_option(value: Any, options: Sequence[str], unit: Optional[str] = None) -> Optional[str]:
+    """Choose the option that means `value`, or None when nothing (or more than one thing) fits. unit: "days" | "years" | None.
+
+    bool -> Yes/No style options; numbers -> exact text or the single numeric range that contains them ("1-3 years", "30+ days",
+    "Less than 30 days"); text -> exact, then prefix, then whole-word containment (each stage must be unambiguous).
+    """
+    options = [o for o in options if o is not None]
+    if not options or value is None:
+        return None
+    if isinstance(value, bool):
+        return pick_bool_option(value, options)
+    s = str(value).strip()
+    if not s:
+        return None
+    for o in options:                                  # exact (case/space/punctuation-insensitive)
+        if _norm_text(o) == _norm_text(s):
+            return o
+    num = _to_float(s)
+    if num is not None:
+        ranges = [(o, _range(o, unit)) for o in options]
+        pts = [o for o, r in ranges if r is not None and r[0] == r[1] == num]
+        if len(pts) == 1:
+            return pts[0]
+        cont = [o for o, r in ranges if r is not None and _in(num, r)]
+        return cont[0] if len(cont) == 1 else None
+    ns = _norm_text(s)
+    if len(ns) < 3:
+        return None
+    for stage in (lambda no: no.startswith(ns) or (len(no) >= 3 and ns.startswith(no)),
+                  lambda no: re.search(r"\b" + re.escape(ns) + r"\b", no) is not None or
+                  (len(no) >= 3 and re.search(r"\b" + re.escape(no) + r"\b", ns) is not None)):
+        hits = [o for o in options if stage(_norm_text(o))]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None
+    return None
+
+
+_YES_RX = re.compile(r"^\s*(yes|y|true|i do|i am|i will|i have|i can|i agree|i accept|i consent|i acknowledge|i confirm|i certify|i understand|i have read|agree|accept|consent|acknowledge|confirm)\b", re.I)
+_NO_RX = re.compile(r"^\s*(no|n|false|i do not|i am not|i don.t|i will not|i have not|i have never|i never|never|not|none)\b", re.I)
+
+
+def pick_bool_option(value: bool, options: Sequence[str]) -> Optional[str]:
+    """Yes/No style option for a boolean. Long labels work ("I have never been employed by Acme..."); ambiguity -> None."""
+    word = "yes" if value else "no"
+    exact = [o for o in options if _norm_text(o) == word]
+    if len(exact) == 1:
+        return exact[0]
+    no = [o for o in options if _NO_RX.search(o)]
+    if value:
+        hits = [o for o in options if o not in no and not re.search(r"\bnever\b|\bnot\b", o, re.I)
+                and (_YES_RX.search(o) or re.search(r"\b(currently|previously|formerly)\b", o, re.I))]
+    else:
+        hits = no or [o for o in options if re.search(r"\bnever\b|\bnot\b", o, re.I)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _bool_of(raw: Any) -> Optional[bool]:
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw).strip().lower()
+    if s in ("y", "yes", "true", "1"):
+        return True
+    if s in ("n", "no", "false", "0"):
+        return False
+    return None
+
+
+def _fmt_num(x: Any) -> str:
+    f = _to_float(x)
+    if f is None:
+        return str(x)
+    return str(int(f)) if f == int(f) else str(f)
+
+
+# ------------------------------------------------------------------------------------------------------------- label rules
+_EEO_RE = re.compile(r"\b(gender|sex|race|ethnicity|ethnic|veteran|disabilit\w*|pronouns?|sexual orientation|transgender|lgbtq?\w*|"
+                     r"hispanic|latino|latinx|identify as|self[- ]identif\w*|protected class)\b", re.I)
+DECLINE_RE = re.compile(r"decline|prefer not|do not wish|don.t wish|not to (say|answer|disclose|specify)|rather not|choose not|"
+                        r"do not want to", re.I)
+_MARKETING_RE = re.compile(r"marketing|newsletter|promotional|text messages?|\bsms\b|whatsapp|receive (updates|emails?|communications?|news)|"
+                           r"future (opportunities|roles|jobs|positions)|keep me (informed|updated|posted)|talent (pool|community|network)|"
+                           r"contact me", re.I)
+_ADULT_RE = re.compile(r"\b(18|eighteen)\b.*\b(years?|age|older|above)\b|legal age|age of majority|over 18|at least 18|18 or (older|over)", re.I)
+_THRESHOLD_RES = (re.compile(r"(?:more than|at least|over|minimum(?: of)?|min\.?|atleast|greater than)\s*(\d+)\+?\s*(?:years?|yrs?)", re.I),
+                  re.compile(r"(\d+)\s*\+\s*(?:years?|yrs?)", re.I),
+                  re.compile(r"(\d+)\s*(?:or more|and above|and up)\s*(?:years?|yrs?)", re.I))
+_QUESTION_FORM_RE = re.compile(r"^(do|does|did|have|has|are|is|can|could|will|would)\b", re.I)
+_SPECIFIC_EXP_RE = re.compile(r"experience\s+(?:\w+\s+){0,3}?(?:with|in|using|on|of)\s+"
+                              r"(?!software\b|engineering\b|development\b|total\b|relevant\b|professional\b|similar\b|related\b|"
+                              r"years?\b|the (?:industry|field)\b|this field\b|the role\b)\w", re.I)
+_SANCTIONS_RE = re.compile(r"sanction|export control|embargo|politically exposed|restricted part(y|ies)|denied part(y|ies)|"
+                           r"specially designated", re.I)
+_NONE_OPTION_RE = re.compile(r"^\s*(none of the above|none|not applicable|n/?a|no[,.]? none)\b", re.I)
+
+# Plain profile-backed rules: (regex on the normalised label, answers key). Order matters: first match wins.
+# Boolean keys carry a yes/no; the others carry text.
+_STD: List[Tuple[str, str]] = [
+    (r"years? of .*experience|how many years|total experience|experience in years|years? of (work|professional|relevant|industry)|"
+     r"work experience", "yoe"),
+    (r"preferred (first )?name", "first_name"), (r"first name|given name|forename", "first_name"),
+    (r"last name|surname|family name", "last_name"), (r"^(full |legal |your )?name$|^full name|^legal name", "full_name"),
+    (r"e-?mail", "email"), (r"\bphone\b|mobile|contact number|telephone", "phone"),
+    (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|personal (web)?site|website|\bblog\b", "website"),
+    (r"resume|\bcv\b|curriculum vitae", "__resume"), (r"cover letter", "__cover"),
+    (r"graduat\w* (year|date)|year of graduation|passing year|year of passing|when (did|will) you graduate", "graduation_year"),
+    (r"universit|college|institut(e|ion)\b|alma mater", "university"),
+    (r"^(your )?(highest )?degree\b|highest (level of )?(education|degree|qualification)|level of education|education level|"
+     r"^(your )?(highest )?qualification\b", "degree"),
+    (r"current (company|employer)|present (company|employer)", "current_company"),
+    (r"current (job )?(title|role|position|designation)", "current_title"),
+    (r"(expected|desired|target|expecting).*(ctc|salary|compensation|pay\b)|salary expectation|compensation expectation|"
+     r"expectation.*(ctc|salary)|ctc expectation", "expected_ctc"),
+    (r"(current|present|last drawn|existing).*(ctc|salary|compensation|pay\b)|\bctc\b|annual (salary|compensation)", "current_ctc"),
+    (r"notice period|period of notice|notice (time|duration)|serving (your )?notice|how (soon|early|quickly).*(join|start)|"
+     r"available to (join|start)|joining time|when can you (join|start)", "notice_days"),
+    (r"sponsor", "needs_sponsorship"),
+    (r"authori[sz]ed to work|legally (authori[sz]ed|eligible|able)|right to work|eligible to work|work authori[sz]ation|work permit",
+     "authorized_to_work"),
+    (r"relocat", "willing_to_relocate"),
+    (r"on-?site|in[- ]office|from (our|the) .*office|hybrid|in-person|days a week|days per week", "willing_onsite"),
+    (r"(worked|employed|work) (for|at|with) .*(before|previously|currently)|previously (worked|employed)|"
+     r"(currently|presently) (an )?employ\w* (by|at|with)|former (employee|contractor)|(current|former) (employee|contractor)|"
+     r"ever (worked|been employed)", "worked_here_before"),
+    (r"how did you (hear|find|learn)|where did you (hear|find|learn|see)|referral source|source of (application|referral)",
+     "how_heard"),
+    (r"\bcity\b|current location|where are you (currently )?(based|located)|^location|location \(", "city"),
+    (r"\bcountry\b", "country"),
+    (r"\bconsent\b|\bagree\b|\backnowledg|\bcertify\b|privacy|terms (and|&) conditions|terms of (use|service)|\baccurate\b|\btruthful\b|"
+     r"gdpr|data (processing|protection)|i have read|i understand", "consent"),
+]
+_STD_RX = [(re.compile(rx, re.I), k) for rx, k in _STD]
+_BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult", "consent")
+_UNITS = {"notice_days": "days", "yoe": "years", "graduation_year": None}
+_DEGREE_LEVELS = [(r"\b(b\.?\s?tech|b\.?\s?e\b|b\.?\s?sc|bca|b\.?\s?s\b|bachelor\w*|undergrad\w*)", "bachelor"),
+                  (r"\b(m\.?\s?tech|m\.?\s?e\b|m\.?\s?sc|mca|m\.?\s?s\b|mba|master\w*|postgrad\w*)", "master"),
+                  (r"\b(ph\.?\s?d|doctorate|doctoral)", "doctor"), (r"\b(diploma)", "diploma"), (r"\bassociate", "associate")]
+
+
+def _norm_label(label: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[*:]", "", label.lower())).strip()
+
+
+def _as_question(q: Any) -> Question:
+    if isinstance(q, Question):
+        return q
+    return Question(label=str(q.get("label", "")), required=bool(q.get("required")), kind=str(q.get("kind", "other")),
+                    name=str(q.get("name", "")), options=list(q.get("options") or []))
+
+
+def _fill(q: Question, value: Any, how: str, option: Optional[str] = None, options: Optional[List[str]] = None) -> Fill:
+    return Fill(label=q.label, kind=q.kind, name=q.name, value=value, option=option, how=how, required=q.required, options=options or [])
+
+
+def _file_fill(q: Question, raw: Any, how: str) -> Optional[Fill]:
+    return _fill(q, str(raw), how) if raw and os.path.exists(str(raw)) else None
+
+
+def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: str = "") -> Optional[Fill]:
+    """Turn an answer value into a Fill for this question's kind, or None when it does not fit."""
+    kind, opts = q.kind, q.options
+    if kind == "multiselect":
+        raws = raw if isinstance(raw, (list, tuple)) else [raw]
+        chosen = [pick_option(r, opts, unit) for r in raws]
+        if not chosen or any(c is None for c in chosen):
+            return None
+        return _fill(q, list(chosen), how, option=chosen[0], options=list(chosen))
+    if kind == "select":
+        o = pick_option(raw, opts, unit)
+        if o is None and key == "degree":
+            for rx, level in _DEGREE_LEVELS:
+                if re.search(rx, str(raw), re.I):
+                    o = pick_option(level, opts)
+                    break
+        return _fill(q, o, how, option=o) if o is not None else None
+    if kind in ("bool", "checkbox"):
+        b = _bool_of(raw)
+        return _fill(q, b, how) if b is not None else None
+    if kind in ("text", "textarea"):
+        if isinstance(raw, bool):
+            return _fill(q, "Yes" if raw else "No", how)
+        return _fill(q, str(raw), how)
+    return None
+
+
+def _threshold(label: str, q: Question) -> Optional[int]:
+    """'Do you have more than 3+ years of experience?' -> 3, only for yes/no style questions."""
+    yes_no_options = any(re.match(r"\s*(yes|no)\b", o, re.I) for o in q.options)
+    yes_no = q.kind in ("bool", "checkbox") or (q.kind == "select" and yes_no_options) or \
+        (q.kind in ("text", "textarea") and _QUESTION_FORM_RE.match(label) is not None)
+    if not yes_no:
+        return None
+    for rx in _THRESHOLD_RES:
+        m = rx.search(label)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str) -> Optional[Dict[str, Any]]:
+    for r in rules or []:
+        if r.get("kind") and r.get("kind") != kind:
+            continue
+        try:
+            if re.search(str(r.get("match", "")), label, re.I):
+                return r
+        except re.error:
+            continue
+    return None
+
+
+def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
+    """Question (+ answers bank) -> Fill, or None when no confident answer exists. Never guesses."""
+    q = _as_question(question)
+    label = _norm_label(q.label)
+    kind, opts = q.kind, q.options
+    rule = _rule_for(answers.get("rules") or [], label, kind)
+
+    # 1. Demographic / EEO: only ever "decline to self-identify".
+    if _EEO_RE.search(label):
+        if rule and rule.get("answer") == SKIP:
+            return Fill(q.label, kind, q.name, None, None, "you chose to skip (conditional question)", q.required, skip=True)
+        if kind in ("select", "multiselect"):
+            o = next((o for o in opts if DECLINE_RE.search(o)), None)
+            if o:
+                return _fill(q, [o] if kind == "multiselect" else o, "declined to self-identify", option=o,
+                             options=[o] if kind == "multiselect" else None)
+        return None
+
+    # 2. Saved rules (the user's own answers; "__skip__" = conditional question to leave alone).
+    if rule is not None:
+        if rule.get("answer") == SKIP:
+            return Fill(q.label, kind, q.name, None, None, "you chose to skip (conditional question)", q.required, skip=True)
+        if kind == "file":
+            return _file_fill(q, rule.get("answer"), "saved rule")
+        return _choose(q, rule.get("answer"), "saved rule")
+
+    # 3. Never auto-opt-in to marketing / future-contact / SMS.
+    if _MARKETING_RE.search(label):
+        return None
+
+    yoe = answers.get("yoe")
+    has_yoe = yoe not in (None, "")
+
+    # 4. Age gate (must run before the years-threshold rule: "at least 18 years").
+    if _ADULT_RE.search(label) and kind != "file":
+        return _bool_answer(q, answers.get("adult"), "profile: adult", "adult")
+
+    # 5. "Do you have more than 3+ years of experience?" -> profile yoe.
+    n = _threshold(label, q)
+    if n is not None:
+        if not has_yoe or _to_float(yoe) is None:
+            return None
+        return _choose(q, _to_float(yoe) >= n, f"profile: {_fmt_num(yoe)} yrs vs {n}+", key="threshold")
+
+    # 6. Sanctions / export-control declarations: the only multi-select with a safe default ("None of the above").
+    if kind == "multiselect" and _SANCTIONS_RE.search(label):
+        o = next((o for o in opts if _NONE_OPTION_RE.search(o)), None)
+        return _fill(q, [o], "declaration: none of the above", option=o, options=[o]) if o else None
+
+    # 7. Profile-backed label rules.
+    key = next((k for rx, k in _STD_RX if rx.search(label)), None)
+    if key is None:
+        return None
+    if key == "authorized_to_work" and re.search(r"sponsor", label):
+        return _combined_work_auth(q, label, answers)
+    if key == "needs_sponsorship" and re.search(r"authori[sz]ed|eligible|right to work", label):
+        return _combined_work_auth(q, label, answers)
+    if key == "__resume":
+        return _file_fill(q, answers.get("resume_path"), "resume file") if kind == "file" else None
+    if key == "__cover":
+        return _file_fill(q, answers.get("cover_letter_path"), "cover letter file") if kind == "file" else None
+    if kind == "file":
+        return None
+    if key == "full_name":
+        raw = f"{answers.get('first_name', '')} {answers.get('last_name', '')}".strip()
+        return _choose(q, raw, "profile: name") if raw and kind in ("text", "textarea") else None
+    if key in _BOOL_KEYS:
+        if key == "consent":
+            if not answers.get("consent") or kind == "text" or kind == "textarea":
+                return None
+            return _choose(q, True, "consent: you allowed ticking consent boxes", key="consent")
+        return _bool_answer(q, answers.get(key), f"profile: {key}", key)
+    if key == "yoe":
+        if not has_yoe or kind in ("bool", "checkbox") or _SPECIFIC_EXP_RE.search(label):
+            return None
+        raw = _fmt_num(yoe)
+        return _choose(q, raw, f"profile: yoe {raw}", unit="years", key=key)
+    raw = answers.get(key)
+    if raw is None or raw == "" or kind in ("bool", "checkbox"):
+        return None
+    if key == "notice_days":
+        s = str(raw).strip()
+        if kind in ("text", "textarea") and _to_float(s) is not None:
+            raw = _fmt_num(s) if re.search(r"\bin days\b|\(days\)|number of days", label) else f"{_fmt_num(s)} days"
+        return _choose(q, raw, "profile: notice period", unit="days", key=key)
+    if key == "how_heard":
+        if kind in ("select", "multiselect"):
+            for c in (raw, "LinkedIn", "Company website", "Careers page", "Job board", "Other"):
+                f = _choose(q, c, "profile: how you heard" if c == raw else "profile: how you heard (closest option)", key=key)
+                if f:
+                    return f
+            return None
+        return _choose(q, raw, "profile: how you heard", key=key)
+    if key in ("city", "country") and kind in ("select", "multiselect"):
+        return _choose(q, raw, f"profile: {key}", key=key)
+    return _choose(q, raw, f"profile: {key}", unit=_UNITS.get(key), key=key)
+
+
+def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
+    if raw is None or raw == "":
+        return None
+    b = _bool_of(raw)
+    if b is None:
+        return None
+    return _choose(q, b, how, key=key)
+
+
+def _combined_work_auth(q: Question, label: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """'Authorized to work here without requiring sponsorship?' -> yes only when authorized and no sponsorship is needed.
+    Any other mix of the two questions in one label is ambiguous, so it is left for the human."""
+    if not re.search(r"without|not (?:\w+ )?(?:require|need)|no (?:visa )?sponsor", label):
+        return None
+    auth, spons = _bool_of(answers.get("authorized_to_work")), _bool_of(answers.get("needs_sponsorship"))
+    if auth is None or spons is None:
+        return None
+    return _choose(q, auth and not spons, "profile: authorized and sponsorship", key="authorized_to_work")
+
+
+# ------------------------------------------------------------------------------------------------------------------ planning
+def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Question]] = None) -> Plan:
+    """Read the form (read-only network) and plan it. `questions` lets callers/tests supply an already-read form."""
+    qs = list(questions) if questions is not None else read_form(job)
+    plan = Plan(questions=qs)
+    for q in qs:
+        if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
+            continue   # hidden fields the Location picker fills in by itself
+        f = resolve(q, answers)
+        if f is not None and f.skip:
+            plan.skipped.append(q)
+        elif f is None:
+            if q.required:
+                plan.missing.append(q)
+        else:
+            plan.fills.append(f)
+    return plan

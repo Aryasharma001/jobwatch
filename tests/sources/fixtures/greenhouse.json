@@ -1,0 +1,31 @@
+{
+ "jobs": [
+  {
+   "absolute_url": "https://boards.greenhouse.io/acme/jobs/1001",
+   "id": 1001,
+   "internal_job_id": 5,
+   "location": {
+    "name": "Bengaluru, India"
+   },
+   "title": "Software Engineer II, Payments",
+   "updated_at": "2026-12-01T10:00:00-05:00",
+   "first_published": "2026-11-20T09:00:00-05:00"
+  },
+  {
+   "absolute_url": "https://boards.greenhouse.io/acme/jobs/1002",
+   "id": 1002,
+   "location": {
+    "name": "Remote - India"
+   },
+   "title": "Senior Backend Engineer",
+   "updated_at": "2026-12-02T10:00:00-05:00"
+  },
+  {
+   "absolute_url": "https://boards.greenhouse.io/acme/jobs/1003",
+   "id": 1003,
+   "location": null,
+   "title": "Recruiter",
+   "updated_at": "2026-12-02T10:00:00-05:00"
+  }
+ ]
+}

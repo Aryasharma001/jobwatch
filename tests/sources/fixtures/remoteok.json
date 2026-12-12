@@ -1,0 +1,38 @@
+[
+ {
+  "last_updated": 1797080409,
+  "legal": "API Terms of Service: link back."
+ },
+ {
+  "slug": "remote-backend-engineer-acme-1",
+  "id": "1138001",
+  "epoch": "1797009611",
+  "date": "2026-12-11T17:20:11+00:00",
+  "company": "Acme",
+  "position": "Backend Engineer",
+  "tags": [
+   "python",
+   "backend"
+  ],
+  "description": "<p>Build APIs</p>",
+  "location": "Worldwide",
+  "salary_min": "90000",
+  "salary_max": "120000",
+  "apply_url": "https://remoteOK.com/remote-jobs/remote-backend-engineer-acme-1",
+  "url": "https://remoteOK.com/remote-jobs/remote-backend-engineer-acme-1"
+ },
+ {
+  "slug": "remote-sales-acme-2",
+  "id": "1138002",
+  "epoch": "1797009000",
+  "date": "2026-12-11T17:10:00+00:00",
+  "company": "Acme",
+  "position": "Enterprise Account Executive - US",
+  "tags": [
+   "sales"
+  ],
+  "description": "<p>Sell</p>",
+  "location": "US Only",
+  "url": "https://remoteOK.com/remote-jobs/remote-sales-acme-2"
+ }
+]

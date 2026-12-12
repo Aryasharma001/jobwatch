@@ -1,0 +1,15 @@
+[
+ {
+  "id": "gem-1",
+  "title": "Software Engineer",
+  "absolute_url": "https://jobs.gem.com/acme/gem-1",
+  "content": "<p>x</p>",
+  "content_plain": "Build things. 2+ years of experience.",
+  "created_at": "2026-12-01T00:00:00.000Z",
+  "first_published_at": "2026-12-02T00:00:00.000Z",
+  "location": {
+   "name": "Bengaluru, India"
+  },
+  "location_type": "hybrid"
+ }
+]

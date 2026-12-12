@@ -1,0 +1,85 @@
+"""Shared data contracts. Every module imports these; nobody redefines them. Owner: lead (do not edit)."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import List, Optional
+
+# Fit tiers produced by matching.score(): strong > stretch > other. "excluded" = not a software/engineering role.
+TIERS = ("strong", "stretch", "other", "excluded")
+# Application lifecycle statuses stored in the DB (applications table).
+APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "ERROR", "NO_BROWSER", "SKIPPED")
+# What the user did with a job in the UI.
+JOB_STATES = ("new", "seen", "saved", "applied_manually", "dismissed")
+FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "mobile", "security", "qa", "embedded", "generic")
+LEVELS = ("intern", "entry", "mid", "senior", "staff", "management")
+
+
+@dataclass
+class Company:
+    name: str
+    ats: str              # source name, e.g. greenhouse | lever | ashby | rippling | radancy | smartrecruiters | amazon | ...
+    token: str            # board slug / site base url / search query, depending on `ats`
+    enabled: bool = True
+    tier: str = "watch"   # "watch" = polled every cycle (default 15 min); "market" = polled on the slow market sweep
+
+    def asdict(self):
+        return asdict(self)
+
+
+@dataclass
+class Job:
+    source: str           # "greenhouse", "ashby", "remoteok", "hn_hiring", ...
+    company: str
+    token: str            # board token / feed id this job came from
+    id: str               # id unique within (source, token)
+    title: str
+    location: str = ""
+    url: str = ""         # human-readable posting page
+    apply_url: str = ""   # direct application page if known (else same as url)
+    posted: str = ""      # ISO date/time if known, else ""
+    description: Optional[str] = None   # plain text. None = not fetched yet (use sources.get_description)
+    remote: bool = False
+    salary: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.source}:{self.token}:{self.id}"
+
+    def asdict(self):
+        d = asdict(self)
+        d["key"] = self.key
+        return d
+
+
+@dataclass
+class Profile:
+    """What the user is looking for. Stored as JSON in the user's home dir; never committed."""
+    yoe: float = 2.0
+    families: List[str] = field(default_factory=lambda: ["backend"])
+    locations: List[str] = field(default_factory=lambda: ["India"])   # "India" also matches Indian cities
+    allow_remote: bool = True            # only plain "Remote"/"Remote - <one of locations>" counts
+    exclude_words: List[str] = field(default_factory=list)
+    allow_intern: bool = False
+    current_title: str = ""
+    interval_minutes: float = 15.0       # watchlist poll interval
+    market_interval_minutes: float = 120.0   # slower sweep of the broad market registry
+    auto_apply: bool = False
+    auto_submit: bool = False            # False = fill the form and wait for the human to click Submit
+    max_apply_per_day: int = 10
+
+    def asdict(self):
+        return asdict(self)
+
+
+@dataclass
+class Fit:
+    tier: str                      # one of TIERS
+    score: int                     # 0-100, higher = better fit; used for sorting
+    level: Optional[str] = None    # one of LEVELS or None when the title states no level
+    families: List[str] = field(default_factory=list)   # role families detected from the title
+    required_yoe: Optional[int] = None                  # minimum years parsed from the description
+    reasons: List[str] = field(default_factory=list)    # short human-readable bullets for the UI
+    needs_description: bool = False   # True when a decision needs the description and it has not been fetched
+
+    def asdict(self):
+        return asdict(self)

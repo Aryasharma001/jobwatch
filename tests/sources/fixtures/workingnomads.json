@@ -1,0 +1,22 @@
+[
+ {
+  "url": "https://www.workingnomads.com/job/go/2087212/",
+  "title": "Senior Vue Developer",
+  "description": "<p>Build</p>",
+  "company_name": "Acme",
+  "category_name": "Development",
+  "tags": "vuejs,typescript",
+  "location": "Europe, Asia-Pacific",
+  "pub_date": "2026-12-10T08:12:10-05:00"
+ },
+ {
+  "url": "https://www.workingnomads.com/job/go/2087213/",
+  "title": "Customer Support Agent",
+  "description": "x",
+  "company_name": "Acme",
+  "category_name": "Customer Support",
+  "tags": "",
+  "location": "Anywhere",
+  "pub_date": "2026-12-10T08:12:10-05:00"
+ }
+]

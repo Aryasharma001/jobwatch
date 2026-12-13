@@ -26,6 +26,7 @@ _NOISE_RE = re.compile(r"newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in
                        re.I)
 _IDENTITY_RE = re.compile(r"first[\s_-]?name|last[\s_-]?name|full[\s_-]?name|given[\s_-]?name|family[\s_-]?name|surname|"
                           r"(?<![a-z])name(?![a-z])|e-?mail|phone|mobile", re.I)
+_CITY_HOW_RE = re.compile(r"profile: city\b")
 _IDENTITY_AUTOCOMPLETE = re.compile(r"(?:^|\s)(?:given-name|family-name|name|email|tel(?:-national)?)$", re.I)
 
 
@@ -129,7 +130,7 @@ def _confidence(how: str, src: str) -> float:
     return 0.95 if src == "answers" else 1.0
 
 
-def _out_fill(fill: resolver.Fill, fd: Dict[str, Any]) -> Dict[str, Any]:
+def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any]) -> Dict[str, Any]:
     value_of = {t: v for v, t in reversed(fd["options"])}
     src = _source(fill.how)
     out = {"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src,
@@ -147,6 +148,9 @@ def _out_fill(fill: resolver.Fill, fd: Dict[str, Any]) -> Dict[str, Any]:
         out.update(action="check" if on else "skip", value=on, option_value=fd["options"][0][0] if fd["options"] else "")
     else:
         out["value"] = "" if fill.value is None else str(fill.value)
+        place = {k: _s(answers.get(k), 200).strip() for k in ("city", "country")}
+        if kind == "text" and _CITY_HOW_RE.match(fill.how) and all(place.values()):
+            out["context"] = place   # a suggestion list offering several towns of this name is narrowed to the profile country
     return out
 
 
@@ -191,7 +195,7 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     by_ref = {fd["ref"]: fd for fd in fds}
     plain = [fd for fd in fds if fd["kind"] != "file"]
     plan = resolver.build_plan(job, answers, questions=[to_question(fd) for fd in plain])
-    fills = [_out_fill(f, by_ref[f.name]) for f in plan.fills if f.name in by_ref]
+    fills = [_out_fill(f, by_ref[f.name], answers) for f in plan.fills if f.name in by_ref]
     file_fills, file_missing = _file_plan([fd for fd in fds if fd["kind"] == "file"], answers)
     fills += file_fills
     for q, why in file_missing:

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FakeDataTransfer, FakeFile, loadFixture, makeDom, makeEnv } from "./_dom.mjs";
+import { FakeDataTransfer, FakeFile, loadFixture, makeDom, makeEnv, parseHTML } from "./_dom.mjs";
 import { ns } from "./_ns.mjs";
 
 const { scanFields, comboDisplay } = ns.scan;
@@ -149,12 +149,19 @@ test("native selects are set by option value or exact text and fire change", asy
   assert.equal((await fillSelect(ashby.entry("id:22222222-aaaa-bbbb-cccc-000000000004"), "6 months", ashby.env)).status, "unconfirmed");
 });
 
-function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false } = {}) {
+// A react-select menu in a background tab: focus() fires no focus event and mousedown, click or typing into a closed control open
+// nothing; a keydown ArrowDown opens the menu on the next task with the first option focused, ArrowDown/ArrowUp move the focus,
+// Enter picks the focused option, a click on an option picks it, Escape and blur close the menu.
+function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false, marksFocus = true } = {}) {
   const input = doc.getElementById(inputId);
   const shell = input.closest(".select-shell");
   const menu = shell.querySelector('[role="listbox"]');
   const vc = shell.querySelector(".select__value-container");
   const multi = menu.getAttribute("aria-multiselectable") === "true";
+  let focused = -1;
+  const shown = () => menu.children.filter((o) => !o.hidden);
+  const mark = () => marksFocus && shown().forEach((o, i) => o.setAttribute("class", i === focused ? "select__option select__option--is-focused" : "select__option"));
+  const close = () => { menu.hidden = true; focused = -1; input.value = ""; };
   const choose = (o) => {
     if (!multi) vc.querySelector(".select__single-value")?.remove();
     vc.querySelector(".select__placeholder")?.remove();
@@ -162,42 +169,106 @@ function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false } = {
     d.setAttribute("class", multi ? "select__multi-value" : "select__single-value");
     d.textContent = o.textContent;
     vc.insertBefore(d, vc.children[0] ?? null);
-    input.value = "";
-    menu.hidden = true;
+    close();
   };
   input.addEventListener("input", () => {
-    setImmediate(() => {
-      menu.hidden = false;
-      const q = input.value.toLowerCase();
-      for (const o of menu.children) o.hidden = !o.textContent.toLowerCase().includes(q);
-    });
+    if (menu.hidden) return;
+    const q = input.value.toLowerCase();
+    for (const o of menu.children) o.hidden = !o.textContent.toLowerCase().includes(q);
+    focused = 0;
+    mark();
   });
   input.addEventListener("keydown", (e) => {
-    if (enterWorks && e.key === "Enter") {
-      const first = menu.children.find((o) => !o.hidden);
-      if (first) choose(first);
+    if (e.key === "ArrowDown" && menu.hidden) {
+      setImmediate(() => {
+        for (const o of menu.children) o.hidden = false;
+        menu.hidden = false;
+        focused = 0;
+        mark();
+      });
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      focused = Math.max(0, Math.min(shown().length - 1, focused + (e.key === "ArrowDown" ? 1 : -1)));
+      mark();
     }
+    if (e.key === "Enter" && enterWorks && !menu.hidden && shown()[focused]) choose(shown()[focused]);
+    if (e.key === "Escape") close();
   });
+  input.addEventListener("blur", close);
   for (const o of menu.children) o.addEventListener("click", () => { if (clickWorks) choose(o); });
 }
 
-test("combobox: type, wait for the async option list, click the exact match, read back", async () => {
+test("combobox: a menu that only an ArrowDown opens is opened, the exact match clicked and read back, nothing typed", async () => {
   const { doc, dom, env, entry } = setup("combobox");
   reactSelect(doc, "country");
   const res = await fillCombobox(entry("id:country"), "India", env, dom);
-  assert.equal(res.status, "filled");
+  assert.equal(res.status, "filled", res.reason);
   assert.equal(comboDisplay(doc.getElementById("country")), "India");
   const order = env.log.map((x) => x.join(":"));
-  assert.deepEqual(order.slice(0, 5), ["focus:country", "mousedown:country", "click:country", "set:country:India", "input:country"]);
+  assert.deepEqual(order.slice(0, 5), ["focus:country", "mousedown:country", "click:country", "keydown:country", "keyup:country"]);
   assert.ok(order.includes("click:div"), "the option itself is clicked");
+  assert.ok(!env.log.some((x) => x[0] === "set"), "a short list is never typed into");
 });
 
-test("combobox: ArrowDown+Enter fallback when clicking the option does not stick", async () => {
+test("combobox: keyboard fallback walks the focus to the matching option before Enter when a click does not stick", async () => {
   const { doc, dom, env, entry } = setup("combobox");
   reactSelect(doc, "country", { clickWorks: false, enterWorks: true });
   const res = await fillCombobox(entry("id:country"), "Ireland", env, dom);
-  assert.equal(res.status, "filled");
-  assert.ok(env.log.some((x) => x[0] === "keydown"));
+  assert.equal(res.status, "filled", res.reason);
+  assert.equal(comboDisplay(doc.getElementById("country")), "Ireland", "the third option, not the first");
+  assert.equal(env.log.filter((x) => x[0] === "keydown").length, 4, "open, two steps down, Enter");
+});
+
+test("combobox: a long list that renders only part of its options is filtered by typing after it opened", async () => {
+  const { doc, dom, env, entry } = setup("combobox");
+  const names = Array.from({ length: 60 }, (_, i) => `Region ${String(i).padStart(2, "0")}`);
+  setOptions(doc, countryMenu(doc), "div", names);
+  reactSelect(doc, "country");
+  const menu = countryMenu(doc);
+  const input = doc.getElementById("country");
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") setImmediate(() => menu.children.forEach((o, i) => { if (i >= 50) o.hidden = true; }));
+  });
+  const res = await fillCombobox(entry("id:country"), "Region 57", env, dom);
+  assert.equal(res.status, "filled", res.reason);
+  assert.equal(comboDisplay(input), "Region 57");
+  const typed = env.log.findIndex((x) => x[0] === "set");
+  assert.ok(typed > env.log.findIndex((x) => x[0] === "keydown"), "typed only after the menu opened");
+});
+
+function twoSelects(layout) {
+  const doc = parseHTML(`<!doctype html><html><body><form>${layout}<button type="submit">Submit application</button></form></body></html>`);
+  return { doc, dom: makeDom(doc), env: makeEnv(doc) };
+}
+
+const SHELL = (id, label, menu = "") => `<label for="${id}">${label}</label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="${id}" class="select__input" role="combobox" aria-autocomplete="list" type="text"></div></div></div>${menu}</div>`;
+const COMPACT = (id, menu) => `<div class="select-shell"><div class="select__value-container"><input id="${id}" aria-label="${id}" role="combobox" aria-autocomplete="list" type="text"></div>${menu}</div>`;
+const STALE = '<div class="select__menu" role="listbox"><div role="option">Male</div><div role="option">Female</div><div role="option">Decline To Self Identify</div></div>';
+const OWN = '<div class="select__menu" role="listbox" hidden><div role="option">Yes</div><div role="option">No</div></div>';
+
+test("combobox: the option search is scoped to the control's own menu, never a list another control left open", async () => {
+  for (const layout of [
+    `<div class="field">${SHELL("visa", "Do you need sponsorship?", OWN)}</div><div class="field">${SHELL("gender", "Gender", STALE)}</div>`,
+    `<div class="row">${SHELL("visa", "Do you need sponsorship?", OWN)}${SHELL("gender", "Gender", STALE)}</div>`,
+    `<div class="row">${COMPACT("visa", OWN)}${COMPACT("gender", STALE)}</div>`,
+  ]) {
+    const { doc, dom, env } = twoSelects(layout);
+    reactSelect(doc, "visa");
+    const scan = scanFields(doc, dom);
+    const visa = scan.lookup.get("id:visa");
+    assert.equal(visa.record.kind, "select");
+    assert.deepEqual(ns.fill.visibleOptions(doc.getElementById("visa"), dom), [], "the other control's open list is not this control's");
+    const res = await fillCombobox(visa, "No", env, dom);
+    assert.equal(res.status, "filled", res.reason);
+    assert.equal(comboDisplay(doc.getElementById("visa")), "No");
+  }
+});
+
+test("combobox: a menu rendered elsewhere on the page counts only through aria-controls or as the one unowned listbox", async () => {
+  const { doc, dom } = twoSelects(`${SHELL("visa", "Do you need sponsorship?")}<div id="portal"><div role="listbox"><div role="option">Yes</div><div role="option">No</div></div></div>`);
+  const input = doc.getElementById("visa");
+  assert.deepEqual(ns.fill.visibleOptions(input, dom).map((o) => o.textContent), ["Yes", "No"]);
+  const stale = twoSelects(`${SHELL("visa", "Do you need sponsorship?")}${SHELL("gender", "Gender", STALE)}`);
+  assert.deepEqual(ns.fill.visibleOptions(stale.doc.getElementById("visa"), stale.dom), []);
 });
 
 test("combobox: no list, no exact match or a choice that does not stick is unconfirmed", async () => {
@@ -212,6 +283,12 @@ test("combobox: no list, no exact match or a choice that does not stick is uncon
   reactSelect(c.doc, "country", { clickWorks: false });
   const stuck = await fillCombobox(c.entry("id:country"), "Indonesia", c.env, c.dom);
   assert.deepEqual([stuck.status, stuck.reason], ["unconfirmed", "The choice did not stick."]);
+  const d = setup("combobox");
+  reactSelect(d.doc, "country", { clickWorks: false, enterWorks: true, marksFocus: false });
+  const unseen = await fillCombobox(d.entry("id:country"), "Ireland", d.env, d.dom);
+  assert.deepEqual([unseen.status, unseen.reason], ["unconfirmed", "The choice did not stick."]);
+  assert.ok(!d.doc.events.some((e) => e.type === "keydown" && e.event.key === "Enter"), "no Enter without a focused option shown by the page");
+  assert.equal(comboDisplay(d.doc.getElementById("country")), "", "nothing was committed blind");
 });
 
 test("combobox: multi-select picks every value", async () => {

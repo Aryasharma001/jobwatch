@@ -531,6 +531,11 @@ no answer. Saved rules, demographic, consent, legal and pay rules always come fi
 The extension sends at most 300 options per field, each option `text` cut to 120 characters (a combobox option keeps its full
 text as `value`), and halves the longest lists until the field list is under 200 KB; a field whose list was cut carries the
 optional key `truncated: true` (absent otherwise), meaning the wanted answer may be missing from `options`.
+A `POST plan` fill is `{ref, action, value, option_value, source, confidence}`. A text fill answered with the profile city also
+carries the optional key `context: {city, country}` (both from the profile; absent unless both are set). The extension uses it
+only when a location type-ahead offers several suggestions for that city: it keeps those whose first comma part is the city and
+whose other parts name the country (the name groups of `extension/src/shared/options.js` apply, so "United States" matches
+"USA"); more than one left means no pick.
 
 ## Failure reasons and fill coverage (ext/reasons.py)
 Every apply attempt that ends is counted so the user can see which fixes would raise the share jobwatch completes on its own.

@@ -168,6 +168,8 @@
       }
 
       const empty = requiredEmpty(scan);
+      // Nothing planned, nothing asked and nothing required: the plan found no application here, whatever the page looked like.
+      if (!results.size && !missing.size && !empty.length) return stop("empty", NO_FORM_NOTE);
       const unconfirmed = [...results.values()].filter((r) => r.status === "unconfirmed");
       const stillMissing = [...missing.values()].filter((m) => !userAnswered(m));
       const decision = decideSubmit({ submitAllowed: allowed, verdict, requiredEmpty: empty, unconfirmed, missing: stillMissing, captcha: challenge.captcha, codeGate: challenge.codeGate });

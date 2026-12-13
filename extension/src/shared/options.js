@@ -109,5 +109,13 @@
     return found && found.indexes.length === 1 ? { index: found.indexes[0], tier: found.tier } : null;
   }
 
-  ns.options = Object.freeze({ matchCandidates, matchOption });
+  function samePlace(a, b) {
+    const x = plain(a);
+    if (!x) return false;
+    if (x === plain(b)) return true;
+    const g = groupOf(a);
+    return g !== undefined && g === groupOf(b);
+  }
+
+  ns.options = Object.freeze({ matchCandidates, matchOption, samePlace });
 })((globalThis.JobwatchHelper ??= {}));

@@ -4,7 +4,7 @@ import { loadFixture, makeDom, makeEnv, parseHTML } from "./_dom.mjs";
 import { ns } from "./_ns.mjs";
 
 const { MAX_OPTIONS, comboDisplay, isEmpty, probeCombos, scanFields, scanForm } = ns.scan;
-const { fillCombobox, hasUserValue } = ns.fill;
+const { applyAction, fillCombobox, hasUserValue } = ns.fill;
 const { isRequired } = ns.labels;
 
 const byRef = (records, ref) => records.find((r) => r.ref === ref);
@@ -206,6 +206,36 @@ test("Lever location: no suggestion or an ambiguous one is reported and the type
   assert.equal(gone.status, "unconfirmed");
 });
 
+test("Lever location: several towns of one name are refused without the profile place and resolved by city and country with it", async () => {
+  const setupTowns = (towns) => {
+    const doc = loadFixture("lever_form.html");
+    doc.getElementById("location-input").setAttribute("data-lever-locations", JSON.stringify(towns));
+    const dom = makeDom(doc);
+    const { input } = leverLocation(doc);
+    return { doc, dom, input, entry: scanFields(doc, dom).lookup.get("id:location-input") };
+  };
+  const towns = ["Springfield, Illinois, USA", "Springfield, Saint Elizabeth, Jamaica", "Springfield, Ontario, Canada"];
+  const plain = setupTowns(towns);
+  const bare = await fillCombobox(plain.entry, "Springfield", makeEnv(plain.doc), plain.dom);
+  assert.deepEqual([bare.status, bare.reason], ["unconfirmed", "More than one option matched."]);
+  assert.equal(plain.input.value, "");
+
+  const placed = setupTowns(towns);
+  const ctx = { env: makeEnv(placed.doc), dom: placed.dom, getFile: async () => null };
+  const res = await applyAction({ action: "fill", value: "Springfield", context: { city: "Springfield", country: "United States" } }, placed.entry, ctx);
+  assert.equal(res.status, "filled", res.reason);
+  assert.equal(placed.input.value, "Springfield, Illinois, USA", "United States matches USA through the name groups");
+
+  const twoStates = setupTowns(["Springfield, Illinois, USA", "Springfield, Missouri, USA", "Springfield, Ontario, Canada"]);
+  const still = await fillCombobox(twoStates.entry, "Springfield", makeEnv(twoStates.doc), twoStates.dom, { city: "Springfield", country: "United States" });
+  assert.deepEqual([still.status, still.reason], ["unconfirmed", "More than one option matched."], "never first-wins");
+  assert.equal(twoStates.input.value, "");
+
+  const elsewhere = setupTowns(["Springfield, Saint Elizabeth, Jamaica", "Springfield, Ontario, Canada"]);
+  const none = await fillCombobox(elsewhere.entry, "Springfield", makeEnv(elsewhere.doc), elsewhere.dom, { city: "Springfield", country: "United States" });
+  assert.equal(none.status, "unconfirmed");
+});
+
 test("a 3,500 option select is capped at 300 with a truncated flag and the payload stays small", () => {
   const opts = Array.from({ length: 3500 }, (_, i) => `<option value="c${i}">Country number ${i} ${"x".repeat(i === 1 ? 200 : 0)}</option>`).join("");
   const doc = parseHTML(`<form><label for="nation">Nationality</label><select id="nation"><option value="">Select...</option>${opts}</select>
@@ -245,6 +275,30 @@ test("a lone consent box with a generic label carries the question wording, keep
 
   const lever = scanFields(loadFixture("lever_form.html"), dom).records;
   assert.match(byRef(lever, "name:consent[marketing]").label, /^Yes, Acme Corp can contact me/, "a specific label is kept");
+});
+
+test("lone consent boxes worded as a short agreement take the question from the card, the legend or the section; specific wording stays", () => {
+  const card = (n, question, answer) => `<li class="application-question custom-question"><div><div class="application-label full-width multiple-select"><div class="text">${question}<span class="required">✱</span></div></div><div class="application-field full-width required-field"><ul data-qa="checkboxes"><li><label><input type="checkbox" name="cards[11111111-0000-4000-8000-00000000010${n}][field0]" value="${answer}" /><span class="application-answer-alternative">${answer}</span></label></li></ul></div></div></li>`;
+  const doc = parseHTML(`<!doctype html><html><body><form><ul>
+    ${card(1, "Please confirm you have read the applicant privacy notice.", "Yes, I agree")}
+    ${card(2, "Do you accept the recruitment data policy?", "I have read and agree")}
+    ${card(3, "Please acknowledge the background check notice.", "I acknowledge and agree.")}
+    ${card(4, "Marketing", "I agree to receive marketing emails")}
+    </ul>
+    <div class="checkbox__wrapper"><fieldset><legend class="label">I consent to Acme Corp keeping my application on file.<span class="required">*</span></legend>
+      <div class="checkbox__input"><input type="checkbox" id="question_7" name="question_7[]" value="1"><label for="question_7">Yes, I consent</label></div></fieldset></div>
+    <div data-qa="consent-section"><h4>Data retention</h4><ul><li class="application-question"><div class="application-field full-width"><ul><li><label><input type="hidden" name="consent[store]" value="0"><input type="checkbox" name="consent[store]" value="1"><p class="application-answer-alternative">I understand</p></label></li></ul></div></li></ul></div>
+    <button type="submit">Submit application</button></form></body></html>`);
+  const { records } = scanFields(doc, makeDom(doc));
+  const got = (ref) => [byRef(records, ref).label, byRef(records, ref).options.map((o) => o.text)];
+  const ref = (n) => `name:cards[11111111-0000-4000-8000-00000000010${n}][field0]`;
+  assert.deepEqual(got(ref(1)), ["Please confirm you have read the applicant privacy notice.", ["Yes, I agree"]]);
+  assert.deepEqual(got(ref(2)), ["Do you accept the recruitment data policy?", ["I have read and agree"]]);
+  assert.deepEqual(got(ref(3)), ["Please acknowledge the background check notice.", ["I acknowledge and agree."]]);
+  assert.equal(byRef(records, ref(4)).label, "I agree to receive marketing emails", "a specific statement keeps its own wording");
+  assert.deepEqual(got("id:question_7"), ["I consent to Acme Corp keeping my application on file.", ["Yes, I consent"]]);
+  assert.deepEqual(got("name:consent[store]"), ["Data retention", ["I understand"]]);
+  assert.ok([...doc.querySelectorAll('input[type="checkbox"]')].every((c) => !c.checked), "nothing is ticked");
 });
 
 test("required marks: Korean words, asterisk variants, required classes and aria-required", () => {

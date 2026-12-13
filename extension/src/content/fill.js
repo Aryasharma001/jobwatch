@@ -2,11 +2,12 @@
   "use strict";
   const { collapse, foldText, looseEqual } = ns.labels;
   const { acceptsFile } = ns.fields;
-  const { matchCandidates, matchOption } = ns.options;
-  const { comboDisplay, isLocationField, isPressed } = ns.scan;
+  const { matchCandidates, matchOption, samePlace } = ns.options;
+  const { comboDisplay, controlOptions, isLocationField, isPressed, openCombo } = ns.scan;
 
   const OPTION_WAIT_MS = 2500;
   const TYPEAHEAD_WAIT_MS = 5000;
+  const LONG_LIST = 40;
   const OPTION_SEL = '[role="option"], .dropdown-location';
   const FALSE_WORDS = /^(?:false|no|0|off|unchecked|uncheck)$/i;
 
@@ -85,18 +86,40 @@
   }
 
   function visibleOptions(input, dom) {
-    const ids = ["aria-controls", "aria-owns"].map((k) => attr(input, k)).filter(Boolean);
-    for (const id of ids) {
-      const box = dom.getById(id);
-      const opts = box ? [...box.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o)) : [];
-      if (opts.length) return opts;
+    return controlOptions(input, dom, OPTION_SEL);
+  }
+
+  function focusedIndex(input, options) {
+    const active = attr(input, "aria-activedescendant");
+    return options.findIndex((o) => (active && attr(o, "id") === active) || /--is-focused(?:\s|$)/.test(attr(o, "class")));
+  }
+
+  function waitOptions(input, env, dom, ms, fits = (opts) => opts.length > 0) {
+    return env.waitFor(() => {
+      const opts = visibleOptions(input, dom);
+      return fits(opts) ? opts : null;
+    }, ms);
+  }
+
+  // Enter only once the page itself shows the wanted option as the focused one, so a wrong option is never committed.
+  async function keyTo(input, chosen, env, dom) {
+    if (!visibleOptions(input, dom).length) {
+      openCombo(input, env);
+      await waitOptions(input, env, dom, OPTION_WAIT_MS);
     }
-    let node = input.parentElement;
-    for (let depth = 0; depth < 4 && node; depth++, node = node.parentElement) {
-      const opts = [...node.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
-      if (opts.length) return opts;
+    for (let step = 0, limit = visibleOptions(input, dom).length + 1; step <= limit; step++) {
+      const options = visibleOptions(input, dom);
+      const target = options.findIndex((o) => collapse(o.textContent) === chosen);
+      const at = focusedIndex(input, options);
+      if (target < 0 || at < 0) return;
+      if (at === target) {
+        env.key(input, "Enter");
+        await env.tick();
+        return;
+      }
+      env.key(input, at < target ? "ArrowDown" : "ArrowUp");
+      await env.tick();
     }
-    return [...dom.root.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
   }
 
   function comboShows(input, text, displayOnly) {
@@ -116,11 +139,22 @@
     return hits;
   }
 
-  function pickIndexes(text, texts, loose) {
+  // Several suggestions for one city: keep those whose first part is the profile city and that name the profile country.
+  function inPlace(indexes, texts, context) {
+    const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const city = key(context.city);
+    return indexes.filter((i) => {
+      const parts = String(texts[i]).split(",");
+      return key(parts[0]) === city && parts.slice(1).some((p) => samePlace(p, context.country));
+    });
+  }
+
+  function pickIndexes(text, texts, loose, context = null) {
     const strict = matchCandidates(text, texts)?.indexes ?? [];
     if (!loose || strict.length === 1) return strict;
     const near = looseMatches(text, texts);
-    return near.length || !strict.length ? near : strict;
+    const hits = near.length || !strict.length ? near : strict;
+    return hits.length > 1 && context?.city && context?.country ? inPlace(hits, texts, context) : hits;
   }
 
   async function dropTyped(input, env) {
@@ -130,48 +164,61 @@
     await env.tick();
   }
 
-  async function chooseOne(input, text, env, dom, displayOnly, loose = false) {
-    env.focus(input);
-    env.dispatch(input, "mousedown");
-    env.click(input);
+  function typeQuery(input, text, env) {
     env.setValue(input, text);
     env.dispatch(input, "input", { inputType: "insertText", data: text });
-    if (!displayOnly) env.key(input, text.slice(-1));
-    const options = await env.waitFor(() => {
-      const opts = visibleOptions(input, dom);
-      return opts.length ? opts : null;
-    }, displayOnly ? OPTION_WAIT_MS : TYPEAHEAD_WAIT_MS);
+  }
+
+  async function chooseOne(input, text, env, dom, displayOnly, loose = false, context = null) {
+    let typed = !displayOnly;
+    if (displayOnly) openCombo(input, env);
+    else {
+      env.focus(input);
+      env.dispatch(input, "mousedown");
+      env.click(input);
+      typeQuery(input, text, env);
+      env.key(input, text.slice(-1));
+    }
+    let options = await waitOptions(input, env, dom, displayOnly ? OPTION_WAIT_MS : TYPEAHEAD_WAIT_MS);
     const fail = async (reason) => {
-      if (!displayOnly) await dropTyped(input, env);
+      if (typed) await dropTyped(input, env);
+      else {
+        env.key(input, "Escape");
+        env.blur(input);
+        await env.tick();
+      }
       return reason;
     };
     if (!options) return fail("No option list opened.");
-    const indexes = pickIndexes(text, options.map((o) => o.textContent), loose);
+    let indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
+    if (!indexes.length && displayOnly && options.length > LONG_LIST) {
+      const before = options.length;
+      typeQuery(input, text, env);
+      typed = true;
+      options = (await waitOptions(input, env, dom, OPTION_WAIT_MS, (opts) => opts.length > 0 && opts.length < before)) ?? options;
+      indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
+    }
     if (!indexes.length) return fail("No option matched.");
     if (indexes.length > 1) return fail("More than one option matched.");
-    const index = indexes[0];
-    const chosen = collapse(options[index].textContent);
-    env.dispatch(options[index], "mousedown");
-    env.click(options[index]);
+    const target = options[indexes[0]];
+    const chosen = collapse(target.textContent);
+    env.dispatch(target, "mousedown");
+    env.click(target);
     await env.tick();
-    if (displayOnly && !comboShows(input, chosen, displayOnly) && index === 0) {
-      env.key(input, "ArrowDown");
-      env.key(input, "Enter");
-      await env.tick();
-    }
+    if (displayOnly && !comboShows(input, chosen, displayOnly)) await keyTo(input, chosen, env, dom);
     env.blur(input);
     await env.tick();
     if (comboShows(input, chosen, displayOnly)) return "";
     return fail("The choice did not stick.");
   }
 
-  async function fillCombobox(entry, wanted, env, dom) {
+  async function fillCombobox(entry, wanted, env, dom, context = null) {
     const values = (Array.isArray(wanted) ? wanted : [wanted]).map((v) => String(v ?? "")).filter(Boolean);
     if (!values.length) return result(entry, "unconfirmed", "No value to choose.");
     const displayOnly = entry.record.kind !== "text";
     const loose = !displayOnly && isLocationField(entry.record);
     for (const v of values) {
-      const problem = await chooseOne(entry.el, v, env, dom, displayOnly, loose);
+      const problem = await chooseOne(entry.el, v, env, dom, displayOnly, loose, context);
       if (problem) return result(entry, "unconfirmed", problem);
     }
     return result(entry, "filled");
@@ -243,7 +290,7 @@
       const ok = await setChecked(entry.el, wantsChecked(action.value ?? action.option_value), env);
       return ok ? result(entry, "filled") : result(entry, "unconfirmed", "The checkbox did not change.");
     }
-    if (record.type === "combobox") return fillCombobox(entry, record.kind === "text" ? action.value ?? pick : pick, env, dom);
+    if (record.type === "combobox") return fillCombobox(entry, record.kind === "text" ? action.value ?? pick : pick, env, dom, action.context ?? null);
     if (record.kind === "select" || record.kind === "multiselect") return fillSelect(entry, pick, env);
     return fillText(entry, action.value, env);
   }

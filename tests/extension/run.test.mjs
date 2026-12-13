@@ -387,6 +387,24 @@ test("a careers page with a cookie banner, a search box and a footer newsletter 
   assert.equal(doc.getElementById("cookie-analytics").checked, false);
 });
 
+test("a careers page whose job-search widget looks like a form but gets nothing to fill reports no application form, not Filled 0", async () => {
+  const doc = parseHTML(`<!doctype html><html><body><main><h1>Find your next role</h1>
+    <form id="job-finder"><label for="kw">Keywords</label><input id="kw" type="text" name="keywords">
+    <label for="who">Your name</label><input id="who" type="text" name="name"><label for="mail">Email for job alerts</label><input id="mail" type="email" name="email">
+    <button type="submit">Find jobs</button></form></main></body></html>`);
+  assert.equal(ns.run.hasApplicationForm(ns.scan.scanFields(doc, makeDom(doc))), true, "the widget passes the page-side check");
+  const h = harness(doc, { href: "https://careers.acme.example/jobs", plans: [{ verdict: "assist", reason: "this page is not the job's application form" }] });
+  await h.run();
+  assert.deepEqual(h.reports.map((r) => [r.stage, r.note]), [["empty", NO_FORM_NOTE]]);
+  assert.equal(h.planBodies.length, 1);
+
+  const real = harness(parseHTML(`<!doctype html><html><body><form><label for="n">Full name *</label><input id="n" type="text" required>
+    <label for="e">Email *</label><input id="e" type="email" required><button type="submit">Submit application</button></form></body></html>`), { href: "https://careers.acme.example/apply", plans: [{ verdict: "assist" }] });
+  await real.run();
+  assert.equal(real.final().stage, "needs_human", "required fields left empty still go to the user");
+  assert.match(real.final().note, /^Filled 0 field\(s\)\. Needs your answer: Full name; Email\./);
+});
+
 test("application-form evidence: real ATS forms qualify; chrome, newsletter, search and login fields do not", () => {
   const { hasApplicationForm } = ns.run;
   const { scanFields } = ns.scan;

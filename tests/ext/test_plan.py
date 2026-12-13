@@ -45,7 +45,7 @@ class Mapping(PlanBase):
         b = self.plan("ashby")
         self.assertEqual(set(b), {"fills", "missing", "verdict", "reason", "submit_allowed"})
         for f in b["fills"]:
-            self.assertEqual(set(f), {"ref", "action", "value", "option_value", "source", "confidence"})
+            self.assertEqual(set(f) - {"context"}, {"ref", "action", "value", "option_value", "source", "confidence"})
             self.assertIn(f["action"], ("fill", "check", "select", "upload", "skip"))
             self.assertIn(f["source"], ("profile", "answers", "resume", "rule"))
             self.assertTrue(0 <= f["confidence"] <= 1)
@@ -81,6 +81,16 @@ class Mapping(PlanBase):
         self.assertEqual(fills["22222222-aaaa-bbbb-cccc-000000000002"]["value"], "No")
         self.assertEqual(fills["22222222-aaaa-bbbb-cccc-000000000004"]["value"], "1 month")
         self.assertNotIn("22222222-aaaa-bbbb-cccc-000000000005", fills)
+
+    def test_city_fill_carries_the_profile_place_for_suggestion_lists(self):
+        fills = by_ref(self.plan("lever")["fills"])
+        loc = fills["location-input"]
+        self.assertEqual((loc["action"], loc["value"], loc["context"]), ("fill", "Bengaluru", {"city": "Bengaluru", "country": "India"}))
+        self.assertEqual([r for r, f in fills.items() if "context" in f], ["location-input"])
+        self.assertEqual(by_ref(self.plan("greenhouse")["fills"])["candidate-location"]["context"],
+                         {"city": "Bengaluru", "country": "India"})
+        self.apply.answers["country"] = ""
+        self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])
 
     def test_recruitee_radio_option_values_and_text(self):
         fills = by_ref(self.plan("recruitee")["fills"])

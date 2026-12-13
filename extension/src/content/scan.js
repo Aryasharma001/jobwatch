@@ -1,6 +1,6 @@
 (function (ns) {
   "use strict";
-  const { collapse, firstNonEmpty, isRequired, normalizeLabel } = ns.labels;
+  const { collapse, firstNonEmpty, foldText, isRequired, normalizeLabel } = ns.labels;
   const { classify, exclusionReason, isFillableInputType, makeRef } = ns.fields;
 
   const CONTROL_TAGS = new Set(["input", "select", "textarea", "button"]);
@@ -19,7 +19,9 @@
   const OPTION_SEL = '[role="option"]';
   const TYPEAHEAD_RESULTS = ".dropdown-results, .dropdown-location";
   const DISPLAY_STOP = `[role="listbox"], ${OPTION_SEL}, .dropdown-container, ${TYPEAHEAD_RESULTS}`;
-  const GENERIC_TICK = /^(?:yes|ok|okay|i agree|agree|agreed|i accept|accept|accepted|i acknowledge|acknowledge|acknowledged|i understand|understood|i confirm|confirm|confirmed)[.!]?$/i;
+  const TICK_WORDS = new Set(["yes", "ok", "okay", "i", "do", "hereby", "have", "read", "and", "agree", "agreed", "accept", "accepted",
+    "acknowledge", "acknowledged", "confirm", "confirmed", "consent", "understand", "understood"]);
+  const TICK_KEY = /^(?:yes|ok|okay|agreed?|accept(?:ed)?|acknowledged?|confirm(?:ed)?|consent|understand|understood)$/;
   const LOCATION_LABEL = /^(?:current |your |preferred )?(?:location|city|town)\b/i;
   const LOCATION_KEY = /(?:^|[^a-z])(?:location|city)(?:[^a-z]|$)/i;
   const LOCATION_AUTOCOMPLETE = /\b(?:address-level[12]|street-address|address-line\d)\b/i;
@@ -29,6 +31,12 @@
   const attr = (el, name) => (el?.getAttribute ? el.getAttribute(name) : null) ?? "";
   const has = (el, name) => Boolean(el?.hasAttribute?.(name));
   const automationOf = (el) => AUTOMATION_ATTRS.map((a) => collapse(attr(el, a))).find(Boolean)?.slice(0, MAX_AUTOMATION) ?? "";
+
+  // A short agreement made only of generic words ("Yes, I agree", "I have read and agree") does not say what is agreed to.
+  function isGenericTick(label) {
+    const words = foldText(label).split(/[^\p{L}]+/u).filter(Boolean);
+    return words.length > 0 && words.length <= 5 && words.every((w) => TICK_WORDS.has(w)) && words.some((w) => TICK_KEY.test(w));
+  }
 
   function textOf(el) {
     let out = "";
@@ -359,7 +367,7 @@
       let options = t === "select" ? selectOptions(el) : comboOptions.map((x) => ({ value: x, text: x }));
       let label = firstNonEmpty(labelText, s.labelledby, s.ariaLabel, s.nearby, s.placeholder, cls.kind === "checkbox" ? "" : s.legend, attr(el, "name"));
       const questionTexts = [];
-      if (cls.kind === "checkbox" && GENERIC_TICK.test(label)) {
+      if (cls.kind === "checkbox" && isGenericTick(label)) {
         questionTexts.push(ownLegend([el]), nearbyLabel(el));
         const question = firstNonEmpty(...questionTexts, sectionOf(el));
         if (question) {
@@ -438,15 +446,49 @@
     return scan.records.filter((r) => r.required && isEmpty(scan.lookup.get(r.ref)));
   }
 
-  function openOptions(el, dom) {
-    const box = dom.getById(attr(el, "aria-controls")) || dom.getById(attr(el, "aria-owns"));
-    const scopes = box ? [box] : [];
-    for (let node = el.parentElement, depth = 0; node && depth < 4; depth++, node = node.parentElement) scopes.push(node);
-    for (const scope of scopes) {
-      const opts = [...scope.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
-      if (opts.length) return { opts, multiple: attr(closest(opts[0], (n) => attr(n, "role") === "listbox"), "aria-multiselectable") === "true" };
+  const inListbox = (n) => Boolean(closest(n, (x) => attr(x, "role") === "listbox"));
+
+  function controlsIn(scope) {
+    return [...scope.querySelectorAll("input, select, textarea")].filter((n) => !isHiddenInput(n) && !inListbox(n));
+  }
+
+  function listOwner(box) {
+    for (let n = box.parentElement; n; n = n.parentElement) {
+      const found = controlsIn(n);
+      if (found.length) return found.length === 1 ? found[0] : null;
     }
     return null;
+  }
+
+  // Only this control's own menu: its aria-controls/aria-owns target, else the nearest ancestors that hold no other control, else
+  // the one visible listbox on the page when it belongs to no other control. A list another control left open never counts.
+  function controlOptions(el, dom, sel = OPTION_SEL) {
+    const visible = (scope) => [...scope.querySelectorAll(sel)].filter((o) => dom.isVisible(o));
+    for (const key of ["aria-controls", "aria-owns"]) {
+      const box = attr(el, key) ? dom.getById(attr(el, key)) : null;
+      const opts = box ? visible(box) : [];
+      if (opts.length) return opts;
+    }
+    for (let node = el.parentElement, depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+      if (controlsIn(node).some((c) => c !== el)) break;
+      const opts = visible(node);
+      if (opts.length) return opts;
+    }
+    const boxes = [...dom.root.querySelectorAll('[role="listbox"]')].filter((b) => visible(b).length);
+    return boxes.length === 1 && [null, el].includes(listOwner(boxes[0])) ? visible(boxes[0]) : [];
+  }
+
+  function openOptions(el, dom) {
+    const opts = controlOptions(el, dom);
+    return opts.length ? { opts, multiple: attr(closest(opts[0], (n) => attr(n, "role") === "listbox"), "aria-multiselectable") === "true" } : null;
+  }
+
+  // A background tab fires no focus event, so a menu that opens on focus stays shut; a keydown ArrowDown opens it anyway.
+  function openCombo(el, env) {
+    env.focus(el);
+    env.dispatch(el, "mousedown");
+    env.click(el);
+    env.key(el, "ArrowDown");
   }
 
   async function probeOne(el, dom, env, waitFor) {
@@ -454,10 +496,7 @@
     const before = shown();
     let found = null;
     try {
-      env.focus(el);
-      env.dispatch(el, "mousedown");
-      env.click(el);
-      env.key(el, "ArrowDown");
+      openCombo(el, env);
       found = await waitFor(() => openOptions(el, dom), PROBE_WAIT_MS);
     } finally {
       env.key(el, "Escape");
@@ -498,6 +537,6 @@
 
   ns.scan = Object.freeze({
     MAX_OPTIONS, textOf, nearbyLabel, labelSignals, listOptions, sectionOf, scanFields, probeCombos, scanForm, isLocationField,
-    comboDisplay, isPressed, currentValue, isEmpty, requiredEmpty,
+    comboDisplay, controlOptions, openCombo, isPressed, currentValue, isEmpty, requiredEmpty,
   });
 })((globalThis.JobwatchHelper ??= {}));

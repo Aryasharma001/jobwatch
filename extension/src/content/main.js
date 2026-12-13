@@ -36,7 +36,7 @@
     applying = true;
     try {
       const wait = createWaiter({ observe: makeObserver(window) });
-      await runApply({ root: document, win: window, dom, env: makeBrowserEnv(window), wait, rpc, location, job: hello.job });
+      await runApply({ root: document, win: window, dom, env: makeBrowserEnv(window, wait), wait, rpc, location, job: hello.job });
     } catch (e) {
       await rpc.report({ stage: "failed", note: `The helper stopped: ${String(e?.message ?? e).slice(0, 300)}`, confirmation: false });
     } finally {

@@ -24,6 +24,19 @@ export class FakeEvent {
   preventDefault() { this.defaultPrevented = true; }
 }
 
+export class FakeNodeList {
+  constructor(items) {
+    items.forEach((item, i) => { this[i] = item; });
+    Object.defineProperty(this, "length", { value: items.length });
+  }
+  item(i) { return this[i] ?? null; }
+  forEach(fn, thisArg) { for (let i = 0; i < this.length; i++) fn.call(thisArg, this[i], i, this); }
+  *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i]; }
+  keys() { return Array.from({ length: this.length }, (_, i) => i)[Symbol.iterator](); }
+  values() { return this[Symbol.iterator](); }
+  entries() { return Array.from(this, (v, i) => [i, v])[Symbol.iterator](); }
+}
+
 class TextNode {
   constructor(text, doc) { this.nodeType = 3; this._text = text; this.parentElement = null; this.ownerDocument = doc; }
   get textContent() { return this._text; }
@@ -105,7 +118,7 @@ export class Element {
     const t = this.tagName;
     if (t === "OPTION") return this.getAttribute("value") ?? this.textContent.replace(/\s+/g, " ").trim();
     if (t === "SELECT") {
-      const opts = this.options;
+      const opts = [...this.options];
       const sel = opts.find((o) => o.selected) ?? opts[0];
       return sel ? sel.value : "";
     }
@@ -167,7 +180,7 @@ export class Element {
       }
     };
     walk(this);
-    return out;
+    return new FakeNodeList(out);
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
   matches(sel) { return parseSelectorList(sel).some((s) => matchComplex(this, s, null)); }
@@ -183,7 +196,7 @@ export class Document extends Element {
     this.activeElement = null;
   }
   _notify() { for (const cb of [...this.observers]) cb(); }
-  getElementById(id) { return this.querySelectorAll(`[id]`).find((e) => e.id === id) ?? null; }
+  getElementById(id) { return [...this.querySelectorAll(`[id]`)].find((e) => e.id === id) ?? null; }
   createElement(tag) { return new Element(tag, [], this); }
   createTextNode(text) { return new TextNode(text, this); }
   get body() { return this.querySelector("body") ?? this; }

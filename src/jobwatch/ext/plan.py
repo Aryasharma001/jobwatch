@@ -7,10 +7,12 @@ from typing import Any, Dict, List, Tuple
 from ..apply import resolver, runner
 from ..apply.forms import Question
 from . import files
-from .queue import off_limits, off_limits_url
+from .queue import host, off_limits, off_limits_url, offer_url
 
 FIELD_KINDS = ("text", "textarea", "select", "multiselect", "radio", "checkbox", "file", "date", "other")
-SIGNALS = ("label", "aria", "placeholder", "name", "id", "autocomplete", "legend", "section")
+SIGNALS = ("label", "aria", "placeholder", "name", "id", "autocomplete", "legend", "section", "automation")
+HINTS = ("autocomplete", "automation")
+MAX_AUTOMATION = 80
 MAX_FIELDS = 300
 MAX_OPTIONS = 300
 _PLACEHOLDER_RE = re.compile(r"^\s*(select|choose|please select|--)", re.I)
@@ -19,6 +21,12 @@ _COVER_RE = re.compile(r"cover", re.I)
 CAPTCHA_REASON = "the page shows a CAPTCHA: you solve it and click Submit"
 CODE_REASON = "the site asks for an emailed security code: you enter it and click Submit"
 REVIEW_REASON = "review mode is on: check the form and click Submit yourself"
+NOT_APPLICATION_REASON = "this page is not the job's application form (only search, sign-up or cookie fields): open the application yourself"
+_NOISE_RE = re.compile(r"newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in|sign[\s_-]?(?:in|up)|password|username|promo|footer|navbar",
+                       re.I)
+_IDENTITY_RE = re.compile(r"first[\s_-]?name|last[\s_-]?name|full[\s_-]?name|given[\s_-]?name|family[\s_-]?name|surname|"
+                          r"(?<![a-z])name(?![a-z])|e-?mail|phone|mobile", re.I)
+_IDENTITY_AUTOCOMPLETE = re.compile(r"(?:^|\s)(?:given-name|family-name|name|email|tel(?:-national)?)$", re.I)
 
 
 class BadPlan(ValueError):
@@ -31,7 +39,7 @@ def _s(v: Any, n: int = 500) -> str:
 
 def _signals(f: Dict[str, Any]) -> Dict[str, str]:
     sig = f.get("signals") if isinstance(f.get("signals"), dict) else {}
-    return {k: _s(sig.get(k)).strip() for k in SIGNALS}
+    return {k: _s(sig.get(k), MAX_AUTOMATION if k == "automation" else 500).strip() for k in SIGNALS}
 
 
 def _options(f: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -80,7 +88,28 @@ def to_question(fd: Dict[str, Any]) -> Question:
     else:
         qkind = "other"
     return Question(label=fd["label"], required=fd["required"], kind=qkind, name=fd["ref"],
-                    options=texts if qkind in ("select", "multiselect") else [], ftype=fd["type"] or kind)
+                    options=texts if qkind in ("select", "multiselect") else [], ftype=fd["type"] or kind,
+                    hints={k: fd["signals"][k].strip().lower() for k in HINTS if fd["signals"].get(k, "").strip()})
+
+
+def _site(h: str) -> str:
+    return ".".join(h.split(".")[-2:])
+
+
+def _on_job_site(job: Dict[str, Any], url: str) -> bool:
+    page = host(url)
+    return bool(page) and any(_site(host(u)) == _site(page) for u in (job.get("apply_url"), job.get("url"), offer_url(job)) if host(u))
+
+
+def _application_field(fd: Dict[str, Any]) -> bool:
+    """A field only an application asks for: a file, a resume, a name, email or phone, or any required question, unless its
+    signals say it belongs to a search box, a newsletter, a cookie banner, a login or the page footer."""
+    sig = fd["signals"]
+    text = " ".join([fd["label"], sig["aria"], sig["placeholder"], sig["name"], sig["id"]])
+    if fd["type"] == "search" or _NOISE_RE.search(" ".join([text, sig["autocomplete"], sig["automation"]])):
+        return False
+    return (fd["kind"] == "file" or fd["required"] or bool(_RESUME_RE.search(text))
+            or (fd["kind"] == "text" and bool(_IDENTITY_RE.search(text) or _IDENTITY_AUTOCOMPLETE.search(sig["autocomplete"]))))
 
 
 def _source(how: str) -> str:
@@ -157,6 +186,8 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     if site:
         return {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False,
                 "reason": f"{site} pages are never automated: apply there yourself"}
+    if not _on_job_site(job, url) and not any(_application_field(fd) for fd in fds):
+        return {"fills": [], "missing": [], "verdict": "assist", "submit_allowed": False, "reason": NOT_APPLICATION_REASON}
     by_ref = {fd["ref"]: fd for fd in fds}
     plain = [fd for fd in fds if fd["kind"] != "file"]
     plan = resolver.build_plan(job, answers, questions=[to_question(fd) for fd in plain])

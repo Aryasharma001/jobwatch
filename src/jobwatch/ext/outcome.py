@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List
 
-from . import queue
+from . import queue, reasons
 from .guard import State
 
 STAGES = ("opened", "filled", "submitted", "needs_human", "failed")
@@ -24,17 +24,22 @@ def clean_note(v: Any) -> str:
     return _CTRL_RE.sub(" ", v if isinstance(v, str) else "").strip()[:MAX_NOTE]
 
 
-def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any) -> Dict[str, Any]:
+def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any, detail: Any = None) -> Dict[str, Any]:
     if stage not in STAGES:
         raise BadRequest(f"stage must be one of {', '.join(STAGES)}")
     step = "unconfirmed" if stage == "submitted" and confirmation is not True else stage
     floor = _FLOOR.get(str(job.get("app_status") or ""), -1)
+    if step == "opened":
+        st.observed.pop(job["id"], None)
+    prev = st.stages.get(job["id"], "")
     if not st.advance(job["id"], step, RANK, floor):
         return {"ok": True, "ignored": True}
     if step != "opened":
         text = clean_note(note)
         store.set_application(job["id"], _STATUS[step], "browser extension" + (f": {text}" if text else ""))
         queue.remove(store, job["id"])
+        if step != "filled":
+            reasons.ext_attempt(store, st, job, step, text, confirmation, detail, prev)
     return {"ok": True}
 
 

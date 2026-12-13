@@ -4,7 +4,7 @@ import { FakeDataTransfer, FakeFile, loadFixture, makeDom, makeEnv } from "./_do
 import { ns } from "./_ns.mjs";
 
 const { scanFields, comboDisplay } = ns.scan;
-const { applyAction, chooseRadio, fillCombobox, fillSelect, fillText, hasUserValue, pressButton, setChecked, uploadFile, wantsChecked } = ns.fill;
+const { applyAction, checkGroup, chooseRadio, fillCombobox, fillSelect, fillText, hasUserValue, pressButton, setChecked, uploadFile, wantsChecked } = ns.fill;
 const { fileFromChunks, makeBrowserEnv, makeEvent } = ns.browser;
 const { bytesToBase64, chunkString } = ns.b64;
 
@@ -207,7 +207,7 @@ test("combobox: no list, no exact match or a choice that does not stick is uncon
   const b = setup("combobox");
   reactSelect(b.doc, "country");
   const inexact = await fillCombobox(b.entry("id:country"), "Indi", b.env, b.dom);
-  assert.deepEqual([inexact.status, inexact.reason], ["unconfirmed", "No option matched exactly."]);
+  assert.deepEqual([inexact.status, inexact.reason], ["unconfirmed", "No option matched."]);
   const c = setup("combobox");
   reactSelect(c.doc, "country", { clickWorks: false });
   const stuck = await fillCombobox(c.entry("id:country"), "Indonesia", c.env, c.dom);
@@ -220,6 +220,74 @@ test("combobox: multi-select picks every value", async () => {
   const res = await fillCombobox(entry("id:skills"), ["Python", "SQL"], env, dom);
   assert.equal(res.status, "filled");
   assert.equal(comboDisplay(doc.getElementById("skills")), "SQL Python");
+});
+
+function setOptions(doc, parent, tag, texts) {
+  for (const o of [...parent.children]) o.remove();
+  for (const t of texts) {
+    const o = doc.createElement(tag);
+    if (tag === "div") o.setAttribute("role", "option");
+    o.textContent = t;
+    parent.appendChild(o);
+  }
+}
+
+const countryMenu = (doc) => doc.getElementById("country").closest(".select-shell").querySelector('[role="listbox"]');
+
+test("combobox: a near-miss country name picks the one fitting option and reads back what the page shows", async () => {
+  const { doc, dom, env, entry } = setup("combobox");
+  setOptions(doc, countryMenu(doc), "div", ["United States of America", "United States Minor Outlying Islands", "United Kingdom"]);
+  reactSelect(doc, "country");
+  const res = await fillCombobox(entry("id:country"), "United States", env, dom);
+  assert.equal(res.status, "filled");
+  assert.equal(comboDisplay(doc.getElementById("country")), "United States of America");
+  const dial = setup("combobox");
+  setOptions(dial.doc, countryMenu(dial.doc), "div", ["India (+91)", "Indonesia (+62)"]);
+  reactSelect(dial.doc, "country");
+  assert.equal((await fillCombobox(dial.entry("id:country"), "India", dial.env, dial.dom)).status, "filled");
+  assert.equal(comboDisplay(dial.doc.getElementById("country")), "India (+91)");
+});
+
+test("combobox: two plausible options click nothing and say why", async () => {
+  const { doc, dom, env, entry } = setup("combobox");
+  setOptions(doc, countryMenu(doc), "div", ["Acme Corp Bengaluru", "Acme Corp Pune"]);
+  reactSelect(doc, "country");
+  const res = await fillCombobox(entry("id:country"), "Acme Corp", env, dom);
+  assert.deepEqual([res.status, res.reason], ["unconfirmed", "More than one option matched."]);
+  assert.ok(!env.log.some((x) => x[0] === "click" && x[1] === "div"), "no option was clicked");
+  assert.equal(comboDisplay(doc.getElementById("country")), "");
+  const korea = setup("combobox");
+  setOptions(korea.doc, countryMenu(korea.doc), "div", ["North Korea", "South Korea"]);
+  reactSelect(korea.doc, "country");
+  const k = await fillCombobox(korea.entry("id:country"), "Korea", korea.env, korea.dom);
+  assert.deepEqual([k.status, k.reason], ["unconfirmed", "No option matched."]);
+  assert.ok(!korea.env.log.some((x) => x[0] === "click" && x[1] === "div"));
+});
+
+test("native selects use the layered match: formal names, decline wording only for decline, never a gender value", async () => {
+  const { entry, env } = setup("ashby_form");
+  const ref = "id:22222222-aaaa-bbbb-cccc-000000000004";
+  setOptions(entry(ref).el.ownerDocument, entry(ref).el, "option", ["Select...", "Korea, Republic of", "Korea, Democratic People's Republic of", "Türkiye"]);
+  assert.equal((await fillSelect(entry(ref), "South Korea", env)).status, "filled");
+  assert.equal(entry(ref).el.value, "Korea, Republic of");
+  assert.equal((await fillSelect(entry(ref), "Turkey", env)).status, "filled");
+  assert.equal(entry(ref).el.value, "Türkiye");
+  assert.equal((await fillSelect(entry(ref), "Korea", env)).status, "unconfirmed");
+  const gender = setup("ashby_form");
+  const g = gender.entry("id:33333333-aaaa-bbbb-cccc-000000000001");
+  assert.equal((await fillSelect(g, "Man", gender.env)).status, "unconfirmed");
+  assert.equal(g.el.value, "");
+  assert.equal((await fillSelect(g, "Prefer not to say", gender.env)).status, "filled");
+  assert.equal(g.el.value, "Decline to self-identify");
+});
+
+test("radio and checkbox groups match their own scanned text first and never treat Remote as working from home", async () => {
+  const { entry, env, doc } = setup("radios");
+  assert.equal((await checkGroup(entry("name:office"), ["Work from home"], env)).status, "unconfirmed");
+  assert.equal(doc.getElementById("office-remote").checked, false);
+  assert.equal((await checkGroup(entry("name:office"), ["Remote", "Pune"], env)).status, "filled");
+  assert.equal(doc.getElementById("office-remote").checked, true);
+  assert.equal((await chooseRadio(entry("name:sponsor"), "Yes, I will need it", env)).status, "unconfirmed");
 });
 
 test("file upload: base64 chunks rebuild a File, DataTransfer assigns it, change fires, name is re-checked", async () => {
@@ -265,7 +333,7 @@ test("applyAction routes by field kind", async () => {
   const ctx = { env, dom, getFile: async () => null };
   assert.equal((await applyAction({ action: "select", option_value: "yes" }, entry("name:sponsor"), ctx)).status, "filled");
   assert.equal((await applyAction({ action: "check", option_value: ["blr", "remote"] }, entry("name:office"), ctx)).status, "filled");
-  assert.deepEqual(doc.querySelectorAll('input[name="office"]').map((x) => x.checked), [true, false, true]);
+  assert.deepEqual([...doc.querySelectorAll('input[name="office"]')].map((x) => x.checked), [true, false, true]);
   assert.equal((await applyAction({ action: "fill", value: "7" }, entry("id:years"), ctx)).status, "filled");
   assert.equal((await applyAction({ action: "select", option_value: "0" }, entry("name:relocate"), ctx)).status, "filled", "a radio checked by the page itself is a default");
   const fresh = setup("radios");

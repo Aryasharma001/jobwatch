@@ -11,7 +11,8 @@
         "id": "start-month",
         "autocomplete": "off",
         "legend": "Earliest start date",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -44,7 +45,8 @@
         "id": "start-day",
         "autocomplete": "",
         "legend": "Earliest start date",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -64,7 +66,8 @@
         "id": "start-year",
         "autocomplete": "",
         "legend": "Earliest start date",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -84,7 +87,8 @@
         "id": "dob",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "date",
       "type": "date",

@@ -104,6 +104,13 @@ class LearnCandidates(unittest.TestCase):
         self.assertEqual(found[0]["answer"], ["Git", "Docker"])
         self.assertEqual(found[0]["kind"], "multiselect")
 
+    def test_page_signals_never_reach_a_learned_rule(self):
+        it = dict(item("Pseudonyme", "text", ["Testy"]), signals={"autocomplete": "given-name", "automation": "name-input"})
+        found, _s = ext_learn.candidates({"company": "Acme Corp"}, {"answers": [it]}, {"rules": []})
+        self.assertEqual(set(found[0]), {"match", "answer", "kind", "options", "label", "company", "learned"})
+        self.assertNotIn("name-input", repr(found))
+        self.assertNotIn("given-name", repr(found))
+
 
 if __name__ == "__main__":
     unittest.main()

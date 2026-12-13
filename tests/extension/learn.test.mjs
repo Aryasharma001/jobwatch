@@ -54,6 +54,14 @@ test("an emptied field and a field never touched are not collected; password fie
   assert.deepEqual(collectAnswers(p.scan(), p.touched), []);
 });
 
+test("page signals such as the automation id never travel with a learned answer", () => {
+  const doc = parseHTML(`<form><label for="n">Pseudonyme</label><input id="n" type="text" autocomplete="nickname" data-qa="nick-input"></form>`);
+  const el = doc.getElementById("n");
+  el.value = "Testy";
+  const got = collectAnswers(scanFields(doc, makeDom(doc)), new Set([el]));
+  assert.deepEqual(got, [{ label: "Pseudonyme", kind: "text", options: [], values: ["Testy"] }]);
+});
+
 test("cleanLearned drops malformed, oversized and valueless items", () => {
   const long = "x".repeat(900);
   const got = cleanLearned([

@@ -9,6 +9,7 @@ from typing import Any, List
 
 from ... import engine
 from ...apply.answers import label_regex
+from ...ext import reasons
 from ..routing import Req, Resp, redirect
 from ..views import needs as view
 from . import _shared
@@ -60,6 +61,19 @@ def _learned(answers: Any) -> tuple:
     return tuple(out)
 
 
+def _pct(share: Any) -> Any:
+    return None if share is None else int(round(share * 100))
+
+
+def _why(app: Any) -> view.Why:
+    try:
+        s = reasons.summarize(app.store.attempts_since(reasons.since()))
+    except Exception:
+        return view.Why()
+    return view.Why(s["attempts"], s["completed"], _pct(s["required_avg"]), _pct(s["all_avg"]), tuple(s["reasons"]),
+                    tuple(s["vendors"]), tuple(s["questions"]))
+
+
 def needs_page(app: Any, req: Req) -> Resp:
     jobs = _waiting_jobs(app)
     answers = app._answers()
@@ -73,7 +87,7 @@ def needs_page(app: Any, req: Req) -> Resp:
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
                          next_job_id=q["next_job_id"])
     ctx = app._ctx(req.path)
-    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers))),
+    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app))),
                 headers={"Cache-Control": "no-store"})
 
 

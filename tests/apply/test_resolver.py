@@ -512,5 +512,95 @@ class NewSourcePlanTests(HomeTestCase):
         self.assertIs(fills["Are you willing and able to work from our Bengaluru office at least 2 days per week?"].value, True)
 
 
+
+def H(label, kind="text", options=None, **hints):
+    return Question(label=label, required=True, kind=kind, name="h", options=list(options or []), hints=hints)
+
+
+class PageHintTests(HomeTestCase):
+    def setUp(self):
+        super().setUp()
+        self.a = self.answers(current_company="Acme Corp", current_title="Software Engineer", website="https://example.com")
+
+    def value(self, q, a=None):
+        f = resolve(q, self.a if a is None else a)
+        return None if f is None else (f.option if f.kind == "select" else f.value)
+
+    def test_autocomplete_fills_an_unrecognised_label(self):
+        f = resolve(H("Prénom", autocomplete="given-name"), self.a)
+        self.assertEqual((f.value, f.how), ("Test", "profile: first_name (page autocomplete given-name)"))
+        for label, token, want in (("Nom de famille", "family-name", "User"), ("Courriel", "email", "test@example.com"),
+                                   ("Téléphone", "tel", "+911234567890"), ("Nom complet", "name", "Test User"),
+                                   ("Entreprise", "organization", "Acme Corp"), ("Poste", "organization-title", "Software Engineer"),
+                                   ("Ville", "address-level2", "Bengaluru"), ("Page", "url", "https://example.com")):
+            with self.subTest(token=token):
+                self.assertEqual(self.value(H(label, autocomplete=token)), want)
+        self.assertEqual(self.value(H("Pays", "select", ["India", "Indonesia"], autocomplete="country")), "India")
+        self.assertEqual(self.value(H("Pays", "select", ["India", "Indonesia"], autocomplete="country-name")), "India")
+
+    def test_label_and_hint_disagree_means_no_answer(self):
+        self.assertIsNone(resolve(H("Email", autocomplete="tel"), self.a))
+        self.assertIsNone(resolve(H("Full name", autocomplete="given-name"), self.a))
+        plan = build_plan({}, self.a, questions=[H("Email", autocomplete="tel")])
+        self.assertEqual((plan.fills, [q.label for q in plan.missing]), ([], ["Email"]))
+
+    def test_agreeing_hint_keeps_the_label_answer(self):
+        self.assertEqual(resolve(H("Email", autocomplete="email"), self.a).how, "profile: email")
+        self.assertEqual(resolve(H("LinkedIn profile", autocomplete="url"), self.a).value, "https://example.com/in/test")
+
+    def test_a_bare_name_label_gives_way_to_a_first_or_last_name_hint(self):
+        self.assertEqual(self.value(H("Name", autocomplete="given-name")), "Test")
+        self.assertEqual(self.value(H("Name *", autocomplete="family-name")), "User")
+        self.assertEqual(self.value(H("Name", autocomplete="name")), "Test User")
+
+    def test_private_and_unmapped_tokens_are_ignored(self):
+        for token in ("bday", "bday-year", "sex", "honorific-prefix", "cc-name", "cc-number", "transaction-amount", "one-time-code",
+                      "current-password", "new-password", "username", "impp", "photo", "nickname", "off", "on", "street-address",
+                      "postal-code", "address-level1", "", "given-name email"):
+            with self.subTest(token=token):
+                self.assertIsNone(resolve(H("Feld", autocomplete=token), self.a))
+        self.assertEqual(self.value(H("Email", autocomplete="off")), "test@example.com")
+        self.assertEqual(self.value(H("Email", autocomplete="username")), "test@example.com")
+
+    def test_section_and_contact_prefixes_follow_the_spec(self):
+        for token in ("section-apply given-name", "Section-A Given-Name", "section- given-name", "given-name webauthn"):
+            with self.subTest(token=token):
+                self.assertEqual(self.value(H("Prénom", autocomplete=token)), "Test")
+        self.assertEqual(self.value(H("Téléphone", autocomplete="section-x mobile tel")), "+911234567890")
+        self.assertEqual(self.value(H("Courriel", autocomplete="home email")), "test@example.com")
+        for token in ("billing given-name", "shipping email", "section-x billing tel", "shipping home tel", "work email",
+                      "fax tel", "home given-name", "given-name section-x", "mobile section-x tel"):
+            with self.subTest(token=token):
+                self.assertIsNone(resolve(H("Prénom", autocomplete=token), self.a))
+
+    def test_national_number_and_country_code_need_a_matching_value(self):
+        self.assertIsNone(resolve(H("Téléphone", autocomplete="tel-national"), self.a))
+        self.assertEqual(self.value(H("Téléphone", autocomplete="tel-national"), self.answers(phone="9000000000")), "9000000000")
+        self.assertIsNone(resolve(H("Pays", autocomplete="country"), self.a))
+
+    def test_lever_automation_ids_and_conflicting_hints(self):
+        self.assertEqual(self.value(H("Nom complet", automation="name-input")), "Test User")
+        self.assertEqual(self.value(H("Entreprise actuelle", automation="org-input")), "Acme Corp")
+        self.assertEqual(self.value(H("Courriel", autocomplete="email", automation="email-input")), "test@example.com")
+        self.assertIsNone(resolve(H("Courriel", autocomplete="email", automation="phone-input"), self.a))
+        self.assertIsNone(resolve(H("Courriel", automation="location-input"), self.a))
+        self.assertIsNone(resolve(H("Email", automation="phone-input"), self.a))
+
+    def test_hints_never_beat_saved_rules_eeo_or_legal_questions(self):
+        a = self.answers(rules=[{"match": "prénom", "answer": "Testy"}])
+        self.assertEqual(resolve(H("Prénom", autocomplete="given-name"), a).how, "saved rule")
+        self.assertEqual(self.value(H("Prénom", autocomplete="tel"), a), "Testy")
+        eeo = ["Male", "Female", "Decline to self-identify"]
+        self.assertEqual(self.value(H("Gender", "select", eeo, autocomplete="sex")), "Decline to self-identify")
+        self.assertEqual(self.value(H("Gender", "select", eeo, autocomplete="given-name")), "Decline to self-identify")
+        self.assertIsNone(resolve(H("Gender", "select", ["Male", "Female"], autocomplete="given-name"), self.a))
+        self.assertIsNone(resolve(H("Nationality", "select", ["India", "Indonesia"], autocomplete="country-name"), self.a))
+        self.assertIsNone(resolve(H("Passport country", "select", ["India"], autocomplete="country-name"), self.a))
+        self.assertIsNone(resolve(H("Expected salary", autocomplete="organization"), self.a))
+        self.assertIsNone(resolve(H("Newsletter", "checkbox", autocomplete="email"), self.a))
+        self.assertIsNone(resolve(H("Adresse", "textarea", autocomplete="email"), self.a))
+        self.assertIsNone(resolve(H("Prénom", autocomplete="given-name"), self.answers(first_name="")))
+
+
 if __name__ == "__main__":
     unittest.main()

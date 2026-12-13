@@ -11,7 +11,8 @@
         "id": "resume-upload-input",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "input-resume"
       },
       "kind": "file",
       "type": "file",
@@ -31,7 +32,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "name-input"
       },
       "kind": "text",
       "type": "text",
@@ -51,7 +53,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",
@@ -80,7 +83,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "email-input"
       },
       "kind": "text",
       "type": "email",
@@ -100,7 +104,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "phone-input"
       },
       "kind": "text",
       "type": "text",
@@ -120,10 +125,11 @@
         "id": "location-input",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "location-input"
       },
       "kind": "text",
-      "type": "text",
+      "type": "combobox",
       "required": true,
       "options": [],
       "accept": "",
@@ -140,7 +146,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Submit your application"
+        "section": "Submit your application",
+        "automation": "org-input"
       },
       "kind": "text",
       "type": "text",
@@ -160,7 +167,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Links"
+        "section": "Links",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -180,7 +188,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Links"
+        "section": "Links",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -200,7 +209,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Compensation Details"
+        "section": "Compensation Details",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -220,7 +230,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Compensation Details"
+        "section": "Compensation Details",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -261,7 +272,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Compensation Details"
+        "section": "Compensation Details",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -302,7 +314,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Work location"
+        "section": "Work location",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",
@@ -331,7 +344,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Work location"
+        "section": "Work location",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",
@@ -360,7 +374,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Work location"
+        "section": "Work location",
+        "automation": ""
       },
       "kind": "textarea",
       "type": "textarea",
@@ -380,7 +395,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "U.S. Equal Employment Opportunity information"
+        "section": "U.S. Equal Employment Opportunity information",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -413,7 +429,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",

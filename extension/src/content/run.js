@@ -3,13 +3,66 @@
   const { isDeniedHost } = ns.denylist;
   const { orderActions, pickFileInput } = ns.fields;
   const { collectResults } = ns.harvest;
-  const { isEmpty, requiredEmpty, scanFields } = ns.scan;
+  const { isEmpty, requiredEmpty, scanFields, scanForm } = ns.scan;
   const { applyAction } = ns.fill;
-  const { awaitOutcome, decideSubmit, findNext, findSubmit, formScope, pageChallenge, snapshot } = ns.gate;
+  const { awaitOutcome, decideSubmit, findNext, findSubmit, formScope, hasSubmitControl, pageChallenge, snapshot } = ns.gate;
 
   const MAX_ROUNDS = 3;
   const MAX_STEPS = 5;
   const USER_EVENTS = ["input", "change", "click"];
+  const NO_FORM_NOTE = "No application form was found on the page. It may need you to click Apply first.";
+  const REJECTED_FILL = "The page rejected the fill.";
+  const PAGE_CHROME = 'header, footer, nav, aside, [role="banner"], [role="contentinfo"], [role="navigation"], [role="complementary"], [role="search"]';
+  const NOISE = /newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in|sign[\s_-]?(?:in|up)|password|username|promo/i;
+  const RESUME = /resume|résumé|curriculum vitae|(?<![a-z])cv(?![a-z])/i;
+  const NOT_A_PERSON = /company|employer|user|school|universit|refer/i;
+  const IDENTITY = [
+    ["first", (ac) => ac === "given-name", /first[\s_-]?name|given[\s_-]?name|(?<![a-z])fname/i],
+    ["last", (ac) => ac === "family-name", /last[\s_-]?name|family[\s_-]?name|surname|(?<![a-z])lname/i],
+    ["full", (ac) => ac === "name", /full[\s_-]?name|(?<![a-z])name(?![a-z])/i],
+    ["email", (ac) => ac === "email", /e-?mail/i],
+    ["phone", (ac) => ac.startsWith("tel"), /phone|mobile/i],
+  ];
+
+  const textOf = (record) => [record.label, record.signals?.aria, record.signals?.placeholder, record.signals?.name, record.signals?.id].join(" ");
+
+  function identityOf(record) {
+    if (record.kind !== "text") return "";
+    if (record.type === "email") return "email";
+    if (record.type === "tel") return "phone";
+    const ac = String(record.signals?.autocomplete ?? "").toLowerCase().split(/\s+/).pop();
+    const text = textOf(record);
+    const hit = IDENTITY.find(([, byAc, re]) => byAc(ac) || re.test(text));
+    return hit && !(hit[0] === "full" && NOT_A_PERSON.test(text)) ? hit[0] : "";
+  }
+
+  function isNoise({ record, el }) {
+    const text = `${textOf(record)} ${record.signals?.autocomplete ?? ""} ${record.signals?.automation ?? ""} ${el.getAttribute?.("class") ?? ""}`;
+    return record.type === "search" || NOISE.test(text) || Boolean(el.closest?.(PAGE_CHROME)) || Boolean(el.closest?.("form")?.querySelector('input[type="password"]'));
+  }
+
+  // A page counts as an application only when one form (or container) holds a resume input or two identity fields, outside the
+  // page's header, footer and navigation, next to a control that sends it. Newsletter, search, cookie and login fields never count.
+  function hasApplicationForm(scan) {
+    const groups = new Map();
+    for (const record of scan.records) {
+      const entry = scan.lookup.get(record.ref);
+      if (!entry || isNoise(entry)) continue;
+      const form = entry.el.closest?.("form") ?? null;
+      if (!groups.has(form)) groups.set(form, { els: [], identity: new Set(), resume: false });
+      const g = groups.get(form);
+      g.els.push(entry.el);
+      g.resume ||= record.kind === "file" || (["text", "textarea"].includes(record.kind) && RESUME.test(textOf(record)));
+      const who = identityOf(record);
+      if (who) g.identity.add(who);
+    }
+    for (const [form, g] of groups) {
+      if (!g.resume && g.identity.size < 2) continue;
+      const scope = form ?? formScope(g.els).scope;
+      if (scope && hasSubmitControl(scope)) return true;
+    }
+    return false;
+  }
 
   function summarize({ results, missing, empty, blockers }) {
     const all = [...results.values()];
@@ -62,6 +115,8 @@
     if (challenge.hit) return stopHuman(challenge.note);
     let scan = scanFields(root, dom);
     if (!scan.records.length) return stop("empty", "No form fields in this frame.");
+    if (!hasApplicationForm(scan)) return stop("empty", NO_FORM_NOTE);
+    scan = await scanForm(root, dom, { env, wait });
 
     let filePromise = null;
     const getFile = () => (filePromise ??= rpc.resumeFile().catch(() => null));
@@ -102,12 +157,14 @@
             }
             entry = scan.lookup.get(pick.record.ref);
           } else if (entry.record.kind === "file" && action.action !== "upload") continue;
-          results.set(entry.record.ref, await act(() => applyAction(action, entry, { env, dom, getFile })));
+          const { record } = entry;
+          const rejected = { ref: record.ref, label: record.label, required: record.required, status: "unconfirmed", reason: REJECTED_FILL };
+          results.set(record.ref, await act(() => applyAction(action, entry, { env, dom, getFile })).catch(() => rejected));
         }
         await wait.settle();
         challenge = pageChallenge(root, dom);
         if (challenge.hit) return stopHuman(challenge.note);
-        scan = scanFields(root, dom);
+        scan = await scanForm(root, dom, { env, wait });
       }
 
       const empty = requiredEmpty(scan);
@@ -129,7 +186,7 @@
         await wait.settle();
         challenge = pageChallenge(root, dom);
         if (challenge.hit) return stopHuman(challenge.note);
-        scan = scanFields(root, dom);
+        scan = await scanForm(root, dom, { env, wait });
         continue;
       }
 
@@ -154,5 +211,5 @@
     return rpc.harvestHits({ engine: res.engine ?? "", query: res.query ?? "", hits: res.hits, error: res.error ?? "" });
   }
 
-  ns.run = Object.freeze({ MAX_ROUNDS, MAX_STEPS, runApply, runHarvest });
+  ns.run = Object.freeze({ MAX_ROUNDS, MAX_STEPS, hasApplicationForm, runApply, runHarvest });
 })((globalThis.JobwatchHelper ??= {}));

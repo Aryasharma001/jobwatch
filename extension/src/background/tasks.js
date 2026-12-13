@@ -57,7 +57,8 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
   }
 
   async function finish(task, stage, note, { confirmation = false, detail = null } = {}) {
-    await sendResult({ job_id: task.job.id, stage, note, confirmation });
+    const counts = detail && Array.isArray(detail.unconfirmed) ? { detail: { filled: detail.filled, unconfirmed: detail.unconfirmed.length } } : {};
+    await sendResult({ job_id: task.job.id, stage, note, confirmation, ...counts });
     await session.set({ last: { job: jobView(task.job), stage, note, confirmation, detail, at: now() } });
     await session.remove(["task", "resume"]);
     // A tab handed back to the user is where they type the answers Jobwatch may offer to remember (with their approval).

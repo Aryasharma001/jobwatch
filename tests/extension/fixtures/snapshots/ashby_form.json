@@ -11,7 +11,8 @@
         "id": "_systemfield_name",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -31,7 +32,8 @@
         "id": "_systemfield_email",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "email",
@@ -51,7 +53,8 @@
         "id": "11111111-aaaa-bbbb-cccc-000000000001",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "tel",
@@ -71,7 +74,8 @@
         "id": "_systemfield_location",
         "autocomplete": "off",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "combobox",
@@ -91,7 +95,8 @@
         "id": "_systemfield_resume",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -111,7 +116,8 @@
         "id": "11111111-aaaa-bbbb-cccc-000000000002",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -131,7 +137,8 @@
         "id": "22222222-aaaa-bbbb-cccc-000000000001",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "radio",
       "type": "buttons",
@@ -160,7 +167,8 @@
         "id": "22222222-aaaa-bbbb-cccc-000000000002",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "radio",
       "type": "buttons",
@@ -189,7 +197,8 @@
         "id": "22222222-aaaa-bbbb-cccc-000000000003",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "radio",
       "type": "buttons",
@@ -218,7 +227,8 @@
         "id": "22222222-aaaa-bbbb-cccc-000000000004",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -259,7 +269,8 @@
         "id": "33333333-aaaa-bbbb-cccc-000000000001",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "select",
       "type": "select-one",
@@ -292,7 +303,8 @@
         "id": "22222222-aaaa-bbbb-cccc-000000000005",
         "autocomplete": "",
         "legend": "",
-        "section": "Backend Engineer"
+        "section": "Backend Engineer",
+        "automation": ""
       },
       "kind": "textarea",
       "type": "textarea",

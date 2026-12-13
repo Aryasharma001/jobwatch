@@ -48,7 +48,7 @@ test("resume after a worker restart: a fresh instance continues the same task fr
   const again = w.boot();
   const res = await again.onReport(sender(100), cleanReport({ stage: "submitted", note: "ok", confirmation: true }));
   assert.equal(res.final, true);
-  assert.deepEqual(w.server.callsOf("result").at(-1), [{ job_id: 41, stage: "submitted", note: "ok", confirmation: true }]);
+  assert.deepEqual(w.server.callsOf("result").at(-1), [{ job_id: 41, stage: "submitted", note: "ok", confirmation: true, detail: { filled: 0, unconfirmed: 0 } }]);
   assert.equal(w.storage.session.data.task, undefined);
   assert.equal(w.storage.session.data.last.stage, "submitted");
 });
@@ -140,9 +140,10 @@ test("filled is relayed as an intermediate stage; final stages close the task an
   await tasks.onReport(sender(100), cleanReport({ stage: "filled", note: "Filled 5 field(s).", detail: { filled: 5, unconfirmed: [], missing: ["Gender"] } }));
   assert.equal(w.storage.session.data.task.detail.missing[0], "Gender");
   assert.deepEqual(w.server.callsOf("result").at(-1), [{ job_id: 41, stage: "filled", note: "Filled 5 field(s).", confirmation: false }]);
-  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "Needs your answer: Gender.", confirmation: true }));
+  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "Needs your answer: Gender.", confirmation: true, detail: { filled: 5, unconfirmed: ["Phone"], missing: ["Gender"] } }));
   const last = w.server.callsOf("result").at(-1)[0];
   assert.deepEqual([last.stage, last.confirmation], ["needs_human", false], "confirmation only accompanies submitted");
+  assert.deepEqual(last.detail, { filled: 5, unconfirmed: 1 }, "only counts reach the server, never the labels");
   assert.deepEqual(w.browser.calls.at(-1), ["setBadge", "!"]);
 });
 

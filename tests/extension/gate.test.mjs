@@ -148,7 +148,7 @@ test("CAPTCHA widgets inside open shadow roots are found, nested ones too; hidde
 
 test("the shadow-root walk is bounded on pages with very many components", () => {
   const doc = parseHTML(`<html><body>${'<x-item></x-item>'.repeat(400)}</body></html>`);
-  const items = doc.querySelectorAll("x-item");
+  const items = [...doc.querySelectorAll("x-item")];
   attachShadow(items[0], RECAPTCHA);
   for (const el of items.slice(1)) attachShadow(el, "<span>ok</span>");
   let walked = 0;

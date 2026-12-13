@@ -5,7 +5,7 @@ const { isDeniedHost, siteHost } = globalThis.JobwatchHelper.denylist;
 export const CONTENT_ENTRY = "src/content/index.js";
 // executeScript injects classic scripts in this order; each one adds its part to one namespace in the content script's world.
 export const CONTENT_FILES = Object.freeze([
-  "src/shared/labels.js", "src/shared/fields.js", "src/shared/denylist.js", "src/shared/captcha.js", "src/shared/b64.js",
+  "src/shared/labels.js", "src/shared/options.js", "src/shared/fields.js", "src/shared/denylist.js", "src/shared/captcha.js", "src/shared/b64.js",
   "src/shared/messages.js", "src/shared/harvest.js", "src/content/scan.js", "src/content/fill.js", "src/content/gate.js",
   "src/content/wait.js", "src/content/browser.js", "src/content/learn.js", "src/content/run.js", "src/content/main.js", CONTENT_ENTRY,
 ]);

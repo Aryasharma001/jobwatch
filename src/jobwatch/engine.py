@@ -344,6 +344,7 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
 from .applyqueue import (APPLY, ASSIST, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, UNATTENDED, ApplyWorker,  # noqa: E402,F401
                          unattended_block)
+from .ext import reasons  # noqa: E402
 
 
 def _preflight(api, job, plan=None) -> tuple:
@@ -563,6 +564,7 @@ def _send(store, row: dict, mode: str) -> str:
         note = unattended_block(None, "assist", str(row.get("apply_reason") or ""), False)
         try:
             store.set_application(row["id"], "NEEDS_HUMAN", note)
+            reasons.run_attempt(store, row, "NEEDS_HUMAN", note)
         except Exception:
             return ""
         return "needs"

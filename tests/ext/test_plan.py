@@ -218,6 +218,66 @@ class Files(PlanBase):
         self.assertNotIn(self.resume, json.dumps(self.plan("greenhouse")))
 
 
+class PageHints(PlanBase):
+    def field(self, ref, label, **signals):
+        return {"ref": ref, "label": label, "kind": "text", "required": True, "signals": signals}
+
+    def test_hints_are_the_lowercased_autocomplete_and_automation_values_only(self):
+        fd = ext_plan._field(self.field("a", "Prénom", autocomplete="  Section-A Given-Name ", automation=" Name-Input ",
+                                        name="first", placeholder="Prénom", section="About you"))
+        self.assertEqual(ext_plan.to_question(fd).hints, {"autocomplete": "section-a given-name", "automation": "name-input"})
+        self.assertEqual(ext_plan.to_question(ext_plan._field(self.field("b", "Prénom", name="first"))).hints, {})
+
+    def test_oversized_and_odd_automation_values_are_bounded(self):
+        long = ext_plan._field(self.field("a", "Code", automation="Q" * 500))
+        self.assertEqual(long["signals"]["automation"], "Q" * ext_plan.MAX_AUTOMATION)
+        for odd in ({"x": 1}, ["email-input"], True, None):
+            with self.subTest(odd=odd):
+                fd = ext_plan._field(self.field("a", "Courriel", automation=odd))
+                self.assertEqual((fd["signals"]["automation"], ext_plan.to_question(fd).hints), ("", {}))
+
+    def test_autocomplete_fills_a_translated_label_and_a_conflict_goes_to_the_human(self):
+        b = self.plan("ashby", fields=[self.field("fn", "Prénom", autocomplete="given-name"),
+                                       self.field("em", "Email", autocomplete="tel"),
+                                       self.field("bd", "Date de naissance", autocomplete="bday")])
+        fill = by_ref(b["fills"])["fn"]
+        self.assertEqual((fill["value"], fill["source"], fill["confidence"]), ("Test", "profile", 1.0))
+        self.assertEqual(set(by_ref(b["fills"])), {"fn"})
+        self.assertEqual(set(by_ref(b["missing"])), {"em", "bd"})
+
+
+class NotAnApplicationPage(PlanBase):
+    CAREERS = "https://careers.acme.example/jobs"
+    CAREERS_FIELDS = [
+        {"ref": "id:cookie-analytics", "label": "Analytics cookies", "kind": "checkbox", "type": "checkbox", "required": False,
+         "signals": {"name": "cookie_analytics", "id": "cookie-analytics"}, "options": [{"value": "on", "text": "Analytics cookies"}]},
+        {"ref": "id:search-input", "label": "Search jobs", "kind": "text", "type": "search", "required": False,
+         "signals": {"name": "q", "id": "search-input", "placeholder": "Search jobs"}},
+        {"ref": "id:footer-form-name", "label": "Name", "kind": "text", "type": "text", "required": False,
+         "signals": {"name": "name", "id": "footer-form-name"}},
+        {"ref": "id:footer-form-email", "label": "Email", "kind": "text", "type": "email", "required": False,
+         "signals": {"name": "email", "id": "footer-form-email"}},
+    ]
+
+    def test_a_careers_page_off_the_job_site_gets_no_fills_and_no_submit(self):
+        b = self.plan("greenhouse", fields=self.CAREERS_FIELDS, url=self.CAREERS)
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["fills"], b["missing"]), ("assist", False, [], []))
+        self.assertEqual(b["reason"], ext_plan.NOT_APPLICATION_REASON)
+
+    def test_application_fields_off_the_job_site_still_plan(self):
+        for url in (self.CAREERS, "https://boards.greenhouse.io/embed/job_app?for=acme&token=1"):
+            with self.subTest(url=url):
+                b = self.plan("greenhouse", url=url)
+                self.assertNotEqual(b["reason"], ext_plan.NOT_APPLICATION_REASON)
+                self.assertEqual(by_ref(b["fills"])["email"]["value"], "test@example.com")
+        visa = {"ref": "id:visa", "label": "Which visa do you hold?", "kind": "text", "type": "text", "required": True, "signals": {}}
+        self.assertNotEqual(self.plan("greenhouse", fields=[visa], url=self.CAREERS)["reason"], ext_plan.NOT_APPLICATION_REASON)
+
+    def test_the_job_site_itself_is_not_second_guessed(self):
+        b = self.plan("greenhouse", fields=self.CAREERS_FIELDS)
+        self.assertNotEqual(b["reason"], ext_plan.NOT_APPLICATION_REASON)
+
+
 class SourceLabelTests(unittest.TestCase):
     def test_resume_inferred_answers_are_labelled_and_scored_as_resume(self):
         from jobwatch.apply import resume_infer

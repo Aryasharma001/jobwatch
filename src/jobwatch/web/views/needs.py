@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..ui import shell
-from ..ui.components import (ChipLink, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
-                             link_button, notice, page_head, post_form, section, tally, tier_stamp)
+from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
+                             ledger, link_button, notice, page_head, post_form, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ._ext import ExtState, send_control
@@ -33,6 +33,18 @@ MODE_HINTS = {
 }
 PARALLEL_NOTE = ("Applications that need you no longer hold up the others: jobwatch keeps applying to the rest while "
                  "these wait.")
+REASON_TEXT = {
+    "captcha": "A CAPTCHA only you can solve", "emailed_code": "The site emailed you a code to enter",
+    "review_mode": "Review mode: you check the form and click Submit",
+    "unconfirmed_fill": "A field did not keep the value jobwatch typed",
+    "no_matching_option": "No choice on the form matched your saved answer",
+    "file_missing": "A required file upload (resume or cover letter) was not available",
+    "off_limits_site": "A site jobwatch never automates", "site_not_automated": "A site jobwatch cannot finish on its own",
+    "no_form_found": "No application form was found", "no_submit_button": "No Submit button was found",
+    "no_confirmation": "Submitted, but the page showed no confirmation", "timeout": "The page did not finish in time",
+    "no_browser": "No browser was available", "other": "Something else",
+}
+UNKNOWN_QUESTION = "unknown question"
 _MISSING = re.compile(r"^\s*missing:\s*(.*?)\s*(?:\[([^\]]*)\])?\s*$", re.I | re.S)
 RESUME_REASON = "confirm resume suggestion"
 _RESUME_KEY = re.compile(re.escape(RESUME_REASON) + r":\s*[\w:.+#-]+", re.I)
@@ -83,11 +95,24 @@ class Learned:
 
 
 @dataclass(frozen=True)
+class Why:
+    """The last 30 days of apply attempts: reason codes (ext/reasons.py) with counts, vendors, unrecognised questions."""
+    attempts: int = 0
+    completed: int = 0
+    required_pct: Optional[int] = None      # average share of required fields answered, 0..100
+    fill_pct: Optional[int] = None          # average share of all fields answered
+    reasons: Tuple[Tuple[str, int], ...] = ()
+    vendors: Tuple[Tuple[str, int, int, str], ...] = ()     # (vendor, tried, finished without you, most common reason code)
+    questions: Tuple[Tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
 class NeedsVM:
     items: Tuple[NeedItem, ...] = ()
     mode: str = "off"           # off | review | auto
     queues: Queues = Queues()
     learned: Tuple[Learned, ...] = ()
+    why: Why = Why()
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -237,12 +262,50 @@ def learned_section(ctx: Ctx, learned: Sequence[Learned]) -> Optional[Markup]:
                         "demographics, work authorisation, pay, consent or the employer are never learned.")
 
 
+def reason_text(code: str) -> str:
+    if code.startswith("missing_required:"):
+        what = code.split(":", 1)[1].strip()
+        return "Required question jobwatch did not recognise" if what == UNKNOWN_QUESTION else "Required question: " + what
+    return REASON_TEXT.get(code, code)
+
+
+def _pct(v: Optional[int]) -> str:
+    return "none yet" if v is None else "%d%%" % v
+
+
+def why_section(why: Why) -> Markup:
+    lede = ("What kept applications from finishing without you in the last 30 days, most common first. Fix the top reasons "
+            "to raise the share jobwatch completes on its own.")
+    if not why.attempts:
+        return section("Why forms need you", empty("No applications tried in the last 30 days.",
+                                                   "Once jobwatch has tried some, the reasons they needed you are counted here."),
+                       id="needs-why", lede=lede)
+    summary = tally([Tally("Tried", str(why.attempts)), Tally("Finished without you", str(why.completed)),
+                     Tally("Required fields answered", _pct(why.required_pct)), Tally("All fields answered", _pct(why.fill_pct))],
+                    "Application attempts in the last 30 days")
+    parts: List[object] = [summary]
+    if why.reasons:
+        parts.append(ledger([Column("Reason"), Column("Applications", numeric=True)],
+                            [(reason_text(code), str(n)) for code, n in why.reasons], "Top reasons", caption_visible=True))
+        parts.append(ledger([Column("Site"), Column("Tried", numeric=True), Column("Finished without you", numeric=True),
+                             Column("Most common reason")],
+                            [(vendor, str(n), str(ok), reason_text(top) if top else "None") for vendor, n, ok, top in why.vendors],
+                            "By site", caption_visible=True))
+    else:
+        parts.append(el("p", "Every application in the last 30 days finished without you.", class_="note"))
+    if why.questions:
+        parts.append(ledger([Column("Question jobwatch did not recognise"), Column("Times", numeric=True)],
+                            [(q, str(n)) for q, n in why.questions], "Questions to turn into saved rules", caption_visible=True))
+        parts.append(el("p", "Answer one of these when it comes up on a job and tick remember: it will not ask again.", class_="note"))
+    return section("Why forms need you", el("div", parts, class_="needs__why"), id="needs-why", lede=lede)
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     learned = learned_section(ctx, vm.learned)
     if not vm.items:
         body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues), learned,
-                     empty("Nothing needs you.", "jobwatch will tell you when something does."),
+                     empty("Nothing needs you.", "jobwatch will tell you when something does."), why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
     groups = _groups(vm.items)
@@ -256,5 +319,6 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
         count = el("span", "%d waiting" % len(rows), class_="needs__count")
         parts.append(section(title, el("div", [_item(ctx, it, key) for it in rows], class_="needs__list"),
                              id="needs-" + key, lede=blurb, actions=[count]))
+    parts.append(why_section(vm.why))
     parts.append(el("p", MODE_HINTS[mode], class_="note needs__mode"))
     return shell.document(ctx, "Needs you", join(parts), active="/needs-you", heading=False)

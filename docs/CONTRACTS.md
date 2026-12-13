@@ -520,3 +520,46 @@ it becomes a saved rule only through `POST /needs-you/learned/<i>/approve`, and 
 question offering exactly those choices (`answers.option_key`). `resolver.learn_block` lists what is never learned (demographics,
 work authorisation, pay, consent, identity numbers, employer relationships, essays, self-ratings, questions naming the employer).
 Off-limits hosts are never offered or harvested.
+A `POST plan` field is `{ref, label, kind, type, required, options: [{value, text}], accept, multiple, signals}` with `signals` =
+`{label, aria, placeholder, name, id, autocomplete, legend, section, automation}` (strings; `automation` is the value of the first
+present `data-automation-id` / `data-qa` / `data-testid` / `data-test` / `data-field`, at most 80 characters). Only
+`autocomplete` and `automation` reach the resolver, as `Question.hints`: a hint answers a field the label rules do not recognise
+(HTML Standard autofill names name, given-name, family-name, email, tel, tel-national, organization, organization-title,
+address-level2, country, country-name, url, and the Lever `data-qa` ids name-input, email-input, phone-input, org-input;
+billing/shipping and private tokens are ignored), and a hint that disagrees with the label or the other hint means
+no answer. Saved rules, demographic, consent, legal and pay rules always come first; hints are never part of a learned rule.
+The extension sends at most 300 options per field, each option `text` cut to 120 characters (a combobox option keeps its full
+text as `value`), and halves the longest lists until the field list is under 200 KB; a field whose list was cut carries the
+optional key `truncated: true` (absent otherwise), meaning the wanted answer may be missing from `options`.
+
+## Failure reasons and fill coverage (ext/reasons.py)
+Every apply attempt that ends is counted so the user can see which fixes would raise the share jobwatch completes on its own.
+Sources: the extension (`ext.outcome.record`, on the final stages needs_human, failed and submitted; the plan endpoint feeds
+`reasons.Observed` per job in `State.observed`, reset by `opened`, and the result may carry `detail: {filled, unconfirmed}` as
+counts only) and the server runner (`applyqueue.ApplyWorker._do`, `engine._send`, the watchdog; `reasons.run_attempt`). A hand
+finish after a hand-off, a repeated report and the intermediate `filled` stage add no row. Recording never raises.
+
+Table `apply_attempts` (schema v5, `CREATE IF NOT EXISTS`, so older databases gain it on open; newest 5000 rows kept):
+`id, job_id (FK jobs, cascade), time (local ISO), via (extension|server), vendor, completed (1 only for a confirmed submit by
+jobwatch itself), reasons (JSON list of codes), questions (JSON list), req_done, req_total, all_done, all_total`.
+`Store.add_attempt(job_id, via, vendor, completed, reasons, questions, req_done, req_total, all_done, all_total)` and
+`Store.attempts_since(iso) -> list[dict]` (newest first, `reasons` and `questions` as lists). `vendor` is the ATS of the page URL
+(`dedupe.ats_triple`), else the job's source, else `other`. No profile value, answer or page text is stored; `questions` holds
+the label of a required question only when its reason is `missing_required:unknown question`, whitespace folded and cut to 120
+characters (at most 20 per attempt).
+
+Reason codes (closed set; `reasons.is_code`): `missing_required:<category>` where the category is the resolver's
+`Plan.categories` key without its parenthetical (for example `essay / free text`, `consent box`, `profile answer missing: yoe`,
+`unknown question`), `captcha`, `emailed_code`, `review_mode` (only when nothing else stopped the run), `unconfirmed_fill`,
+`no_matching_option`, `file_missing`, `off_limits_site`, `site_not_automated` (alert or assist-only site), `no_form_found`,
+`no_submit_button`, `no_confirmation`, `timeout`, `no_browser`, `other`. A clean unattended finish has no codes.
+
+Coverage per attempt: required fields answered / required fields, and all fields answered / all fields. Extension: from the plan's
+fills and missing per field ref (all-fields uses the extension's own `detail.filled` when it reports one). Server: from the
+resolver `Plan` (fills, missing, questions). The page average is the mean of per-attempt ratios over attempts that had at least
+one such field.
+
+UI: Needs you (`views/needs.py`, `why_section`, id `needs-why`, CSS `pages/needs.css`) shows "Why forms need you" for the last
+30 days: attempts tried and finished without the user, average required-field and all-field coverage, top reasons with counts,
+the per-site split (tried, finished, most common reason) and the most frequent unrecognised questions, with an empty state.
+`reasons.summarize(rows)` builds the aggregate; the route passes it as `NeedsVM.why`.

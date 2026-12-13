@@ -1,17 +1,20 @@
 (function (ns) {
   "use strict";
-  const REQUIRED_MARK = /\s*(?:[*✱＊]|\(required\))\s*$/i;
+  const REQUIRED_MARK = /\s*(?:[*✱＊∗﹡⁎]|\(required\)|[(\[（【]?\s*필수(?:\s*입력)?(?:\s*항목)?\s*[)\]）】]?)\s*$/i;
+  const LEADING_MARK = /^\s*(?:[*✱＊∗﹡⁎]|[(\[（【]\s*필수\s*[)\]）】])\s*(?=[^\s*✱＊∗﹡⁎])/;
+  const REQUIRED_CLASS = /(?:^|\s)(?:required|required-field|is-required|field-required)(?:\s|$)/i;
 
   function collapse(text) {
     return String(text ?? "").replace(/[\s ​]+/g, " ").trim();
   }
 
   function hasRequiredMarker(text) {
-    return REQUIRED_MARK.test(collapse(text));
+    const t = collapse(text);
+    return REQUIRED_MARK.test(t) || LEADING_MARK.test(t);
   }
 
   function normalizeLabel(text) {
-    let out = collapse(text);
+    let out = collapse(text).replace(LEADING_MARK, "");
     while (REQUIRED_MARK.test(out)) out = out.replace(REQUIRED_MARK, "");
     return out.replace(/[:：]\s*$/, "").trim();
   }
@@ -38,9 +41,10 @@
     return "";
   }
 
-  function isRequired({ requiredAttr = false, ariaRequired = null, labelTexts = [] } = {}) {
+  function isRequired({ requiredAttr = false, ariaRequired = null, labelTexts = [], classNames = [] } = {}) {
     if (requiredAttr) return true;
     if (String(ariaRequired).toLowerCase() === "true") return true;
+    if (classNames.some((c) => REQUIRED_CLASS.test(String(c ?? "")))) return true;
     return labelTexts.some((t) => hasRequiredMarker(t));
   }
 

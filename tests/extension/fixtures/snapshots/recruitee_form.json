@@ -11,7 +11,8 @@
         "id": "input-candidate.name-radix-:R1:",
         "autocomplete": "name",
         "legend": "My information",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -31,7 +32,8 @@
         "id": "input-candidate.email-radix-:R2:",
         "autocomplete": "email",
         "legend": "My information",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "email",
@@ -51,7 +53,8 @@
         "id": "input-candidate.phone-radix-:R3:",
         "autocomplete": "tel",
         "legend": "My information",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "tel",
@@ -71,7 +74,8 @@
         "id": "input-candidate.cv-radix-:R4:",
         "autocomplete": "off",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -91,7 +95,8 @@
         "id": "input-candidate.coverLetterFile-radix-:R5:",
         "autocomplete": "off",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -111,7 +116,8 @@
         "id": "input-candidate.openQuestionAnswers.7900001.flag-radix-:R6:-0",
         "autocomplete": "",
         "legend": "Are you legally authorized to work in India?",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",
@@ -140,7 +146,8 @@
         "id": "input-candidate.openQuestionAnswers.7900002.content-radix-:R7:",
         "autocomplete": "on",
         "legend": "Questions",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -160,7 +167,8 @@
         "id": "input-candidate.openQuestionAnswers.7900003.content-radix-:R8:-0",
         "autocomplete": "",
         "legend": "What is your notice period?",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",
@@ -193,7 +201,8 @@
         "id": "input-candidate.openQuestionAnswers.7900004.content-radix-:R9:",
         "autocomplete": "on",
         "legend": "Questions",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -213,7 +222,8 @@
         "id": "input-candidate.openQuestionAnswers.7900005.flag-radix-:R10:-0",
         "autocomplete": "",
         "legend": "Are you willing and able to work from our Bengaluru office at least 2 days per week?",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",
@@ -242,7 +252,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "Your personal data",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",

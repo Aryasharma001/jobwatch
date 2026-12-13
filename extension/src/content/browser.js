@@ -32,7 +32,7 @@
     };
   }
 
-  function makeBrowserEnv(win) {
+  function makeBrowserEnv(win, wait = ns.wait.createWaiter({ observe: makeObserver(win) })) {
     const doc = win.document;
     // Writing through the prototype setter bypasses value trackers that frameworks install on the element itself.
     const setValue = (el, value) => Object.getOwnPropertyDescriptor(protoFor(win, el), "value").set.call(el, value);
@@ -67,6 +67,8 @@
         for (const f of files) dt.items.add(f);
         input.files = dt.files;
       },
+      waitFor: wait.waitFor,
+      settle: wait.settle,
     };
   }
 

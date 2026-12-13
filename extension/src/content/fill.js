@@ -1,10 +1,13 @@
 (function (ns) {
   "use strict";
-  const { collapse, foldText, looseEqual, sameText } = ns.labels;
+  const { collapse, foldText, looseEqual } = ns.labels;
   const { acceptsFile } = ns.fields;
-  const { comboDisplay, isPressed } = ns.scan;
+  const { matchCandidates, matchOption } = ns.options;
+  const { comboDisplay, isLocationField, isPressed } = ns.scan;
 
   const OPTION_WAIT_MS = 2500;
+  const TYPEAHEAD_WAIT_MS = 5000;
+  const OPTION_SEL = '[role="option"], .dropdown-location';
   const FALSE_WORDS = /^(?:false|no|0|off|unchecked|uncheck)$/i;
 
   const attr = (el, name) => (el?.getAttribute ? el.getAttribute(name) : null) ?? "";
@@ -53,9 +56,12 @@
   }
 
   async function fillText(entry, value, env) {
-    const text = String(value ?? "");
-    await typeText(entry.el, text, env);
     const type = String(attr(entry.el, "type")).toLowerCase();
+    let text = String(value ?? "");
+    // A number input drops any value that is not a plain number, so a formatted phone number goes in as its digits.
+    if (type === "number") text = /^-?\d+(?:\.\d+)?$/.test(text.trim()) ? text.trim() : text.replace(/\D+/g, "");
+    if (type === "number" && !text) return result(entry, "unconfirmed", "The field takes a number only.");
+    await typeText(entry.el, text, env);
     if (valueMatches(entry.el.value, text, type)) return result(entry, "filled");
     return result(entry, "unconfirmed", "The page did not keep the value.");
   }
@@ -64,7 +70,8 @@
     const el = entry.el;
     const opts = el.options ? [...el.options] : [...el.querySelectorAll("option")];
     const values = Array.isArray(wanted) ? wanted : [wanted];
-    const picked = values.map((w) => opts.find((o) => o.value === String(w)) ?? opts.find((o) => sameText(o.textContent, w))).filter(Boolean);
+    const texts = opts.map((o) => o.textContent);
+    const picked = values.map((w) => opts.find((o) => o.value === String(w)) ?? opts[matchOption(w, texts)?.index]).filter(Boolean);
     if (picked.length !== values.length || !picked.length) return result(entry, "unconfirmed", "No matching option.");
     env.focus(el);
     if (entry.record.kind === "multiselect") for (const o of picked) o.selected = true;
@@ -81,15 +88,15 @@
     const ids = ["aria-controls", "aria-owns"].map((k) => attr(input, k)).filter(Boolean);
     for (const id of ids) {
       const box = dom.getById(id);
-      const opts = box ? [...box.querySelectorAll('[role="option"]')].filter((o) => dom.isVisible(o)) : [];
+      const opts = box ? [...box.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o)) : [];
       if (opts.length) return opts;
     }
     let node = input.parentElement;
     for (let depth = 0; depth < 4 && node; depth++, node = node.parentElement) {
-      const opts = [...node.querySelectorAll('[role="option"]')].filter((o) => dom.isVisible(o));
+      const opts = [...node.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
       if (opts.length) return opts;
     }
-    return [...dom.root.querySelectorAll('[role="option"]')].filter((o) => dom.isVisible(o));
+    return [...dom.root.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
   }
 
   function comboShows(input, text, displayOnly) {
@@ -97,38 +104,74 @@
     return shown !== "" && shown.includes(foldText(text));
   }
 
-  async function chooseOne(input, text, env, dom, displayOnly) {
+  function looseMatches(wanted, texts) {
+    const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const want = key(wanted);
+    if (want.length < 3) return [];
+    let hits = texts.flatMap((t, i) => (` ${key(t)} `.includes(` ${want} `) ? [i] : []));
+    if (hits.length > 1) {
+      const head = key(String(wanted).split(",")[0]);
+      hits = hits.filter((i) => key(String(texts[i]).split(",")[0]) === head);
+    }
+    return hits;
+  }
+
+  function pickIndexes(text, texts, loose) {
+    const strict = matchCandidates(text, texts)?.indexes ?? [];
+    if (!loose || strict.length === 1) return strict;
+    const near = looseMatches(text, texts);
+    return near.length || !strict.length ? near : strict;
+  }
+
+  async function dropTyped(input, env) {
+    env.setValue(input, "");
+    env.dispatch(input, "input", { inputType: "deleteContentBackward" });
+    env.blur(input);
+    await env.tick();
+  }
+
+  async function chooseOne(input, text, env, dom, displayOnly, loose = false) {
     env.focus(input);
     env.dispatch(input, "mousedown");
     env.click(input);
     env.setValue(input, text);
     env.dispatch(input, "input", { inputType: "insertText", data: text });
+    if (!displayOnly) env.key(input, text.slice(-1));
     const options = await env.waitFor(() => {
       const opts = visibleOptions(input, dom);
       return opts.length ? opts : null;
-    }, OPTION_WAIT_MS);
-    if (!options) return "No option list opened.";
-    const index = options.findIndex((o) => sameText(o.textContent, text));
-    if (index < 0) return "No option matched exactly.";
+    }, displayOnly ? OPTION_WAIT_MS : TYPEAHEAD_WAIT_MS);
+    const fail = async (reason) => {
+      if (!displayOnly) await dropTyped(input, env);
+      return reason;
+    };
+    if (!options) return fail("No option list opened.");
+    const indexes = pickIndexes(text, options.map((o) => o.textContent), loose);
+    if (!indexes.length) return fail("No option matched.");
+    if (indexes.length > 1) return fail("More than one option matched.");
+    const index = indexes[0];
+    const chosen = collapse(options[index].textContent);
     env.dispatch(options[index], "mousedown");
     env.click(options[index]);
     await env.tick();
-    if (!comboShows(input, text, displayOnly) && index === 0) {
+    if (displayOnly && !comboShows(input, chosen, displayOnly) && index === 0) {
       env.key(input, "ArrowDown");
       env.key(input, "Enter");
       await env.tick();
     }
     env.blur(input);
     await env.tick();
-    if (comboShows(input, text, displayOnly)) return "";
-    return "The choice did not stick.";
+    if (comboShows(input, chosen, displayOnly)) return "";
+    return fail("The choice did not stick.");
   }
 
   async function fillCombobox(entry, wanted, env, dom) {
     const values = (Array.isArray(wanted) ? wanted : [wanted]).map((v) => String(v ?? "")).filter(Boolean);
     if (!values.length) return result(entry, "unconfirmed", "No value to choose.");
+    const displayOnly = entry.record.kind !== "text";
+    const loose = !displayOnly && isLocationField(entry.record);
     for (const v of values) {
-      const problem = await chooseOne(entry.el, v, env, dom, entry.record.kind !== "text");
+      const problem = await chooseOne(entry.el, v, env, dom, displayOnly, loose);
       if (problem) return result(entry, "unconfirmed", problem);
     }
     return result(entry, "filled");
@@ -145,7 +188,7 @@
   function memberIndex(entry, wanted) {
     const opts = entry.record.options;
     let i = opts.findIndex((o) => o.value === String(wanted));
-    if (i < 0) i = opts.findIndex((o) => sameText(o.text, wanted));
+    if (i < 0) i = matchOption(wanted, opts.map((o) => o.text))?.index ?? -1;
     return i;
   }
 

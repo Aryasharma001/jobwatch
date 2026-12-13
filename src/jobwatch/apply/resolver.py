@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .answers import SKIP, option_key
 from .forms import Question, read_form
+from .synonyms import crosses, pick_synonym
 
 # --------------------------------------------------------------------------------------------------------------- dataclasses
 
@@ -122,7 +123,8 @@ def pick_option(value: Any, options: Sequence[str], unit: Optional[str] = None) 
     """Choose the option that means `value`, or None when nothing (or more than one thing) fits. unit: "days" | "years" | None.
 
     bool -> Yes/No style options; numbers -> exact text or the single numeric range that contains them ("1-3 years", "30+ days",
-    "Less than 30 days"); text -> exact, then prefix, then whole-word containment (each stage must be unambiguous).
+    "Less than 30 days"); text -> exact, then synonym group, then prefix, then whole-word containment (each stage must be unambiguous;
+    prefix and containment never reach a different known name or cross between decline and non-decline wording).
     """
     options = [o for o in options if o is not None]
     if not options or value is None:
@@ -143,13 +145,16 @@ def pick_option(value: Any, options: Sequence[str], unit: Optional[str] = None) 
             return pts[0]
         cont = [o for o, r in ranges if r is not None and _in(num, r)]
         return cont[0] if len(cont) == 1 else None
+    syn = pick_synonym(s, options)
+    if syn is not None:
+        return syn
     ns = _norm_text(s)
     if len(ns) < 3:
         return None
     for stage in (lambda no: no.startswith(ns) or (len(no) >= 3 and ns.startswith(no)),
                   lambda no: re.search(r"\b" + re.escape(ns) + r"\b", no) is not None or
                   (len(no) >= 3 and re.search(r"\b" + re.escape(no) + r"\b", ns) is not None)):
-        hits = [o for o in options if stage(_norm_text(o))]
+        hits = [o for o in options if stage(_norm_text(o)) and not crosses(s, o)]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -446,6 +451,9 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
 
     # 7. Profile-backed label rules.
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
+    decided, hinted = _hint_rule(q, label, key, answers)
+    if decided:
+        return hinted
     if key is None:
         return None
     if key in ("authorized_to_work", "needs_sponsorship"):
@@ -539,6 +547,49 @@ def _combined_work_auth(q: Question, label: str, answers: Dict[str, Any]) -> Opt
     if auth is None or spons is None:
         return None
     return _choose(q, auth and not spons, "profile: authorized and sponsorship", key="authorized_to_work")
+
+
+# HTML Standard autofill field names (form-control-infrastructure.html#autofill) whose meaning is a profile key.
+_AUTOFILL_KEYS = {"name": "full_name", "given-name": "first_name", "family-name": "last_name", "email": "email", "tel": "phone",
+                  "tel-national": "phone", "organization": "current_company", "organization-title": "current_title",
+                  "address-level2": "city", "country": "country", "country-name": "country", "url": "website"}
+_AUTOFILL_CONTACT = ("email", "tel", "tel-national")
+# data-qa ids on the public Lever apply page (tests/apply/fixtures/html/lever_form.html).
+_AUTOMATION_KEYS = {"name-input": "full_name", "email-input": "email", "phone-input": "phone", "org-input": "current_company"}
+
+
+def _hint_rule(q: Question, label: str, label_key: Optional[str], answers: Dict[str, Any]) -> Tuple[bool, Optional[Fill]]:
+    """The page's own autocomplete / automation id as a second opinion on the label: (decided, fill). Not decided when there is no
+    usable hint or it agrees with the label ("url" fits any web address label); a hint that disagrees with the label, or with the
+    other hint, decides "no answer". Only a bare "Name" label gives way to a hint asking for the first or last name."""
+    toks = [t for t in re.split(r"[\t\n\f\r ]+", q.hints.get("autocomplete", "").lower()) if t]
+    if toks and toks[-1] == "webauthn":
+        toks.pop()
+    field_name = toks.pop() if toks else ""
+    if toks and toks[0].startswith("section-"):
+        toks.pop(0)
+    if toks and toks[0] in ("home", "mobile") and field_name in _AUTOFILL_CONTACT:
+        toks.pop(0)
+    auto = _AUTOFILL_KEYS.get(field_name) if not toks else None
+    keys = {k for k in (auto, _AUTOMATION_KEYS.get(q.hints.get("automation", ""))) if k}
+    if not keys:
+        return False, None
+    key = keys.pop()
+    if keys:
+        return True, None
+    if key == label_key or (key == "website" and label_key in ("linkedin", "github")):
+        return False, None
+    if label_key is not None and not (label_key == "full_name" and key in ("first_name", "last_name")
+                                      and re.fullmatch(r"(your )?name", label)):
+        return True, None
+    if _ORIGIN_RE.search(label) or _TRUTH_RE.search(label) or _IDENTITY_RE.search(label) or _PAY_RE.search(label):
+        return True, None
+    raw = f"{answers.get('first_name', '')} {answers.get('last_name', '')}".strip() if key == "full_name" else answers.get(key)
+    if raw is None or raw == "" or q.kind not in ("text", "select") or (key == "full_name" and q.kind != "text") \
+            or (field_name == "country" and q.kind != "select") or (field_name == "tel-national" and str(raw).startswith("+")):
+        return True, None
+    how = f"autocomplete {field_name}" if auto == key else f"field id {q.hints.get('automation')}"
+    return True, _choose(q, raw, f"profile: {key} (page {how})", key=key)
 
 
 # ------------------------------------------------------------------------------------------------------------------ planning

@@ -11,7 +11,8 @@
         "id": "email",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "email",
@@ -31,7 +32,8 @@
         "id": "gdpr",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",
@@ -51,7 +53,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",

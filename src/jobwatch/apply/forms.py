@@ -42,6 +42,7 @@ class Question:
     options: List[str] = field(default_factory=list)
     ftype: str = ""                 # the ATS' own field type (informational)
     widget: str = ""                # one of WIDGETS
+    hints: Dict[str, str] = field(default_factory=dict)   # the page's own "autocomplete" / "automation" attribute values
 
     def asdict(self) -> Dict[str, Any]:
         return asdict(self)

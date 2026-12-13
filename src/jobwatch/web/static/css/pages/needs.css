@@ -13,6 +13,8 @@
 
   .needs__mode { margin-block-start: var(--s-7); }
 
+  .needs__why { display: grid; gap: var(--s-5); }
+
   .need {
     display: grid;
     gap: var(--s-3);

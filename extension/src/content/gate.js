@@ -83,6 +83,14 @@
     return findButton(root, dom, NEXT_TEXT);
   }
 
+  // Evidence of a form that is sent somewhere: a disabled or not yet visible Submit still counts.
+  function hasSubmitControl(root) {
+    return [...root.querySelectorAll('button, input[type="submit"], [role="button"]')].some((el) => {
+      const text = buttonText(el);
+      return SUBMIT_TEXT.test(text) || NEXT_TEXT.test(text) || String(el.getAttribute("type") ?? "").toLowerCase() === "submit";
+    });
+  }
+
   function snapshot(root, dom, location) {
     return { url: location.href, text: dom.visibleText(root) };
   }
@@ -98,5 +106,5 @@
     return outcome ?? { kind: "timeout" };
   }
 
-  ns.gate = Object.freeze({ pageChallenge, decideSubmit, formScope, findButton, findSubmit, findNext, snapshot, awaitOutcome });
+  ns.gate = Object.freeze({ pageChallenge, decideSubmit, formScope, findButton, findSubmit, findNext, hasSubmitControl, snapshot, awaitOutcome });
 })((globalThis.JobwatchHelper ??= {}));

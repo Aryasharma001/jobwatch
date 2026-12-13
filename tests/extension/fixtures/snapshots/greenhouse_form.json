@@ -11,7 +11,8 @@
         "id": "first_name",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -31,7 +32,8 @@
         "id": "last_name",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -51,7 +53,8 @@
         "id": "email",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -71,7 +74,8 @@
         "id": "phone",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "tel",
@@ -91,7 +95,8 @@
         "id": "candidate-location",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "combobox",
@@ -111,7 +116,8 @@
         "id": "resume",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -131,7 +137,8 @@
         "id": "cover_letter",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -151,7 +158,8 @@
         "id": "question_9000001",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -171,7 +179,8 @@
         "id": "question_9000003",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -204,7 +213,8 @@
         "id": "question_9000004",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -229,7 +239,8 @@
         "id": "question_9000005",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -258,7 +269,8 @@
         "id": "question_9000008",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -291,7 +303,8 @@
         "id": "question_9000009",
         "autocomplete": "off",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -328,7 +341,8 @@
         "id": "question_9000010",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "textarea",
       "type": "textarea",
@@ -348,7 +362,8 @@
         "id": "question_9000016",
         "autocomplete": "",
         "legend": "",
-        "section": "Software Engineer, Platform"
+        "section": "Software Engineer, Platform",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",

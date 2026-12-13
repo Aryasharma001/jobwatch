@@ -14,6 +14,7 @@ from ...ext import VERSION, files, outcome, pairing
 from ...ext import learn as ext_learn
 from ...ext import plan as ext_plan
 from ...ext import queue as ext_queue
+from ...ext import reasons as ext_reasons
 from ...ext.guard import State, client_key, state_for
 from ...models import Profile
 from ..routing import Resp
@@ -100,10 +101,13 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     job = _job(app, req.json.get("job_id"))
     if job is None:
         return _err(404, "unknown job_id")
+    mode = _mode()
     try:
-        return _json(ext_plan.build(job, req.json, _answers(), _mode()))
+        response = ext_plan.build(job, req.json, _answers(), mode)
     except ext_plan.BadPlan as e:
         return _err(400, str(e))
+    ext_reasons.observe(st, job, req.json, response, mode)
+    return _json(response)
 
 
 def resume(app: Any, st: State, req: "_ExtReq") -> Resp:
@@ -123,7 +127,8 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
     if job is None:
         return _err(404, "unknown job_id")
     try:
-        return _json(outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation")))
+        return _json(outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation"),
+                                      req.json.get("detail")))
     except outcome.BadRequest as e:
         return _err(400, str(e))
 

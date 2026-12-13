@@ -20,7 +20,7 @@ from . import paths, posting_time
 from .matching import TIER_RANK, location_variants
 from .models import APP_STATUSES, JOB_STATES, TIERS, Company, Fit, Job
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _TABLES = [
     """CREATE TABLE IF NOT EXISTS companies(
@@ -40,6 +40,11 @@ _TABLES = [
     """CREATE TABLE IF NOT EXISTS applications(
         id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
         status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', screenshot TEXT NOT NULL DEFAULT '', time TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS apply_attempts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        time TEXT NOT NULL, via TEXT NOT NULL DEFAULT '', vendor TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0,
+        reasons TEXT NOT NULL DEFAULT '[]', questions TEXT NOT NULL DEFAULT '[]', req_done INTEGER NOT NULL DEFAULT 0,
+        req_total INTEGER NOT NULL DEFAULT 0, all_done INTEGER NOT NULL DEFAULT 0, all_total INTEGER NOT NULL DEFAULT 0)""",
     "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, level TEXT NOT NULL, "
     "message TEXT NOT NULL)",
@@ -66,6 +71,7 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_verdict ON jobs(apply_verdict) WHERE apply_verdict != ''",
     "CREATE INDEX IF NOT EXISTS ix_apps_job ON applications(job_id, id)",
     "CREATE INDEX IF NOT EXISTS ix_apps_time ON applications(time)",
+    "CREATE INDEX IF NOT EXISTS ix_attempts_time ON apply_attempts(time)",
 ]
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
@@ -75,6 +81,7 @@ _FIT_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_y
 _DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineering role) is shown only when asked for
 _REMOTE_RX = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere", re.I)
 _MAX_EVENTS = 5000
+_MAX_ATTEMPTS = 5000
 _UNUSUAL_REASON = '%"unusual title: description needed"%'
 _UNUSUAL_WHERE = "tier='other' AND needs_description=1 AND state != 'dismissed' AND reasons LIKE ?"
 
@@ -595,6 +602,30 @@ class Store:
         with self._lock:
             return self._conn.execute("SELECT COUNT(DISTINCT job_id) FROM applications WHERE time >= ? "
                                       "AND status IN ('FILLED','SUBMITTED','UNCONFIRMED')", (today,)).fetchone()[0]
+
+    def add_attempt(self, job_id: int, via: str, vendor: str, completed: bool, reasons: List[str], questions: List[str],
+                    req_done: int, req_total: int, all_done: int, all_total: int) -> None:
+        """One apply attempt: why it needed the user (reason codes) and how much of its form was answered. No answers are kept."""
+        with self._tx() as db:
+            cur = db.execute("INSERT INTO apply_attempts(job_id, time, via, vendor, completed, reasons, questions, req_done, "
+                             "req_total, all_done, all_total) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                             (job_id, _now(), via, vendor, int(bool(completed)), json.dumps(list(reasons)),
+                              json.dumps(list(questions)), req_done, req_total, all_done, all_total))
+            if cur.lastrowid % 500 == 0:
+                db.execute("DELETE FROM apply_attempts WHERE id <= ?", (cur.lastrowid - _MAX_ATTEMPTS,))
+
+    def attempts_since(self, since: str) -> List[Dict[str, Any]]:
+        """Apply attempts at or after `since` (local ISO time), newest first, with `reasons` and `questions` as lists."""
+        with self._lock:
+            rows = self._conn.execute("SELECT job_id, time, via, vendor, completed, reasons, questions, req_done, req_total, "
+                                      "all_done, all_total FROM apply_attempts WHERE time >= ? ORDER BY id DESC LIMIT ?",
+                                      (since, _MAX_ATTEMPTS)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["reasons"], d["questions"] = (json.loads(d[k]) for k in ("reasons", "questions"))
+            out.append(d)
+        return out
 
     def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
         """Write every application event (oldest first) as CSV: time, company, title, location, url, fit, status, note."""

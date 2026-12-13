@@ -38,6 +38,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from . import notify as _notify
+from .ext import reasons as _reasons
 
 UNATTENDED, ASSIST = "unattended", "assist"
 IDLE_EXIT_S = 5.0
@@ -399,7 +400,9 @@ class ApplyWorker:
         mins = max(1, int(round(limit / 60.0))) if limit >= 60 else 0
         took = f"{mins} min" if mins else f"{limit:g} s"
         try:
-            store.set_application(job_id, "ERROR", f"stopped after {took} without finishing (the page did not respond)")
+            note = f"stopped after {took} without finishing (the page did not respond)"
+            store.set_application(job_id, "ERROR", note)
+            _reasons.run_attempt(store, store.get_job(job_id) or {"id": job_id}, "ERROR", note)
             store.log_event("warn", f"apply watchdog: job {job_id} took longer than {took}, its slot goes to the next job")
         except Exception:
             pass
@@ -433,6 +436,7 @@ class ApplyWorker:
             store.set_verdict(job_id, verdict, why)
         if verdict == "alert":       # a site we cannot fill: never open a browser, send the user the link
             store.set_application(job_id, "SKIPPED", why)
+            _reasons.run_attempt(store, job, "SKIPPED", why)
             if job.get("tier") == "strong":
                 eng._apply_now_alert(dict(job, apply_reason=why))
             return
@@ -444,6 +448,7 @@ class ApplyWorker:
             plan = api.build_plan(job, answers)
         except Exception as e:
             store.set_application(job_id, "ERROR", f"could not read the form: {type(e).__name__}")
+            _reasons.run_attempt(store, job, "ERROR", "could not read the form")
             on_event("error", f"could not read the form for {label}: {type(e).__name__}")
             return
         verdict, why = eng._preflight(api, job, plan)
@@ -454,6 +459,7 @@ class ApplyWorker:
             cats = ", ".join(sorted(eng._plan_categories(plan, missing)))
             labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
             store.set_application(job_id, "NEEDS_HUMAN", f"missing: {labels} [{cats}]")
+            _reasons.run_attempt(store, job, "NEEDS_HUMAN", f"missing: {labels} [{cats}]", plan)
             _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {len(missing)} question(s) "
                            f"need your answer before I can apply ({cats}).", True, "A job needs your answer.",
                            link="/needs-you", job_id=job_id, kind="needs")
@@ -484,6 +490,8 @@ class ApplyWorker:
             if stop is not None and stop.is_set() and status == "ERROR":
                 return              # the watchdog already recorded this job as ERROR
         store.set_application(job_id, status, note or "")
+        if status != "SKIPPED":
+            _reasons.run_attempt(store, job, status, note or "", plan, auto_submit)
         _notify_outcome(job, job_id, status, note)
 
 

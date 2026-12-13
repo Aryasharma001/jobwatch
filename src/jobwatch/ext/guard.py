@@ -1,4 +1,5 @@
-"""Per-app bridge state: injectable clock, request-rate window, bad-credential lockout, job leases and reported stages.
+"""Per-app bridge state: injectable clock, request-rate window, bad-credential lockout, job leases, reported stages and what
+the plan endpoint saw of each running form (`observed`, see reasons.Observed).
 
 Rate and lockout are keyed by client address only (the Origin header is chosen by the caller). FAIL_LIMIT failures from every
 client together within FAIL_WINDOW_S also burn the outstanding pairing code, so a new one must be minted. The per-client tables
@@ -35,6 +36,7 @@ class State:
         self._locked_until: Dict[str, float] = {}
         self.leases: Dict[int, float] = {}
         self.stages: Dict[int, str] = {}
+        self.observed: Dict[int, Any] = {}
 
     def admit(self, client: str) -> Optional[int]:
         """None when the request may proceed, else the Retry-After seconds (locked out or over the rate)."""

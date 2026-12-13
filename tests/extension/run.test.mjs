@@ -160,6 +160,7 @@ test("fields the user already typed in are never overwritten", async () => {
 test("conditional fields revealed by an answer are planned in a second round, only the new ones", async () => {
   const doc = parseHTML(`<!doctype html><html><body><form>
     <div><label for="email">Email *</label><input id="email" type="email"></div>
+    <div><label for="name">Full name</label><input id="name" type="text"></div>
     <fieldset><legend>Need sponsorship? *</legend><label><input type="radio" name="sp" value="yes">Yes</label><label><input type="radio" name="sp" value="no">No</label></fieldset>
     <div id="more" hidden><label for="visa">Which visa? *</label><input id="visa" type="text"></div>
     <button type="submit">Submit application</button></form><div id="ok" hidden>Thank you for applying!</div></body></html>`);
@@ -173,13 +174,13 @@ test("conditional fields revealed by an answer are planned in a second round, on
     ],
   });
   await h.run();
-  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email", "name:sp"], ["id:visa"]]);
+  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email", "id:name", "name:sp"], ["id:visa"]]);
   assert.deepEqual([h.final().stage, h.final().confirmation], ["submitted", true]);
 });
 
 test("multi-step wizard: Next only after the gate passes, new step planned separately", async () => {
   const doc = parseHTML(`<!doctype html><html><body><form>
-    <div id="s1"><label for="email">Email *</label><input id="email" type="email"><button type="button" id="next">Next</button></div>
+    <div id="s1"><label for="email">Email *</label><input id="email" type="email"><div><label for="name">Full name</label><input id="name" type="text"></div><button type="button" id="next">Next</button></div>
     <div id="s2" hidden><label for="phone">Phone *</label><input id="phone" type="tel"><button type="submit">Submit</button></div>
     </form><div id="ok" hidden>Your application has been submitted.</div></body></html>`);
   doc.getElementById("next").addEventListener("click", () => { doc.getElementById("s1").hidden = true; doc.getElementById("s2").hidden = false; });
@@ -189,11 +190,11 @@ test("multi-step wizard: Next only after the gate passes, new step planned separ
     plans: [{ fills: [{ ref: "id:email", action: "fill", value: "test@example.com" }], submit_allowed: true }, { fills: [{ ref: "id:phone", action: "fill", value: "9876543210" }], submit_allowed: true }],
   });
   await h.run();
-  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email"], ["id:phone"]]);
+  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email", "id:name"], ["id:phone"]]);
   assert.deepEqual(h.clicks(), ["next", "button"]);
   assert.deepEqual(h.reports.map((r) => r.stage), ["filled", "filled", "submitted"]);
 
-  const stuck = parseHTML(`<!doctype html><html><body><form><div><label for="email">Email *</label><input id="email" type="email"><button type="button" id="next">Next</button></div></form></body></html>`);
+  const stuck = parseHTML(`<!doctype html><html><body><form><div><label for="email">Email *</label><input id="email" type="email"><div><label for="name">Full name</label><input id="name" type="text"></div><button type="button" id="next">Next</button></div></form></body></html>`);
   const h2 = harness(stuck, { href: "https://careers.acme.example/apply", plans: [{ fills: [], submit_allowed: true }] });
   await h2.run();
   assert.equal(h2.final().stage, "needs_human");
@@ -223,6 +224,7 @@ test("deny-listed host, empty frame, and plan errors", async () => {
 
 const RELOCATE_FORM = `<!doctype html><html><body><form>
   <div><label for="email">Email *</label><input id="email" type="email"></div>
+  <div><label for="name">Full name</label><input id="name" type="text"></div>
   <fieldset><legend>Willing to relocate? *</legend><label><input type="radio" name="reloc" value="yes" required>Yes</label><label><input type="radio" name="reloc" value="no" required checked>No</label></fieldset>
   <fieldset><legend>Need sponsorship? *</legend><label><input type="radio" name="sp" value="yes">Yes</label><label><input type="radio" name="sp" value="no">No</label></fieldset>
   <div id="more" hidden><label for="visa">Which visa? *</label><input id="visa" type="text"></div>
@@ -248,7 +250,7 @@ function relocateHarness(round1, { onRound2 = () => {} } = {}) {
 test("a required answer missing in round 1 still blocks after round 2 allows submitting (page default hides it)", async () => {
   const { doc, h } = relocateHarness({ submit_allowed: false });
   await h.run();
-  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email", "name:reloc", "name:sp"], ["id:visa"]], "round 2 plans only the conditional field");
+  assert.deepEqual(h.planBodies.map((b) => b.fields.map((f) => f.ref)), [["id:email", "id:name", "name:reloc", "name:sp"], ["id:visa"]], "round 2 plans only the conditional field");
   assert.equal(doc.querySelector('input[value="no"][name="reloc"]').checked, true, "the page default makes the field look answered");
   assert.equal(h.final().stage, "needs_human");
   assert.match(h.final().note, /Needs your answer: Willing to relocate\?/);
@@ -321,7 +323,7 @@ test("submit is looked up only in the application's form, never in a decoy newsl
   assert.deepEqual([h.final().stage, h.final().confirmation], ["submitted", true]);
 });
 
-test("filled fields in two forms refuse submission; no submit in the application's form never falls back to the decoy", async () => {
+test("filled fields in two forms refuse submission; an application form without a submit control is not filled and never falls back to the decoy", async () => {
   const both = decoy();
   const h = harness(both.doc, { href: "https://careers.acme.example/apply", plans: [{ fills: [...APPLY_FILLS, { ref: "id:nl-email", action: "fill", value: "test@example.com" }], submit_allowed: true }] });
   await h.run();
@@ -333,8 +335,7 @@ test("filled fields in two forms refuse submission; no submit in the application
   bare.doc.getElementById("apply-submit").remove();
   const h2 = harness(bare.doc, { href: "https://careers.acme.example/apply", plans: [{ fills: APPLY_FILLS, submit_allowed: true }] });
   await h2.run();
-  assert.equal(h2.final().stage, "needs_human");
-  assert.match(h2.final().note, /No submit button was found/);
+  assert.deepEqual([h2.final().stage, h2.final().note, h2.planBodies.length], ["empty", "No application form was found on the page. It may need you to click Apply first.", 0]);
   assert.deepEqual(bare.clicked, []);
 });
 
@@ -349,4 +350,57 @@ test("without a form element the nearest container of the filled fields scopes t
   await h.run();
   assert.deepEqual(h.clicks().filter((c) => c === "promo-submit" || c === "go"), ["go"]);
   assert.equal(h.final().stage, "submitted");
+});
+
+test("a field whose fill throws becomes unconfirmed, the other fields are still filled, and nothing is submitted", async () => {
+  const { doc } = recruitee();
+  const h = harness(doc, { plans: [{ fills: FULL_FILLS, submit_allowed: true }] });
+  const setValue = h.env.setValue;
+  h.env.setValue = (el, v) => {
+    if (el.id === "input-candidate.email-radix-:R2:") throw new Error("secret internal failure at line 7");
+    setValue(el, v);
+  };
+  await h.run();
+  assert.equal(h.final().stage, "needs_human");
+  assert.deepEqual(h.final().detail.unconfirmed, ["Email address"]);
+  assert.equal(h.final().detail.filled, 9);
+  assert.match(h.final().note, /1 field\(s\) did not keep their value/);
+  assert.doesNotMatch(JSON.stringify(h.reports), /secret internal failure/);
+  assert.equal(doc.getElementById("input-candidate.phone-radix-:R3:").value, "+91 98765 43210");
+  assert.ok(!h.clicks().includes("button"));
+  assert.equal(doc.getElementById("result").hidden, true);
+});
+
+const NO_FORM_NOTE = "No application form was found on the page. It may need you to click Apply first.";
+
+test("a careers page with a cookie banner, a search box and a footer newsletter is never planned, filled or submitted", async () => {
+  const doc = loadFixture("careers_page.html");
+  const h = harness(doc, {
+    href: "https://careers.acme.example/jobs",
+    plans: [{ fills: [{ ref: "id:footer-form-email", action: "fill", value: "test@example.com" }, { ref: "id:footer-form-name", action: "fill", value: "Test User" }, { ref: "id:cookie-analytics", action: "check", value: true }], submit_allowed: true }],
+  });
+  await h.run();
+  assert.deepEqual(h.reports.map((r) => [r.stage, r.note]), [["empty", NO_FORM_NOTE]]);
+  assert.equal(h.planBodies.length, 0);
+  assert.deepEqual(h.env.log, []);
+  assert.equal(doc.getElementById("footer-form-email").value, "");
+  assert.equal(doc.getElementById("cookie-analytics").checked, false);
+});
+
+test("application-form evidence: real ATS forms qualify; chrome, newsletter, search and login fields do not", () => {
+  const { hasApplicationForm } = ns.run;
+  const { scanFields } = ns.scan;
+  const check = (doc) => hasApplicationForm(scanFields(doc, makeDom(doc)));
+  for (const name of ["greenhouse_form", "lever_form", "ashby_form", "recruitee_form", "newsletter_decoy"]) assert.equal(check(loadFixture(`${name}.html`)), true, name);
+  assert.equal(check(loadFixture("careers_page.html")), false);
+  const page = (body) => parseHTML(`<!doctype html><html><body>${body}</body></html>`);
+  const pair = `<label for="n">Full name</label><input id="n" type="text"><label for="e">Email</label><input id="e" type="email">`;
+  assert.equal(check(page(`<form>${pair}<button type="submit">Submit application</button></form>`)), true);
+  assert.equal(check(page(`<form>${pair}</form>`)), false, "no control sends it");
+  assert.equal(check(page(`<form><label for="e">Email</label><input id="e" type="email"><button type="submit">Submit</button></form>`)), false, "one identity field");
+  assert.equal(check(page(`<aside><form>${pair}<button type="submit">Submit</button></form></aside>`)), false, "page chrome");
+  assert.equal(check(page(`<form id="newsletter-signup"><label for="n">Full name</label><input id="n" name="newsletter_name" type="text"><label for="e">Email</label><input id="e" name="newsletter_email" type="email"><button type="submit">Submit</button></form>`)), false, "newsletter");
+  assert.equal(check(page(`<form>${pair}<label for="p">Password</label><input id="p" type="password"><button type="submit">Submit</button></form>`)), false, "login");
+  assert.equal(check(page(`<form><label for="cv">Upload</label><input id="cv" type="file"><button type="button" disabled>Submit application</button></form>`)), true, "a resume input and a disabled Submit");
+  assert.equal(check(page(`<div id="app">${pair}<div role="button">Next</div></div>`)), true, "a formless container with Next");
 });

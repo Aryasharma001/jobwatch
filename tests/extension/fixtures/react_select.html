@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- Closed react-select comboboxes as a job-boards form renders them: no listbox exists until the menu opens. Fixture-only:
+     data-options holds the menu entries the test behaviour renders while a menu is open; data-mode="autoselect" marks a menu
+     that wrongly commits its first entry on ArrowDown. Names and texts are neutral fakes. -->
+<html lang="en"><head><meta charset="utf-8"><title>Data Analyst - Acme Corp</title></head>
+<body>
+<h1>Data Analyst</h1>
+<form id="application-form">
+  <div class="field"><label id="first_name-label" for="first_name">First Name<span class="required">*</span></label><input id="first_name" type="text" aria-required="true"></div>
+  <div class="field"><label for="candidate-location">Location (City)<span>*</span></label>
+    <div class="select-shell" data-async="true"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Start typing...</div><div class="select__input-container"><input id="candidate-location" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" type="text" autocomplete="off"></div></div></div></div></div>
+  <div class="select__container">
+    <label id="question_1-label" for="question_1" class="label select__label">Will you now or in the future require visa sponsorship?<span class="required">*</span></label>
+    <div class="select-shell" data-options='["Yes","No"]'><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="question_1" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="question_1-label" aria-required="true" type="text" autocomplete="off"></div></div></div></div>
+  </div>
+  <div class="select__container">
+    <label id="gender-label" for="gender" class="label select__label">Gender</label>
+    <div class="select-shell" data-options='["Man","Woman","Non-binary","I do not wish to answer"]'><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="gender" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div></div></div>
+  </div>
+  <div class="select__container">
+    <label id="country-label" for="country" class="label select__label">Country<span class="required"></span></label>
+    <div class="select-shell" data-options='["India","Indonesia","Ireland"]'><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="country" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div></div></div>
+  </div>
+  <div class="select__container">
+    <label id="question_2-label" for="question_2" class="label select__label">How did you hear about us?</label>
+    <div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="question_2" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div></div></div>
+  </div>
+  <div class="select__container">
+    <label id="question_3-label" for="question_3" class="label select__label">Preferred start month</label>
+    <div class="select-shell" data-mode="autoselect" data-options='["January","February"]'><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="question_3" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div></div></div>
+  </div>
+  <div class="checkbox__wrapper"><fieldset><legend class="label">I consent to Acme Corp storing my application data for 12 months.<span class="required">*</span></legend>
+    <div class="checkbox__input"><input type="checkbox" id="question_4" name="question_4[]" value="1"><label for="question_4">I Agree</label></div></fieldset></div>
+  <ul><li class="application-question custom-question"><div><div class="application-label full-width multiple-select"><div class="text">Please acknowledge that you have read the candidate privacy notice.<span class="required">✱</span></div></div><div class="application-field full-width required-field"><ul data-qa="checkboxes"><li><label><input type="checkbox" name="cards[11111111-0000-4000-8000-000000000009][field0]" value="Acknowledged" /><span class="application-answer-alternative">Acknowledged</span></label></li></ul></div></div></li></ul>
+  <div class="field"><label for="ko-name">이름 (필수)</label><input id="ko-name" type="text"></div>
+  <div class="field"><label for="ko-phone">연락처 필수 입력</label><input id="ko-phone" type="tel"></div>
+  <div class="field"><label for="ko-mail">[필수] 이메일</label><input id="ko-mail" type="email"></div>
+  <div class="field"><label for="ko-note">자기소개</label><input id="ko-note" type="text"></div>
+  <div class="field"><label for="star-op">Nationality ∗</label><input id="star-op" type="text"></div>
+  <div class="field required-field"><label for="cls-field">Notice period</label><input id="cls-field" type="text"></div>
+  <button type="submit">Submit application</button>
+</form>
+</body></html>

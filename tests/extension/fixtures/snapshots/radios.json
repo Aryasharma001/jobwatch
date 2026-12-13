@@ -11,7 +11,8 @@
         "id": "full-name",
         "autocomplete": "name",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -31,7 +32,8 @@
         "id": "preferred",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -51,7 +53,8 @@
         "id": "pronoun",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -71,7 +74,8 @@
         "id": "github",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -91,7 +95,8 @@
         "id": "portfolio",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -111,7 +116,8 @@
         "id": "years",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "number",
@@ -131,7 +137,8 @@
         "id": "notes",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "textarea",
       "type": "textarea",
@@ -151,7 +158,8 @@
         "id": "aria-req",
         "autocomplete": "",
         "legend": "",
-        "section": "About you"
+        "section": "About you",
+        "automation": ""
       },
       "kind": "text",
       "type": "text",
@@ -171,7 +179,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "Do you need visa sponsorship?",
-        "section": "Work eligibility"
+        "section": "Work eligibility",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",
@@ -200,7 +209,8 @@
         "id": "office-blr",
         "autocomplete": "",
         "legend": "Which offices could you work from?",
-        "section": "Work eligibility"
+        "section": "Work eligibility",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",
@@ -233,7 +243,8 @@
         "id": "",
         "autocomplete": "",
         "legend": "",
-        "section": "Work eligibility"
+        "section": "Work eligibility",
+        "automation": ""
       },
       "kind": "radio",
       "type": "radio",

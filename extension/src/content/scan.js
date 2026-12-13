@@ -9,10 +9,26 @@
   const BLOCK_TAGS = new Set(["br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6"]);
   const LABELISH_CLASS = /(?:^|[\s_-])(?:label|question|title|prompt)(?:$|[\s_-])/i;
   const PRESSED_CLASS = /(?:^|[\s_-])(?:active|selected|checked|pressed|is-on)(?:$|[\s_-])/i;
+  const AUTOMATION_ATTRS = ["data-automation-id", "data-qa", "data-testid", "data-test", "data-field"];
+  const MAX_AUTOMATION = 80;
+  const MAX_OPTIONS = 300;
+  const MAX_OPTION_TEXT = 120;
+  const MAX_PAYLOAD = 200_000;
+  const PROBE_WAIT_MS = 700;
+  const PROBE_BUDGET_MS = 12_000;
+  const OPTION_SEL = '[role="option"]';
+  const TYPEAHEAD_RESULTS = ".dropdown-results, .dropdown-location";
+  const DISPLAY_STOP = `[role="listbox"], ${OPTION_SEL}, .dropdown-container, ${TYPEAHEAD_RESULTS}`;
+  const GENERIC_TICK = /^(?:yes|ok|okay|i agree|agree|agreed|i accept|accept|accepted|i acknowledge|acknowledge|acknowledged|i understand|understood|i confirm|confirm|confirmed)[.!]?$/i;
+  const LOCATION_LABEL = /^(?:current |your |preferred )?(?:location|city|town)\b/i;
+  const LOCATION_KEY = /(?:^|[^a-z])(?:location|city)(?:[^a-z]|$)/i;
+  const LOCATION_AUTOCOMPLETE = /\b(?:address-level[12]|street-address|address-line\d)\b/i;
+  const probed = new WeakMap();
 
   const tag = (el) => String(el?.tagName ?? "").toLowerCase();
   const attr = (el, name) => (el?.getAttribute ? el.getAttribute(name) : null) ?? "";
   const has = (el, name) => Boolean(el?.hasAttribute?.(name));
+  const automationOf = (el) => AUTOMATION_ATTRS.map((a) => collapse(attr(el, a))).find(Boolean)?.slice(0, MAX_AUTOMATION) ?? "";
 
   function textOf(el) {
     let out = "";
@@ -150,9 +166,39 @@
     return container ? [...container.querySelectorAll('[role="option"]')] : [];
   }
 
+  function clipText(text) {
+    if (text.length <= MAX_OPTION_TEXT) return text;
+    const cut = text.slice(0, MAX_OPTION_TEXT);
+    const space = cut.lastIndexOf(" ");
+    return space > MAX_OPTION_TEXT / 2 ? cut.slice(0, space) : cut;
+  }
+
+  function capOptions(list) {
+    return { options: list.slice(0, MAX_OPTIONS).map((o) => ({ value: o.value, text: clipText(o.text) })), truncated: list.length > MAX_OPTIONS };
+  }
+
   function selectOptions(el) {
     const opts = el.options ? [...el.options] : [...el.querySelectorAll("option")];
     return opts.map((o) => ({ value: o.value ?? attr(o, "value"), text: collapse(o.textContent) })).filter((o) => o.value !== "");
+  }
+
+  function isTypeahead(el) {
+    if (attr(el, "data-qa") === "location-input" || attr(el, "class").split(/\s+/).includes("location-input")) return true;
+    return Boolean(el.parentElement?.querySelector(TYPEAHEAD_RESULTS));
+  }
+
+  function isLocationField(record) {
+    const s = record.signals ?? {};
+    return LOCATION_LABEL.test(record.label ?? "") || LOCATION_KEY.test(`${s.id ?? ""} ${s.name ?? ""}`) || LOCATION_AUTOCOMPLETE.test(s.autocomplete ?? "");
+  }
+
+  function requiredClasses(el, labelEls) {
+    const out = [attr(el, "class")];
+    for (const l of labelEls) if (l) out.push(attr(l, "class"), ...[...l.querySelectorAll("*")].map((d) => attr(d, "class")));
+    const own = new Set([el]);
+    let node = el.parentElement;
+    for (let depth = 0; depth < 3 && node && !containsControl(node, own); depth++, node = node.parentElement) out.push(attr(node, "class"));
+    return out;
   }
 
   function buttonGroupMembers(el) {
@@ -243,17 +289,19 @@
         excluded.push({ ref, reason });
         return;
       }
+      const capped = capOptions(info.options);
       const record = {
         ref, label: normalizeLabel(info.label), signals: info.signals, kind: cls.kind, type: cls.type,
-        required: info.required, options: info.options, accept: info.accept ?? "", multiple: info.multiple,
+        required: info.required, options: capped.options, accept: info.accept ?? "", multiple: info.multiple,
       };
+      if (capped.truncated) record.truncated = true;
       records.push(record);
       lookup.set(ref, { record, el: first, members: info.members, container: info.container ?? null });
     };
 
     const signalsFor = (s, label, extra) => ({
       label: normalizeLabel(label), aria: normalizeLabel(s.labelledby || s.ariaLabel), placeholder: s.placeholder ?? "",
-      name: "", id: "", autocomplete: "", legend: normalizeLabel(s.legend), section: "", ...extra,
+      name: "", id: "", autocomplete: "", legend: normalizeLabel(s.legend), section: "", automation: "", ...extra,
     });
 
     for (const { el, path } of ctx.order) {
@@ -267,7 +315,7 @@
         const nearby = nearbyLabel(el);
         push({ kind: "radio", type: "buttons" }, {
           members: buttons, container: el, label: firstNonEmpty(s.labelledby, s.ariaLabel, nearby, s.legend),
-          signals: signalsFor({ ...s, placeholder: "" }, nearby, { name: attr(el, "name"), id: attr(el, "id"), section: section() }),
+          signals: signalsFor({ ...s, placeholder: "" }, nearby, { name: attr(el, "name"), id: attr(el, "id"), section: section(), automation: automationOf(el) }),
           required: isRequired({ ariaRequired: attr(el, "aria-required") || null, labelTexts: [nearby, s.labelledby] }),
           options: buttons.map((b) => ({ value: collapse(b.textContent), text: collapse(b.textContent) })),
           multiple: false, refParts: { id: attr(el, "id"), name: attr(el, "name"), path },
@@ -289,7 +337,7 @@
         push({ kind: type, type }, {
           members, container, label: firstNonEmpty(legend, nearby, groupAria, legendText(fieldsetOf(el))),
           signals: signalsFor({ labelledby: groupAria, legend: legendText(fieldsetOf(el)) }, nearby, {
-            name: attr(el, "name"), id: attr(el, "id"), autocomplete: attr(el, "autocomplete"), section: section(),
+            name: attr(el, "name"), id: attr(el, "id"), autocomplete: attr(el, "autocomplete"), section: section(), automation: automationOf(el),
           }),
           required: members.some((m) => has(m, "required") || attr(m, "aria-required") === "true") || isRequired({ labelTexts: [legend, nearby, groupAria] }),
           options: members.map((m) => ({ value: attr(m, "value") || "on", text: optionText(m, ctx) })),
@@ -299,30 +347,57 @@
       }
 
       const s = labelSignals(el, ctx);
-      const combo = attr(el, "role") === "combobox" || ["list", "both"].includes(attr(el, "aria-autocomplete"));
+      const typeahead = t === "input" && type === "text" && isTypeahead(el);
+      const combo = typeahead || attr(el, "role") === "combobox" || ["list", "both"].includes(attr(el, "aria-autocomplete"));
       const listbox = combo ? comboListbox(el, ctx) : null;
-      const comboOptions = listOptions(listbox).map((o) => collapse(o.textContent)).filter(Boolean);
-      const multiple = t === "select" ? has(el, "multiple") : attr(listbox, "aria-multiselectable") === "true";
-      const cls = classify({ tag: t, type, role: attr(el, "role"), ariaAutocomplete: attr(el, "aria-autocomplete"), multiple, hasOptions: comboOptions.length > 0 });
+      const seen = combo ? probed.get(el) : null;
+      let comboOptions = listOptions(listbox).map((o) => collapse(o.textContent)).filter(Boolean);
+      if (!comboOptions.length && seen?.options.length) comboOptions = seen.options;
+      const multiple = t === "select" ? has(el, "multiple") : attr(listbox, "aria-multiselectable") === "true" || Boolean(seen?.multiple);
+      const cls = classify({ tag: t, type, role: typeahead ? "combobox" : attr(el, "role"), ariaAutocomplete: attr(el, "aria-autocomplete"), multiple, hasOptions: comboOptions.length > 0 });
       const labelText = s.for || s.wrap || s.labels;
-      const options = t === "select" ? selectOptions(el) : comboOptions.map((x) => ({ value: x, text: x }));
+      let options = t === "select" ? selectOptions(el) : comboOptions.map((x) => ({ value: x, text: x }));
+      let label = firstNonEmpty(labelText, s.labelledby, s.ariaLabel, s.nearby, s.placeholder, cls.kind === "checkbox" ? "" : s.legend, attr(el, "name"));
+      const questionTexts = [];
+      if (cls.kind === "checkbox" && GENERIC_TICK.test(label)) {
+        questionTexts.push(ownLegend([el]), nearbyLabel(el));
+        const question = firstNonEmpty(...questionTexts, sectionOf(el));
+        if (question) {
+          options = [{ value: attr(el, "value") || "on", text: label }];
+          label = question;
+        }
+      }
+      const labelEls = [ctx.labelsFor.get(attr(el, "id")), closest(el.parentElement, (n) => tag(n) === "label"), ...(el.labels ?? [])];
       push(cls, {
         members: [el],
-        label: firstNonEmpty(labelText, s.labelledby, s.ariaLabel, s.nearby, s.placeholder, cls.kind === "checkbox" ? "" : s.legend, attr(el, "name")),
-        signals: signalsFor(s, labelText || s.nearby, { name: attr(el, "name"), id: attr(el, "id"), autocomplete: attr(el, "autocomplete"), section: section() }),
-        required: isRequired({ requiredAttr: has(el, "required"), ariaRequired: attr(el, "aria-required") || null, labelTexts: [labelText || s.nearby, s.labelledby] }),
+        label,
+        signals: signalsFor(s, labelText || s.nearby, { name: attr(el, "name"), id: attr(el, "id"), autocomplete: attr(el, "autocomplete"), section: section(), automation: automationOf(el) }),
+        required: isRequired({
+          requiredAttr: has(el, "required"), ariaRequired: attr(el, "aria-required") || null,
+          labelTexts: [labelText || s.nearby, s.labelledby, ...questionTexts], classNames: requiredClasses(el, labelEls),
+        }),
         options, accept: type === "file" ? attr(el, "accept") : "", multiple: type === "file" ? has(el, "multiple") : multiple,
         refParts: { id: attr(el, "id"), name: attr(el, "name"), path },
       });
     }
+    fitPayload(records);
     return { records, lookup, excluded };
+  }
+
+  function fitPayload(records) {
+    while (JSON.stringify(records).length > MAX_PAYLOAD) {
+      const big = records.reduce((a, b) => (b.options.length > (a?.options.length ?? 0) ? b : a), null);
+      if (!big || big.options.length <= 20) return;
+      big.options = big.options.slice(0, Math.floor(big.options.length / 2));
+      big.truncated = true;
+    }
   }
 
   function comboDisplay(input) {
     let best = "";
     let node = input.parentElement;
     for (let depth = 0; depth < 2 && node; depth++, node = node.parentElement) {
-      if (node.querySelector('[role="listbox"], [role="option"]')) break;
+      if (node.querySelector(DISPLAY_STOP)) break;
       let out = "";
       const visit = (n) => {
         if (n.nodeType === 3) {
@@ -363,5 +438,66 @@
     return scan.records.filter((r) => r.required && isEmpty(scan.lookup.get(r.ref)));
   }
 
-  ns.scan = Object.freeze({ textOf, nearbyLabel, labelSignals, listOptions, sectionOf, scanFields, comboDisplay, isPressed, currentValue, isEmpty, requiredEmpty });
+  function openOptions(el, dom) {
+    const box = dom.getById(attr(el, "aria-controls")) || dom.getById(attr(el, "aria-owns"));
+    const scopes = box ? [box] : [];
+    for (let node = el.parentElement, depth = 0; node && depth < 4; depth++, node = node.parentElement) scopes.push(node);
+    for (const scope of scopes) {
+      const opts = [...scope.querySelectorAll(OPTION_SEL)].filter((o) => dom.isVisible(o));
+      if (opts.length) return { opts, multiple: attr(closest(opts[0], (n) => attr(n, "role") === "listbox"), "aria-multiselectable") === "true" };
+    }
+    return null;
+  }
+
+  async function probeOne(el, dom, env, waitFor) {
+    const shown = () => comboDisplay(el) || collapse(el.value);
+    const before = shown();
+    let found = null;
+    try {
+      env.focus(el);
+      env.dispatch(el, "mousedown");
+      env.click(el);
+      env.key(el, "ArrowDown");
+      found = await waitFor(() => openOptions(el, dom), PROBE_WAIT_MS);
+    } finally {
+      env.key(el, "Escape");
+      env.blur(el);
+      await env.tick();
+    }
+    if (!found || shown() !== before) return { options: [], multiple: false };
+    const options = [...new Set(found.opts.map((o) => collapse(o.textContent)).filter(Boolean))];
+    return { options, multiple: found.multiple };
+  }
+
+  async function probeCombos(scan, dom, { env, wait, now = Date.now } = {}) {
+    const waitFor = wait?.waitFor ?? env?.waitFor;
+    if (!env || !waitFor) return 0;
+    const start = now();
+    let found = 0;
+    for (const record of scan.records) {
+      if (record.type !== "combobox" || record.kind !== "text" || isLocationField(record)) continue;
+      const entry = scan.lookup.get(record.ref);
+      if (!entry || probed.has(entry.el) || !isEmpty(entry)) continue;
+      if (now() - start > PROBE_BUDGET_MS) break;
+      let seen = { options: [], multiple: false };
+      try {
+        seen = await probeOne(entry.el, dom, env, waitFor);
+      } catch {
+        seen = { options: [], multiple: false };
+      }
+      probed.set(entry.el, seen);
+      if (seen.options.length) found++;
+    }
+    return found;
+  }
+
+  async function scanForm(root, dom, opts) {
+    const scan = scanFields(root, dom);
+    return (await probeCombos(scan, dom, opts)) ? scanFields(root, dom) : scan;
+  }
+
+  ns.scan = Object.freeze({
+    MAX_OPTIONS, textOf, nearbyLabel, labelSignals, listOptions, sectionOf, scanFields, probeCombos, scanForm, isLocationField,
+    comboDisplay, isPressed, currentValue, isEmpty, requiredEmpty,
+  });
 })((globalThis.JobwatchHelper ??= {}));

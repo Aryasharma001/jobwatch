@@ -11,7 +11,8 @@
         "id": "country",
         "autocomplete": "off",
         "legend": "",
-        "section": "Data Engineer"
+        "section": "Data Engineer",
+        "automation": ""
       },
       "kind": "select",
       "type": "combobox",
@@ -44,7 +45,8 @@
         "id": "skills",
         "autocomplete": "",
         "legend": "",
-        "section": "Data Engineer"
+        "section": "Data Engineer",
+        "automation": ""
       },
       "kind": "multiselect",
       "type": "combobox",
@@ -77,7 +79,8 @@
         "id": "city",
         "autocomplete": "off",
         "legend": "",
-        "section": "Data Engineer"
+        "section": "Data Engineer",
+        "automation": ""
       },
       "kind": "text",
       "type": "combobox",

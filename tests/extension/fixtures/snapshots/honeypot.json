@@ -11,7 +11,8 @@
         "id": "email",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "email",
@@ -31,7 +32,8 @@
         "id": "website",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "text",
       "type": "url",
@@ -51,7 +53,8 @@
         "id": "cv",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "file",
       "type": "file",
@@ -71,7 +74,8 @@
         "id": "agree",
         "autocomplete": "",
         "legend": "",
-        "section": ""
+        "section": "",
+        "automation": ""
       },
       "kind": "checkbox",
       "type": "checkbox",

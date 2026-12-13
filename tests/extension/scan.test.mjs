@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { fixturePath, loadFixture, makeDom } from "./_dom.mjs";
+import { fixturePath, loadFixture, makeDom, parseHTML } from "./_dom.mjs";
 import { ns } from "./_ns.mjs";
 
 const { currentValue, isEmpty, labelSignals, nearbyLabel, requiredEmpty, scanFields, sectionOf, textOf } = ns.scan;
 
 const FORMS = ["greenhouse_form", "ashby_form", "lever_form", "recruitee_form", "combobox", "radios", "honeypot", "consent", "dates"];
 const KEYS = ["ref", "label", "signals", "kind", "type", "required", "options", "accept", "multiple"];
-const SIGNAL_KEYS = ["label", "aria", "placeholder", "name", "id", "autocomplete", "legend", "section"];
+const SIGNAL_KEYS = ["label", "aria", "placeholder", "name", "id", "autocomplete", "legend", "section", "automation"];
 
 function scan(name) {
   const doc = loadFixture(`${name}.html`);
@@ -42,8 +42,8 @@ test("every record has exactly the contract keys and signals", () => {
 test("label signals come from each source separately", () => {
   const doc = loadFixture("radios.html");
   const ctx = {
-    byId: new Map(doc.querySelectorAll("[id]").map((e) => [e.id, e])),
-    labelsFor: new Map(doc.querySelectorAll("label[for]").map((l) => [l.getAttribute("for"), l])),
+    byId: new Map([...doc.querySelectorAll("[id]")].map((e) => [e.id, e])),
+    labelsFor: new Map([...doc.querySelectorAll("label[for]")].map((l) => [l.getAttribute("for"), l])),
   };
   const sig = (id) => labelSignals(doc.getElementById(id), ctx);
   assert.equal(sig("full-name").for, "Full name");
@@ -103,6 +103,26 @@ test("record fields: kinds, options and signals on the recorded fixtures", () =>
   assert.equal(consent.signals.legend, "Your personal data");
   assert.equal(byRef(rec, "id:input-candidate.cv-radix-:R4:").accept, "application/pdf");
   assert.equal(byRef(rec, "id:input-candidate.name-radix-:R1:").signals.autocomplete, "name");
+});
+
+test("automation signal: first present test id, value only, bounded", () => {
+  const lever = scan("lever_form").records;
+  assert.equal(byRef(lever, "name:name").signals.automation, "name-input");
+  assert.equal(byRef(lever, "name:email").signals.automation, "email-input");
+  const long = "x".repeat(300);
+  const doc = parseHTML(`<form>
+    <label for="a">Prénom</label><input id="a" type="text" autocomplete="given-name" data-qa="  first   name  " data-testid="other">
+    <label for="b">Code</label><input id="b" type="text" data-testid="${long}">
+    <label for="c">City</label><input id="c" type="text" data-qa="" data-field="city">
+    <label for="d">Note</label><input id="d" type="text">
+    <label>Office <select name="office" data-automation-id="office-select"><option value="1">Pune</option></select></label>
+  </form>`);
+  const r = scanFields(doc, makeDom(doc)).records;
+  assert.deepEqual([byRef(r, "id:a").signals.automation, byRef(r, "id:a").signals.autocomplete], ["first name", "given-name"]);
+  assert.equal(byRef(r, "id:b").signals.automation, "x".repeat(80));
+  assert.equal(byRef(r, "id:c").signals.automation, "city");
+  assert.equal(byRef(r, "id:d").signals.automation, "");
+  assert.equal(byRef(r, "name:office").signals.automation, "office-select");
 });
 
 test("required detection: attribute, aria-required, star in label or legend", () => {

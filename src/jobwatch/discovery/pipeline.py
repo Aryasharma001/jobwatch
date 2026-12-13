@@ -10,8 +10,6 @@ from urllib.parse import urlparse
 from jobwatch import matching
 from jobwatch.discovery import careers as _careers
 from jobwatch.discovery.extract import Candidate, Hit, extract, parse_pasted
-from jobwatch.discovery.providers import Budget, ProviderBlocked
-from jobwatch.discovery.query import Query
 from jobwatch.models import Job
 from jobwatch.sources import leads
 from jobwatch.sources._common import off_limits_site
@@ -128,33 +126,3 @@ def discover(candidates_or_hits: Union[str, Iterable[Union[Candidate, Hit, str]]
                 res.skipped += 1
         res.jobs = kept
     return res
-
-
-def run_provider(provider, queries: Iterable[Union[Query, str]], *, budget: Optional[Budget] = None, window: str = "24h",
-                 notes: Optional[List[str]] = None, max_hits: int = 200) -> List[Hit]:
-    notes = notes if notes is not None else []
-    out: List[Hit] = []
-    seen = set()
-    if provider is None:
-        return out
-    for q in queries or ():
-        if budget is not None and not budget.take():
-            notes.append("search API budget reached; remaining queries were not sent")
-            break
-        try:
-            hits = provider.search(q, getattr(q, "window", window))
-        except ProviderBlocked as e:
-            if budget is not None:
-                budget.block()
-            notes.append(str(e))
-            break
-        except Exception as e:
-            notes.append(f"search API query failed: {e}")
-            continue
-        for h in hits or ():
-            if h.url and h.url not in seen and not off_limits_site(h.url):
-                seen.add(h.url)
-                out.append(h)
-        if len(out) >= max_hits:
-            break
-    return out[:max_hits]

@@ -21,8 +21,7 @@ class Listing(unittest.TestCase):
         self.assertEqual(src["hn_hiring"].kind, "feed")
         self.assertEqual(set(S.APPLYABLE), {"greenhouse", "ashby", "lever", "workable", "recruitee"})
         self.assertEqual(len(S.APPLYABLE), 5)
-        for name in ("arbeitnow", "adzuna"):
-            self.assertEqual(src[name].kind, "feed")
+        self.assertEqual(src["arbeitnow"].kind, "feed")
 
 
 class FetchCompany(unittest.TestCase):
@@ -212,7 +211,7 @@ class MarketFeeds(unittest.TestCase):
             for p in patches.values():
                 p.stop()
         self.assertEqual([j.key for j in jobs], [good.key])        # cross-feed duplicate dropped
-        self.assertEqual(len(errors), len(S.FEEDS) - 3)     # adzuna has no key here: skipped, not failed
+        self.assertEqual(len(errors), len(S.FEEDS) - 2)
         st = S.feed_status()
         self.assertEqual(st["remoteok"]["jobs"], 1)
         self.assertIn("RuntimeError", st["hn_hiring"]["error"])

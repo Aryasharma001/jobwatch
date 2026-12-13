@@ -41,7 +41,6 @@ LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold j
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
 PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "apply_workers": 3, "apply_headless": 1,
                    "strict_captcha": 0, "apply_job_timeout_s": 300}
-ADZUNA_KEYS = ("adzuna_app_id", "adzuna_app_key")
 APPLY_RETRIES = 2                 # ERROR / NO_BROWSER: at most this many more attempts (NEEDS_HUMAN, SKIPPED: never)
 RETRY_BACKOFF_S = 10 * 60         # between two attempts of the same job
 clock: Callable[[], float] = time.time     # replaceable: tests move time forward for the retry backoff
@@ -880,16 +879,11 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
 def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = None,
                     should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
     res = CycleResult(kind="watch", started=time.time())
-    secrets = tuple(v for v in (_brave_key(store),) if v)
-    ctx = _Ctx(store, profile, _emitter(store, on_event, secrets), res, secrets)
+    ctx = _Ctx(store, profile, _emitter(store, on_event, ()), res, ())
     try:
         companies = [c for c in store.list_companies(enabled_only=True, tier="watch")]
         _fetch_many(companies, 4, should_stop, on_progress, ctx)
         if not (should_stop and should_stop()):
-            try:
-                _watch_discovery(ctx)
-            except Exception as e:
-                ctx.emit("warn", f"discovery failed: {type(e).__name__}")
             _queue_auto(ctx)
             if auto_mode(profile) == "auto":     # keep the backlog moving (e.g. after the daily cap reset at midnight)
                 r = kick_auto_apply(store, profile, reason="watch cycle", wait=None)
@@ -905,9 +899,7 @@ def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = N
 def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = None,
                      should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
     res = CycleResult(kind="market", started=time.time())
-    feed_settings = _adzuna_settings(store)
-    secrets = tuple(v for v in list((feed_settings or {}).values()) + [_brave_key(store)] if v)
-    ctx = _Ctx(store, profile, _emitter(store, on_event, secrets), res, secrets)
+    ctx = _Ctx(store, profile, _emitter(store, on_event, ()), res, ())
     _sweep_begin()
 
     def progress(done, total):
@@ -923,8 +915,7 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
         if not (should_stop and should_stop()):
             try:
                 fetch = src.fetch_market_feeds
-                feed_jobs = list((fetch(profile, settings=feed_settings) if _accepts(fetch, "settings")
-                                  else fetch(profile)) or [])
+                feed_jobs = list(fetch(profile) or [])
                 if feed_jobs:
                     ctx.fetched_ok += 1
             except Exception as e:
@@ -940,10 +931,6 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
                 except Exception as e:
                     res.errors += 1
                     ctx.emit("error", f"could not store feed {s}: {type(e).__name__}: {str(e)[:100]}")
-            try:
-                _run_discovery(ctx)
-            except Exception as e:
-                ctx.emit("warn", f"discovery failed: {type(e).__name__}")
         if not (should_stop and should_stop()):
             try:
                 _unusual_backlog(ctx, should_stop)
@@ -953,7 +940,7 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
             _after_sweep(ctx, res)
     except Exception as e:
         res.errors += 1
-        ctx.emit("error", f"market sweep problem: {type(e).__name__}: {_redact(str(e), secrets)[:120]}")
+        ctx.emit("error", f"market sweep problem: {type(e).__name__}: {str(e)[:120]}")
     finally:
         _sweep_end()
     return _finish(ctx, res)
@@ -1479,57 +1466,10 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
     return get_pacing(store, profile)
 
 
-# ----------------------------------------------------------------------------------------------------- Adzuna
-_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-
-
-def _adzuna_settings(store) -> Optional[dict]:
-    """{"adzuna_app_id", "adzuna_app_key"} when both are stored, else None."""
-    try:
-        d = {k: str(store.get_setting(k, "") or "") for k in ADZUNA_KEYS}
-    except Exception:
-        return None
-    return d if all(d.values()) else None
-
-
-def adzuna_status(store) -> dict:
-    """{"configured": bool, "app_id_masked": "ab****"}. Never returns the key."""
-    d = _adzuna_settings(store)
-    if not d:
-        return {"configured": False, "app_id_masked": ""}
-    return {"configured": True, "app_id_masked": d["adzuna_app_id"][:2] + "****"}
-
-
-def save_adzuna(store, app_id: str, app_key: str) -> dict:
-    """Store the optional Adzuna credentials locally. Both empty clears them; an empty key with an app id keeps the stored key
-    (the key field is never echoed back to the page). Raises ValueError (without the values) for malformed input."""
-    app_id, app_key = str(app_id or "").strip(), str(app_key or "").strip()
-    if not app_id and not app_key:
-        for k in ADZUNA_KEYS:
-            store.set_setting(k, "")
-        store.log_event("info", "Adzuna credentials cleared")
-        return adzuna_status(store)
-    for v, label in ((app_id, "app id"), (app_key, "app key")):
-        if v and not _KEY_RE.match(v):
-            raise ValueError(f"The Adzuna {label} may only contain letters, digits, '-' and '_'.")
-    if app_id:
-        store.set_setting("adzuna_app_id", app_id)
-    if app_key:
-        store.set_setting("adzuna_app_key", app_key)
-    st = adzuna_status(store)
-    store.log_event("info", "Adzuna credentials saved" if st["configured"] else "Adzuna credentials incomplete")
-    return st
-
-
 # --------------------------------------------------------------------------------------------------------- discovery
-DISCOVERY_PER_RUN = 10            # Brave Search API queries per market sweep
-DISCOVERY_PER_DAY = 60            # and per day (the free plan allows about 2000 a month)
-DISCOVERY_WATCH_QUERIES = 2
-DISCOVERY_WATCH_GAP_S = 3600      # between two watch-cycle searches (watch cycles run every few minutes)
 DISCOVERY_DEFAULT_WINDOW = "week"
 DISCOVERY_MAX_TITLES = 4
 DISCOVERY_MAX_LINKS = 60
-_BRAVE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 
 
 def _discovery():
@@ -1544,10 +1484,6 @@ def _setting(store, key: str, default=None):
         return default
 
 
-def _brave_key(store) -> str:
-    return str(_setting(store, "brave_api_key", "") or "").strip()
-
-
 def _discovery_window(store, window: Optional[str] = None) -> str:
     w = window if window is not None else _setting(store, "discovery_window", DISCOVERY_DEFAULT_WINDOW)
     return w if isinstance(w, str) and w in _discovery().WINDOWS else DISCOVERY_DEFAULT_WINDOW
@@ -1559,10 +1495,6 @@ def _discovery_ats(store, ats=None) -> List[str]:
     raw = [raw] if isinstance(raw, str) else raw
     keys = [str(k) for k in (raw if isinstance(raw, (list, tuple)) else []) if str(k) in D.ATS_DOMAINS]
     return list(dict.fromkeys(keys)) or list(D.DEFAULT_ATS)
-
-
-def _discovery_budget(store, per_run: int = DISCOVERY_PER_RUN):
-    return _discovery().Budget(lambda k: _setting(store, k), store.set_setting, per_run=per_run, per_day=DISCOVERY_PER_DAY)
 
 
 def _discovery_titles(profile: Profile) -> List[str]:
@@ -1580,31 +1512,13 @@ def _discovery_location(profile: Profile) -> str:
 
 
 def discovery_status(store) -> dict:
-    key = _brave_key(store)
-    last = _setting(store, "discovery_last", {})
-    last = last if isinstance(last, dict) else {}
-    try:
-        used = _discovery_budget(store).used_today
-    except Exception:
-        used = 0
-    return {"enabled": bool(_setting(store, "discovery_enabled", False)), "provider": "brave" if key else "",
-            "has_key": bool(key), "window": _discovery_window(store), "ats": _discovery_ats(store),
-            "per_day": DISCOVERY_PER_DAY, "used_today": used, "last_run": str(last.get("at") or ""),
-            "last_added": int(_num(last.get("added"))),
-            "notes": [_redact(n, (key,)) for n in last.get("notes") or () if isinstance(n, str)]}
+    """The search settings the Search page and Settings share: {"window": ..., "ats": [...]}."""
+    return {"window": _discovery_window(store), "ats": _discovery_ats(store)}
 
 
-def save_discovery(store, *, enabled: bool, brave_api_key: Optional[str] = None, window: str = "week",
-                   ats: Optional[list] = None) -> str:
+def save_discovery(store, *, window: str = "week", ats: Optional[list] = None) -> str:
     D = _discovery()
     notes = []
-    key = str(brave_api_key or "").strip()
-    if key == "-":
-        store.set_setting("brave_api_key", "")
-    elif key and _BRAVE_KEY_RE.match(key):
-        store.set_setting("brave_api_key", key)
-    elif key:
-        notes.append("The Brave key was not saved: it may only contain letters, digits, '-' and '_'.")
     if window in D.WINDOWS:
         store.set_setting("discovery_window", window)
     else:
@@ -1615,21 +1529,11 @@ def save_discovery(store, *, enabled: bool, brave_api_key: Optional[str] = None,
         if len(known) < len(given):
             notes.append(f"{len(given) - len(known)} unknown site group(s) ignored.")
         store.set_setting("discovery_ats", known)
-    store.set_setting("discovery_enabled", bool(enabled))
-    has_key = bool(_brave_key(store))
-    if enabled and has_key:
-        head = "Discovery is on: market sweeps search the Brave Search API for new postings on employers' own job sites."
-    elif enabled:
-        head = ("Discovery is on, but scheduled searches need a Brave Search API key. Search links and pasted results work "
-                "without one.")
-    else:
-        head = "Discovery is off."
     try:
-        store.log_event("info", "discovery settings saved: " + ("on" if enabled else "off")
-                        + (", Brave key set" if has_key else ", no Brave key"))
+        store.log_event("info", "search settings saved")
     except Exception:
         pass
-    return " ".join([head] + notes)
+    return " ".join(["Search settings saved."] + notes)
 
 
 def discovery_links(store, profile: Optional[Profile] = None, *, window: Optional[str] = None, ats=None,
@@ -1700,12 +1604,11 @@ def _discover_hits(ctx: _Ctx, hits: list, resolve=None, careers=None, now: Optio
 
 
 def discover_text(store, profile: Profile, text: str, *, resolve=None, careers=None) -> dict:
-    key = _brave_key(store)
     out = {"jobs": 0, "new": 0, "dead": [], "notes": [], "age_unknown": 0}
     try:
         from .discovery.extract import URL_RE
         from .sources._common import off_limits_site
-        ctx = _Ctx(store, profile, _emitter(store, None, (key,)), CycleResult(kind="discovery", started=time.time()), (key,))
+        ctx = _Ctx(store, profile, _emitter(store, None, ()), CycleResult(kind="discovery", started=time.time()), ())
         ctx.desc_budget = LEAD_DESC_BUDGET
         off = {u for u in URL_RE.findall(text or "") if off_limits_site(u)}
         out = _discover_hits(ctx, _discovery().parse_pasted(text or ""), resolve, careers)
@@ -1715,77 +1618,7 @@ def discover_text(store, profile: Profile, text: str, *, resolve=None, careers=N
         ctx.emit("info", f"pasted search results: {out['jobs']} posting(s) found, {out['new']} new")
     except Exception as e:
         out["notes"].append(f"could not read the pasted results: {type(e).__name__}")
-    out["notes"] = [_redact(n, (key,)) for n in out["notes"]]
     return out
-
-
-def run_discovery(store, profile: Profile, *, provider=None, fetch_json=None, now: Optional[datetime] = None) -> dict:
-    key = _brave_key(store)
-    secrets = (key,) if key else ()
-    try:
-        ctx = _Ctx(store, profile, _emitter(store, None, secrets), CycleResult(kind="discovery", started=time.time()), secrets)
-        out = _run_discovery(ctx, provider=provider, fetch_json=fetch_json, now=now)
-        _queue_auto(ctx)
-    except Exception as e:
-        out = {"jobs": 0, "new": 0, "dead": [], "notes": [f"discovery failed: {type(e).__name__}"], "age_unknown": 0,
-               "queries": 0, "blocked": False}
-    return out
-
-
-def _run_discovery(ctx: _Ctx, *, provider=None, fetch_json=None, now: Optional[datetime] = None,
-                   window: Optional[str] = None, max_queries: Optional[int] = None) -> dict:
-    store = ctx.store
-    key = _brave_key(store)
-    out = {"jobs": 0, "new": 0, "dead": [], "notes": [], "age_unknown": 0, "queries": 0, "blocked": False}
-    if not _setting(store, "discovery_enabled", False):
-        out["notes"].append("Discovery is off.")
-        return out
-    if not key:
-        out["notes"].append("Discovery needs a Brave Search API key.")
-        return out
-    D = _discovery()
-    try:
-        budget = _discovery_budget(store, max_queries or DISCOVERY_PER_RUN)
-        if budget.blocked:
-            out["blocked"] = True
-            out["notes"].append("The search API reported its limit earlier today; searching again tomorrow.")
-        else:
-            if provider is None:
-                provider = D.provider_from_settings({"discovery_enabled": True, "brave_api_key": key}, fetch_json)
-            queries = D.build_queries(_discovery_titles(ctx.profile), ats=_discovery_ats(store),
-                                      window=window or _discovery_window(store), location=_discovery_location(ctx.profile))
-            if max_queries:
-                queries = queries[:max_queries]
-            notes: List[str] = []
-            hits = D.run_provider(provider, queries, budget=budget, notes=notes)
-            out.update(queries=budget.used_run, blocked=budget.blocked)
-            out["notes"] += notes
-            if hits:
-                found = _discover_hits(ctx, hits, now=now)
-                out.update(jobs=found["jobs"], new=found["new"], dead=found["dead"], age_unknown=found["age_unknown"])
-                out["notes"] += found["notes"]
-    except Exception as e:
-        out["notes"].append(f"discovery failed: {type(e).__name__}")
-    out["notes"] = [_redact(n, ctx.secrets + (key,)) for n in out["notes"]]
-    at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    try:
-        store.set_setting("discovery_last", {"at": at, "added": out["new"], "queries": out["queries"],
-                                             "notes": out["notes"][:5]})
-    except Exception:
-        pass
-    ctx.emit("info", f"discovery: {out['queries']} search(es), {out['jobs']} posting(s) found, {out['new']} new"
-             + (" (search API limit reached)" if out["blocked"] else ""))
-    return out
-
-
-def _watch_discovery(ctx: _Ctx) -> None:
-    store = ctx.store
-    if not _setting(store, "discovery_enabled", False) or not _brave_key(store):
-        return
-    if clock() - _num(_setting(store, "discovery_watch_at", 0)) < DISCOVERY_WATCH_GAP_S:
-        return
-    store.set_setting("discovery_watch_at", clock())
-    _run_discovery(ctx, window="24h", max_queries=DISCOVERY_WATCH_QUERIES)
 
 
 # ------------------------------------------------------------------------------------------ leads + import

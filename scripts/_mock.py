@@ -298,7 +298,7 @@ def seed(store, scenario: str, rng: Optional[random.Random] = None) -> dict:
 
 
 def _seed_bridge(store, now: datetime) -> None:
-    """Full scenario: a paired extension holding one waiting job, discovery on with a key and a last run, numbers in the auto lane,
+    """Full scenario: a paired extension holding one waiting job, the search window set, numbers in the auto lane,
     four resume suggestions waiting for an OK and jobs waiting for a description check."""
     from jobwatch.ext import pairing
     from jobwatch.ext import queue as ext_queue
@@ -307,10 +307,7 @@ def _seed_bridge(store, now: datetime) -> None:
     for job in waiting:
         if ext_queue.add(store, job["id"]):
             break
-    engine.save_discovery(store, enabled=True, brave_api_key="preview-placeholder-key", window="24h")
-    store.set_setting("discovery_last", {"at": _ago(now, 42), "added": 6,
-                                         "notes": ["search API query failed: preview mode, nothing is sent",
-                                                   "Northwind Labs: found 2 matching posting(s) on Northwind Labs's own boards"]})
+    engine.save_discovery(store, window="24h")
     store.set_setting(PREVIEW_QUEUE_KEY, {"queued": 4, "running": 1})
     store.set_setting(PREVIEW_RESUME_KEY, PREVIEW_RESUME)
     store.set_setting(PREVIEW_UNUSUAL_KEY, {"pending": 12, "fetched_last_sweep": 30})

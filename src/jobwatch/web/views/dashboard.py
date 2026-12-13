@@ -58,7 +58,6 @@ class QueueLine:
     auto_waiting: int = 0
     auto_running: int = 0
     needs: int = 0
-    discovery: str = ""               # "off", "on, not run yet" or "last run <when>, N added"; "" = not in this install
     desc_pending: int = 0             # jobs waiting for a description check (engine.unusual_status)
     desc_fetched: int = 0             # descriptions checked in the last sweep
 
@@ -205,11 +204,9 @@ def _applying(vm: DashboardVM) -> Markup:
     items = [Tally("Auto queue", tpl("{w} waiting, {r} running", w=fig(q.auto_waiting), r=fig(q.auto_running)),
                    "/applications?status=QUEUED"),
              Tally("Needs you", fig(q.needs, q.needs > 0), "/needs-you", signal=q.needs > 0)]
-    if q.discovery:
-        items.append(Tally("Discovery", q.discovery, "/search"))
     if q.desc_pending > 0:
         items.append(Tally("Description checks", desc_line(q)))
-    parts.insert(0, tally(items, "Queues and discovery", id="dash-queues"))
+    parts.insert(0, tally(items, "Queues", id="dash-queues"))
     return section("Applying", el("div", parts, class_="dash-apply"), id="dash-apply",
                    actions=[link_button("/profile", "Change mode", "ghost", "sm")])
 

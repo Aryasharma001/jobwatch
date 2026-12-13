@@ -1,5 +1,5 @@
 """Settings (/settings): grouped sections, pacing incl. the Auto-mode settings (apply_workers, apply_headless, strict_captcha)
-against the real engine get_pacing/save_pacing, the Adzuna key never echoed, events escaped, the run-now actions."""
+against the real engine get_pacing/save_pacing, no key or account fields, events escaped, the run-now actions."""
 from __future__ import annotations
 
 import re
@@ -39,7 +39,7 @@ class SettingsScenarios(unittest.TestCase):
         for anchor, _label in view.INDEX:
             self.assertIn('href="#%s"' % anchor, body)
             self.assertIn('id="%s"' % anchor, body)
-        for action in ("/settings", "/settings/pacing", "/settings/adzuna", "/settings/insecure", "/settings/test-alert",
+        for action in ("/settings", "/settings/pacing", "/settings/discovery", "/settings/insecure", "/settings/test-alert",
                        "/settings/check-now", "/settings/market-now", "/settings/preflight"):
             self.assertIn('action="%s"' % action, body)
         self.assertRegex(body, r'<button type="button" class="btn" data-sound-toggle')
@@ -63,18 +63,16 @@ class SettingsView(unittest.TestCase):
     def test_hostile_values_are_escaped(self):
         bad = hostile("s")
         vm = view.settings_vm(None, [{"time": bad, "level": bad, "message": bad}], True, False, (False, bad),
-                              {"apply_workers": bad}, {"configured": True, "app_id_masked": bad, "app_key": SECRET}, bad)
+                              {"apply_workers": bad}, bad)
         html = view.render(Ctx(token="t", flash=bad), vm)
         assert_clean_page(html)
         assert_no_injection(html)
-        self.assertNotIn(SECRET, html)                    # only `configured` and the masked id are ever used
         self.assertIn("checks SKIPPED", html)
         self.assertIn("Turn certificate checks back ON (safe)", html)
 
     def test_no_events_is_an_empty_state(self):
-        html = view.render(Ctx(), view.settings_vm(None, [], False, True, None, None, None, ""))
+        html = view.render(Ctx(), view.settings_vm(None, [], False, True, None, None, ""))
         self.assertIn("No events yet.", html)
-        self.assertIn("not set", html)
         self.assertIn("Skip certificate checks (not recommended)", html)
         self.assertIn('class="btn btn--danger"', html)
 
@@ -111,25 +109,11 @@ class SettingsFlow(WebBase):
         self.post("/settings/pacing", {"apply_workers": "", "apply_headless": "1"})     # blank keeps a value
         self.assertEqual(engine.get_pacing(self.store)["apply_workers"], before["apply_workers"])
 
-    def test_adzuna_key_is_never_echoed(self):
-        s, _h, rbody = self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})
-        self.assertEqual(s, 303)
-        self.assertIn("Adzuna is now on", self.page_flash())
+    def test_no_key_or_account_fields_anywhere(self):
         body = self.get("/settings")[2]
-        for leak in (SECRET, "abcd1234"):
-            self.assertNotIn(leak, body)
-            self.assertNotIn(leak, rbody)
-        self.assertIn("ab****", body)
-        self.assertIn('value=""', control(body, "app_key"))
-        self.assertIn('type="password"', control(body, "app_key"))
-        self.assertNotIn(SECRET, str(self.store.recent_events(100)))
-        self.post("/settings/adzuna", {"app_id": "bad id!", "app_key": SECRET})
-        flash = self.page_flash()
-        self.assertIn("ValueError", flash)
-        self.assertNotIn(SECRET, flash)
-        self.post("/settings/adzuna", {"clear": "1"})
-        self.assertIn("Adzuna key removed.", self.page_flash())
-        self.assertIn("not set", self.get("/settings")[2])
+        self.assertNotIn('type="password"', body)
+        self.assertNotRegex(body, r"(?i)adzuna|brave search api|api key")
+        self.assertEqual(self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})[0], 404)
 
     def test_intervals_alerts_and_events(self):
         self.store.log_event("warn", f"event {HOSTILE}")
@@ -154,7 +138,7 @@ class SettingsFlow(WebBase):
         self.assertIn("not running", self.page_flash())
 
     def test_requires_csrf(self):
-        for path in ("/settings", "/settings/pacing", "/settings/adzuna", "/settings/test-alert"):
+        for path in ("/settings", "/settings/pacing", "/settings/discovery", "/settings/test-alert"):
             self.assertEqual(self.post(path, {"apply_workers": "2"}, token=False)[0], 403, path)
 
 

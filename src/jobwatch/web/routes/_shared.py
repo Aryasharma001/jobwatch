@@ -109,17 +109,13 @@ def discovery_status(store: Any) -> Optional[Dict[str, Any]]:
 
 def discovery_vm(store: Any, st: Optional[Dict[str, Any]] = None) -> _discovery.DiscoveryVM:
     st = discovery_status(store) if st is None else st
-    if st is None:
-        return _discovery.DiscoveryVM(options=ats_options())
     options = ats_options()
+    if st is None:
+        return _discovery.DiscoveryVM(options=options)
     allowed = {o.key for o in options}
     window = str(st.get("window") or "week")
-    return _discovery.DiscoveryVM(
-        available=True, enabled=bool(st.get("enabled")), provider=str(st.get("provider") or ""), has_key=bool(st.get("has_key")),
-        window=window if window in _discovery.WINDOW_KEYS else "week",
-        ats=tuple(str(a) for a in (st.get("ats") or ()) if str(a) in allowed), options=options,
-        per_day=_int(st.get("per_day")), used_today=_int(st.get("used_today")), last_run=str(st.get("last_run") or ""),
-        last_added=_int(st.get("last_added")), notes=tuple(str(n) for n in (st.get("notes") or ())[:20]))
+    return _discovery.DiscoveryVM(available=True, window=window if window in _discovery.WINDOW_KEYS else "week",
+                                  ats=tuple(str(a) for a in (st.get("ats") or ()) if str(a) in allowed), options=options)
 
 
 # ---------------------------------------------------------------------------------------------------- queues

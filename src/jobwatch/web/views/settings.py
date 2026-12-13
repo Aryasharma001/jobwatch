@@ -1,9 +1,8 @@
 """Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), run-now tools
 (POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window and strict
 CAPTCHA rule (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
-/settings/resume/accept), the Adzuna key (POST /settings/adzuna; the key is a password field and is never echoed, only a masked
-App ID is shown), the browser extension (views/_ext.py), discovery (views/_discovery.py), certificates, the data folder and
-recent events.
+/settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder
+and recent events.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
 next to the rail's copies); one-button forms are form[data-enhance].
@@ -41,8 +40,8 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
 INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"),
-         (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Discovery"),
-         ("adzuna", "Adzuna"), ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
+         (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Web search"),
+         ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
 
 @dataclass(frozen=True)
@@ -60,8 +59,6 @@ class SettingsVM:
     insecure: bool = False
     network: Optional[Tuple[bool, str]] = None
     pacing: Mapping[str, Any] = dc_field(default_factory=dict)
-    adzuna_configured: bool = False
-    adzuna_id_masked: str = ""
     data_dir: str = ""
     events: Tuple[EventRow, ...] = ()
     extension: _ext.ExtensionVM = _ext.ExtensionVM()
@@ -82,18 +79,16 @@ def fmt_time(s: Any) -> str:
 
 
 def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: bool, os_alerts: bool, network: Any,
-                pacing: Optional[Mapping[str, Any]], adzuna: Optional[Mapping[str, Any]], data_dir: str,
+                pacing: Optional[Mapping[str, Any]], data_dir: str,
                 extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
                 resume: Optional[_resume.ResumeVM] = None) -> SettingsVM:
-    """Pure: engine values in, view-model out. The Adzuna status dict only ever contributes `configured` and the masked id."""
-    az = adzuna or {}
+    """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
                  for e in (events or []) if isinstance(e, Mapping))
     return SettingsVM(interval_minutes=_minutes(getattr(profile, "interval_minutes", 15)),
                       market_interval_minutes=_minutes(getattr(profile, "market_interval_minutes", 120)),
                       os_alerts=bool(os_alerts), insecure=bool(insecure), network=net, pacing=dict(pacing or {}),
-                      adzuna_configured=bool(az.get("configured")), adzuna_id_masked=str(az.get("app_id_masked") or ""),
                       data_dir=str(data_dir or ""), events=rows, extension=extension or _ext.ExtensionVM(),
                       discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM())
 
@@ -156,27 +151,6 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
                         "time between the two pauses, and applies to a company at most once per cooldown.")
 
 
-def _adzuna(ctx: Ctx, vm: SettingsVM) -> Markup:
-    if vm.adzuna_configured:
-        now = join([el("p", "Currently ", el("strong", "set"), " (App ID ", el("span", vm.adzuna_id_masked, class_="mono"),
-                       "). The key is never shown again."),
-                    post_form(ctx, "/settings/adzuna", "Remove the key", kind="ghost", size="md", icon_name="x",
-                              fields={"clear": "1"}, confirm="Remove the Adzuna key?")])
-    else:
-        now = el("p", "Currently ", el("strong", "not set"), ". That is fine: jobwatch works without it.")
-    form = el("form", csrf(ctx),
-              el("div",
-                 field("app_id", "App ID", "", maxlength="100", autocomplete="off", spellcheck="false"),
-                 field("app_key", "App key", "", kind="password", maxlength="200", autocomplete="new-password"),
-                 class_="settings__grid"),
-              form_actions(button("Save", "primary", type_="submit")),
-              method="post", action="/settings/adzuna", autocomplete="off", class_="form settings__form")
-    return section("Adzuna job listings for India", now, form, id="adzuna", eyebrow="Optional",
-                   lede="Adds more Indian listings. Get a free App ID and key from Adzuna's developer site. They are stored only "
-                        "on this computer and sent only to Adzuna when jobwatch sweeps its listings. They are not shown again "
-                        "after you save.")
-
-
 def _certificates(ctx: Ctx, vm: SettingsVM) -> Markup:
     label = "Turn certificate checks back ON (safe)" if vm.insecure else "Skip certificate checks (not recommended)"
     toggle = el("form", csrf(ctx), hidden("enabled", "0" if vm.insecure else "1"),
@@ -218,7 +192,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     body = el("div", page_index(INDEX),
               el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _resume.settings_section(ctx, vm.resume),
                  _ext.settings_section(ctx, vm.extension),
-                 _discovery.settings_section(ctx, vm.discovery), _adzuna(ctx, vm), _certificates(ctx, vm), _data(vm), _events(vm),
+                 _discovery.settings_section(ctx, vm.discovery), _certificates(ctx, vm), _data(vm), _events(vm),
                  class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

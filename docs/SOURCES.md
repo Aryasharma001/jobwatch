@@ -1,10 +1,10 @@
 # Job sources: what jobwatch reads, and the evidence
 
-Every source below is a public, documented or openly published endpoint that works with a plain HTTP GET/POST, no login, no API key (one exception: the optional Adzuna feed uses the user's own free key),
+Every source below is a public, documented or openly published endpoint that works with a plain HTTP GET/POST, no login and no API key,
 no CAPTCHA and no bot-detection bypass. Everything was fetched live on **2026-12-12** from the code in `src/jobwatch/sources/`
 (counts are what the adapters returned that day; they move constantly). "Applyable" means the apply agent can fill the form in the
 user's own browser (Greenhouse, Ashby, Lever, Workable and Recruitee since Round 3); everything else is alert-only (the user gets the
-alert and the direct link). Round 3 additions (lead resolver, Arbeitnow, Adzuna) were verified on **2026-12-13**.
+alert and the direct link). Round 3 additions (lead resolver, Arbeitnow) were verified on **2026-12-13**.
 
 Rerun the live checks yourself: `JOBWATCH_LIVE=1 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/sources -t . -v`
 
@@ -44,9 +44,8 @@ alert-only.
 | workingnomads | `https://www.workingnomads.com/api/exposed_jobs/` | 23 engineering of 38 | Public JSON named "exposed_jobs". |
 | remotive | `https://remotive.com/api/remote-jobs` | 5 engineering of 12 | Terms: jobs are delayed 24 h, they ask for at most ~4 requests per day and a link back to Remotive. Small feed. Capped in code: at most one real request per 6 h (timestamp + last answer cached in `JOBWATCH_HOME/remotive_cache.json`, so restarts do not reset it); sweeps in between reuse the cached answer. |
 | arbeitnow | `GET https://www.arbeitnow.com/api/job-board-api?page={n}` (keyless) | 2026-12-13: 300 postings per page, 2 pages read per sweep, **207 engineering** of 600 | Terms (in every response): free public API, do not abuse, link back to Arbeitnow; every job url is the Arbeitnow posting page. Mostly Germany/Europe; generic "Remote"/"Homeoffice" rows are labelled `Remote - Europe` so they do not pass as worldwide remote. The gzip answer is cut short by Python's HTTP client (`IncompleteRead` at about 330 KB, reproduced 2026-12-13) while the plain encoding (2.4 MB) reads fine, so the adapter asks for `Accept-Encoding: identity`. |
-| adzuna (optional) | `GET https://api.adzuna.com/v1/api/jobs/in/search/1?app_id=..&app_key=..&what=..&sort_by=date` | Not live-sampled: it needs the user's own free developer key. Verified 2026-12-13: no key answers HTTP 400, a wrong key HTTP 401. The fixture follows the response shape in Adzuna's public API documentation (fake names). | Off unless the settings `adzuna_app_id` and `adzuna_app_key` are both set (`fetch_market_feeds(profile, settings=...)`); without them no request is made and the feed status says "skipped". At most 3 requests per sweep (one page of 50 per query). The key is never logged: errors are rebuilt from the HTTP status only. Terms: credit Adzuna and send users to its `redirect_url` (stored as the job url). |
 
-Total of one `fetch_market_feeds` run on 2026-12-12 for an India profile: **392 jobs on the first run and 798 on the second after cross-feed dedupe** (seven feeds, no failures reported).
+Total of one `fetch_market_feeds` run on 2026-12-12 for an India profile: **392 jobs on the first run and 798 on the second after cross-feed dedupe** (seven feeds, no failures reported; the optional keyed Adzuna feed and the Brave Search API were removed later, nothing needs a key now).
 
 ## Registry (`src/jobwatch/sources/data/companies.json`)
 

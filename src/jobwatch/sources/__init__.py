@@ -20,7 +20,7 @@ from jobwatch import dedupe, net
 from jobwatch.models import Company, Job, Profile
 from jobwatch.sources import (ats_amazon, ats_ashby, ats_bamboohr, ats_breezy, ats_gem, ats_greenhouse, ats_lever, ats_personio, ats_radancy,
                               ats_recruitee, ats_rippling, ats_smartrecruiters, ats_teamtailor, ats_workable, ats_workday,
-                              feed_adzuna, feed_arbeitnow, feed_himalayas, feed_hn, feed_jobicy, feed_remoteok, feed_remotive,
+                              feed_arbeitnow, feed_himalayas, feed_hn, feed_jobicy, feed_remoteok, feed_remotive,
                               feed_workingnomads, feed_wwr)
 from jobwatch.sources._common import SourceError, SourceInfo, is_ssl_error, off_limits_site
 
@@ -30,7 +30,7 @@ __all__ = ["SourceError", "SourceInfo", "list_sources", "fetch_company", "get_de
 ATS = {m.NAME: m for m in (ats_greenhouse, ats_lever, ats_ashby, ats_rippling, ats_radancy, ats_smartrecruiters, ats_amazon,
                            ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_bamboohr, ats_workday)}
 FEEDS = {m.NAME: m for m in (feed_hn, feed_himalayas, feed_remoteok, feed_wwr, feed_jobicy, feed_workingnomads, feed_remotive,
-                             feed_arbeitnow, feed_adzuna)}
+                             feed_arbeitnow)}
 APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # ("greenhouse", "lever", "ashby", "workable", "recruitee")
 REGISTRY_PATH = Path(__file__).parent / "data" / "companies.json"
 
@@ -209,24 +209,19 @@ def feed_status() -> Dict[str, dict]:
         return {k: dict(v) for k, v in _feed_status.items()}
 
 
-def fetch_market_feeds(profile: Profile, on_error: Optional[Callable[[str, Exception], None]] = None,
-                       settings: Optional[dict] = None) -> List[Job]:
-    """Broad non-company feeds (remote boards, HN 'Who is hiring'). One feed failing never loses the others; raises SourceError only
-    when every feed that ran failed. Cross-feed duplicates (dedupe.dedupe_jobs: same ATS posting, URL or company + title +
-    compatible location) are dropped. `settings` carries optional keys
-    for keyed feeds (adzuna_app_id + adzuna_app_key); a keyed feed without its keys is skipped (status "skipped") and never
-    makes a request. Key values never appear in feed_status, errors or logs."""
+def fetch_market_feeds(profile: Profile, on_error: Optional[Callable[[str, Exception], None]] = None) -> List[Job]:
+    """Broad non-company feeds (remote boards, HN 'Who is hiring'); none needs an account or key. One feed failing never loses
+    the others; raises SourceError only when every feed failed. Cross-feed duplicates (dedupe.dedupe_jobs: same ATS posting,
+    URL or company + title + compatible location) are dropped."""
     def run(name):
-        mod = FEEDS[name]
         try:
-            return name, (mod.fetch(profile, settings=settings) if getattr(mod, "KEYED", False) else mod.fetch(profile)), None
+            return name, FEEDS[name].fetch(profile), None
         except Exception as e:
             return name, [], e
 
-    names = [n for n in FEEDS if not getattr(FEEDS[n], "KEYED", False) or FEEDS[n].configured(settings)]
     with ThreadPoolExecutor(max_workers=4) as ex:
-        results = list(ex.map(run, names))
-    status = {n: {"jobs": 0, "error": None, "skipped": "no API key in Settings"} for n in FEEDS if n not in names}
+        results = list(ex.map(run, list(FEEDS)))
+    status: Dict[str, dict] = {}
     found, errors = [], []
     for name, got, err in results:
         status[name] = {"jobs": len(got), "error": None if err is None else f"{type(err).__name__}: {str(err)[:160]}"}

@@ -122,20 +122,11 @@ def browser_missing() -> bool:
         return True
 
 
-def discovery_line(st: Optional[Mapping[str, Any]]) -> str:
-    if st is None:
-        return ""
-    if not st.get("enabled"):
-        return "off"
-    last = str(st.get("last_run") or "")[:16].replace("T", " ")
-    return "last run %s, %d added" % (last, _int(st.get("last_added"))) if last else "on, not run yet"
-
-
 def queue_line(store: Any) -> view.QueueLine:
     q = _shared.queue_counts(store)
     pending, fetched = _shared.unusual_counts(store)
     return view.QueueLine(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
-                          discovery=discovery_line(_shared.discovery_status(store)), desc_pending=pending, desc_fetched=fetched)
+                          desc_pending=pending, desc_fetched=fetched)
 
 
 def build(app: Any, profile: Any) -> view.DashboardVM:

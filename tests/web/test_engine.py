@@ -1025,44 +1025,26 @@ class PacingTests(Base):
         self.assertEqual(engine.get_pacing(self.store, p)["apply_job_timeout_s"], 300)
 
 
-SECRET_ID, SECRET_KEY = "ab12cd34", "zz9988secretkey"
 
 
-class AdzunaTests(Base):
-    def test_status_masks_and_clear(self):
-        self.assertEqual(engine.adzuna_status(self.store), {"configured": False, "app_id_masked": ""})
-        st = engine.save_adzuna(self.store, SECRET_ID, SECRET_KEY)
-        self.assertEqual(st, {"configured": True, "app_id_masked": "ab****"})
-        self.assertEqual(engine.save_adzuna(self.store, SECRET_ID, "")["configured"], True)    # blank key keeps the key
-        with self.assertRaises(ValueError) as cm:
-            engine.save_adzuna(self.store, "bad id!", "")
-        self.assertNotIn("bad id", str(cm.exception))
-        self.assertEqual(engine.save_adzuna(self.store, "", ""), {"configured": False, "app_id_masked": ""})
-        blob = repr(self.store.recent_events(50))
-        self.assertNotIn(SECRET_KEY, blob)
-        self.assertNotIn(SECRET_ID, blob)
+class KeylessEngineTests(Base):
+    def test_no_key_settings_remain(self):
+        for name in ("save_adzuna", "adzuna_status", "run_discovery", "_run_discovery", "_watch_discovery", "_brave_key"):
+            self.assertFalse(hasattr(engine, name), name)
+        self.assertEqual(set(engine.discovery_status(self.store)), {"window", "ats"})
 
-    def test_sweep_passes_settings_and_never_logs_keys(self):
-        seen = {}
-
-        def feeds(profile, on_error=None, settings=None):
-            seen["settings"] = settings
-            raise RuntimeError(f"upstream said app_key={SECRET_KEY}&app_id={SECRET_ID}")
+    def test_sweep_error_text_is_recorded_as_is_and_the_sweep_goes_on(self):
+        def feeds(profile, on_error=None):
+            raise RuntimeError("upstream is down")
         self.src.fetch_market_feeds = feeds
         events = []
-        engine.save_adzuna(self.store, SECRET_ID, SECRET_KEY)
-        res = engine.run_market_sweep(self.store, Profile(), on_event=lambda l, m: events.append(m))
-        self.assertEqual(seen["settings"], {"adzuna_app_id": SECRET_ID, "adzuna_app_key": SECRET_KEY})
+        res = engine.run_market_sweep(self.store, Profile(), on_event=lambda lvl, msg: events.append(msg))
         self.assertEqual(res.errors, 1)
-        blob = repr(self.store.recent_events(100)) + repr(events) + repr(res.asdict()) + repr(self.store.get_setting("last_market"))
-        blob += repr(engine.journey(self.store, Profile()))
-        self.assertNotIn(SECRET_KEY, blob)
-        self.assertNotIn(SECRET_ID, blob)
-        self.assertIn("****", repr(events))
+        self.assertTrue(any("market feeds failed: RuntimeError: upstream is down" in m for m in events), events)
 
-    def test_sweep_without_keys_and_old_feed_signature(self):
+    def test_sweep_with_feed_jobs_only(self):
         self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        engine.run_market_sweep(self.store, Profile())             # FakeSources.fetch_market_feeds has no settings argument
+        engine.run_market_sweep(self.store, Profile())
         self.assertTrue(self.store.get_setting("first_sweep_done", False))
 
 

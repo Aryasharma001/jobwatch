@@ -324,9 +324,8 @@ def parse_leads(blob: str) -> list[str]             # split pasted text into lea
 Also: (1) set `INFO.applyable = True` for `ats_lever`, `ats_workable`, `ats_recruitee` (the apply agent ships their adapters in the same round); `APPLYABLE`
 must then be ("greenhouse", "ashby", "lever", "workable", "recruitee") - update the existing tests; (2) new feed `feed_arbeitnow.py`
 (keyless, `www.arbeitnow.com/api/job-board-api`, paginated, mostly Europe/remote; credit/link-back preserved in the job url);
-(3) optional keyed feed `feed_adzuna.py` for India (`api.adzuna.com/v1/api/jobs/in/search/{page}`) that is a no-op unless the
-settings values `adzuna_app_id` and `adzuna_app_key` are supplied via `fetch_market_feeds(profile, ...)` (read them through a new
-optional argument `settings: dict | None = None`; keys are NEVER logged, never put in exception text/URLs shown to the user); (4) Remotive
+(3) (superseded: the optional keyed Adzuna feed was removed; no feed needs a key and `fetch_market_feeds(profile, on_error=None)`
+takes no settings); (4) Remotive
 stays rate-limited (<= 4 calls/day, attribution); (5) keep every fixture neutral and recorded from real response SHAPES with
 fake names; (6) `docs/SOURCES.md`: add the "rejected/not built" table from the research (search engines, Indian portals, ...) with reasons.
 Tests: URL parsing, slug variants, 404-vs-200 probing with mocked net, fuzzy title match, off-limits URL never fetched, parse_leads, new feeds with fixtures.
@@ -364,15 +363,14 @@ Read `forms.py`, `resolver.py`, `runner.py`, `answers.py` and the existing fixtu
   {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed}. Lead ingestion: `engine.add_leads(store, profile, blob)` uses
   `sources.parse_leads/resolve_lead`, stores the found jobs (scored, tier-aware) and returns per-lead results.
 * **Web**: "Add leads" box on Dashboard/Jobs (paste links or "Title at Company" lines from alert emails; explains why LinkedIn/Indeed
-  pages are never fetched), bulk company import on Companies, Settings for Adzuna key (stored locally, masked, optional) and pacing,
+  pages are never fetched), bulk company import on Companies, Settings for pacing,
   Needs-you reasons, "how much did jobwatch do by itself" stats card with the honest split.
 
 ## Round 3b interface (binding; engine agent implements, web agent consumes)
 Facts from 3a: `apply.runner.preflight(job, plan_or_none=None) -> ("auto"|"assist"|"alert", reason)` (pure); `run_apply` already
 returns SKIPPED+deep link for `alert`; new status `UNCONFIRMED`; NEEDS_HUMAN notes look like `missing: <labels> [<categories>]`;
 `sources.resolve_lead(text) -> list[Job]`, `sources.resolve_company(name) -> list[Company]`, `sources.parse_leads(blob)`,
-`sources.off_limits_site(text) -> str`; `fetch_market_feeds(profile, on_error=None, settings=None)` (settings carries
-`adzuna_app_id`/`adzuna_app_key`; the sweep must pass them, read from the store, never log them).
+`sources.off_limits_site(text) -> str`; `fetch_market_feeds(profile, on_error=None)`.
 ```python
 # engine.py (engine agent)
 def apply_rank(row: dict, now: float | None = None) -> float
@@ -394,8 +392,6 @@ def apply_stats(store) -> dict
 def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "max_apply_per_day": int}
 def save_pacing(store, profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None, max_apply_per_day=None) -> dict
     # validates (0..60 days, 0..600 s, min<=max, 0..100/day), persists in store settings (+ profile.max_apply_per_day), returns the new dict
-def adzuna_status(store) -> dict     # {"configured": bool, "app_id_masked": "ab****"}  (never returns the key)
-def save_adzuna(store, app_id: str, app_key: str) -> dict   # empty strings clear it; returns adzuna_status
 ```
 Engine behaviour: store the preflight verdict and reason per job in new jobs columns `apply_verdict`, `apply_reason` (schema v3 with a
 backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs
@@ -404,17 +400,16 @@ auto-apply) skips `alert` verdicts, skips companies applied within `company_cool
 another board (company + normalised title + location), orders by `apply_rank`, and spaces runs with a random gap in
 [apply_gap_min, apply_gap_max] seconds (use an injectable sleep/rng so tests are instant). `alert` verdict + tier strong raises the
 loud "apply now" alert with the deep link; `UNCONFIRMED` raises a soft "check this application" alert and is counted in stats;
-`NEEDS_HUMAN` alerts include the categories. The sweep passes Adzuna settings to `fetch_market_feeds`. Keys never appear in logs/events/errors.
+`NEEDS_HUMAN` alerts include the categories.
 
 ```text
 # web agent routes (all POST need CSRF; GET pages are no-store)
 POST /leads/add            field "leads" (textarea) -> engine.add_leads; renders/flash results; per-lead messages shown verbatim (escaped);
                            off-limits message explains: that site is never fetched; paste "Title at Company" or the employer's own link.
 POST /companies/import     field "names" -> engine.import_companies; shows per-name result
-POST /settings/adzuna      fields app_id, app_key -> engine.save_adzuna (key input type=password, never echoed back)
 POST /settings/pacing      fields company_cooldown_days, apply_gap_min, apply_gap_max, max_apply_per_day -> engine.save_pacing
 ```
-UI: Dashboard and Jobs get an "Add leads" box; Companies gets "Import many"; Settings gets Adzuna and Pacing sections; Needs you groups
+UI: Dashboard and Jobs get an "Add leads" box; Companies gets "Import many"; Settings gets a Pacing section; Needs you groups
 by category (captcha, code, essay, unknown question, other) with the reason text; Jobs cards show an apply-verdict badge
 (Auto / You click Submit / Apply yourself) with the reason as title text, `verdict` filter; Applications page shows UNCONFIRMED with
 "check the confirmation email or the employer's page"; a stats card ("what jobwatch did by itself") on Dashboard and /start using
@@ -472,31 +467,27 @@ The human finishes NEEDS_HUMAN jobs through the existing assist flow (job page /
 
 ## Discovery (engine + discovery/)
 Finds new postings on employers' own job sites through search: link-outs the user opens in their own browser, pasted search
-results, and (optional, off by default) the Brave Search API. Every candidate link is resolved on the employer's ATS
+results, and links the browser extension sends. Nothing needs an account or an API key, and jobwatch never fetches a search
+engine's result pages itself. Every candidate link is resolved on the employer's ATS
 (`sources.resolve_lead`; a dead link falls back to `discovery.find_careers_postings` by company + title), so only real
 postings with their exact posted time are stored; raw hits and snippets are never persisted. Off-limits sites are never fetched.
 ```python
 # discovery/ (pure helpers, no engine imports): query.build_queries / WINDOWS / ATS_DOMAINS / DEFAULT_ATS, links.link_outs,
-#   extract.parse_pasted / extract, careers.find_careers_postings, providers.BraveProvider / Budget / ProviderBlocked /
-#   provider_from_settings, pipeline.discover / run_provider -> DiscoveryResult(jobs, dead, resolved, skipped, notes, age_unknown)
+#   extract.parse_pasted / extract, careers.find_careers_postings,
+#   pipeline.discover -> DiscoveryResult(jobs, dead, resolved, skipped, notes, age_unknown)
 # engine.py
-def discovery_status(store) -> dict   # {enabled, provider: "brave"|"", has_key, window, ats, per_day, used_today, last_run,
-                                      #  last_added, notes}; never the key
-def save_discovery(store, *, enabled, brave_api_key=None, window="week", ats=None) -> str   # flash sentence; key None/"" keeps,
-                                      # "-" clears; unknown window / ATS keys ignored with a note
+def discovery_status(store) -> dict   # {window, ats}
+def save_discovery(store, *, window="week", ats=None) -> str   # flash sentence; unknown window / ATS keys ignored with a note
 def discovery_links(store, profile=None, *, window=None, ats=None, engines=None) -> list   # [{label, engine, ats_key, window, url}]
 def discover_text(store, profile, text, *, resolve=None, careers=None) -> dict   # {jobs, new, dead: [{url, company, title}],
                                       #  notes, age_unknown}; never raises
-def run_discovery(store, profile, *, provider=None, fetch_json=None, now=None) -> dict   # same + {queries, blocked}
-# settings: discovery_enabled, brave_api_key, discovery_window (default "week"), discovery_ats (list; [] = DEFAULT_ATS),
-#   discovery_budget (Budget state: DISCOVERY_PER_RUN 10 per sweep, DISCOVERY_PER_DAY 60), discovery_max_age_hours (optional),
-#   discovery_last ({at, added, queries, notes}), discovery_watch_at
+# settings: discovery_window (default "week"), discovery_ats (list; [] = DEFAULT_ATS), discovery_max_age_hours (optional).
+#   Removed with the search API: discovery_enabled, brave_api_key, discovery_budget, discovery_last, discovery_watch_at (deleted
+#   from the store when it opens; db.RETIRED_SETTINGS, together with adzuna_app_id / adzuna_app_key)
 ```
 Discovered jobs go through the lead path (`_store_lead_jobs`: scored, never a silent baseline, their boards still baseline on
 the first real scan), then alert and are cleared for auto-apply like any new job (`_may_auto_apply`, `_queue_auto`, newest
-first). `run_market_sweep` runs discovery once after the feeds; `run_watch_cycle` at most once an hour with a 24h window and
-2 queries. Both only when enabled with a key; a failure, the daily budget or a 429 (`ProviderBlocked`: stop for the day) is a
-note and never breaks the cycle. `CycleResult.discovered` counts the new jobs (also in `new`). `add_leads` keeps its signature
+first). Sweeps and watch cycles do not search by themselves. `CycleResult.discovered` counts the new jobs (also in `new`). `add_leads` keeps its signature
 and shape; a "Title at company.domain" lead nothing resolved tries that domain's careers pages.
 
 ## Duplicates, unusual titles, resume suggestions (engine)

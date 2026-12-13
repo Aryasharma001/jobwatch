@@ -1,4 +1,4 @@
-"""Round 3 feeds: Arbeitnow (keyless, paginated), Adzuna (optional key, never leaked), Remotive daily cap, Workable widget list.
+"""Round 3 feeds: Arbeitnow (keyless, paginated), Remotive daily cap, Workable widget list, no feed needing an account or key.
 Fixtures are recorded response SHAPES with fake names. No network."""
 from __future__ import annotations
 
@@ -11,10 +11,7 @@ from tests.sources._util import load
 import jobwatch.sources as S
 from jobwatch import net, paths
 from jobwatch.models import Profile
-from jobwatch.sources import ats_workable, feed_adzuna, feed_arbeitnow, feed_remotive
-
-APP_ID, APP_KEY = "id-7f3a9c", "key-0b1e2d3c4f5a"
-SETTINGS = {"adzuna_app_id": APP_ID, "adzuna_app_key": APP_KEY}
+from jobwatch.sources import ats_workable, feed_arbeitnow, feed_remotive
 
 
 class Arbeitnow(unittest.TestCase):
@@ -51,75 +48,21 @@ class Arbeitnow(unittest.TestCase):
                 feed_arbeitnow.fetch(Profile())
 
 
-class Adzuna(unittest.TestCase):
-    def test_no_keys_is_a_no_op(self):
-        with mock.patch.object(net, "_request", side_effect=AssertionError("a request was made")) as req:
-            self.assertEqual(feed_adzuna.fetch(Profile()), [])
-            self.assertEqual(feed_adzuna.fetch(Profile(), settings={"adzuna_app_id": APP_ID}), [])
-            self.assertEqual(feed_adzuna.fetch(Profile(), settings={"adzuna_app_id": " ", "adzuna_app_key": APP_KEY}), [])
-        self.assertFalse(req.called)
+class KeylessFeeds(unittest.TestCase):
+    def test_no_feed_needs_a_key_or_an_account(self):
+        self.assertNotIn("adzuna", S.FEEDS)
+        self.assertNotIn("adzuna", S.list_sources())
+        self.assertFalse([n for n, m in S.FEEDS.items() if getattr(m, "KEYED", False)])
 
-    def test_parse(self):
-        jobs = feed_adzuna.parse(load("adzuna.json"))
-        self.assertEqual(len(jobs), 1)                            # the sales row is dropped
-        j = jobs[0]
-        self.assertEqual(j.title, "Senior Software Engineer - Backend")           # <strong> highlights removed
-        self.assertEqual((j.company, j.location), ("Acme Corp", "Bangalore, Karnataka, India"))
-        self.assertEqual(j.url, "https://www.adzuna.in/land/ad/4900000001?se=x&utm_medium=api")
-        self.assertEqual(j.salary, "INR 1800000-2600000")
-        self.assertIn("4+ years", j.description)
-        self.assertEqual(j.posted, "2026-12-10T09:30:00Z")
-
-    def test_fetch_with_keys(self):
-        urls = []
-
-        def fake(url, **kw):
-            urls.append(url)
-            return load("adzuna.json")
-        with mock.patch("jobwatch.net.get_json", side_effect=fake):
-            jobs = feed_adzuna.fetch(Profile(families=["backend", "ml", "data"]), settings=SETTINGS)
-        self.assertEqual(len(urls), feed_adzuna.MAX_QUERIES)
-        self.assertTrue(all(u.startswith("https://api.adzuna.com/v1/api/jobs/in/search/1?") and APP_KEY in u for u in urls))
-        self.assertEqual(len(jobs), 1)                            # same posting from every query is deduped
-
-    def test_errors_never_contain_the_key(self):
-        for exc in (net.HttpError(401, f"https://api.adzuna.com/v1/api/jobs/in/search/1?app_id={APP_ID}&app_key={APP_KEY}"),
-                    RuntimeError(f"curl: failed for https://api.adzuna.com/...?app_id={APP_ID}&app_key={APP_KEY}"),
-                    TimeoutError("timed out")):
-            with self.subTest(exc=type(exc).__name__):
-                with mock.patch("jobwatch.net.get_json", side_effect=exc):
-                    with self.assertRaises(S.SourceError) as cm:
-                        feed_adzuna.fetch(Profile(), settings=SETTINGS)
-                e = cm.exception
-                text = str(e) + "".join(traceback.format_exception(type(e), e, e.__traceback__))
-                self.assertNotIn(APP_KEY, text)
-                self.assertNotIn(APP_ID, text)
-                self.assertIsNone(e.__cause__)
-                self.assertIsNone(e.__context__)
-        with mock.patch("jobwatch.net.get_json", side_effect=net.HttpError(401, "u")):
-            with self.assertRaises(S.SourceError) as cm:
-                feed_adzuna.fetch(Profile(), settings=SETTINGS)
-        self.assertIn("check the Adzuna app id and key", str(cm.exception))
-
-    def test_market_feeds_skip_or_pass_settings_and_never_leak(self):
-        others = {n: mock.patch.object(m, "fetch", return_value=[]) for n, m in S.FEEDS.items() if n != "adzuna"}
-        for p in others.values():
+    def test_every_feed_runs_with_no_settings(self):
+        patches = [mock.patch.object(m, "fetch", return_value=[]) for m in S.FEEDS.values()]
+        for p in patches:
             p.start()
         try:
-            with mock.patch("jobwatch.net.get_json", side_effect=AssertionError("no request without keys")):
-                S.fetch_market_feeds(Profile())
-            self.assertEqual(S.feed_status()["adzuna"]["skipped"], "no API key in Settings")
-            seen = []
-            with mock.patch("jobwatch.net.get_json", side_effect=net.HttpError(401, f"https://x?app_key={APP_KEY}")):
-                S.fetch_market_feeds(Profile(), on_error=lambda n, e: seen.append((n, str(e))), settings=SETTINGS)
-            st = S.feed_status()["adzuna"]
-            self.assertIn("HTTP 401", st["error"])
-            self.assertNotIn(APP_KEY, json.dumps(S.feed_status()) + repr(seen))
-            with mock.patch("jobwatch.net.get_json", return_value=load("adzuna.json")):
-                jobs = S.fetch_market_feeds(Profile(), settings=SETTINGS)
-            self.assertEqual([j.source for j in jobs], ["adzuna"])
+            self.assertEqual(S.fetch_market_feeds(Profile()), [])
+            self.assertEqual({n: v["error"] for n, v in S.feed_status().items()}, {n: None for n in S.FEEDS})
         finally:
-            for p in others.values():
+            for p in patches:
                 p.stop()
 
 

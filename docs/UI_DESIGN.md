@@ -111,8 +111,8 @@ Settings (grouped sections), error and result pages. Each page has a proper `<h1
 * **Settings > Browser extension**: status, Pair (POST `/settings/extension/pair`, a normal submit) shows the single-use code once on
   the next page with the steps; Revoke (POST `/settings/extension/revoke`, confirm); a disclosure of what the extension reads and
   sends; Chrome and Edge only. The bearer token never reaches the UI.
-* **Settings > Discovery** (POST `/settings/discovery`): enable, Brave key (password field, never filled, "Key saved" stamp,
-  `clear_key` sends `-`), default window, boards (`DEFAULT_ATS` minus off-limits sites), budget meter, last run and notes.
+* **Settings > Web search** (anchor `#discovery`, POST `/settings/discovery`): default window and boards (`DEFAULT_ATS` minus
+  off-limits sites). No key, switch or status: the searches run in the user's own browser.
 * **Send to extension** (`views/_ext.py`, POST `/job/<id>/extension` and `.../extension/cancel`, field `next`) on Needs you and the
   job detail: queued shows "Waiting for the extension" + Cancel; unpaired or an off-limits site renders a disabled button with the
   reason (`aria-describedby`). Needs you shows the queues (`engine.queue_status`) and a Next button (POST `/needs-you/next`) that

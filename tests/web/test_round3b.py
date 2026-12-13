@@ -1,4 +1,4 @@
-"""Round 3b web tests: leads box, bulk import, Adzuna and pacing settings, Needs-you groups, verdict badge/filter, UNCONFIRMED,
+"""Round 3b web tests: leads box, bulk import, pacing settings and no key fields, Needs-you groups, verdict badge/filter, UNCONFIRMED,
 honest stats card. The engine functions are faked, so these pass whether or not the engine side has landed."""
 from __future__ import annotations
 
@@ -111,14 +111,6 @@ class SettingsTests(WebBase):
         self.saved = {}
         self.pacing = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "max_apply_per_day": 10}
 
-        def save_adzuna(store, app_id, app_key):
-            self.saved["adzuna"] = (app_id, app_key)
-            return {"configured": bool(app_id and app_key), "app_id_masked": app_id[:2] + "****"}
-
-        def adzuna_status(store):
-            a = self.saved.get("adzuna", ("", ""))
-            return {"configured": bool(a[0] and a[1]), "app_id_masked": a[0][:2] + "****" if a[0] else ""}
-
         def save_pacing(store, profile, **kw):
             if kw.get("apply_gap_min", 0) > kw.get("apply_gap_max", 999):
                 raise ValueError("minimum gap is above the maximum")
@@ -126,43 +118,16 @@ class SettingsTests(WebBase):
             self.saved["pacing"] = kw
             return dict(self.pacing)
 
-        self.patch = patch_engine(save_adzuna=save_adzuna, adzuna_status=adzuna_status, get_pacing=lambda store: dict(self.pacing),
-                                  save_pacing=save_pacing)
+        self.patch = patch_engine(get_pacing=lambda store: dict(self.pacing), save_pacing=save_pacing)
         self.patch.start()
         self.addCleanup(self.patch.stop)
 
-    def test_adzuna_key_is_password_field_stored_via_engine_and_never_echoed(self):
+    def test_settings_asks_for_no_key_or_account(self):
         _, _, body = self.get("/settings")
-        key = re.search(r'<input[^>]*\bname="app_key"[^>]*>', body).group(0)
-        self.assertIn('type="password"', key)
-        self.assertIn('value=""', key)
-        self.assertIn("not set", body)
-        s, h, rbody = self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})
-        self.assertEqual(s, 303)
-        self.assertEqual(self.saved["adzuna"], ("abcd1234", SECRET))
-        self.assertNotIn(SECRET, rbody)
-        s, _, body = self.get("/settings")
-        self.assertNotIn(SECRET, body)
-        self.assertNotIn("abcd1234", body)
-        self.assertIn("ab****", body)
-        self.assertNotIn(SECRET, str(self.store.recent_events(100)))
-        self.assertIn("Adzuna is now on", self.page_flash() or "Adzuna is now on")
-
-    def test_adzuna_needs_both_fields_and_can_be_removed(self):
-        s, h, _ = self.post("/settings/adzuna", {"app_id": "abcd", "app_key": ""})
-        self.assertNotIn("adzuna", self.saved)
-        self.assertIn("both", self.page_flash())
-        self.post("/settings/adzuna", {"app_id": "abcd", "app_key": SECRET})
-        self.post("/settings/adzuna", {"clear": "1"})
-        self.assertEqual(self.saved["adzuna"], ("", ""))
-        self.assertIn("not set", self.get("/settings")[2])
-
-    def test_adzuna_exception_never_leaks_the_key(self):
-        def boom(store, a, k):
-            raise RuntimeError(f"bad key {k}")
-        with patch_engine(save_adzuna=boom):
-            self.post("/settings/adzuna", {"app_id": "abcd", "app_key": SECRET})
-            self.assertNotIn(SECRET, self.page_flash())
+        self.assertNotIn('type="password"', body)
+        self.assertNotRegex(body, r"(?i)adzuna|brave search api|api key")
+        s, _, _ = self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})
+        self.assertEqual(s, 404)
 
     def test_pacing_form_values_and_save(self):
         _, _, body = self.get("/settings")
@@ -181,7 +146,7 @@ class SettingsTests(WebBase):
         self.assertIn("whole numbers", self.page_flash())
 
     def test_settings_page_renders_when_engine_lacks_the_new_functions(self):
-        with patch_engine(get_pacing=None, adzuna_status=None):
+        with patch_engine(get_pacing=None):
             self.assertEqual(self.get("/settings")[0], 200)
 
 
@@ -305,7 +270,7 @@ class StatsCardTests(WebBase):
 
 class CsrfTests(WebBase):
     def test_new_post_routes_require_csrf(self):
-        for path in ("/leads/add", "/companies/import", "/settings/adzuna", "/settings/pacing"):
+        for path in ("/leads/add", "/companies/import", "/settings/pacing"):
             self.assertEqual(self.post(path, {"leads": "x", "names": "x"}, token=False)[0], 403, path)
             self.assertEqual(self.get(path)[0], 404, path)
 

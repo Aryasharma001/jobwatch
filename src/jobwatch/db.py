@@ -118,6 +118,11 @@ def _posted_cols(posted: str, first_seen: str, conf: str = "") -> tuple:
     return ts, pt.confidence, ts or _local_to_utc_text(first_seen) or _utc_text(datetime.now(timezone.utc))
 
 
+# Settings of removed features (search and job-feed API keys, scheduled search state): deleted on open so no old key stays on disk.
+RETIRED_SETTINGS = ("brave_api_key", "adzuna_app_id", "adzuna_app_key", "discovery_enabled", "discovery_budget", "discovery_last",
+                    "discovery_watch_at")
+
+
 class Store:
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path else paths.db_path()
@@ -155,6 +160,7 @@ class Store:
                           [_posted_cols(r["posted"], r["first_seen"]) + (r["id"],) for r in rows])
             for ddl in _INDEXES:
                 c.execute(ddl)
+            c.execute("DELETE FROM settings WHERE key IN (%s)" % ",".join("?" * len(RETIRED_SETTINGS)), RETIRED_SETTINGS)
             c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             c.execute("COMMIT")
         except BaseException:

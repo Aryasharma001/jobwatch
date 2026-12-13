@@ -1,5 +1,6 @@
-"""Discovery through the engine with fakes only: pasted search results and a fake search API provider -> employer ATS
-postings -> stored, scored, alerted and auto-applied newest first. No network, no browser. Fictional companies only."""
+"""Discovery through the engine with fakes only: pasted search results -> employer ATS postings -> stored, scored, alerted and
+auto-applied newest first; search links and settings need no key; sweeps never search by themselves. No network, no browser.
+Fictional companies only."""
 from __future__ import annotations
 
 import contextlib
@@ -9,13 +10,12 @@ from datetime import date
 from unittest import mock
 
 from jobwatch import discovery, engine, net
-from jobwatch.discovery import Hit, ProviderBlocked
-from jobwatch.models import Job, Profile
+from jobwatch.db import Store
+from jobwatch.models import Company, Job, Profile
 
 from tests.web.helpers import mk_job
 from tests.web.test_applyqueue import QueueBase, ago, wait_for
 
-KEY = "BSAfakeKEY0123456789abcdef"
 GH_ACME = "https://boards.greenhouse.io/acmecorp/jobs/101"
 GH_GLOBEX = "https://boards.greenhouse.io/globex/jobs/202"
 GH_VANDELAY = "https://boards.greenhouse.io/vandelay/jobs/404"
@@ -50,19 +50,6 @@ def no_network():
     assert not (req.called or conn.called or create.called or dns.called), "a network request was attempted"
 
 
-class FakeProvider:
-    name = "brave"
-
-    def __init__(self, hits=(), error=None):
-        self.hits, self.error, self.queries = list(hits), error, []
-
-    def search(self, query, window="24h"):
-        self.queries.append(query)
-        if self.error is not None:
-            raise self.error
-        return list(self.hits)
-
-
 class DiscoveryBase(QueueBase):
     def setUp(self):
         super().setUp()
@@ -83,9 +70,6 @@ class DiscoveryBase(QueueBase):
         if company == "Initech":
             return [posting(303, "Platform Engineer", "initech", "Initech", ago(days=2))]
         return []
-
-    def enable(self, key=KEY, **kw):
-        return engine.save_discovery(self.store, enabled=True, brave_api_key=key, **kw)
 
     def row(self, token, jid):
         return self.store.get_job(self.store.job_id_for_key(f"greenhouse:{token}:{jid}"))
@@ -139,37 +123,16 @@ class PastedResultsTests(DiscoveryBase):
 
 
 class SettingsTests(DiscoveryBase):
-    def test_status_save_and_the_key_never_leaves_the_engine(self):
+    def test_status_and_save_need_no_key(self):
         st = engine.discovery_status(self.store)
-        self.assertEqual((st["enabled"], st["provider"], st["has_key"], st["window"]), (False, "", False, "week"))
-        self.assertEqual(st["ats"], list(discovery.DEFAULT_ATS))
-        flash = self.enable(window="24h", ats=["greenhouse", "lever", "nosuch"])
+        self.assertEqual(st, {"window": "week", "ats": list(discovery.DEFAULT_ATS)})
+        flash = engine.save_discovery(self.store, window="24h", ats=["greenhouse", "lever", "nosuch"])
         self.assertIn("1 unknown site group(s) ignored", flash)
-        st = engine.discovery_status(self.store)
-        self.assertEqual((st["enabled"], st["provider"], st["has_key"], st["window"], st["ats"], st["per_day"]),
-                         (True, "brave", True, "24h", ["greenhouse", "lever"], engine.DISCOVERY_PER_DAY))
-        engine.save_discovery(self.store, enabled=True, brave_api_key="", window="nonsense")
-        self.assertTrue(engine.discovery_status(self.store)["has_key"])                     # blank keeps the key
+        self.assertEqual(engine.discovery_status(self.store), {"window": "24h", "ats": ["greenhouse", "lever"]})
+        self.assertIn("Unknown time window ignored", engine.save_discovery(self.store, window="nonsense"))
         self.assertEqual(engine.discovery_status(self.store)["window"], "24h")
-        self.assertIn("not saved", engine.save_discovery(self.store, enabled=True, brave_api_key="bad key!"))
-
-        def leaky(url, headers, timeout=8):
-            raise RuntimeError(f"upstream echoed {headers['X-Subscription-Token']}")
-        events = []
-        with no_network(), mock.patch.object(discovery.providers, "_default_fetch_json", leaky), \
-                self.assertLogs("jobwatch.discovery", "WARNING") as logs:
-            out = engine.run_discovery(self.store, Profile(), fetch_json=leaky)
-            res = engine.run_market_sweep(self.store, Profile(), on_event=lambda lvl, msg: events.append(msg))
-        blob = (json.dumps(out) + repr(logs.output) + repr(engine.discovery_status(self.store))
-                + repr(self.store.recent_events(200)) + flash
-                + repr(events) + repr(res.asdict()) + repr(self.store.get_setting("last_market"))
-                + repr(self.store.get_setting("discovery_last")) + repr(engine.discovery_links(self.store, Profile())))
-        self.assertNotIn(KEY, blob)
-        self.assertGreater(out["queries"], 0)
-        self.assertEqual(engine.discovery_status(self.store)["used_today"], out["queries"] * 2)
-        engine.save_discovery(self.store, enabled=False, brave_api_key="-")
-        st = engine.discovery_status(self.store)
-        self.assertEqual((st["enabled"], st["has_key"], st["provider"]), (False, False, ""))
+        with self.assertRaises(TypeError):
+            engine.save_discovery(self.store, enabled=True, brave_api_key="x", window="24h")
 
     def test_links_follow_the_profile_and_stay_on_the_engines(self):
         p = Profile(families=["backend", "ml"], locations=["Bengaluru", "India"], current_title="Software Engineer II")
@@ -192,90 +155,27 @@ class SettingsTests(DiscoveryBase):
         self.assertEqual(engine.discovery_links(self.store, Profile(), window="bogus", engines=["nosuch"])[0]["engine"], "google")
 
 
-class ScheduledDiscoveryTests(DiscoveryBase):
-    def use(self, provider):
-        p = mock.patch.object(discovery, "provider_from_settings", return_value=provider)
-        p.start()
-        self.addCleanup(p.stop)
-        return provider
-
-    def test_disabled_or_keyless_discovery_does_nothing(self):
-        prov = self.use(FakeProvider([Hit(GH_ACME, "Backend Engineer - Acme Corp")]))
-        self.assertEqual(engine.run_discovery(self.store, Profile(), provider=prov)["notes"], ["Discovery is off."])
-        engine.save_discovery(self.store, enabled=True)
-        self.assertEqual(engine.run_discovery(self.store, Profile(), provider=prov)["queries"], 0)
-        with no_network():
-            res = engine.run_market_sweep(self.store, Profile())
-            engine.run_watch_cycle(self.store, Profile())
-        self.assertEqual((prov.queries, res.discovered, self.store.count_jobs()), ([], 0, 0))
-        self.assertIsNone(self.store.get_setting("discovery_last"))
-
-    def test_market_sweep_runs_discovery_once_and_auto_applies_what_it_finds(self):
-        self.enable()
-        prov = self.use(FakeProvider([Hit(GH_VANDELAY, "Backend Developer - Vandelay Industries"),
-                                      Hit("https://www.linkedin.com/jobs/view/9", "Backend Engineer - Hooli")]))
-        self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        with no_network(), mock.patch.object(engine, "_run_discovery", wraps=engine._run_discovery) as run:
-            res = engine.run_market_sweep(self.store, self.auto_profile())
-            engine.APPLY.wait_idle(10)
-        self.assertEqual(run.call_count, 1)
-        self.assertEqual(len(prov.queries), engine.DISCOVERY_PER_RUN)
-        self.assertEqual({q.window for q in prov.queries}, {"week"})
-        self.assertEqual(self.resolved, [GH_VANDELAY])
-        self.assertEqual((res.discovered, res.strong, res.baselined, res.errors), (1, 1, 1, 0))
-        self.assertIn("1 found by discovery", res.summary())
-        self.assertEqual(self.rec.order(), [self.row("vandelay", 404)["id"]])
-        last = engine.discovery_status(self.store)
-        self.assertEqual((last["last_added"], last["used_today"]), (1, engine.DISCOVERY_PER_RUN))
-        self.assertTrue(last["last_run"])
-        stored = json.dumps([self.store.get_setting(k) for k in ("discovery_last", "discovery_budget")])
-        self.assertNotIn("Backend Developer - Vandelay", stored)                           # hits are never persisted
-
-    def test_budget_exhaustion_leaves_the_sweep_intact(self):
-        self.enable()
-        prov = self.use(FakeProvider([Hit(GH_ACME, "Backend Engineer - Acme Corp")]))
-        self.store.set_setting("discovery_budget", json.dumps({"day": date.today().isoformat(), "used": 60, "blocked": False}))
-        self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        with no_network():
-            res = engine.run_market_sweep(self.store, Profile())
-        self.assertEqual((prov.queries, res.discovered, res.errors), ([], 0, 0))
-        self.assertTrue(self.store.get_setting("first_sweep_done", False))
-        self.assertEqual(self.store.count_jobs(), 1)
-        self.assertTrue(any("budget reached" in n for n in engine.discovery_status(self.store)["notes"]))
-
-    def test_provider_blocked_stops_for_the_day_and_leaves_the_sweep_intact(self):
-        self.enable()
-        prov = self.use(FakeProvider(error=ProviderBlocked("Brave Search API returned 429 (rate or quota limit)")))
-        self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        with no_network():
-            res = engine.run_market_sweep(self.store, Profile())
-            again = engine.run_discovery(self.store, Profile(), provider=prov)
-        self.assertEqual((len(prov.queries), res.errors, self.store.count_jobs()), (1, 0, 1))
-        self.assertEqual((again["blocked"], again["queries"]), (True, 0))
-        self.assertTrue(engine.discovery_status(self.store)["notes"])
-
-    def test_a_broken_discovery_never_breaks_the_sweep(self):
-        self.enable()
-        self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        with mock.patch.object(engine, "_run_discovery", side_effect=RuntimeError("boom")):
-            res = engine.run_market_sweep(self.store, Profile())
+class NoScheduledSearchTests(DiscoveryBase):
+    def test_sweeps_and_watch_cycles_never_search_by_themselves(self):
+        self.store.add_company(Company("Acme Corp", "greenhouse", "acme"))
+        with no_network(), mock.patch.object(discovery, "build_queries", side_effect=AssertionError("searched")), \
+                mock.patch.object(discovery, "discover", side_effect=AssertionError("searched")):
+            sweep = engine.run_market_sweep(self.store, Profile())
             watch = engine.run_watch_cycle(self.store, Profile())
-        self.assertEqual((res.errors, self.store.count_jobs(), watch.errors), (0, 1, 0))
-        self.assertTrue(any("discovery failed" in e["message"] for e in self.store.recent_events(50)))
+        self.assertEqual((sweep.discovered, watch.discovered), (0, 0))
+        self.assertFalse([e for e in self.store.recent_events(200) if "discovery" in str(e).lower()])
 
-    def test_watch_cycle_sends_at_most_two_24h_queries_an_hour(self):
-        self.enable(window="month")
-        prov = self.use(FakeProvider([Hit(GH_ACME, "Backend Engineer - Acme Corp")]))
-        now = [1_000_000.0]
-        with no_network(), mock.patch.object(engine, "clock", lambda: now[0]):
-            first = engine.run_watch_cycle(self.store, Profile())
-            engine.run_watch_cycle(self.store, Profile())
-            self.assertEqual(len(prov.queries), engine.DISCOVERY_WATCH_QUERIES)
-            now[0] += engine.DISCOVERY_WATCH_GAP_S + 1
-            engine.run_watch_cycle(self.store, Profile())
-        self.assertEqual(len(prov.queries), 2 * engine.DISCOVERY_WATCH_QUERIES)
-        self.assertEqual({q.window for q in prov.queries}, {"24h"})
-        self.assertEqual((first.discovered, first.new, first.strong), (1, 1, 1))
+    def test_retired_key_settings_are_deleted_when_the_store_opens(self):
+        for k in ("brave_api_key", "adzuna_app_id", "adzuna_app_key", "discovery_enabled", "discovery_budget"):
+            self.store.set_setting(k, "old-value")
+        self.store.set_setting("discovery_window", "24h")
+        path = self.store.path
+        self.store.close()
+        reopened = Store(path)
+        self.addCleanup(reopened.close)
+        for k in ("brave_api_key", "adzuna_app_id", "adzuna_app_key", "discovery_enabled", "discovery_budget"):
+            self.assertIsNone(reopened.get_setting(k), k)
+        self.assertEqual(reopened.get_setting("discovery_window"), "24h")
 
 
 class LeadCareersFallbackTests(DiscoveryBase):

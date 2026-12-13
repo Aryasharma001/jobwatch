@@ -43,7 +43,7 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
 - LinkedIn, Naukri, Indeed and similar sites are alert-only. The dashboard gives you search links to open yourself.
 - **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched.
-- Settings has optional Adzuna keys and pacing (pauses between applications, one application per company per cooldown).
+- Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No account, API key or sign-up is needed anywhere.
 
 ## Development
 

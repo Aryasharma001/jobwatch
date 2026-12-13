@@ -247,10 +247,6 @@ class App:
         r = self._engine_call("get_pacing", self.store)
         return r if isinstance(r, dict) else {}
 
-    def adzuna(self) -> dict:
-        r = self._engine_call("adzuna_status", self.store)
-        return r if isinstance(r, dict) else {}
-
     def api_alerts(self, req: Req) -> Resp:
         try:
             after = int(req.q("after", "0"))

@@ -1,4 +1,4 @@
-"""The browser extension and discovery across pages: Settings (pair once, revoke, the Brave key never echoed, discovery form),
+"""The browser extension and web search across pages: Settings (pair once, revoke, the key-free web search form),
 Send to extension on Needs you and the job detail (paired, unpaired, off-limits, queue.add False, cancel, 404s), the two queues
 and the Next button on Needs you (newest posting first, no re-sort), and the dashboard queue line."""
 from __future__ import annotations
@@ -22,7 +22,6 @@ from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
 from tests.web.ui.lint import assert_clean_page, assert_no_injection, hostile
 
 ORIGIN = "chrome-extension://" + "abcdefghijklmnop" * 2
-BRAVE = "BSAk3y-SECRET_9f8e7d6c5b"
 QUEUES = {"auto": {"queued": 7, "running": 2, "waiting_refill": False}, "needs": {"count": 3, "next_job_id": None}}
 
 
@@ -97,72 +96,53 @@ class ExtensionSettings(BridgeBase):
 
 class DiscoverySettings(BridgeBase):
     def form(self, **over):
-        d = {"enabled": "1", "brave_api_key": BRAVE, "window": "24h", "ats": ["greenhouse", "lever"]}
+        d = {"window": "24h", "ats": ["greenhouse", "lever"]}
         d.update(over)
         return d
 
-    def test_key_is_saved_but_never_rendered_or_flashed(self):
+    def test_form_has_no_key_or_switch_and_saves_window_and_boards(self):
         s, h, _ = self.post("/settings/discovery", self.form())
         self.assertEqual((s, h["Location"]), (303, "/settings#discovery"))
-        self.assertNotIn(BRAVE, self.app._flash[0])
         self.assertEqual(self.app._flash[1], "ok")
         body = self.get("/settings")[2]
-        self.assertNotIn(BRAVE, body)
-        self.assertNotIn(BRAVE[:12], body)
-        self.assertIn("Key saved", body)
-        self.assertRegex(body, r'<input type="password" value="" class="control" id="disc-key" name="brave_api_key"')
-        self.assertIn('name="clear_key"', body)
+        sec = body.split('id="discovery"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn('type="password"', sec)
+        self.assertNotRegex(sec, r"(?i)brave|api key|name=\"enabled\"|clear_key")
+        self.assertIn("No account or key is needed", sec)
         self.assertRegex(body, r'<option value="24h" selected>')
         self.assertRegex(body, r'name="ats" value="lever" checked')
         self.assertRegex(body, r'name="ats" value="ashby">')
-        self.assertTrue(engine.discovery_status(self.store)["has_key"])
+        self.assertEqual(engine.discovery_status(self.store)["window"], "24h")
         assert_clean_page(body)
 
-    def test_blank_key_keeps_it_and_clear_removes_it(self):
-        self.post("/settings/discovery", self.form())
-        self.post("/settings/discovery", self.form(brave_api_key=""))
-        self.assertTrue(engine.discovery_status(self.store)["has_key"])
-        self.post("/settings/discovery", self.form(brave_api_key="", clear_key="1"))
-        self.assertFalse(engine.discovery_status(self.store)["has_key"])
-        self.assertIn("No key", self.get("/settings")[2])
-
-    def test_values_are_filtered_before_the_engine_and_its_message_is_scrubbed(self):
-        with mock.patch.object(engine, "save_discovery", return_value="saved with %s inside" % BRAVE) as fn:
-            self.post("/settings/discovery", self.form(window="forever", ats=["lever", "bogus", "lever"], enabled=""))
+    def test_values_are_filtered_before_the_engine(self):
+        with mock.patch.object(engine, "save_discovery", return_value="saved") as fn:
+            self.post("/settings/discovery", self.form(window="forever", ats=["lever", "bogus", "lever"],
+                                                       brave_api_key="ignored", enabled="1"))
         kw = fn.call_args.kwargs
-        self.assertEqual((kw["enabled"], kw["window"], kw["ats"], kw["brave_api_key"]), (False, "week", ["lever"], BRAVE))
-        self.assertNotIn(BRAVE, self.app._flash[0])
+        self.assertEqual(kw, {"window": "week", "ats": ["lever"]})
         with mock.patch.object(engine, "save_discovery", return_value="") as fn:
-            self.post("/settings/discovery", self.form(clear_key="1"))
-        self.assertEqual(fn.call_args.kwargs["brave_api_key"], "-")
-        self.assertEqual(self.app._flash[0], "Discovery settings saved.")
-        with mock.patch.object(engine, "save_discovery", side_effect=ValueError("bad %s" % BRAVE)):
+            self.post("/settings/discovery", self.form())
+        self.assertEqual(self.app._flash[0], "Search settings saved.")
+        with mock.patch.object(engine, "save_discovery", side_effect=ValueError("bad value")):
             self.post("/settings/discovery", self.form())
         self.assertEqual(self.app._flash[1], "warn")
-        self.assertNotIn(BRAVE, self.app._flash[0])
 
     def test_csrf_and_missing_engine(self):
         self.assertEqual(self.post("/settings/discovery", self.form(), token=False)[0], 403)
-        self.assertFalse(engine.discovery_status(self.store)["has_key"])
         with mock.patch.object(engine, "save_discovery", None):
             self.post("/settings/discovery", self.form())
         self.assertIn("not available", self.app._flash[0])
         with mock.patch.object(engine, "discovery_status", None):
             body = self.get("/settings")[2]
-        self.assertIn("Discovery is not available in this install.", body)
+        self.assertIn("Web search is not available in this install.", body)
 
-    def test_status_shows_budget_last_run_and_notes_escaped(self):
-        st = {"enabled": True, "provider": "brave", "has_key": True, "window": "4h", "ats": ["lever", hostile("a")],
-              "per_day": 60, "used_today": 12, "last_run": "2026-12-13T09:30:00", "last_added": 6, "notes": [hostile("note")]}
+    def test_hostile_board_names_are_escaped(self):
+        st = {"window": "4h", "ats": ["lever", hostile("a")]}
         with mock.patch.object(engine, "discovery_status", return_value=st):
             body = self.get("/settings")[2]
-        sec = body.split('id="discovery"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("12 of 60 searches", sec)
-        self.assertIn('<meter class="meter" value="12" min="0" max="60"', sec)
-        self.assertIn("2026-12-13 09:30, 6 added", sec)
-        self.assertIn("note &lt;script&gt;", sec)
         assert_no_injection(body, expect_amp=False)
-        self.assertIn("Without a key discovery still works", sec)
+        self.assertRegex(body, r'<option value="4h" selected>')
 
     def test_view_lists_only_offered_boards(self):
         opts = (_discovery.AtsOption("lever", "Lever", "jobs.lever.co"),)
@@ -313,23 +293,14 @@ class NeedsQueues(BridgeBase):
 
 
 class DashboardQueues(BridgeBase):
-    def test_queue_line_with_discovery(self):
-        st = {"enabled": True, "last_run": "2026-12-13T09:30:00", "last_added": 6}
-        with mock.patch.object(engine, "queue_status", return_value=QUEUES), \
-                mock.patch.object(engine, "discovery_status", return_value=st):
+    def test_queue_line(self):
+        with mock.patch.object(engine, "queue_status", return_value=QUEUES):
             body = self.get("/")[2]
         line = body.split('id="dash-queues"', 1)[1].split("</dl>", 1)[0]
         self.assertIn('<strong class="fig">7</strong> waiting', line)
         self.assertIn('href="/needs-you"', line)
-        self.assertIn("last run 2026-12-13 09:30, 6 added", line)
-        self.assertIn('href="/search"', line)
-        assert_clean_page(body)
-
-    def test_discovery_off_or_missing(self):
-        self.assertIn(">off<", self.get("/")[2].split('id="dash-queues"', 1)[1].split("</dl>", 1)[0])
-        with mock.patch.object(engine, "discovery_status", None):
-            line = self.get("/")[2].split('id="dash-queues"', 1)[1].split("</dl>", 1)[0]
         self.assertNotIn("Discovery", line)
+        assert_clean_page(body)
 
     def test_broken_queue_status_degrades_to_zeros(self):
         with mock.patch.object(engine, "queue_status", side_effect=RuntimeError("x")):
@@ -353,20 +324,19 @@ class PreviewStates(unittest.TestCase):
                 assert_ledger_page(self, body, sc + path)
                 assert_post_forms_carry_csrf(self, body)
 
-    def test_full_preview_is_paired_with_a_queued_job_and_discovery_on(self):
+    def test_full_preview_is_paired_with_a_queued_job(self):
         settings = self.pages[("full", "/settings")][2]
         self.assertIn("Paired", settings)
-        self.assertIn("Key saved", settings)
-        self.assertNotIn("preview-placeholder-key", settings)
+        self.assertNotIn("Key saved", settings)
         needs = self.pages[("full", "/needs-you")][2]
         self.assertIn(_ext.WAITING, needs)
         self.assertIn('action="/needs-you/next"', needs)
         self.assertRegex(needs, r'<strong class="fig">4</strong> waiting, <strong class="fig">1</strong> running')
-        self.assertIn("last run", self.pages[("full", "/")][2])
+        self.assertNotIn("last run", self.pages[("full", "/")][2])
 
     def test_empty_preview_is_unpaired(self):
         self.assertIn("Not paired", self.pages[("empty", "/settings")][2])
-        self.assertIn("No key", self.pages[("empty", "/settings")][2])
+        self.assertNotIn("No key", self.pages[("empty", "/settings")][2])
 
 
 if __name__ == "__main__":

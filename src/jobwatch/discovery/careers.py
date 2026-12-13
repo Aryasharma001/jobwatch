@@ -7,11 +7,11 @@ from urllib.parse import quote, urlparse
 
 from jobwatch import net
 from jobwatch.discovery.extract import URL_RE
-from jobwatch.discovery.providers import Fetcher
 from jobwatch.models import Company, Job
 from jobwatch.sources import leads
 from jobwatch.sources._common import SourceError, is_ssl_error, off_limits_site
 
+Fetcher = Callable[..., str]
 MAX_PROBES = leads.MAX_PROBES
 TIMEOUT = leads.TIMEOUT
 MAX_BOARDS = 3

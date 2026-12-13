@@ -143,3 +143,10 @@ test("unpair forgets the token and pairing details", async () => {
   await server.unpair();
   assert.deepEqual(storage.local.data, {});
 });
+
+test("learn posts the answers with the bearer token", async () => {
+  const { server, fetch } = make({ "POST /api/ext/learn": { queued: 2, skipped: 0 } });
+  assert.deepEqual(await server.learn({ job_id: 5, answers: [] }), { queued: 2, skipped: 0 });
+  assert.equal(fetch.calls[0].headers.Authorization, `Bearer ${TOKEN}`);
+  assert.deepEqual(fetch.calls[0].body, { job_id: 5, answers: [] });
+});

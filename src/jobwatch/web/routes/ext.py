@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from ... import engine
 from ...apply import runner
 from ...ext import VERSION, files, outcome, pairing
+from ...ext import learn as ext_learn
 from ...ext import plan as ext_plan
 from ...ext import queue as ext_queue
 from ...ext.guard import State, client_key, state_for
@@ -127,6 +128,19 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
         return _err(400, str(e))
 
 
+def learn(app: Any, st: State, req: "_ExtReq") -> Resp:
+    job = _job(app, req.json.get("job_id"))
+    if job is None:
+        return _err(404, "unknown job_id")
+    try:
+        found, skipped = ext_learn.candidates(job, req.json, _answers())
+    except ext_plan.BadPlan as e:
+        return _err(400, str(e))
+    add = getattr(engine.apply_api(), "add_pending", None)
+    queued = add(found) if add is not None and found else 0
+    return _json({"queued": queued, "skipped": sum(skipped.values()) + len(found) - queued})
+
+
 def harvest(app: Any, st: State, req: "_ExtReq") -> Resp:
     for k in ("engine", "query"):
         if not isinstance(req.json.get(k, ""), str) or len(req.json.get(k, "")) > 500:
@@ -155,7 +169,7 @@ def pair(app: Any, st: State, req: "_ExtReq") -> Resp:
 EXT_ROUTES: Dict[str, Tuple[str, Callable[..., Resp]]] = {
     "/api/ext/pair": ("POST", pair), "/api/ext/ping": ("GET", ping), "/api/ext/next": ("GET", next_job),
     "/api/ext/plan": ("POST", plan), "/api/ext/resume": ("GET", resume), "/api/ext/result": ("POST", result),
-    "/api/ext/harvest": ("POST", harvest)}
+    "/api/ext/harvest": ("POST", harvest), "/api/ext/learn": ("POST", learn)}
 
 
 # ------------------------------------------------------------------------------------------------------------------ gate

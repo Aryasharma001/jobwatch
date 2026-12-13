@@ -35,6 +35,7 @@ function harness(doc, { plans, href = "https://acme.recruitee.com/o/backend-engi
   const dom = makeDom(doc);
   const env = makeEnv(doc);
   const reports = [];
+  const learned = [];
   const planBodies = [];
   const queue = Array.isArray(plans) ? [...plans] : null;
   const rpc = {
@@ -45,11 +46,12 @@ function harness(doc, { plans, href = "https://acme.recruitee.com/o/backend-engi
     },
     resumeFile: async () => file ?? new FakeFile([new Uint8Array([1, 2, 3])], "Test_User_Resume.pdf", { type: "application/pdf" }),
     report: async (r) => reports.push(r),
+    learn: async (answers) => learned.push(answers),
   };
   const wait = { settle: env.settle, waitFor: (check, ms) => env.waitFor(check, Math.min(ms, 300)) };
   const location = new URL(href);
   const run = () => runApply({ root: doc, dom, env, wait, rpc, location, job: { id: 41 } });
-  return { dom, env, reports, planBodies, run, final: () => reports.at(-1), clicks: () => env.log.filter((x) => x[0] === "click").map((x) => x[1]) };
+  return { dom, env, reports, learned, planBodies, run, final: () => reports.at(-1), clicks: () => env.log.filter((x) => x[0] === "click").map((x) => x[1]) };
 }
 
 function recruitee({ outcome = "success" } = {}) {
@@ -279,6 +281,27 @@ test("a missing field stops blocking only after a trusted user change, never aft
   const script = relocateHarness({ submit_allowed: false }, { onRound2: pick(false) });
   await script.h.run();
   assert.match(script.h.final().note, /1 field\(s\) still need your answer/, "an untrusted change is not the user");
+});
+
+test("after a hand-off the user's own answers are reported when they press Submit; nothing is reported after the helper submits", async () => {
+  const { doc } = recruitee();
+  const h = harness(doc, { plans: [{ fills: FULL_FILLS.slice(0, 3), missing: [{ ref: R.notice, label: "What is your notice period?", category: "custom" }], submit_allowed: false }] });
+  await h.run();
+  assert.equal(h.final().stage, "needs_human");
+  const notice = doc.querySelector('[name="candidate.openQuestionAnswers.7900003.content"][value="Up to 30 days"]');
+  notice.checked = true;
+  notice.dispatchEvent(new FakeEvent("change", { bubbles: true, isTrusted: true }));
+  doc.querySelector('button[type="submit"]').dispatchEvent(new FakeEvent("click", { bubbles: true, isTrusted: true }));
+  assert.equal(h.learned.length, 1);
+  assert.deepEqual(h.learned[0].map((a) => a.values), [["Up to 30 days"]]);
+
+  const done = recruitee();
+  const h2 = harness(done.doc, { plans: [{ fills: FULL_FILLS, submit_allowed: true }] });
+  await h2.run();
+  assert.equal(h2.final().stage, "submitted");
+  done.doc.querySelector('[name="candidate.openQuestionAnswers.7900003.content"][value="Up to 30 days"]').dispatchEvent(new FakeEvent("change", { bubbles: true, isTrusted: true }));
+  done.doc.querySelector('button[type="submit"]').dispatchEvent(new FakeEvent("click", { bubbles: true, isTrusted: true }));
+  assert.deepEqual(h2.learned, [], "the helper's own submission is not a hand-off");
 });
 
 function decoy() {

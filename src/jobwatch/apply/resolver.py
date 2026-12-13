@@ -17,7 +17,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .answers import SKIP
+from .answers import SKIP, option_key
 from .forms import Question, read_form
 
 # --------------------------------------------------------------------------------------------------------------- dataclasses
@@ -216,6 +216,42 @@ _SANCTIONS_RE = re.compile(r"sanction|export control|embargo|politically exposed
 _NOT_ME_RE = re.compile(r"\b(partners?|relatives?|family|household|friends?|spouse|customers?|vendors?|competitors?|clients?)\b", re.I)
 _ESSAY_RE = re.compile(r"\b(why|describe|tell us|explain|share|introduce yourself|motivat\w*|cover letter|what makes|in your own words|"
                        r"how would you|walk us through|give an example)\b", re.I)
+_ACCOMMODATION_RE = re.compile(r"accommodat", re.I)
+_SUBSTANTIVE_CONSENT_RE = re.compile(r"record(ed|ing|s)?\b|\bai\b|artificial intelligence|note[- ]?tak\w*|transcri|background (check|screen)|"
+                                     r"credit check|drug|biometric|fingerprint|polygraph|monitor|screen(ed|ing) |genetic|medical", re.I)
+_DETAIL_RE = re.compile(r"\b(explain|details?|describe|elaborate|specify|please provide|if yes|if so|if you (answered|selected)|"
+                        r"full name|name of)\b", re.I)
+_RESIDENCE_RE = re.compile(r"\b(reside|resides|resident|residing|live|living|located|based)\b", re.I)
+_REQUIRE_VISA_RE = re.compile(r"\b(require|requires|need|needs)\b[^?]*\b(visa|work permit|permit|right to work|work authori[sz]ation)\b", re.I)
+_AUTHORISED_RE = re.compile(r"authori[sz]ed|eligible|legally (able|entitled|permitted)", re.I)
+_GERUND_EXP_RE = re.compile(r"experience\s+(?:do you have\s+|you have\s+|you've had\s+)?\w+ing\b", re.I)
+_EMPLOYER_RE = re.compile(r"\b(employer|employers|company|companies|position|title|role|employment history|describe)\b", re.I)
+_FOREIGN_PAY_RE = re.compile(r"[$€£]|\b(usd|eur|gbp|cad|aud|sgd|dollars?|euros?|pounds?)\b", re.I)
+_PAY_PART_RE = re.compile(r"\b(variable|bonus|equity|stock|esop|incentive|fixed|base)\b", re.I)
+_FORMAT_RE = re.compile(r"\b(mm|dd|yyyy)\b|\d{1,2}/\d{1,2}", re.I)
+_ORIGIN_RE = re.compile(r"citizen|nationality|birth|\bborn\b|origin|passport|\btax\b", re.I)
+_REGION_RE = re.compile(r"\bstate\b|province|region|\bzip\b|postal", re.I)
+
+_COUNTRIES = {
+    "us": r"united states|u\.s\.a?\.?|usa|america", "uk": r"united kingdom|great britain|britain|england|\buk\b|u\.k\.",
+    "india": r"india", "canada": r"canada", "germany": r"germany", "france": r"france", "spain": r"spain", "italy": r"italy",
+    "netherlands": r"netherlands|holland", "ireland": r"ireland", "poland": r"poland", "portugal": r"portugal", "sweden": r"sweden",
+    "switzerland": r"switzerland", "australia": r"australia", "new zealand": r"new zealand", "singapore": r"singapore",
+    "japan": r"japan", "korea": r"korea", "china": r"china", "hong kong": r"hong kong", "israel": r"israel",
+    "uae": r"united arab emirates|\buae\b|dubai", "saudi arabia": r"saudi", "brazil": r"brazil", "mexico": r"mexico",
+    "argentina": r"argentina", "colombia": r"colombia", "costa rica": r"costa rica", "chile": r"chile", "philippines": r"philippines",
+    "indonesia": r"indonesia", "malaysia": r"malaysia", "vietnam": r"vietnam", "thailand": r"thailand", "taiwan": r"taiwan",
+    "turkey": r"turkey|t\u00fcrkiye", "romania": r"romania", "ukraine": r"ukraine", "egypt": r"egypt", "nigeria": r"nigeria",
+    "south africa": r"south africa", "kenya": r"kenya", "pakistan": r"pakistan", "bangladesh": r"bangladesh", "sri lanka": r"sri lanka",
+    "eu": r"european union|\beu\b|\bemea\b|\beea\b",
+}
+_COUNTRY_RXS = [(k, re.compile(r"\b(?:" + v + r")(?!\w)", re.I)) for k, v in _COUNTRIES.items()]
+
+
+def _countries_in(text: str) -> set:
+    return {k for k, rx in _COUNTRY_RXS if rx.search(text)}
+
+
 _NONE_OPTION_RE = re.compile(r"^\s*(none of the above|none|not applicable|n/?a|no[,.]? none)\b", re.I)
 
 # Plain profile-backed rules: (regex on the normalised label, answers key). Order matters: first match wins.
@@ -344,10 +380,13 @@ def _threshold(label: str, q: Question) -> Optional[int]:
     return None
 
 
-def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str) -> Optional[Dict[str, Any]]:
+def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
+    wanted = option_key(options)
     for r in rules or []:
         if r.get("kind") and r.get("kind") != kind:
             continue
+        if r.get("options") and list(r["options"]) != wanted:
+            continue          # learned for a question offering other choices
         try:
             if re.search(str(r.get("match", "")), label, re.I):
                 return r
@@ -361,7 +400,7 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
     q = _as_question(question)
     label = _norm_label(q.label)
     kind, opts = q.kind, q.options
-    rule = _rule_for(answers.get("rules") or [], label, kind)
+    rule = _rule_for(answers.get("rules") or [], label, kind, opts)
 
     # 1. Demographic / EEO: only ever "decline to self-identify".
     if _EEO_RE.search(label):
@@ -382,8 +421,8 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
             return _file_fill(q, rule.get("answer"), "saved rule")
         return _choose(q, rule.get("answer"), "saved rule")
 
-    # 3. Never auto-opt-in to marketing / future-contact / SMS.
-    if _MARKETING_RE.search(label):
+    # 3. Never auto-opt-in to marketing / future-contact / SMS, and never answer an accommodation (disability-adjacent) question.
+    if _MARKETING_RE.search(label) or _ACCOMMODATION_RE.search(label):
         return None
 
     yoe = answers.get("yoe")
@@ -409,9 +448,19 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
     if key is None:
         return None
+    if key in ("authorized_to_work", "needs_sponsorship"):
+        named = _countries_in(label)
+        if named and named != _countries_in(str(answers.get("country") or "")):
+            return None          # authorisation is per country; the profile answers for its own country only
+        if kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
+            return None          # a notice about the right to work is an acknowledgement, not the yes/no question
+        if _REQUIRE_VISA_RE.search(label):
+            if _AUTHORISED_RE.search(label):
+                return _combined_work_auth(q, label, answers)
+            key = "needs_sponsorship"
     if key == "authorized_to_work" and re.search(r"sponsor", label):
         return _combined_work_auth(q, label, answers)
-    if key == "needs_sponsorship" and re.search(r"authori[sz]ed|eligible|right to work", label):
+    if key == "needs_sponsorship" and _AUTHORISED_RE.search(label):
         return _combined_work_auth(q, label, answers)
     if key == "worked_here_before" and _NOT_ME_RE.search(label):
         return None              # "employed by a partner / do relatives work here": not about you and this company
@@ -425,18 +474,33 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
         raw = f"{answers.get('first_name', '')} {answers.get('last_name', '')}".strip()
         return _choose(q, raw, "profile: name") if raw and kind in ("text", "textarea") else None
     if key in _BOOL_KEYS:
+        if kind in ("text", "textarea") and key != "consent" and (_DETAIL_RE.search(label) or not _QUESTION_FORM_RE.match(label)):
+            return None          # a yes/no answer does not belong in a details or name box
+        if key == "willing_onsite" and _RESIDENCE_RE.search(label):
+            return None          # "do you reside in X" is not "can you work on site"
         if key == "consent":
-            if not answers.get("consent") or kind == "text" or kind == "textarea":
+            if not answers.get("consent") or kind == "text" or kind == "textarea" or _SUBSTANTIVE_CONSENT_RE.search(label):
                 return None
             return _choose(q, True, "consent: you allowed ticking consent boxes", key="consent")
         return _bool_answer(q, answers.get(key), f"profile: {key}", key)
     if key == "yoe":
-        if not has_yoe or kind in ("bool", "checkbox") or _SPECIFIC_EXP_RE.search(label):
+        if not has_yoe or kind in ("bool", "checkbox") or _SPECIFIC_EXP_RE.search(label) or _GERUND_EXP_RE.search(label) \
+                or _EMPLOYER_RE.search(label):
             return None
         raw = _fmt_num(yoe)
         return _choose(q, raw, f"profile: yoe {raw}", unit="years", key=key)
     raw = answers.get(key)
     if raw is None or raw == "" or kind in ("bool", "checkbox"):
+        return None
+    if key in ("expected_ctc", "current_ctc") and _FOREIGN_PAY_RE.search(q.label):
+        return None              # the profile amount is in the user's own currency
+    if key == "current_ctc" and _PAY_PART_RE.search(label):
+        return None              # a part of the pay (variable, bonus, equity) is not the whole package
+    if key == "graduation_year" and _FORMAT_RE.search(q.label):
+        return None
+    if key in ("city", "country") and (_ORIGIN_RE.search(label) or (key == "city" and _REGION_RE.search(label))):
+        return None
+    if key == "website" and (_ESSAY_RE.search(label) or re.search(r"what you|you built", label)):
         return None
     if key == "notice_days":
         s = str(raw).strip()
@@ -445,11 +509,12 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
         return _choose(q, raw, "profile: notice period", unit="days", key=key)
     if key == "how_heard":
         if kind in ("select", "multiselect"):
-            for c in (raw, "LinkedIn", "Company website", "Careers page", "Job board", "Other"):
-                f = _choose(q, c, "profile: how you heard" if c == raw else "profile: how you heard (closest option)", key=key)
-                if f:
-                    return f
-            return None
+            f = _choose(q, raw, "profile: how you heard", key=key)
+            if f:
+                return f
+            other = next((o for o in opts if _norm_text(o) == "other"), None)
+            return _fill(q, [other] if kind == "multiselect" else other, "profile: how you heard (Other)", option=other,
+                         options=[other] if kind == "multiselect" else None) if other else None
         return _choose(q, raw, "profile: how you heard", key=key)
     if key in ("city", "country") and kind in ("select", "multiselect"):
         return _choose(q, raw, f"profile: {key}", key=key)
@@ -544,3 +609,42 @@ def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None) ->
             return f"profile answer missing: {key.lstrip('_')}"
         return "no option matches your answer"
     return "unknown question"
+
+
+_TRUTH_RE = re.compile(r"authori[sz]ed|sponsor|\bvisa\b|work permit|right to work|citizen|nationality|immigration|legally|criminal|convict|"
+                       r"felony|arrest|misdemeanou?r|security clearance", re.I)
+_IDENTITY_RE = re.compile(r"date of birth|\bdob\b|birth|\bssn\b|social security|national id|passport|aadhaar|\bpan\b|tax id|password|"
+                          r"bank|account number|driver.?s licen[sc]e number", re.I)
+_PAY_RE = re.compile(r"salary|compensation|\bctc\b|\bpay\b|hourly|\brate\b|\bbonus\b|equity", re.I)
+_RELATION_RE = re.compile(r"\bworked (for|at|with)|\bemployed|\bemployees?\b|\brelatives?\b|\brelated to|\bfamily|\breferred|\breferral|\bfriend", re.I)
+_SELF_RATING_RE = re.compile(r"years?\b.*experience|experience.*\byears?|how (many|much)\b.*\b(years?|months?)", re.I)
+
+
+def learn_block(question: Any, company: str = "") -> str:
+    """Why a question's answer is never learned from the user's typing ("" when it may be). The user's own answer to these stays
+    with the user: sensitive or legal wording, consents, pay, identity numbers, anything about relationships with the employer,
+    essays, self-ratings, and questions that name the company (they would not carry to another employer)."""
+    q = _as_question(question)
+    label = _norm_label(q.label)
+    everything = label + " " + " ".join(q.options)
+    if q.kind not in ("text", "select", "multiselect"):
+        return "this kind of field is not learned"
+    if not label or len(label) > 200:
+        return "no usable question text"
+    if _EEO_RE.search(everything) or DECLINE_RE.search(" ".join(q.options)) and _EEO_RE.search(label):
+        return "demographic question"
+    if _TRUTH_RE.search(everything) or _IDENTITY_RE.search(label):
+        return "legal, work authorisation or identity question"
+    if _MARKETING_RE.search(everything) or _ACCOMMODATION_RE.search(everything) or _SUBSTANTIVE_CONSENT_RE.search(label) \
+            or _SANCTIONS_RE.search(label) or next((k for rx, k in _STD_RX if rx.search(label)), None) == "consent":
+        return "consent or declaration"
+    if _PAY_RE.search(label):
+        return "pay question"
+    if _RELATION_RE.search(label) or _NOT_ME_RE.search(label):
+        return "question about relationships with the employer"
+    if _ESSAY_RE.search(label) or _SELF_RATING_RE.search(label):
+        return "essay or self-rating"
+    name = re.sub(r"[^a-z0-9 ]+", " ", str(company).lower()).strip()
+    if len(name) >= 3 and re.search(r"\b" + re.escape(name) + r"\b", re.sub(r"[^a-z0-9 ]+", " ", label)):
+        return "names the employer"
+    return ""

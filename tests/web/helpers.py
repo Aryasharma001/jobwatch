@@ -112,6 +112,22 @@ class FakeApply:
         self.rules_added.append((match, answer, kind_hint))
         self.answers.setdefault("rules", []).append({"match": match, "answer": answer})
 
+    def add_pending(self, candidates):
+        self.answers.setdefault("pending_rules", [])
+        seen = {(c["match"], c.get("kind"), tuple(c.get("options") or ())) for c in self.answers["pending_rules"]}
+        fresh = [c for c in candidates if (c["match"], c.get("kind"), tuple(c.get("options") or ())) not in seen]
+        self.answers["pending_rules"].extend(fresh)
+        return len(fresh)
+
+    def resolve_pending(self, index, approve):
+        pending = self.answers.get("pending_rules") or []
+        if not 0 <= index < len(pending):
+            return False
+        c = pending.pop(index)
+        if approve:
+            self.answers.setdefault("rules", []).append({"match": c["match"], "answer": c["answer"], "kind": c.get("kind")})
+        return True
+
     def build_plan(self, job, answers):
         self.plan_calls += 1
         return SimpleNamespace(fills=[], missing=list(self.missing), questions=list(self.missing))

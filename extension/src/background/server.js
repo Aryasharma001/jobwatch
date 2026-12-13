@@ -114,5 +114,6 @@ export function createServer({ fetch: doFetch, storage, now = Date.now, base = S
     resume: () => call("GET", "/api/ext/resume", { timeoutMs: 20000 }),
     result: (body) => call("POST", "/api/ext/result", { body }),
     harvest: (body) => call("POST", "/api/ext/harvest", { body }),
+    learn: (body) => call("POST", "/api/ext/learn", { body }),
   };
 }

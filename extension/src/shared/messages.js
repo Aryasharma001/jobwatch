@@ -7,6 +7,7 @@
     RESUME_CHUNK: "content:resume-chunk",
     REPORT: "content:report",
     HARVEST_HITS: "content:harvest-hits",
+    LEARN: "content:learn",
     STATUS: "ui:status",
     PAIR: "ui:pair",
     UNPAIR: "ui:unpair",
@@ -22,7 +23,7 @@
   const STAGES = Object.freeze(["opened", "filled", "submitted", "needs_human", "failed"]);
   const FINAL_STAGES = Object.freeze(["submitted", "needs_human", "failed"]);
 
-  const CONTENT_TYPES = new Set([MSG.HELLO, MSG.PLAN, MSG.RESUME_META, MSG.RESUME_CHUNK, MSG.REPORT, MSG.HARVEST_HITS]);
+  const CONTENT_TYPES = new Set([MSG.HELLO, MSG.PLAN, MSG.RESUME_META, MSG.RESUME_CHUNK, MSG.REPORT, MSG.HARVEST_HITS, MSG.LEARN]);
   const UI_TYPES = new Set(Object.values(MSG).filter((t) => t.startsWith("ui:")));
 
   function routeFor(message, sender, extensionId) {
@@ -48,5 +49,22 @@
     };
   }
 
-  ns.messages = Object.freeze({ MSG, STAGES, FINAL_STAGES, routeFor, cleanReport });
+  const LEARN_KINDS = ["text", "select", "radio", "multiselect", "checkbox"];
+  const clip = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+
+  // What the user typed into a form, shaped for POST /api/ext/learn; anything malformed or oversized is dropped.
+  function cleanLearned(items) {
+    return (Array.isArray(items) ? items : [])
+      .filter((i) => i && LEARN_KINDS.includes(i.kind) && clip(i.label, 300))
+      .slice(0, 40)
+      .map((i) => ({
+        label: clip(i.label, 300),
+        kind: i.kind,
+        options: (Array.isArray(i.options) ? i.options : []).slice(0, 300).map((o) => clip(o, 300)).filter(Boolean),
+        values: (Array.isArray(i.values) ? i.values : []).slice(0, 20).map((v) => clip(v, 300)).filter(Boolean),
+      }))
+      .filter((i) => i.values.length);
+  }
+
+  ns.messages = Object.freeze({ MSG, STAGES, FINAL_STAGES, routeFor, cleanReport, cleanLearned });
 })((globalThis.JobwatchHelper ??= {}));

@@ -257,5 +257,48 @@ class NeedsRoutesTest(WebBase):
         self.assertIn('href="/job/%d"' % jid, body)
 
 
+class LearnedAnswersTest(WebBase):
+    def cand(self, label="Preferred shift", answer="Day"):
+        return {"match": re.escape(label.lower()), "answer": answer, "kind": "select", "options": ["day", "evening"], "label": label,
+                "company": "Acme Corp", "learned": "2026-12-13"}
+
+    def test_section_lists_pending_answers_even_when_nothing_else_waits(self):
+        self.apply.answers["pending_rules"] = [self.cand()]
+        body = self.get("/needs-you")[2]
+        self.assertIn("Learned from your answers", body)
+        self.assertIn("Preferred shift", body)
+        self.assertIn("/needs-you/learned/0/approve", body)
+        self.assertIn("Nothing needs you.", body)
+        assert_clean_page(body)
+        assert_classes_styled(self, body)
+
+    def test_no_section_without_pending_answers(self):
+        self.assertNotIn("Learned from your answers", self.get("/needs-you")[2])
+
+    def test_approve_and_discard(self):
+        self.apply.answers["pending_rules"] = [self.cand(), self.cand("Other question", "x")]
+        s, h, _ = self.post("/needs-you/learned/0/approve")
+        self.assertEqual((s, h["Location"]), (303, "/needs-you"))
+        self.assertEqual([r["answer"] for r in self.apply.answers["rules"]], ["Day"])
+        s, _h, _ = self.post("/needs-you/learned/0/discard")
+        self.assertEqual(s, 303)
+        self.assertEqual(self.apply.answers["pending_rules"], [])
+        self.post("/needs-you/learned/0/approve")
+        self.assertEqual(self.app._flash[1], "info")
+
+    def test_needs_the_csrf_token_and_a_valid_action(self):
+        self.apply.answers["pending_rules"] = [self.cand()]
+        self.assertEqual(self.post("/needs-you/learned/0/approve", token=False)[0], 403)
+        self.assertEqual(self.post("/needs-you/learned/0/delete")[0], 404)
+        self.assertEqual(len(self.apply.answers["pending_rules"]), 1)
+
+    def test_hostile_text_stays_escaped(self):
+        self.apply.answers["pending_rules"] = [dict(self.cand(hostile("label"), hostile("answer")), company=hostile("co"))]
+        body = self.get("/needs-you")[2]
+        assert_clean_page(body)
+        assert_no_injection(body)
+        self.assertNotIn(HOSTILE, body)
+
+
 if __name__ == "__main__":
     unittest.main()

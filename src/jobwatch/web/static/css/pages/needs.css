@@ -67,6 +67,11 @@
 
   .need__tools { padding-block-start: var(--s-1); }
 
+  .need__learned {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-2) var(--s-5);
+    padding-block: var(--s-4); border-block-end: 1px solid var(--rule); list-style: none;
+  }
+
   @media (max-width: 699.98px) {
     .need { padding-inline-end: 0; }
   }

@@ -168,7 +168,7 @@ class ResolveBasicsTests(HomeTestCase):
         self.assertEqual(f.option, "LinkedIn")
         f = resolve(Q("How did you hear about us?", "select", options=["Careers page", "Referral", "Other"]),
                     self.answers(how_heard="Twitter"))
-        self.assertEqual(f.option, "Careers page")                                        # closest generic option
+        self.assertEqual(f.option, "Other")                                               # never a source the user did not give
         self.assertIsNone(resolve(Q("How did you hear about us?", "select", options=["Referral"]), self.answers(how_heard="")))
 
     def test_unknown_required_free_text_is_missing_not_guessed(self):
@@ -370,6 +370,85 @@ class Round3RuleTests(HomeTestCase):
         q = Question("Are you legally authorized to work in India?", True, "bool", "", widget="group")
         self.assertEqual(resolve(q, self.a).widget, "group")
         self.assertEqual(resolve({"label": "Email", "kind": "text", "widget": "x"}, self.a).widget, "x")
+
+
+class WrongFillGuardTests(HomeTestCase):
+    """Wordings that a looser profile rule used to answer wrongly; each must now be left to the human or answered correctly."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.answers()
+
+    def test_requiring_a_visa_is_the_sponsorship_answer_not_authorisation(self):
+        q = Q("Do you require a work permit, visa or additional right to work support?", "select", options=YN)
+        self.assertEqual(resolve(q, self.a).option, "No")
+        self.assertEqual(resolve(q, self.answers(needs_sponsorship=True)).option, "Yes")
+        self.assertIsNone(resolve(q, self.answers(needs_sponsorship=None)))
+
+    def test_work_authorisation_for_another_country_is_not_answered_from_the_profile(self):
+        for label in ("Are you legally authorized to work in the United States?", "Are you authorized to work in Canada?",
+                      "Will you now or in the future require sponsorship to work in the UK?"):
+            self.assertIsNone(resolve(Q(label, "select", options=YN), self.a), label)
+        self.assertEqual(resolve(Q("Are you legally authorized to work in India?", "select", options=YN), self.a).option, "Yes")
+        self.assertEqual(resolve(Q("Are you legally authorized to work in this country?", "select", options=YN), self.a).option, "Yes")
+
+    def test_a_right_to_work_notice_is_not_the_yes_no_question(self):
+        notice = "Please note you may be required to provide proof of your right to work later"
+        self.assertIsNone(resolve(Q(notice, "checkbox"), self.a))
+        self.assertIs(resolve(Q("Are you legally authorized to work in India?", "checkbox"), self.a).value, True)
+
+    def test_residence_question_is_not_the_onsite_question(self):
+        q = Q("This is a hybrid role, do you currently reside in Costa Rica?", "select", options=YN)
+        self.assertIsNone(resolve(q, self.a))
+        self.assertEqual(resolve(Q("Are you able to work in a hybrid arrangement?", "select", options=YN), self.a).option, "Yes")
+
+    def test_accommodation_questions_are_never_answered(self):
+        for label in ("Will you require a reasonable accommodation to complete the hiring process?",
+                      "Do you need an accommodation for the in-person interview?"):
+            self.assertIsNone(resolve(Q(label, "select", options=YN), self.a), label)
+
+    def test_yes_no_is_never_typed_into_a_details_box(self):
+        self.assertIsNone(resolve(Q("If you were referred by a current employee, please provide their full name"), self.a))
+        self.assertIsNone(resolve(Q("Will you require sponsorship? If yes, please explain.", "textarea"), self.a))
+        self.assertIsNone(resolve(Q("Visa sponsorship details"), self.a))
+        self.assertEqual(resolve(Q("Do you require visa sponsorship?"), self.a).value, "No")
+
+    def test_skill_specific_experience_in_any_wording_is_not_the_total(self):
+        for label in ("How many years of experience do you have securing cloud environments?",
+                      "Work Experience: Current/Previous Employer", "Years of experience managing a team"):
+            self.assertIsNone(resolve(Q(label), self.a), label)
+        self.assertEqual(resolve(Q("How many years of experience do you have?"), self.a).value, "4")
+
+    def test_pay_in_another_currency_or_of_another_kind_is_left_alone(self):
+        self.assertIsNone(resolve(Q("Expected annual salary (USD)"), self.a))
+        self.assertIsNone(resolve(Q("Desired compensation in $"), self.a))
+        self.assertIsNone(resolve(Q("Current Variable Compensation"), self.a))
+        self.assertIsNone(resolve(Q("Current Fixed Compensation"), self.a))
+        self.assertEqual(resolve(Q("Current Total Compensation"), self.a).value, "1800000")
+        self.assertEqual(resolve(Q("Current CTC"), self.a).value, "1800000")
+
+    def test_how_did_you_hear_never_claims_a_source_the_user_did_not_give(self):
+        opts = ["Referral", "LinkedIn", "University Recruiting (Career Fair, Job Board)", "Other"]
+        f = resolve(Q("How did you hear about this job?", "select", options=opts), self.answers(how_heard="Company website"))
+        self.assertEqual(f.option, "Other")
+        none = ["Referral", "LinkedIn", "Indeed"]
+        self.assertIsNone(resolve(Q("How did you hear about this job?", "select", options=none), self.answers(how_heard="Company website")))
+
+    def test_consent_does_not_cover_recording_background_checks_or_ai(self):
+        self.assertIs(resolve(Q("I consent to the privacy policy", "checkbox"), self.a).value, True)
+        for label in ("I consent to my interview being recorded", "I consent to an AI note taker joining my interviews",
+                      "I consent to a background check", "I agree to biometric data processing",
+                      "Interviews may use a note-taking assistant; I consent"):
+            self.assertIsNone(resolve(Q(label, "checkbox"), self.a), label)
+
+    def test_value_that_does_not_fit_the_wanted_format_or_meaning(self):
+        self.assertIsNone(resolve(Q("Expected graduation date (MM/YYYY)"), self.a))
+        self.assertEqual(resolve(Q("Graduation year"), self.a).value, "2020")
+        self.assertIsNone(resolve(Q("Country where you first obtained citizenship"), self.a))
+        self.assertIsNone(resolve(Q("Country of birth"), self.a))
+        self.assertIsNone(resolve(Q("City and state"), self.a))
+        self.assertIsNone(resolve(Q("Links to pages you built and tell us what you did"), self.a))
+        self.assertEqual(resolve(Q("Personal website"), self.answers(website="https://example.com")).value, "https://example.com")
 
 
 class MissingReasonTests(HomeTestCase):

@@ -8,13 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
 from ... import engine
+from ...apply.answers import label_regex
 from ..routing import Req, Resp, redirect
 from ..views import needs as view
 from . import _shared
-
-
-def label_regex(label: str) -> str:
-    return re.escape(re.sub(r"\s+", " ", re.sub(r"[*:]", "", str(label).lower())).strip())
 
 
 def _auto_mode() -> str:
@@ -51,6 +48,18 @@ def _item(app: Any, job: dict, questions: list, err: Any, ext: Any) -> view.Need
                          can_apply=app.applyable(job.get("source", "")), ext=ext)
 
 
+def _learned(answers: Any) -> tuple:
+    out = []
+    for i, c in enumerate((answers or {}).get("pending_rules") or []):
+        if not isinstance(c, dict):
+            continue
+        a = c.get("answer")
+        text = ", ".join(map(str, a)) if isinstance(a, list) else str(a)
+        out.append(view.Learned(i, str(c.get("label") or ""), text, tuple(map(str, c.get("options") or ())),
+                                str(c.get("company") or ""), str(c.get("learned") or "")))
+    return tuple(out)
+
+
 def needs_page(app: Any, req: Req) -> Resp:
     jobs = _waiting_jobs(app)
     answers = app._answers()
@@ -64,7 +73,8 @@ def needs_page(app: Any, req: Req) -> Resp:
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
                          next_job_id=q["next_job_id"])
     ctx = app._ctx(req.path)
-    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues)), headers={"Cache-Control": "no-store"})
+    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers))),
+                headers={"Cache-Control": "no-store"})
 
 
 def needs_next(app: Any, req: Req) -> Resp:
@@ -125,7 +135,20 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
     return redirect("/needs-you")
 
 
+def needs_learned(app: Any, req: Req, index: str, action: str) -> Resp:
+    done = engine.apply_api().resolve_pending(int(index), action == "approve")
+    if not done:
+        app.flash("That learned answer is no longer waiting.", "info")
+    elif action == "approve":
+        app.plan_cache.clear()
+        app.flash("Saved. It will be used for questions with the same wording and the same choices.", "ok")
+    else:
+        app.flash("Discarded.", "info")
+    return redirect("/needs-you")
+
+
 ROUTES = [
+    ("POST", re.compile(r"/needs-you/learned/(\d+)/(approve|discard)"), needs_learned),
     ("GET", "/needs-you", needs_page),
     ("POST", "/needs-you/next", needs_next),
     ("POST", re.compile(r"/needs-you/(\d+)"), needs_submit),

@@ -514,4 +514,9 @@ def accept_resume_suggestions(store, keys: list) -> str   # applies only those k
 cookies or CSRF token, rate limited (`ext.guard.State`). Endpoints: `POST pair`, `GET ping`, `GET next` (long poll on the
 send-to-extension queue `ext.queue`, leased per job), `POST plan` (`ext.plan.build`: page fields -> fills with the same resolver
 rules), `GET resume` (`ext.files`), `POST result` (`ext.outcome.record`: stages only move forward), `POST harvest`
-(`ext.outcome.harvest`: result-page links -> `engine.add_leads`). Off-limits hosts are never offered or harvested.
+(`ext.outcome.harvest`: result-page links -> `engine.add_leads`), `POST learn` (`ext.learn.candidates`: answers the user typed
+into a handed-back form -> `answers.pending_rules`). A pending rule is `{match, answer, kind, options, label, company, learned}`;
+it becomes a saved rule only through `POST /needs-you/learned/<i>/approve`, and a saved rule with `options` matches only a
+question offering exactly those choices (`answers.option_key`). `resolver.learn_block` lists what is never learned (demographics,
+work authorisation, pay, consent, identity numbers, employer relationships, essays, self-ratings, questions naming the employer).
+Off-limits hosts are never offered or harvested.

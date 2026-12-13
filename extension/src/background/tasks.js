@@ -8,13 +8,14 @@ import { originPattern } from "./injector.js";
 
 const { isDeniedHost } = globalThis.JobwatchHelper.denylist;
 const { CHUNK_CHARS, chunkCount } = globalThis.JobwatchHelper.b64;
-const { FINAL_STAGES } = globalThis.JobwatchHelper.messages;
+const { FINAL_STAGES, cleanLearned } = globalThis.JobwatchHelper.messages;
 const { MAX_HITS, engineFor } = globalThis.JobwatchHelper.harvest;
 
 export const LOCK_MS = 28000;
 export const TASK_TIMEOUT_MS = 15 * 60 * 1000;
 export const PERMISSION_TIMEOUT_MS = 60 * 60 * 1000;
 export const EMPTY_TIMEOUT_MS = 2 * 60 * 1000;
+export const LEARN_WINDOW_MS = 30 * 60 * 1000;
 const OUTBOX_MAX = 20;
 
 const jobView = (job) => ({ id: job.id, url: job.url, title: String(job.title ?? ""), company: String(job.company ?? ""), source: String(job.source ?? ""), reason: String(job.reason ?? "") });
@@ -59,6 +60,8 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     await sendResult({ job_id: task.job.id, stage, note, confirmation });
     await session.set({ last: { job: jobView(task.job), stage, note, confirmation, detail, at: now() } });
     await session.remove(["task", "resume"]);
+    // A tab handed back to the user is where they type the answers Jobwatch may offer to remember (with their approval).
+    if (stage === "needs_human" && Number.isInteger(task.tabId)) await session.set({ learn: { tabId: task.tabId, jobId: task.job.id, until: now() + LEARN_WINDOW_MS } });
     await browser.setBadge(stage === "needs_human" || stage === "failed" ? "!" : "");
   }
 
@@ -220,7 +223,22 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       return { ok: true, final: true };
     },
 
+    async onLearn(sender, payload) {
+      const { learn } = await session.get("learn");
+      if (!learn || sender?.tab?.id !== learn.tabId || now() > learn.until || isDeniedHost(sender.url ?? "")) return { ok: false };
+      const answers = cleanLearned(payload?.answers);
+      if (!answers.length) return { ok: true, queued: 0 };
+      try {
+        const res = await server.learn({ job_id: learn.jobId, answers });
+        return { ok: true, queued: Number(res?.queued ?? 0) };
+      } catch {
+        return { ok: false };
+      }
+    },
+
     async onTabRemoved(tabId) {
+      const { learn } = await session.get("learn");
+      if (learn?.tabId === tabId) await session.remove(["learn"]);
       const task = await getTask();
       if (task && task.phase === "running" && task.tabId === tabId) await finish(task, "needs_human", "The tab was closed before the helper finished.");
     },

@@ -63,6 +63,7 @@ class _ApplyApi:
     def __init__(self):
         from .apply import answers, resolver, runner
         self.load_answers, self.save_answers, self.add_rule = answers.load_answers, answers.save_answers, answers.add_rule
+        self.add_pending, self.resolve_pending = answers.add_pending, answers.resolve_pending
         self.build_plan, self.run_apply = resolver.build_plan, runner.run_apply
         self.default_answers = getattr(answers, "default_answers", lambda: {"rules": []})
         self.preflight = getattr(runner, "preflight", None)

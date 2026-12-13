@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_TIMEOUT_MS, PERMISSION_TIMEOUT_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
+import { EMPTY_TIMEOUT_MS, LEARN_WINDOW_MS, PERMISSION_TIMEOUT_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
 import { clock, fakeBrowser, fakeServer, fakeStorage } from "./_fakes.mjs";
 import { ns } from "./_ns.mjs";
 
@@ -269,4 +269,51 @@ test("status never exposes the token", async () => {
   const s = await w.boot().status();
   assert.ok(!JSON.stringify(s).includes("tok-secret"));
   assert.equal(s.paired, true);
+});
+
+const ANSWERS = [{ label: "Preferred shift", kind: "select", options: ["Day", "Evening"], values: ["Day"] }];
+
+test("answers the user typed are forwarded only for the tab whose application was handed back, and only for a while", async () => {
+  const w = world();
+  const tasks = w.boot();
+  await tasks.tick();
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false }, "not while the helper is still working");
+  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "Needs your answer." }));
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: true, queued: 1 });
+  assert.deepEqual(w.server.callsOf("learn")[0], [{ job_id: 41, answers: ANSWERS }], "the worker pins the job, not the page");
+  assert.deepEqual(await tasks.onLearn(sender(7), { answers: ANSWERS }), { ok: false }, "another tab");
+  assert.deepEqual(await tasks.onLearn(sender(100, 0, "https://www.linkedin.com/jobs/1"), { answers: ANSWERS }), { ok: false }, "a denied host");
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: [{ label: "x", kind: "file", values: ["a"] }] }), { ok: true, queued: 0 });
+  assert.equal(w.server.callsOf("learn").length, 1, "an empty cleaned list is never sent");
+});
+
+test("the learning window closes with time, with the tab, and never opens after a submission", async () => {
+  const w = world();
+  const tasks = w.boot();
+  await tasks.tick();
+  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
+  w.c.advance(LEARN_WINDOW_MS + 1);
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
+
+  const w2 = world();
+  const t2 = w2.boot();
+  await t2.tick();
+  await t2.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
+  await t2.onTabRemoved(100);
+  assert.equal(w2.storage.session.data.learn, undefined);
+  assert.deepEqual(await t2.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
+
+  const w3 = world();
+  const t3 = w3.boot();
+  await t3.tick();
+  await t3.onReport(sender(100), cleanReport({ stage: "submitted", confirmation: true }));
+  assert.equal(w3.storage.session.data.learn, undefined);
+});
+
+test("a server failure while forwarding answers is swallowed", async () => {
+  const w = world({ serverOverrides: { learn: () => { throw new Error("down"); } } });
+  const tasks = w.boot();
+  await tasks.tick();
+  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
 });

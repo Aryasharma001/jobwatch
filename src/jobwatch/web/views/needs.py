@@ -73,10 +73,21 @@ class Queues:
 
 
 @dataclass(frozen=True)
+class Learned:
+    index: int                  # position in the pending list, the POST target
+    label: str
+    answer: str
+    options: Tuple[str, ...] = ()
+    company: str = ""
+    learned: str = ""
+
+
+@dataclass(frozen=True)
 class NeedsVM:
     items: Tuple[NeedItem, ...] = ()
     mode: str = "off"           # off | review | auto
     queues: Queues = Queues()
+    learned: Tuple[Learned, ...] = ()
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -206,10 +217,31 @@ def queues(ctx: Ctx, q: Queues) -> Markup:
     return el("div", line, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
 
 
+def _learned_row(ctx: Ctx, c: Learned) -> Markup:
+    src = " · ".join(x for x in (("from %s" % c.company) if c.company else "", c.learned) if x)
+    choices = el("p", "Choices: " + ", ".join(c.options), class_="note") if c.options else None
+    return el("li", el("div", el("strong", c.label), el("p", tpl("You answered: {a}", a=el("em", c.answer)), class_="need__text"),
+                       choices, el("p", src, class_="need__meta") if src else None, class_="need__id"),
+              el("div", post_form(ctx, "/needs-you/learned/%d/approve" % c.index, "Use this answer", kind="primary"),
+                 post_form(ctx, "/needs-you/learned/%d/discard" % c.index, "Discard", kind="ghost"), class_="actions need__tools"),
+              class_="need__learned")
+
+
+def learned_section(ctx: Ctx, learned: Sequence[Learned]) -> Optional[Markup]:
+    if not learned:
+        return None
+    return section("Learned from your answers",
+                   el("ul", [_learned_row(ctx, c) for c in learned], class_="needs__list"), id="needs-learned",
+                   lede="The browser helper saw you answer these questions yourself. Nothing is used until you approve it, "
+                        "and then only for a question with the same wording and the same choices. Questions about "
+                        "demographics, work authorisation, pay, consent or the employer are never learned.")
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
+    learned = learned_section(ctx, vm.learned)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues),
+        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues), learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does."),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -217,7 +249,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     jump = (chip_bar([ChipLink("#needs-" + key, title, count=len(groups[key])) for key, title, _b in shown],
                      "Jump to a category") if len(shown) > 1 else None)
-    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(len(vm.items))), queues(ctx, vm.queues),
+    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(len(vm.items))), queues(ctx, vm.queues), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, jump]
     for key, title, blurb in shown:
         rows = groups[key]

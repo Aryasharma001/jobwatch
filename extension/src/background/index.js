@@ -30,6 +30,7 @@ function handleContent(msg, sender) {
         return res;
       });
     case MSG.HARVEST_HITS: return tasks.onHarvestHits(sender, msg);
+    case MSG.LEARN: return tasks.onLearn(sender, msg);
     default: return Promise.resolve({ ok: false });
   }
 }

@@ -48,6 +48,38 @@ class AnswersTests(HomeTestCase):
             answers.add_rule("(unclosed", "x")
         self.assertEqual(answers.load_answers()["rules"], [])
 
+    def cand(self, label="Preferred shift", answer="Day", options=("Day", "Evening")):
+        return {"match": answers.label_regex(label), "answer": answer, "kind": "select", "options": answers.option_key(options),
+                "label": label, "company": "Acme Corp", "learned": "2026-12-13"}
+
+    def test_pending_is_queued_deduplicated_and_not_a_rule(self):
+        self.assertEqual(answers.add_pending([self.cand(), self.cand()]), 1)
+        self.assertEqual(answers.add_pending([self.cand()]), 0)
+        a = answers.load_answers()
+        self.assertEqual(len(a["pending_rules"]), 1)
+        self.assertEqual(a["rules"], [])
+
+    def test_approve_makes_a_rule_with_its_options_and_discard_drops_it(self):
+        answers.add_pending([self.cand(), self.cand("Other question", "x", ("x", "y"))])
+        self.assertTrue(answers.resolve_pending(0, True))
+        a = answers.load_answers()
+        self.assertEqual([r["answer"] for r in a["rules"]], ["Day"])
+        self.assertEqual(a["rules"][0]["options"], ["day", "evening"])
+        self.assertTrue(answers.resolve_pending(0, False))
+        a = answers.load_answers()
+        self.assertEqual(a["pending_rules"], [])
+        self.assertEqual(len(a["rules"]), 1)
+        self.assertFalse(answers.resolve_pending(5, True))
+
+    def test_pending_is_capped(self):
+        answers.add_pending([self.cand(f"Question {i}") for i in range(answers.MAX_PENDING + 20)])
+        self.assertEqual(len(answers.load_answers()["pending_rules"]), answers.MAX_PENDING)
+
+    def test_a_rule_for_other_choices_is_kept_apart(self):
+        answers.add_rule("shift", "Day", "select", options=["Day", "Evening"])
+        answers.add_rule("shift", "Night", "select", options=["Night", "Day"])
+        self.assertEqual(len(answers.load_answers()["rules"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,17 +23,29 @@
     return { note: parts.join(" ").slice(0, 2000), detail: { filled, unconfirmed, missing: missingLabels } };
   }
 
-  // Only trusted events outside the helper's own actions count as the user answering a field.
+  // Only trusted events outside the helper's own actions count as the user answering a field. After a hand-off the same record
+  // feeds the learner, which reports the user's answers when they submit or leave.
   async function runApply(ctx) {
     const watch = { acting: false, touched: new Set() };
     const onUser = (e) => {
       if (e.isTrusted === true && !watch.acting && e.target) watch.touched.add(e.target);
     };
     for (const type of USER_EVENTS) ctx.root.addEventListener(type, onUser, true);
+    let last = "";
+    const rpc = { ...ctx.rpc, report: (r) => ((last = r.stage), ctx.rpc.report(r)) };
+    let disarm = () => {};
     try {
-      return await applyForm(ctx, watch);
+      return await applyForm({ ...ctx, rpc }, watch);
     } finally {
-      for (const type of USER_EVENTS) ctx.root.removeEventListener(type, onUser, true);
+      if (last === "needs_human" && typeof ctx.rpc.learn === "function") {
+        disarm = ns.learn.arm({ root: ctx.root, win: ctx.win, rpc: ctx.rpc, dom: ctx.dom, watch });
+        ctx.win?.addEventListener?.("pagehide", () => {
+          for (const type of USER_EVENTS) ctx.root.removeEventListener(type, onUser, true);
+          disarm();
+        }, { once: true });
+      } else {
+        for (const type of USER_EVENTS) ctx.root.removeEventListener(type, onUser, true);
+      }
     }
   }
 

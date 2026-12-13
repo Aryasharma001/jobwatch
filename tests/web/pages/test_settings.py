@@ -109,6 +109,25 @@ class SettingsFlow(WebBase):
         self.post("/settings/pacing", {"apply_workers": "", "apply_headless": "1"})     # blank keeps a value
         self.assertEqual(engine.get_pacing(self.store)["apply_workers"], before["apply_workers"])
 
+    def test_daily_cap_limit_is_200_on_profile_settings_and_engine(self):
+        self.assertEqual(engine.get_pacing(self.store)["max_apply_per_day"], engine.load_profile().max_apply_per_day)
+        self.assertIn('max="200"', control(self.get("/settings")[2], "max_apply_per_day"))
+        self.assertIn('max="200"', control(self.get("/profile")[2], "max_apply_per_day"))
+        self.post("/profile", {"yoe": "3", "families": ["backend"], "locations": "Pune", "auto_mode": "off",
+                               "max_apply_per_day": "150"})
+        self.assertEqual(engine.load_profile().max_apply_per_day, 150)
+        body = self.get("/settings")[2]
+        tag = control(body, "max_apply_per_day")
+        self.assertIn('value="150"', tag)
+        self.post("/settings/pacing", {"max_apply_per_day": "200"})        # the whole form still saves with the Profile value
+        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
+        self.post("/settings/pacing", {"max_apply_per_day": "201"})
+        self.assertIn("between 0 and 200", self.page_flash())
+        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
+        self.post("/profile", {"yoe": "3", "families": ["backend"], "locations": "Pune", "auto_mode": "off",
+                               "max_apply_per_day": "999"})
+        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
+
     def test_no_key_or_account_fields_anywhere(self):
         body = self.get("/settings")[2]
         self.assertNotIn('type="password"', body)

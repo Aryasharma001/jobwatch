@@ -12,6 +12,8 @@ APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED", "
 JOB_STATES = ("new", "seen", "saved", "applied_manually", "dismissed")
 FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "mobile", "security", "qa", "embedded", "generic")
 LEVELS = ("intern", "entry", "mid", "senior", "staff", "management")
+# Highest "most applications per day" the profile page, Settings and the engine accept.
+MAX_APPLY_PER_DAY = 200
 
 
 @dataclass

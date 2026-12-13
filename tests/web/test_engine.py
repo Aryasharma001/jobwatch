@@ -312,6 +312,32 @@ class ProfileStorageTests(Base):
         self.assertEqual(errors, [])
         self.assertIn(engine.load_profile().yoe, {0.0, 1.0, 2.0, 3.0, 4.0, 5.0})
 
+    def test_a_waiting_refresh_does_not_hold_up_another_refresh(self):
+        import itertools
+        release, joined = threading.Event(), threading.Event()
+
+        class SlowRescore:
+            def join(self, timeout=None):
+                joined.set()
+                release.wait(10)
+
+        shapes = itertools.count()
+        with mock.patch.object(engine, "rescore_async", return_value=SlowRescore()), \
+                mock.patch.object(engine, "_map_shape", side_effect=lambda m: next(shapes)):
+            slow = threading.Thread(target=engine.refresh_domains, args=(self.store, Profile()), kwargs={"wait": True})
+            slow.start()
+            self.assertTrue(joined.wait(5))
+            done = []
+            quick = threading.Thread(target=lambda: done.append(engine.refresh_domains(self.store, Profile())))
+            quick.start()
+            quick.join(3)
+            finished = not quick.is_alive()
+            release.set()
+            slow.join(5)
+            quick.join(5)
+        self.assertTrue(finished, "a profile save would hang behind a long re-score")
+        self.assertEqual(done, [[]])
+
     def test_clean_families(self):
         self.assertEqual(engine.clean_families(["backend", "nope"]), ["backend"])
         self.assertEqual(engine.clean_families([]), ["backend"])
@@ -1001,7 +1027,7 @@ class PacingTests(Base):
         self.assertEqual((p.max_apply_per_day, engine.load_profile().max_apply_per_day), (25, 25))
         self.assertEqual(engine.get_pacing(self.store), got)
         for bad in ({"company_cooldown_days": 61}, {"apply_gap_max": 601}, {"apply_gap_min": 100}, {"max_apply_per_day": -1},
-                    {"max_apply_per_day": 101}, {"company_cooldown_days": "abc"}, {"apply_gap_min": 1.5}):
+                    {"max_apply_per_day": 201}, {"company_cooldown_days": "abc"}, {"apply_gap_min": 1.5}):
             with self.assertRaises(ValueError, msg=bad):
                 engine.save_pacing(self.store, p, **bad)
         self.assertEqual(engine.get_pacing(self.store), got)          # nothing saved on error

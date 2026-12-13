@@ -391,7 +391,7 @@ def apply_stats(store) -> dict
     # application row). journey()["apply"] additionally carries this dict under "stats".
 def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "max_apply_per_day": int}
 def save_pacing(store, profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None, max_apply_per_day=None) -> dict
-    # validates (0..60 days, 0..600 s, min<=max, 0..100/day), persists in store settings (+ profile.max_apply_per_day), returns the new dict
+    # validates (0..60 days, 0..600 s, min<=max, 0..200/day (models.MAX_APPLY_PER_DAY)), persists in store settings (+ profile.max_apply_per_day), returns the new dict
 ```
 Engine behaviour: store the preflight verdict and reason per job in new jobs columns `apply_verdict`, `apply_reason` (schema v3 with a
 backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
-from ...models import FAMILIES
+from ...models import FAMILIES, MAX_APPLY_PER_DAY
 from ..ui.components import (Choice, button, check, choices, csrf, domain_chips, empty, field, fieldset, form_actions, hidden,
                              path_check, post_form)
 from ..ui.context import Ctx
@@ -170,7 +170,7 @@ def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
     return fieldset("Applying",
                     mode_choice(vm.mode),
                     field("max_apply_per_day", "Most applications per day", vm.max_apply_per_day, kind="number", min="0",
-                          max="200", step="1", hint="The daily cap. Pauses, parallel applications and the hidden window are "
+                          max=str(MAX_APPLY_PER_DAY), step="1", hint="The daily cap. Pauses, parallel applications and the hidden window are "
                                                     "under Settings, Pacing."),
                     lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 

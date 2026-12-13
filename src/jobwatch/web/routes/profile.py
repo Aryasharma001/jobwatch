@@ -9,6 +9,7 @@ import os
 from typing import Any
 
 from ... import engine
+from ...models import MAX_APPLY_PER_DAY
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import profile as profile_view
@@ -78,7 +79,7 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
         profile.past_employers = [x[:80] for x in split_list(req.f("past_employers"))][:20]
     mode = req.f("auto_mode", "off")
     engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
-    profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, 200))
+    profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, MAX_APPLY_PER_DAY))
     before = engine.load_profile()
     engine.save_profile(profile)
     if any(getattr(before, k) != getattr(profile, k) for k in

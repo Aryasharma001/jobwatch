@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
+from ...models import MAX_APPLY_PER_DAY
 from ..ui.components import (Column, button, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check, page_head,
                              page_index, post_form, section, stamp)
 from ..ui.context import Ctx
@@ -28,7 +29,7 @@ PACING_NUMBERS: Sequence[Tuple[str, str, int, int, int, str]] = (
     ("apply_gap_max", "Longest pause between applications (seconds)", 0, 600, 60, ""),
     ("apply_job_timeout_s", "Longest time one application may take (seconds)", 30, 3600, 300,
      "A single application that does not finish in this time is stopped and marked as an error."),
-    ("max_apply_per_day", "Most applications per day", 0, 100, 10, "The same daily cap as in your profile."),
+    ("max_apply_per_day", "Most applications per day", 0, MAX_APPLY_PER_DAY, 10, "The same daily cap as in your profile."),
     ("apply_workers", "Applications at the same time", 1, 6, 3,
      "Auto mode only, 1 to 6. Each runs in its own browser; 1 means one after another."))
 # (key, label, default, hint)

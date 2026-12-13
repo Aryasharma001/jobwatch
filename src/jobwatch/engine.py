@@ -21,7 +21,7 @@ from . import domains as _domains
 from . import notify as _notify
 from . import paths
 from . import posting_time
-from .models import FAMILIES, Profile
+from .models import FAMILIES, MAX_APPLY_PER_DAY, Profile
 
 MAX_WORKERS = 6
 DESC_BUDGET = 40          # description fetches per cycle (polite)
@@ -231,7 +231,8 @@ def _map_shape(m) -> dict:
 
 def refresh_domains(store, profile: Profile, *, force: bool = False, wait: bool = False) -> List[str]:
     """Rebuild the company domain map and, when profile.domains_auto (or force), re-infer the user's domains; saves the profile
-    when they changed and re-scores stored jobs when the domains or the map changed (`wait` joins that re-score, max 120 s).
+    when they changed and re-scores stored jobs when the domains or the map changed (`wait` joins that re-score, max 120 s, after the
+    domains lock is released).
     The map is refreshed even when domains_auto is off (it only describes companies). Thread-safe; never raises."""
     current = list(getattr(profile, "domains", None) or [])
     try:
@@ -257,11 +258,12 @@ def refresh_domains(store, profile: Profile, *, force: bool = False, wait: bool 
                     store.log_event("info", "detected domains: " + (", ".join(_domains.LABELS.get(d, d) for d in new) or "none"))
                 except Exception:
                     pass
-            if changed or _map_shape(old_map) != _map_shape(cmap):
-                t = rescore_async(store, profile)
-                if wait:
-                    t.join(120)
-            return list(new)
+            rescore = changed or _map_shape(old_map) != _map_shape(cmap)
+        if rescore:         # outside the lock: a slow re-score must never hold up a profile save that also refreshes domains
+            t = rescore_async(store, profile)
+            if wait:
+                t.join(120)
+        return list(new)
     except Exception as e:
         try:
             store.log_event("warn", f"domain detection failed: {type(e).__name__}")
@@ -1369,7 +1371,7 @@ def apply_stats(store) -> dict:
 
 # ----------------------------------------------------------------------------------------------------- pacing
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
-                  "max_apply_per_day": (0, 100), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1),
+                  "max_apply_per_day": (0, MAX_APPLY_PER_DAY), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1),
                   "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS)}
 _PACING_CLAMPED = ("apply_job_timeout_s",)
 _PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
@@ -1416,7 +1418,7 @@ def _switch(v):
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
                 max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None,
                 apply_job_timeout_s=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..100 per day, 1..6 workers, 0/1 switches; apply_job_timeout_s is clamped
+    """Validate (0..60 days, 0..600 s, min <= max, 0..200 per day, 1..6 workers, 0/1 switches; apply_job_timeout_s is clamped
     to 30..3600 s) and persist; None (or blank)
     keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
     saved) when a value is invalid. Returns the new get_pacing() dict."""

@@ -264,6 +264,54 @@ class ProfileStorageTests(Base):
         r = engine.load_profile()
         self.assertEqual(r.yoe, Profile().yoe)
 
+    def test_update_profile_changes_one_field_and_keeps_the_rest(self):
+        from jobwatch import paths
+        engine.save_profile(Profile(yoe=4.0, locations=["Pune"], max_apply_per_day=7))
+        engine.update_profile(lambda q: setattr(q, "max_apply_per_day", 3))
+        q = engine.load_profile()
+        self.assertEqual((q.yoe, q.locations, q.max_apply_per_day), (4.0, ["Pune"], 3))
+        self.assertEqual(sorted(x.name for x in paths.profile_path().parent.glob("profile*")), [paths.profile_path().name])
+
+    def test_a_save_cannot_land_inside_an_update(self):
+        engine.save_profile(Profile(yoe=1.0, max_apply_per_day=5))
+        inside, order = threading.Event(), []
+
+        def change(q):
+            inside.set()
+            time.sleep(0.3)
+            q.max_apply_per_day = 9
+            order.append("update done")
+
+        def user_save():
+            inside.wait(5)
+            engine.save_profile(Profile(yoe=6.0, max_apply_per_day=5))
+            order.append("user saved")
+
+        t = threading.Thread(target=user_save)
+        t.start()
+        engine.update_profile(change)
+        t.join()
+        self.assertEqual(order, ["update done", "user saved"])
+        self.assertEqual(engine.load_profile().yoe, 6.0)
+
+    def test_parallel_saves_never_fail_on_a_shared_temp_file(self):
+        errors = []
+
+        def save(n):
+            try:
+                for _ in range(20):
+                    engine.save_profile(Profile(yoe=float(n)))
+            except Exception as e:
+                errors.append(e)
+
+        ts = [threading.Thread(target=save, args=(n,)) for n in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertIn(engine.load_profile().yoe, {0.0, 1.0, 2.0, 3.0, 4.0, 5.0})
+
     def test_clean_families(self):
         self.assertEqual(engine.clean_families(["backend", "nope"]), ["backend"])
         self.assertEqual(engine.clean_families([]), ["backend"])

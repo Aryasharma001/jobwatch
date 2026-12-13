@@ -221,6 +221,15 @@ class PreflightTests(HomeTestCase):
         d.update(kw)
         return Job(**d)
 
+    def test_user_info_in_a_url_does_not_hide_the_host(self):
+        for url, word in (("https://x@icims.com/jobs/1", "iCIMS"), ("https://u:p@www.linkedin.com/jobs/1", "never automated"),
+                          ("https://user@acme.wd3.myworkdayjobs.com/x", "Workday"), ("https://ICIMS.com./jobs/1", "iCIMS")):
+            v, why = runner.preflight(self.job(url=url))
+            self.assertEqual(v, "alert", url)
+            self.assertIn(word, why, url)
+        self.assertEqual(runner.preflight(self.job(url="https://boards.greenhouse.io/acme/jobs/1"))[0], "auto")
+        self.assertEqual(runner.preflight(self.job(url="https://example.com/?next=icims.com"))[0], "auto")
+
     def test_alert_sources_and_hosts(self):
         v, why = runner.preflight(self.job(source="smartrecruiters", url="https://jobs.smartrecruiters.com/Acme/1"))
         self.assertEqual(v, "alert")

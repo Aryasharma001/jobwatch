@@ -518,5 +518,41 @@ class ShouldStopTests(RunnerBase):
         self.assertEqual(self.run_stoppable(lambda: False, auto_submit=True), ("SUBMITTED", "auto-submitted"))
 
 
+class _StubPage:
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, sel):
+        return mock.Mock(count=lambda: 0)
+
+
+class UnverifiedFillTests(unittest.TestCase):
+    FILLS = [Fill("Authorized?", "bool", "q1", True, required=True), Fill("Name", "text", "q2", "Test User", required=True)]
+
+    def run_fill_all(self, notes, strict):
+        events = []
+        with mock.patch.object(runner, "fill_one", side_effect=notes):
+            failed = runner._fill_all(_StubPage(), self.FILLS, lambda lvl, msg: events.append((lvl, msg)), strict=strict)
+        return failed, events
+
+    def test_unverified_blocks_a_run_that_may_submit(self):
+        failed, events = self.run_fill_all(["unverified", ""], strict=True)
+        self.assertEqual(failed, ["Authorized? (could not confirm the value)"])
+        self.assertTrue(any("unverified" in msg for _, msg in events))
+
+    def test_unverified_is_only_a_note_when_a_human_clicks_submit(self):
+        failed, _ = self.run_fill_all(["unverified", ""], strict=False)
+        self.assertEqual(failed, [])
+
+    def test_verified_fills_pass_when_strict(self):
+        failed, _ = self.run_fill_all(["", ""], strict=True)
+        self.assertEqual(failed, [])
+
+    def test_unverified_fill_is_not_retried(self):
+        with mock.patch.object(runner, "fill_one", side_effect=["unverified", ""]) as m:
+            runner._fill_all(_StubPage(), self.FILLS, lambda *a: None, strict=True)
+        self.assertEqual(m.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

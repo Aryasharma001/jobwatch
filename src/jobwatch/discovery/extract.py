@@ -47,12 +47,16 @@ def canonical_url(url: str) -> str:
     u = str(url or "").strip().rstrip(_TRAIL)
     if not u:
         return ""
-    p = urlparse(_with_scheme(u))
+    try:
+        p = urlparse(_with_scheme(u))
+        port = p.port
+    except ValueError:
+        return ""
     if p.scheme.lower() not in ("http", "https") or not p.hostname:
         return ""
     host = p.hostname.lower()
-    if p.port and p.port not in (80, 443):
-        host = f"{host}:{p.port}"
+    if port and port not in (80, 443):
+        host = f"{host}:{port}"
     query = urlencode([(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)])
     path = re.sub(r"/{2,}", "/", p.path).rstrip("/")
     return urlunparse((p.scheme.lower(), host, path, "", query, ""))

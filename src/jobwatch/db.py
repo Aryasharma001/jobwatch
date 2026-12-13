@@ -123,6 +123,7 @@ class Store:
         self.path = Path(path) if path else paths.db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._csv_lock = threading.Lock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -592,19 +593,27 @@ class Store:
     def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
         """Write every application event (oldest first) as CSV: time, company, title, location, url, fit, status, note."""
         out = Path(path) if path else self.path.parent / paths.tracker_csv_path().name
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT a.time, j.company, j.title, j.location, COALESCE(NULLIF(j.apply_url,''), j.url) AS url, j.tier, a.status, "
-                "a.note FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_name(out.name + ".tmp")
-        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note"])
-            for r in rows:
-                # neutralise spreadsheet formula injection from job titles/notes written by third parties
-                w.writerow([("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c for c in r])
-        tmp.replace(out)
+        with self._csv_lock:    # one export at a time: the newest snapshot is always the one left on disk
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT a.time, j.company, j.title, j.location, COALESCE(NULLIF(j.apply_url,''), j.url) AS url, j.tier, "
+                    "a.status, a.note FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(f"{out.name}.{threading.get_ident()}.tmp")
+            try:
+                with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.writer(f)
+                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note"])
+                    for r in rows:
+                        # neutralise spreadsheet formula injection from job titles/notes written by third parties
+                        w.writerow([("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c
+                                    for c in r])
+                tmp.replace(out)
+            finally:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
         return out
 
     # ------------------------------------------------------------------------------------------------ settings + events

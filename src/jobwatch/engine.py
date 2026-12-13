@@ -117,11 +117,29 @@ def load_profile() -> Profile:
     return p
 
 
+_profile_lock = threading.RLock()
+
+
 def save_profile(p: Profile) -> None:
     path = paths.profile_path()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(p.asdict(), indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    with _profile_lock:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(p.asdict(), indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def update_profile(change: Callable[[Profile], None]) -> None:
+    """Read the saved profile, apply `change`, write it back: one step, so a save made in between is never overwritten."""
+    with _profile_lock:
+        disk = load_profile()
+        change(disk)
+        save_profile(disk)
 
 
 def auto_mode(p: Profile) -> str:
@@ -232,10 +250,10 @@ def refresh_domains(store, profile: Profile, *, force: bool = False, wait: bool 
             if changed:
                 profile.domains = list(new)
                 if profile_exists():
-                    disk = load_profile()
-                    if disk.domains_auto or force:
-                        disk.domains = list(new)
-                        save_profile(disk)
+                    def set_domains(disk: Profile) -> None:
+                        if disk.domains_auto or force:
+                            disk.domains = list(new)
+                    update_profile(set_domains)
                 try:
                     store.log_event("info", "detected domains: " + (", ".join(_domains.LABELS.get(d, d) for d in new) or "none"))
                 except Exception:
@@ -1451,9 +1469,7 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
     if int(profile.max_apply_per_day) != new["max_apply_per_day"]:
         profile.max_apply_per_day = new["max_apply_per_day"]
         if profile_exists():
-            disk = load_profile()
-            disk.max_apply_per_day = new["max_apply_per_day"]
-            save_profile(disk)
+            update_profile(lambda disk: setattr(disk, "max_apply_per_day", new["max_apply_per_day"]))
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
                                 "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "

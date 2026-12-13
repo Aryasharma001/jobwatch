@@ -28,7 +28,7 @@ __all__ = ["SourceError", "SourceInfo", "list_sources", "fetch_company", "get_de
            "fetch_market_feeds", "feed_status", "APPLYABLE", "resolve_lead", "resolve_company", "parse_leads", "off_limits_site"]
 
 ATS = {m.NAME: m for m in (ats_greenhouse, ats_lever, ats_ashby, ats_rippling, ats_radancy, ats_smartrecruiters, ats_amazon,
-                           ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_workday)}
+                           ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_bamboohr, ats_workday)}
 FEEDS = {m.NAME: m for m in (feed_hn, feed_himalayas, feed_remoteok, feed_wwr, feed_jobicy, feed_workingnomads, feed_remotive,
                              feed_arbeitnow, feed_adzuna)}
 APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # ("greenhouse", "lever", "ashby", "workable", "recruitee")
@@ -134,6 +134,15 @@ def detect(text: str) -> List[Company]:
         return [Company(n, a, t)]
     found: List[Company] = []
     slugs: List[str] = []
+    probed: set = set()
+
+    def probe_once(ats: str, tok: str) -> bool:
+        k = (ats, tok.lower())
+        if k in probed:
+            return False
+        probed.add(k)
+        return _probe(ats, tok)
+
     if re.match(r"https?://", text, re.I):
         blob = text
         try:
@@ -143,12 +152,12 @@ def detect(text: str) -> List[Company]:
                 raise
         for m in _WORKDAY_RE.finditer(blob):
             tok = "/".join(m.groups())
-            if _probe("workday", tok):
+            if probe_once("workday", tok):
                 found.append(Company(m.group(1), "workday", tok))
         for ats, pat in URL_PATTERNS:
             for m in re.finditer(pat, blob):
                 tok = urllib.parse.unquote(m.group(1))
-                if tok.lower() not in _NOT_TOKENS and _probe(ats, tok):
+                if tok.lower() not in _NOT_TOKENS and probe_once(ats, tok):
                     found.append(Company(tok, ats, tok))
         parts = urllib.parse.urlparse(text)
         base = f"{parts.scheme}://{parts.netloc}"

@@ -118,6 +118,24 @@ class Detect(unittest.TestCase):
             got = self._detect(url)
             self.assertIn(expect, got, url)
 
+    def test_bamboohr_is_registered_and_probeable(self):
+        self.assertIn("bamboohr", S.ATS)
+        with mock.patch.object(S.ATS["bamboohr"], "fetch", return_value=[object()]):
+            self.assertTrue(S._probe("bamboohr", "acme"))
+        self.assertIn(("bamboohr", "acme"), self._detect("https://acme.bamboohr.com/careers"))
+
+    def test_a_board_linked_many_times_is_probed_once(self):
+        page = " ".join('<a href="https://boards.greenhouse.io/acmeco/jobs/%d">x</a>' % i for i in range(40))
+        probed = []
+
+        def probe(ats, tok):
+            probed.append((ats, tok))
+            return True
+
+        got = self._detect("https://www.acme.example/careers", page, probe=probe)
+        self.assertEqual(got.count(("greenhouse", "acmeco")), 1)
+        self.assertEqual(probed.count(("greenhouse", "acmeco")), 1)
+
     def test_workday_url(self):
         got = self._detect("https://acme.wd5.myworkdayjobs.com/en-US/External_Site/job/Pune/SWE_R1")
         self.assertIn(("workday", "acme/wd5/External_Site"), got)

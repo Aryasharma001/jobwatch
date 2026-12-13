@@ -77,6 +77,7 @@ class TestNormalise(unittest.TestCase):
         self.assertEqual(canonical_url("https://www.Example.com/jobs/1/?utm_source=x&gh_src=y"), canonical_url("http://example.com/jobs/1"))
         self.assertNotEqual(canonical_url("https://example.com/jobs/1"), canonical_url("https://example.com/jobs/2"))
         self.assertEqual(canonical_url(""), "")
+        self.assertEqual(canonical_url("https://acme.example:99999/jobs/1"), "")
         self.assertEqual(ats_triple("https://boards.greenhouse.io/Acme/jobs/12345?gh_src=x"), ("greenhouse", "acme", "12345"))
         self.assertEqual(ats_triple("https://job-boards.greenhouse.io/acme/jobs/12345"), ("greenhouse", "acme", "12345"))
         self.assertEqual(ats_triple(f"https://jobs.lever.co/acme/{UUID}/apply"), ("lever", "acme", UUID))

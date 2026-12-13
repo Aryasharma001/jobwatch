@@ -99,8 +99,8 @@ class UnattendedRunTests(RunnerBase):
         self.prepare()
         real = runner._fill_all
 
-        def fill_then_challenge(page, fills, on_event):
-            failed = real(page, fills, on_event)
+        def fill_then_challenge(page, fills, on_event, **kw):
+            failed = real(page, fills, on_event, **kw)
             self.page.reveal("captcha-frame")
             return failed
         with mock.patch.object(runner, "_fill_all", fill_then_challenge):

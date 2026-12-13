@@ -24,8 +24,18 @@ class Canonical(unittest.TestCase):
         for u in ("mailto:test@example.com", "javascript:alert(1)", "ftp://acme.example/jobs", "", "   "):
             self.assertEqual(canonical_url(u), "", u)
 
+    def test_malformed_ports_and_hosts_are_dropped_not_raised(self):
+        for u in ("https://acme.example:99999/jobs/1", "https://acme.example:abc/x", "https://[::1/x", "acme.example:-1/jobs"):
+            self.assertEqual(canonical_url(u), "", u)
+
 
 class Extract(unittest.TestCase):
+    def test_one_malformed_link_does_not_lose_the_batch(self):
+        hits = [Hit("https://acme.example:99999/jobs/1", "Backend Engineer - Acme Corp"),
+                Hit("https://boards.greenhouse.io/acmecorp/jobs/4012345", "Job Application for Backend Engineer at Acme Corp")]
+        urls = [c.url for c in extract(hits)]
+        self.assertIn("https://boards.greenhouse.io/acmecorp/jobs/4012345", urls)
+
     def test_supported_ats_links(self):
         hits = [
             Hit("https://boards.greenhouse.io/acmecorp/jobs/4012345", "Job Application for Senior Backend Engineer at Acme Corp"),

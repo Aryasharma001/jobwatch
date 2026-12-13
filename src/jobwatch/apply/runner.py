@@ -34,6 +34,7 @@ import shutil
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from .. import paths
 from .forms import APPLY_SOURCES, Question, apply_url, job_ref
@@ -528,10 +529,11 @@ def _submit_button(page):
     return btn.last if btn.count() else None
 
 
-def _fill_all(page, fills: List[Fill], on_event) -> List[str]:
+def _fill_all(page, fills: List[Fill], on_event, strict: bool = False) -> List[str]:
+    """strict (the run may submit by itself): a value that could not be read back counts as a failed field."""
     failed: List[str] = []
     for f in fills:
-        err = ""
+        err = note = ""
         for attempt in (1, 2):
             try:
                 note = fill_one(page, f)
@@ -546,6 +548,8 @@ def _fill_all(page, fills: List[Fill], on_event) -> List[str]:
                 page.wait_for_timeout(400)
         if err:
             failed.append(f"{f.label[:45]} ({err})")
+        elif strict and note == "unverified":
+            failed.append(f"{f.label[:45]} (could not confirm the value)")
     # A later field can reset an earlier one (location re-render); re-read every plain text field once more.
     for f in fills:
         if f.kind in ("text", "textarea") and f.widget in ("", "lever-location") and not any(f.label[:45] in x for x in failed):
@@ -667,6 +671,14 @@ def _deep_link(r: Dict[str, str]) -> str:
     return r["apply_url"] or r["url"]
 
 
+def _hostname(url: str) -> str:
+    """The real host of a URL: user:password@ is not part of it. "" when the URL has none or cannot be parsed."""
+    try:
+        return (urlsplit(str(url or "")).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
 def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
     """Before any browser opens: "auto" (may finish unattended) | "assist" (a human is needed regardless) | "alert" (we cannot fill
     this site: send the user the link). Pure apart from reading `job`/`plan`; never touches the network."""
@@ -674,7 +686,7 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
     src, link = r["source"], _deep_link(r)
     where = f": {link}" if link else ""
     for host in (r["apply_url"], r["url"]):
-        h = re.sub(r"^www\.", "", (re.match(r"^[a-z][a-z0-9+.-]*://([^/?#:]+)", host or "", re.I) or [None, ""])[1].lower())
+        h = re.sub(r"^www\.", "", _hostname(host))
         for rx, why in _ALERT_HOSTS:
             if h and rx.search(h):
                 return "alert", f"apply yourself ({why}){where}"
@@ -803,7 +815,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 return "ERROR", f"the application form did not load (posting closed or page changed); screenshot: {shot}"
 
             _check_stop(should_stop)
-            failed = _fill_all(page, plan.fills, on_event)
+            failed = _fill_all(page, plan.fills, on_event, strict=auto_submit)
             _check_stop(should_stop)
             if source in REQUIRED_SCAN_SOURCES:
                 failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event)

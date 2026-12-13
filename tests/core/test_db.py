@@ -462,6 +462,63 @@ class TestApplications(StoreCase):
         self.assertTrue(p.exists())
         self.assertIn("SUBMITTED", p.read_text(encoding="utf-8-sig"))
 
+    def test_parallel_status_writes_leave_one_whole_csv_and_no_temp_files(self):
+        ids = self.add([mk(i) for i in range(1, 9)])
+        errors = []
+
+        def work(job_id):
+            try:
+                for status in ("FILLED", "SUBMITTED"):
+                    self.s.set_application(job_id, status, "ok")
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in ids]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        p = paths.tracker_csv_path()
+        with open(p, newline="", encoding="utf-8-sig") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual(len(rows), 1 + 2 * len(ids))
+        self.assertEqual(sorted(x.name for x in p.parent.glob("applications.csv*")), ["applications.csv"])
+
+    def test_two_exports_never_write_at_the_same_time(self):
+        self.add([mk(1)])
+        gate, state = threading.Event(), {"active": 0, "peak": 0, "first": True}
+        lock, real_writer = threading.Lock(), csv.writer
+
+        class Slow:
+            def __init__(self, f):
+                self.w = real_writer(f)
+
+            def writerow(self, row):
+                with lock:
+                    state["active"] += 1
+                    state["peak"] = max(state["peak"], state["active"])
+                    hold, state["first"] = state["first"], False
+                if hold:
+                    gate.wait(5)
+                self.w.writerow(row)
+                with lock:
+                    state["active"] -= 1
+
+        with mock.patch.object(dbmod.csv, "writer", Slow):
+            a = threading.Thread(target=self.s.export_tracker_csv)
+            a.start()
+            while state["peak"] < 1:
+                time.sleep(0.01)
+            b = threading.Thread(target=self.s.export_tracker_csv)
+            b.start()
+            time.sleep(0.3)
+            gate.set()
+            a.join()
+            b.join()
+        self.assertEqual(state["peak"], 1)
+        self.assertEqual(sorted(x.name for x in paths.tracker_csv_path().parent.glob("applications.csv*")), ["applications.csv"])
+
     def test_export_with_no_applications_writes_header(self):
         p = self.s.export_tracker_csv()
         self.assertEqual(p.read_text(encoding="utf-8-sig").strip(), "time,company,title,location,url,fit,status,note")

@@ -1,0 +1,174 @@
+"""Reads several page areas share: the extension bridge, discovery, resume suggestions, the description-check tally and the
+two apply queues. Every function here degrades to a
+quiet default instead of raising, so a missing or failing engine piece never takes a page down. Not an area (no ROUTES)."""
+from __future__ import annotations
+
+import time
+from datetime import datetime
+from typing import Any, Dict, Mapping, Optional, Set, Tuple
+
+from ... import engine
+from ...discovery import ATS_DOMAINS, DEFAULT_ATS
+from ...ext import pairing
+from ...ext import queue as ext_queue
+from ...sources._common import off_limits_site
+from ..views import _discovery, _ext, _resume
+
+
+def _int(v: Any) -> int:
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(v: Any) -> float:
+    try:
+        return min(1.0, max(0.0, float(v or 0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# --------------------------------------------------------------------------------------------- per-run values
+# A value one request leaves for the next page view (the pairing code, the last paste result). Kept on the App under the flash
+# lock, like the flash itself: never in a URL, a cookie or the store.
+def stash(app: Any, name: str, value: Any) -> None:
+    with app._flash_lock:
+        vars(app).setdefault("_stash", {})[name] = value
+
+
+def take(app: Any, name: str) -> Any:
+    with app._flash_lock:
+        return vars(app).setdefault("_stash", {}).pop(name, None)
+
+
+def peek(app: Any, name: str) -> Any:
+    with app._flash_lock:
+        return vars(app).setdefault("_stash", {}).get(name)
+
+
+# ------------------------------------------------------------------------------------------------- extension
+def ext_status(store: Any) -> Dict[str, Any]:
+    try:
+        st = pairing.status(store)
+    except Exception:
+        return {"paired": False, "origin": "", "paired_at": ""}
+    return st if isinstance(st, dict) else {"paired": False, "origin": "", "paired_at": ""}
+
+
+def ext_queued(store: Any) -> Set[int]:
+    try:
+        return set(ext_queue.list(store))
+    except Exception:
+        return set()
+
+
+def ext_state(job: Mapping[str, Any], paired: bool, queued: Set[int]) -> _ext.ExtState:
+    try:
+        blocked = ext_queue.off_limits(dict(job))
+    except Exception:
+        blocked = ""
+    return _ext.ExtState(paired=paired, queued=int(job.get("id") or 0) in queued, blocked=blocked)
+
+
+def extension_vm(store: Any, code: Optional[Tuple[str, str]] = None) -> _ext.ExtensionVM:
+    st = ext_status(store)
+    shown, until = code if code else ("", "")
+    return _ext.ExtensionVM(paired=bool(st.get("paired")), origin=str(st.get("origin") or ""),
+                            paired_at=str(st.get("paired_at") or ""), code=shown, code_until=until)
+
+
+def mint_pair_code(store: Any) -> Tuple[str, str]:
+    code = pairing.mint_code(store)
+    until = datetime.fromtimestamp(time.time() + pairing.CODE_TTL_S).strftime("%H:%M")
+    return code, until
+
+
+# ------------------------------------------------------------------------------------------------- discovery
+def ats_options() -> Tuple[_discovery.AtsOption, ...]:
+    """The default search set minus any board whose domain is a site jobwatch never touches."""
+    out = []
+    for key in DEFAULT_ATS:
+        domains = ATS_DOMAINS.get(key) or []
+        if any(off_limits_site("https://" + d) for d in domains if "*" not in d):
+            continue
+        out.append(_discovery.AtsOption(key, _discovery.ats_label(key), ", ".join(domains[:2])))
+    return tuple(out)
+
+
+def discovery_status(store: Any) -> Optional[Dict[str, Any]]:
+    fn = getattr(engine, "discovery_status", None)
+    if fn is None:
+        return None
+    try:
+        st = fn(store)
+    except Exception:
+        return None
+    return st if isinstance(st, dict) else None
+
+
+def discovery_vm(store: Any, st: Optional[Dict[str, Any]] = None) -> _discovery.DiscoveryVM:
+    st = discovery_status(store) if st is None else st
+    if st is None:
+        return _discovery.DiscoveryVM(options=ats_options())
+    options = ats_options()
+    allowed = {o.key for o in options}
+    window = str(st.get("window") or "week")
+    return _discovery.DiscoveryVM(
+        available=True, enabled=bool(st.get("enabled")), provider=str(st.get("provider") or ""), has_key=bool(st.get("has_key")),
+        window=window if window in _discovery.WINDOW_KEYS else "week",
+        ats=tuple(str(a) for a in (st.get("ats") or ()) if str(a) in allowed), options=options,
+        per_day=_int(st.get("per_day")), used_today=_int(st.get("used_today")), last_run=str(st.get("last_run") or ""),
+        last_added=_int(st.get("last_added")), notes=tuple(str(n) for n in (st.get("notes") or ())[:20]))
+
+
+# ---------------------------------------------------------------------------------------------------- queues
+def queue_counts(store: Any) -> Dict[str, Any]:
+    """{"auto_queued", "auto_running", "needs", "next_job_id"} from engine.queue_status; zeros when it cannot be read."""
+    try:
+        q = engine.queue_status(store)
+        auto, needs = q.get("auto") or {}, q.get("needs") or {}
+    except Exception:
+        auto, needs = {}, {}
+    nxt = needs.get("next_job_id")
+    return {"auto_queued": _int(auto.get("queued")), "auto_running": _int(auto.get("running")), "needs": _int(needs.get("count")),
+            "next_job_id": nxt if isinstance(nxt, int) and not isinstance(nxt, bool) else None}
+
+
+# --------------------------------------------------------------------------------------------- resume suggestions
+def resume_vm(store: Any) -> _resume.ResumeVM:
+    """engine.resume_suggestions as a view-model: only the key, label, the engine's preview, the confidence and an evidence
+    snippet of at most 80 characters survive; a missing or failing engine gives the "not available" state."""
+    fn = getattr(engine, "resume_suggestions", None)
+    if fn is None:
+        return _resume.ResumeVM()
+    try:
+        st = fn(store)
+    except Exception:
+        return _resume.ResumeVM()
+    if not isinstance(st, dict):
+        return _resume.ResumeVM()
+    items = []
+    for it in (st.get("items") or ())[:50]:
+        if not isinstance(it, Mapping) or not str(it.get("key") or ""):
+            continue
+        items.append(_resume.Suggestion(key=str(it["key"])[:120], label=str(it.get("label") or "")[:200],
+                                        preview=str(it.get("value_preview") or "")[:120], confidence=_float(it.get("confidence")),
+                                        evidence=str(it.get("evidence") or "")[:80],
+                                        needs_confirmation=bool(it.get("needs_confirmation", True))))
+    return _resume.ResumeVM(available=True, has_resume=bool(st.get("has_resume")), items=tuple(items))
+
+
+# --------------------------------------------------------------------------------------------- description checks
+def unusual_counts(store: Any) -> Tuple[int, int]:
+    """(pending, fetched_last_sweep) from engine.unusual_status; zeros when it cannot be read."""
+    fn = getattr(engine, "unusual_status", None)
+    if fn is None:
+        return 0, 0
+    try:
+        st = fn(store)
+    except Exception:
+        return 0, 0
+    if not isinstance(st, dict):
+        return 0, 0
+    return _int(st.get("pending")), _int(st.get("fetched_last_sweep"))

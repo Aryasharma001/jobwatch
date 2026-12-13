@@ -1,0 +1,86 @@
+# Jobwatch Helper (browser extension)
+
+A Manifest V3 extension for Google Chrome and Microsoft Edge (version 120 or later). It takes application jobs from the Jobwatch app running on this computer, fills the employer's form in a tab, and stops for anything that needs you. The same folder loads unchanged in both browsers. Firefox is not supported.
+
+## Load it
+
+**Chrome:** open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, choose this `extension` folder.
+
+**Edge:** open `edge://extensions`, turn on **Developer mode**, click **Load unpacked**, choose this `extension` folder.
+
+Pin the toolbar icon so the popup is one click away.
+
+### Keep the extension id stable (optional)
+
+An unpacked extension gets an id derived from its folder path, so moving the folder changes the id. To pin it, add a `key` to `manifest.json` that you generate yourself (none ships with the package):
+
+```sh
+openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out jobwatch-helper.pem
+openssl rsa -in jobwatch-helper.pem -pubout -outform DER | openssl base64 -A
+```
+
+Put the printed value in `manifest.json` as `"key": "<value>"`, keep the `.pem` file private and out of the repository, and reload the extension. The id shown on the extensions page then stays the same on every machine that uses that key.
+
+## Pair it
+
+1. Start Jobwatch so it listens on `http://127.0.0.1:8765`.
+2. In Jobwatch, open the browser helper settings and create a pairing code.
+3. Click the toolbar icon, type the code, click **Pair**. The popup shows *Waiting for the next job*.
+
+The token Jobwatch returns is kept in `chrome.storage.local` and only the service worker reads it. At start the worker sets that area to `TRUSTED_CONTEXTS` (`chrome.storage.local.setAccessLevel`, Chrome 102+), so content scripts cannot read it. **Unpair** in the popup forgets it; a 401 from Jobwatch also unpairs.
+
+## What it does
+
+* Every 30 seconds (a `chrome.alarms` alarm) the service worker asks Jobwatch for the next job, holding the request open for at most 20 seconds.
+* For a job on a site you have not allowed yet, the popup shows **Allow** for that site. Access is requested per site, only from your click.
+* It opens the job in a background tab, reads the form fields (labels, hints, options, whether they are required), and asks Jobwatch what to put in each one. Jobwatch decides every answer, including anything sensitive such as equal opportunity questions, consent and work authorisation.
+* It types values the way a person would (real input, change and blur events), attaches your resume when Jobwatch says so, then reads every field back. A field whose value did not stick is reported as not filled.
+* It submits only when Jobwatch allowed it, every required field is filled, every value stuck, and no CAPTCHA or emailed code is on the page. After submitting it waits for a confirmation page or message and reports whether it saw one.
+* Otherwise it stops and reports *Needs you* with the list of fields to finish. The popup and the side panel show what happened.
+* **Send this results page to Jobwatch** (popup): after you click it on a search results page, it reads the title, link and snippet of the results you can see on that page, shows you the count, and sends them only when you click **Send**. It never runs on its own and never opens further pages of results.
+
+## What it never does
+
+* It never adds anything to the employer's page: no buttons, banners or overlays. Status lives in the popup and side panel.
+* It never clicks in or near a CAPTCHA, never solves one, and never enters an emailed or texted code.
+* It never fills hidden trap fields (honeypots), never overwrites something you typed, and never makes up an answer.
+* It never acts on the job boards in the deny list (`src/shared/denylist.js`), on any of their subdomains or country domains.
+* It never loads code from anywhere. All logic ships in this folder; Jobwatch sends data only.
+* It never talks to any server other than Jobwatch on `127.0.0.1:8765`, and only the service worker makes those requests.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `http://127.0.0.1:8765/*` | Talk to the Jobwatch app on this computer. The only host the extension may always reach. |
+| `https://*/*` (optional) | Granted one site at a time when you click **Allow**, so the helper can read and fill that site's application form. |
+| `scripting` | Inject the form helper into the job tab (and its form iframes) after access is granted. |
+| `webNavigation` | Know when the job tab or its iframes finish loading, and list frames to find embedded forms. |
+| `activeTab` | Read the search results tab you are looking at, only after you click the helper's button. |
+| `storage` | Keep the pairing (local) and the current task state (session) so a restarted service worker resumes. |
+| `alarms` | Wake every 30 seconds to ask for the next job. |
+| `sidePanel` | Show the detailed status panel. |
+
+## Layout
+
+* `src/background/` service worker: `server.js` (Jobwatch client), `tasks.js` (task state machine in `chrome.storage.session`), `injector.js` (permissions and injection), `index.js` (listeners).
+* `src/content/` and `src/shared/` form helper: classic scripts that `executeScript` injects in the order of `CONTENT_FILES` (`injector.js`). Each adds its part to one namespace in the content script's isolated world and `index.js` boots it. Nothing is web accessible, so a page cannot probe for the helper.
+* `src/shared/` browser independent logic (labels, field records, deny list, CAPTCHA and confirmation detection, base64 chunks, messages, results page reading).
+* `src/ui/` popup and side panel.
+
+## Tests
+
+From the repository root: `node --test tests/extension` (no packages needed). The Python suite runs them too through `tests/web/test_js.py`.
+
+## Manual smoke test
+
+1. Load the folder in Chrome (and again in Edge). The extensions page shows no errors; **Inspect views: service worker** shows no errors in its console.
+2. Open the popup: it says *Not paired*. Pair with a code from Jobwatch: it says *Waiting for the next job*.
+3. Queue a test job in Jobwatch pointing at a test application page. The popup shows *Needs site access*; click **Allow** and accept the browser prompt.
+4. A background tab opens. Click **Show tab** and watch fields fill. Nothing is added to the page.
+5. With submit not allowed, the popup ends with *Needs you* and lists the fields to finish; the Submit button was not clicked.
+6. With submit allowed and every field fillable, it submits and reports *Submitted*; on a page without a confirmation it reports *Submitted (no confirmation seen)*.
+7. Show a CAPTCHA or code step on the test page: the helper stops with *Needs you* and does not touch it.
+8. On a search results page, click **Send this results page to Jobwatch**, check the count and titles, click **Send**, and confirm Jobwatch shows the new leads.
+9. Close the job tab mid fill: the popup reports that the tab was closed. Toggle **Pause**: no new jobs open.
+10. Stop the service worker from the extensions page while a job is open, then reload the job tab: the task resumes from storage.

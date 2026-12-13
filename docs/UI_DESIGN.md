@@ -79,6 +79,9 @@ below 700px it becomes a bottom bar with the five main destinations and a "More"
 * `.ledger` table: sticky header on `--sunken`, hairline rows, tabular numerals, right-aligned numbers, row hover wash.
 * `.stat` (label in mono small-caps, value in display serif 2rem tabular, hint line). `.spark` inline SVG sparkline,
   `.funnel` inline SVG found > strong > queued > submitted. Both use `currentColor`, carry `<title>` and `role="img"`.
+* `.tally` (`ui/components/tally.py`): one ruled row of labelled figures (mono small-caps label over a tabular value, hairlines
+  between items, one per line below 500px); `.tally__item--signal` washes an item that needs the user. Used for the two apply
+  queues (Needs you, dashboard "Applying") and the paste result on Search.
 * `.empty`: typographic block: one line of what is empty, one line of what to do, one button. No illustration, no emoji.
 * `.field`: label above (mono small-caps), control, hint below, error below hint with `aria-describedby`; native `<meter>`/`<progress>` for bars.
 * Overlays use native `<dialog>` (command palette `#palette`, shortcut help `#shortcuts`, confirm `#confirm`) and the `popover` attribute for menus.
@@ -94,8 +97,33 @@ index), Start (live ledger of the first sweep, checklist, Auto toggle), Dashboar
 sparkline, funnel, "what jobwatch did by itself", top fits as a short wire, recent alerts), Jobs (filter bar with chips + search,
 wire list, master-detail, keyboard), Job detail (why this fit: matched skills / level / domain / verdict reason; actions; application
 timeline), Needs you (queue grouped by category, inline answer forms), Applications (ledger table, status filter, CSV),
-Companies (registry, add leads, import), Profile and answers (in-page index + sections), Settings (grouped sections), error and
-result pages. Each page has a proper `<h1>`, landmarks, and an empty state.
+Companies (registry, add leads, import), Search (engine link-outs + paste results), Profile and answers (in-page index + sections),
+Settings (grouped sections), error and result pages. Each page has a proper `<h1>`, landmarks, and an empty state.
+
+### 5.1 Discovery and the browser extension
+
+* **Search** (`/search`, nav "Search", palette "Go to Search"): a GET form (time window, job boards; hidden `pick=1` so "none
+  ticked" is distinguishable from "use the saved defaults"), then link-outs from `engine.discovery_links` grouped by engine
+  (Google, DuckDuckGo, Bing, Brave). Each is `a[target=_blank][rel="noopener noreferrer"]`; the route drops any link that is not
+  https on its engine's own host. Copy says the searches run in the user's browser and that engine date filters are coarse.
+  "Paste results" (POST `/search/paste`, field `results`) calls `engine.discover_text`; the summary (found, new, dead links with
+  the careers-page fallback note, no posting date, notes) stays on the page until the next paste (in memory, per run).
+* **Settings > Browser extension**: status, Pair (POST `/settings/extension/pair`, a normal submit) shows the single-use code once on
+  the next page with the steps; Revoke (POST `/settings/extension/revoke`, confirm); a disclosure of what the extension reads and
+  sends; Chrome and Edge only. The bearer token never reaches the UI.
+* **Settings > Discovery** (POST `/settings/discovery`): enable, Brave key (password field, never filled, "Key saved" stamp,
+  `clear_key` sends `-`), default window, boards (`DEFAULT_ATS` minus off-limits sites), budget meter, last run and notes.
+* **Send to extension** (`views/_ext.py`, POST `/job/<id>/extension` and `.../extension/cancel`, field `next`) on Needs you and the
+  job detail: queued shows "Waiting for the extension" + Cancel; unpaired or an off-limits site renders a disabled button with the
+  reason (`aria-describedby`). Needs you shows the queues (`engine.queue_status`) and a Next button (POST `/needs-you/next`) that
+  submits the engine's next job to the assist lane only on that click; items keep the engine's apply order (newest posting first).
+* **Settings > Resume suggestions** (`views/_resume.py`, anchor `#resume-suggestions`, POST `/settings/resume/accept`, field
+  `keys`): from `engine.resume_suggestions`, a ruled `.sugg-list` of pickable rows (label, the engine's `value_preview`, an evidence
+  snippet of at most 80 characters, High/Medium plus the number; High is 0.85 and up, the engine's fill threshold). Every box
+  starts unticked; the route passes only keys the engine offers right now. No resume links to `/profile#resume_path`; none waiting
+  is the empty state "Nothing to confirm". Needs-you items whose reason starts with "confirm resume suggestion" link here.
+* **Pacing** also carries `apply_job_timeout_s` (30 to 3600 s, clamped by the engine). The dashboard's queues tally shows
+  "Description checks" from `engine.unusual_status` only while `pending > 0`.
 
 ## 6. Architecture
 
@@ -117,18 +145,19 @@ Final tree on disk (`src/jobwatch/web/`; the JSON/SSE API endpoints live on `App
 ```
 web/
   __init__.py  app.py  assets.py  events.py  routing.py  server.py
-  routes/      __init__.py applications.py companies.py dashboard.py jobs.py needs.py onboarding.py profile.py settings.py
-  views/       __init__.py _profile_fields.py applications.py companies.py dashboard.py errors.py job_detail.py jobs.py needs.py
-               onboarding.py profile.py settings.py start.py welcome.py
+  routes/      __init__.py _shared.py applications.py companies.py dashboard.py ext.py jobs.py needs.py onboarding.py profile.py
+               search.py settings.py
+  views/       __init__.py _discovery.py _ext.py _profile_fields.py applications.py companies.py dashboard.py errors.py job_detail.py
+               jobs.py needs.py onboarding.py profile.py search.py settings.py start.py welcome.py
   ui/          __init__.py context.py gallery.py html.py shell.py
   ui/components/  __init__.py buttons.py chips.py data.py feedback.py fit.py forms.py icons.py layout.py ledger.py stamps.py
-                  sweep.py wire.py
+                  sweep.py tally.py wire.py
   static/      icons.svg
   static/css/  manifest.txt reset.css tokens.css base.css layout.css utilities.css print.css
   static/css/components/  button.css chip.css dialog.css feedback.css field.css figures.css fit.css icon.css ledger.css
-                          stamp.css sweep.css wire.css
+                          stamp.css sweep.css tally.css wire.css
   static/css/pages/       applications.css companies.css dashboard.css gallery.css jobs.css needs.css onboarding.css
-                          profile.css settings.css start.css welcome.css
+                          profile.css search.css settings.css start.css welcome.css
   static/js/   theme-boot.js main.js
   static/js/modules/      dom.js enhance.js forms.js keys.js live.js palette.js sound.js theme.js toast.js
 ```

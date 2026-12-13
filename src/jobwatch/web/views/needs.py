@@ -1,7 +1,9 @@
-"""Needs you: the queue of applications waiting for the human, grouped by category, with inline answer forms.
+"""Needs you: the two apply queues at the top, then the jobs waiting for the human grouped by category (in the order the route
+gives, newest posting first; nothing here re-sorts), with inline answer forms and Send to extension. A job waiting on a resume suggestion links to Settings, Resume suggestions.
 
 Pure functions: a NeedsVM in, Markup out. Hooks used: form[data-enhance] (answers update in place), [data-needs-count] comes
-from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>).
+from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>); the Next
+button is POST /needs-you/next.
 """
 from __future__ import annotations
 
@@ -10,10 +12,12 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..ui import shell
-from ..ui.components import (ChipLink, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
-                             notice, page_head, post_form, section, tier_stamp)
+from ..ui.components import (ChipLink, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
+                             link_button, notice, page_head, post_form, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
+from ._ext import ExtState, send_control
+from ._resume import HREF as RESUME_HREF
 
 NEEDS_CATEGORIES = (
     ("captcha", "CAPTCHA", "A CAPTCHA only you can solve. jobwatch never solves or bypasses one."),
@@ -30,6 +34,8 @@ MODE_HINTS = {
 PARALLEL_NOTE = ("Applications that need you no longer hold up the others: jobwatch keeps applying to the rest while "
                  "these wait.")
 _MISSING = re.compile(r"^\s*missing:\s*(.*?)\s*(?:\[([^\]]*)\])?\s*$", re.I | re.S)
+RESUME_REASON = "confirm resume suggestion"
+_RESUME_KEY = re.compile(re.escape(RESUME_REASON) + r":\s*[\w:.+#-]+", re.I)
 
 
 @dataclass(frozen=True)
@@ -55,12 +61,22 @@ class NeedItem:
     questions: Tuple[Question, ...] = ()
     error: str = ""             # why the form could not be read (an exception type name, never details)
     can_apply: bool = False     # jobwatch can fill forms on this job's site
+    ext: ExtState = ExtState()
+
+
+@dataclass(frozen=True)
+class Queues:
+    auto_waiting: int = 0
+    auto_running: int = 0
+    needs: int = 0
+    next_job_id: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class NeedsVM:
     items: Tuple[NeedItem, ...] = ()
     mode: str = "off"           # off | review | auto
+    queues: Queues = Queues()
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -78,11 +94,21 @@ def needs_category(note: object, reason: object = "") -> str:
     return "other"
 
 
+def asks_resume_ok(note: object, reason: object = "") -> bool:
+    """A reason (the stored one, or one of the bracketed categories of a `missing:` note) that starts with "confirm resume
+    suggestion": the answer is in the resume and waits for the user's OK in Settings."""
+    reasons = [str(reason or ""), str(note or "")]
+    m = _MISSING.match(str(note or ""))
+    if m and m.group(2):
+        reasons.extend(m.group(2).split(","))
+    return any(r.strip().lower().startswith(RESUME_REASON) for r in reasons)
+
+
 def _why(it: NeedItem) -> Markup:
     """The runner's note: a `missing: <what> [<kinds>]` note is split into what and why, anything else is shown as is."""
     m = _MISSING.match(it.note or "") if (it.note or "").lower().lstrip().startswith("missing:") else None
     if m:
-        what, kinds = m.group(1), m.group(2) or ""
+        what, kinds = m.group(1), _RESUME_KEY.sub(RESUME_REASON, m.group(2) or "")
         line = el("p", el("span", "Missing", class_="need__tag"), " ", el("strong", what), " ",
                   el("span", kinds, class_="need__kinds") if kinds else None, class_="need__note")
     else:
@@ -144,7 +170,9 @@ def _item(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
               tier_stamp(it.tier, it.score), class_="need__head")
     assist = (post_form(ctx, "/job/%d/apply" % it.job_id, "Open the form", next_url="/needs-you")
               if it.can_apply and cat not in ("captcha", "code") else None)
-    tools = el("div", external_link(it.url, "Open posting"), assist,
+    review = (link_button(RESUME_HREF, "Review suggestions", "primary", "sm", icon_name="check")
+              if asks_resume_ok(it.note, it.reason) else None)
+    tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, "/needs-you"),
                post_form(ctx, "/job/%d/dismissed" % it.job_id, "Dismiss this job", next_url="/needs-you", kind="ghost"),
                class_="actions need__tools")
     return el("article", head, _why(it), _form(ctx, it, cat), tools, class_="need", id="need-%d" % it.job_id,
@@ -166,10 +194,22 @@ def _lede(n: int) -> Markup:
                "unanswered.", n=fig(n, signal=True))
 
 
+def queues(ctx: Ctx, q: Queues) -> Markup:
+    auto = tpl("{w} waiting, {r} running", w=fig(q.auto_waiting), r=fig(q.auto_running))
+    line = tally([Tally("Auto queue", auto), Tally("Needs you", fig(q.needs, q.needs > 0), signal=q.needs > 0)],
+                 "Apply queues", id="needs-queues")
+    nxt = (post_form(ctx, "/needs-you/next", "Next", size="md", kind="primary", icon_name="chevron-right",
+                     palette="Open the next job that needs you")
+           if q.needs and q.next_job_id is not None else None)
+    hint = (el("p", "Next opens the newest waiting job in a visible browser window, one at a time. Nothing starts until you "
+                    "press it.", class_="note") if nxt else None)
+    return el("div", line, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"),
+        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues),
                      empty("Nothing needs you.", "jobwatch will tell you when something does."),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -177,7 +217,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     jump = (chip_bar([ChipLink("#needs-" + key, title, count=len(groups[key])) for key, title, _b in shown],
                      "Jump to a category") if len(shown) > 1 else None)
-    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(len(vm.items))),
+    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(len(vm.items))), queues(ctx, vm.queues),
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, jump]
     for key, title, blurb in shown:
         rows = groups[key]

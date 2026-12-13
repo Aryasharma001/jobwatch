@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from jobwatch import posting_time
 from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceError, SourceInfo, clean, iso, jget, jpost, relative_posted
 
@@ -37,8 +38,10 @@ def parse(data: dict, token: str, company: str, today=None) -> List[Job]:
             continue
         loc = j.get("locationsText") or ""
         url = f"https://{t}.{wd}.myworkdayjobs.com/{site}{path}"
+        posted = relative_posted(j.get("postedOn", ""), today)
         out.append(Job(source=NAME, company=company, token=token, id=path.rstrip("/").rsplit("/", 1)[-1], title=j["title"], location=loc,
-                       url=url, apply_url=url, posted=relative_posted(j.get("postedOn", ""), today), remote="remote" in loc.lower()))
+                       url=url, apply_url=url, posted=posted, posted_conf=posting_time.INFERRED if posted else "",
+                       remote="remote" in loc.lower()))
     return out
 
 

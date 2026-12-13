@@ -82,6 +82,18 @@ class FillError(Exception):
     pass
 
 
+STOPPED_NOTE = "stopped: the apply watchdog gave up on this job (the page did not respond in time)"
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _check_stop(should_stop: Optional[Callable[[], bool]]) -> None:
+    if should_stop is not None and should_stop():
+        raise _Stopped()
+
+
 # ------------------------------------------------------------------------------------------------------------ small helpers
 def _attr_sel(attr: str, value: str) -> str:
     return '[%s="%s"]' % (attr, value.replace("\\", "\\\\").replace('"', '\\"'))
@@ -429,12 +441,14 @@ def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit
 
 
 def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "", source: str = "",
-                     start_text_hit: bool = False, stop_on_gate: bool = False) -> str:
+                     start_text_hit: bool = False, stop_on_gate: bool = False,
+                     should_stop: Optional[Callable[[], bool]] = None) -> str:
     """Poll until the application is confirmed ("success"), the window is closed ("closed") or time runs out ("timeout").
     A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window; with stop_on_gate
     (unattended runs) it returns "challenge" / "code" at once instead."""
     end, warned = time.monotonic() + seconds, False
     while time.monotonic() < end:
+        _check_stop(should_stop)
         text = _body(page)
         if text is None:
             return "closed"
@@ -452,10 +466,11 @@ def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None],
     return "timeout"
 
 
-def _wait_gate_clear(page, on_event: Callable[[str, str], None]) -> bool:
+def _wait_gate_clear(page, on_event: Callable[[str, str], None], should_stop: Optional[Callable[[], bool]] = None) -> bool:
     """Before filling: if a challenge blocks the page, alert and wait for the human. False = still blocked / window closed."""
     end, warned = time.monotonic() + HUMAN_WAIT_S, False
     while True:
+        _check_stop(should_stop)
         text = _body(page)
         if text is None:
             return False
@@ -684,10 +699,13 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
 
 def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
               on_event: Callable[[str, str], None] = lambda level, msg: None, headless: bool = False,
-              unattended: bool = False, strict_captcha: bool = False) -> Tuple[str, str]:
+              unattended: bool = False, strict_captcha: bool = False,
+              should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
     """Plan the application, fill it in the user's browser, and (only when everything is answered) optionally submit.
     unattended: nobody is watching (Auto mode's background workers): never wait for a human, throwaway browser profile.
-    strict_captcha: never submit a form that embeds any CAPTCHA, even an invisible one. Returns (APP_STATUS, note). Never raises."""
+    strict_captcha: never submit a form that embeds any CAPTCHA, even an invisible one. should_stop: checked between steps and in
+    every wait; once True the browser is closed and ("ERROR", STOPPED_NOTE) returned (UNCONFIRMED after our Submit click).
+    Returns (APP_STATUS, note). Never raises."""
     verdict, why = preflight(job)
     if verdict == "alert":
         on_event("info", why)
@@ -712,13 +730,16 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
         return "NEEDS_HUMAN", f"missing: {why} [{cat}]"
     if verdict == "assist" and auto_submit:
         on_event("info", f"will fill but not submit: {why}")
+    if should_stop is not None and should_stop():
+        return "ERROR", STOPPED_NOTE
     sync_playwright = _load_playwright()
     if sync_playwright is None:
         on_event("warn", PLAYWRIGHT_HINT)
         return "NO_BROWSER", PLAYWRIGHT_HINT
     try:
         return _run_in_browser(job, plan, sync_playwright, auto_submit and verdict == "auto", on_event, headless,
-                               answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended)
+                               answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended,
+                               should_stop=should_stop)
     except Exception as e:
         on_event("error", f"{type(e).__name__}: {e}")
         return "ERROR", f"{type(e).__name__}: {str(e)[:200]}"
@@ -729,19 +750,19 @@ CAPTCHA_PAGE_NOTE = "missing: a CAPTCHA / human verification page is showing (on
 
 def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool,
                     answers: Optional[Dict[str, Any]] = None, assist_reason: str = "",
-                    unattended: bool = False) -> Tuple[str, str]:
+                    unattended: bool = False, should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
     """One browser session. unattended: a fresh throwaway profile directory (always removed) and no waiting for a human."""
     profile_dir = tempfile.mkdtemp(prefix="jobwatch-run-") if unattended else None
     try:
         return _browse(job, plan, sync_playwright, auto_submit, on_event, headless, answers, assist_reason, unattended,
-                       profile_dir)
+                       profile_dir, should_stop)
     finally:
         if profile_dir:
             shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool, answers, assist_reason: str,
-            unattended: bool, profile_dir: Optional[str]) -> Tuple[str, str]:
+            unattended: bool, profile_dir: Optional[str], should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
     shot = screenshot_path(job)
     url = apply_url(job)
     source = job_ref(job)["source"]
@@ -754,6 +775,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
             on_event("warn", str(e))
             return "NO_BROWSER", str(e)
         try:
+            _check_stop(should_stop)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             on_event("info", f"opening {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -762,6 +784,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
             except Exception:
                 pass
             page.wait_for_timeout(SETTLE_MS)
+            _check_stop(should_stop)
             start_url = getattr(page, "url", "") or url
             text = _body(page) or ""
             start_text_hit = bool(SUCCESS_RE.search(text))
@@ -773,16 +796,19 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     return "NEEDS_HUMAN", CAPTCHA_PAGE_NOTE
                 if headless:
                     return "NEEDS_HUMAN", "a CAPTCHA page is showing and the browser is headless; run again with a visible window"
-                if not _wait_gate_clear(page, on_event):
+                if not _wait_gate_clear(page, on_event, should_stop):
                     return "NEEDS_HUMAN", "a CAPTCHA / human-verification page was not completed"
             if not page.locator("form, input").count():
                 page.screenshot(path=shot, full_page=True)
                 return "ERROR", f"the application form did not load (posting closed or page changed); screenshot: {shot}"
 
+            _check_stop(should_stop)
             failed = _fill_all(page, plan.fills, on_event)
+            _check_stop(should_stop)
             if source in REQUIRED_SCAN_SOURCES:
                 failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event)
                 failed += _empty_required(page, plan.fills)
+                _check_stop(should_stop)
             page.screenshot(path=shot, full_page=True)
             on_event("info", f"filled {len(plan.fills) - len(failed)}/{len(plan.fills)} fields; screenshot: {shot}")
 
@@ -794,7 +820,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 on_event("alert", f"{len(failed)} field(s) need you. Fix them in the browser window and click Submit. ({msg})")
                 if headless:
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
-                outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit)
+                outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
+                                           should_stop=should_stop)
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -804,10 +831,16 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 btn = _submit_button(page)
                 if btn is None:
                     return "NEEDS_HUMAN", f"no Submit button found; screenshot: {shot}"
+                _check_stop(should_stop)
                 on_event("info", "every required field is answered and filled; clicking Submit")
                 btn.click()
-                outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
-                                           stop_on_gate=unattended)
+                try:
+                    outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
+                                               stop_on_gate=unattended, should_stop=should_stop)
+                except _Stopped:        # Submit was clicked: an ERROR here would be retried and could apply twice
+                    on_event("warn", "stopped by the apply watchdog after clicking Submit, before a confirmation showed")
+                    return "UNCONFIRMED", ("submitted, then stopped by the apply watchdog before a confirmation page showed; "
+                                           "check your email")
                 if outcome == "success":
                     return "SUBMITTED", "auto-submitted"
                 try:
@@ -833,10 +866,14 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 on_event("alert", f"READY: the form is filled. Review it in the browser window and click Submit.{why}")
             if no_wait:
                 return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
-            outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit)
+            outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
+                                       should_stop=should_stop)
             if outcome == "success":
                 return "SUBMITTED", "submitted by you"
             return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
+        except _Stopped:
+            on_event("warn", STOPPED_NOTE)
+            return "ERROR", STOPPED_NOTE
         finally:
             try:
                 ctx.close()

@@ -1,0 +1,98 @@
+{
+  "records": [
+    {
+      "ref": "id:start-month",
+      "label": "Month",
+      "signals": {
+        "label": "Earliest start date",
+        "aria": "Month",
+        "placeholder": "",
+        "name": "start[month]",
+        "id": "start-month",
+        "autocomplete": "off",
+        "legend": "Earliest start date",
+        "section": ""
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": true,
+      "options": [
+        {
+          "value": "1",
+          "text": "January"
+        },
+        {
+          "value": "2",
+          "text": "February"
+        },
+        {
+          "value": "3",
+          "text": "March"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:start-day",
+      "label": "Day",
+      "signals": {
+        "label": "",
+        "aria": "Day",
+        "placeholder": "DD",
+        "name": "start[day]",
+        "id": "start-day",
+        "autocomplete": "",
+        "legend": "Earliest start date",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:start-year",
+      "label": "Year",
+      "signals": {
+        "label": "",
+        "aria": "Year",
+        "placeholder": "YYYY",
+        "name": "start[year]",
+        "id": "start-year",
+        "autocomplete": "",
+        "legend": "Earliest start date",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:dob",
+      "label": "Graduation date",
+      "signals": {
+        "label": "Graduation date",
+        "aria": "",
+        "placeholder": "",
+        "name": "graduation",
+        "id": "dob",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "date",
+      "type": "date",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": []
+}

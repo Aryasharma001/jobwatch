@@ -1,0 +1,106 @@
+{
+  "records": [
+    {
+      "ref": "id:email",
+      "label": "Email",
+      "signals": {
+        "label": "Email",
+        "aria": "",
+        "placeholder": "",
+        "name": "email",
+        "id": "email",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "email",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:website",
+      "label": "Website",
+      "signals": {
+        "label": "Website",
+        "aria": "",
+        "placeholder": "",
+        "name": "website",
+        "id": "website",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "url",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:cv",
+      "label": "Upload CV",
+      "signals": {
+        "label": "Upload CV",
+        "aria": "",
+        "placeholder": "",
+        "name": "cv",
+        "id": "cv",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "file",
+      "type": "file",
+      "required": false,
+      "options": [],
+      "accept": ".pdf,application/pdf",
+      "multiple": false
+    },
+    {
+      "ref": "id:agree",
+      "label": "I agree",
+      "signals": {
+        "label": "I agree",
+        "aria": "",
+        "placeholder": "",
+        "name": "agree",
+        "id": "agree",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": [
+    {
+      "ref": "id:hp_name",
+      "reason": "honeypot"
+    },
+    {
+      "ref": "id:contact_trap",
+      "reason": "honeypot"
+    },
+    {
+      "ref": "id:honeypot",
+      "reason": "honeypot"
+    },
+    {
+      "ref": "id:bot-check",
+      "reason": "honeypot"
+    },
+    {
+      "ref": "id:hidden-text",
+      "reason": "hidden"
+    }
+  ]
+}

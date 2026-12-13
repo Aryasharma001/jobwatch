@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<body>
+  <header>
+    <form id="newsletter" action="/subscribe">
+      <label for="nl-email">Get new jobs by email</label>
+      <input id="nl-email" type="email" name="nl_email">
+      <button type="submit" id="nl-submit">Submit</button>
+    </form>
+  </header>
+  <main>
+    <form id="apply" action="/apply">
+      <div><label for="email">Email *</label><input id="email" type="email" name="email" required></div>
+      <div><label for="name">Full name *</label><input id="name" type="text" name="name" required></div>
+      <button type="submit" id="apply-submit">Submit application</button>
+    </form>
+  </main>
+  <div id="ok" hidden>Thank you for applying!</div>
+</body>
+</html>

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .app import App, domain_taxonomy, norm_question
 from .assets import STATIC_DIR
+from .routes import ext as ext_routes
 from .routes.companies import MAX_LEADS
 from .routes.jobs import JOB_ACTIONS, PER_PAGE, TIER_SETS, VERDICTS, VIEW_STATES
 from .routes.needs import label_regex
@@ -34,9 +35,55 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
+DRAIN_MAX = 4_000_000
+DRAIN_TIMEOUT_S = 0.5
+
+
+class _Counted:
+    def __init__(self, raw):
+        self._raw = raw
+        self.n = 0
+
+    def read(self, size=-1):
+        data = self._raw.read(size)
+        self.n += len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "jobwatch"
     sys_version = ""
+
+    def setup(self):
+        super().setup()
+        self.rfile = _Counted(self.rfile)
+
+    def _drain_body(self) -> None:
+        """Read what the client is still sending before answering, so a refused upload gets its status instead of a reset."""
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0) - self.rfile.n, DRAIN_MAX)
+        except ValueError:
+            return
+        if left <= 0:
+            return
+        previous = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(DRAIN_TIMEOUT_S)
+            while left > 0:
+                chunk = self.rfile.read(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(previous)
+            except OSError:
+                pass
 
     def log_message(self, *a):  # silent: URLs can carry search terms
         pass
@@ -49,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._serve("POST")
+
+    def do_OPTIONS(self):
+        self._serve("OPTIONS")
 
     def _headers(self, r: Resp) -> None:
         self.send_header("Content-Type", r.ctype)
@@ -77,6 +127,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, r: Resp):
         try:
+            if self.command == "POST":
+                self._drain_body()
             self.send_response(r.status)
             self._headers(r)
             if self.command == "HEAD":
@@ -92,12 +144,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self, method: str):
         app: App = self.server.app  # type: ignore[attr-defined]
+        self.rfile.n = 0
         try:
             hostport = self.headers.get("Host") or ""
             host = hostport[:hostport.find("]") + 1] if hostport.startswith("[") else hostport.rsplit(":", 1)[0]
             if host not in ALLOWED_HOSTS:
                 return self._send(Resp(403, "Forbidden host", "text/plain"))
             parts = urlsplit(self.path)
+            if parts.path.startswith("/api/ext/") or parts.path == "/api/ext":
+                return self._send(ext_routes.serve(app, method, parts.path, parse_qs(parts.query, keep_blank_values=True),
+                                                   self.headers, self.rfile, self.client_address, self._peer_alive))
+            if method == "OPTIONS":
+                return self.send_error(501, f"Unsupported method ({method!r})")
             form: dict = {}
             origin = self.headers.get("Origin")
             foreign = bool(origin) and origin != "null" and urlsplit(origin).hostname not in LOOPBACK_ORIGINS
@@ -111,8 +169,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
-                    n = 0
-                if n > MAX_BODY:
+                    return self._send(Resp(400, "Bad Content-Length", "text/plain"))
+                if n < 0 or n > MAX_BODY:
                     return self._send(Resp(413, "Too large", "text/plain"))
                 form = parse_qs(self.rfile.read(n).decode("utf-8", "replace"), keep_blank_values=True)
                 sent = (form.get("csrf") or [""])[0] or self.headers.get("X-CSRF-Token", "")

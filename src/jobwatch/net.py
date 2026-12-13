@@ -7,13 +7,21 @@ public feeds.
 Errors: HttpError(status) for HTTP >= 400 answers; it is raised immediately for 4xx (except 408/429, which are retried) and after the
 retries are used up for 5xx. Network failures (DNS, refused, timeout) are retried with backoff and the last exception is re-raised.
 A certificate failure switches to curl once (sticky for the process) and is otherwise raised without retrying.
+
+Every hop (the first URL and each redirect, at most MAX_REDIRECTS, followed here and never by urllib or curl) must be http(s), must
+not be an off-limits job site and must resolve only to public addresses (ALLOW_PRIVATE / allow_private() lift the last rule for
+local fixture servers); a refused hop raises HttpError(BLOCKED) before it is requested. Bodies are capped at MAX_RESPONSE_BYTES,
+after decompression too.
 """
 from __future__ import annotations
 
-import gzip
+import contextlib
+import ipaddress
 import json
 import os
+import re
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
@@ -22,7 +30,7 @@ import urllib.error
 import urllib.request
 import zlib
 from typing import Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 UA = "Mozilla/5.0 (compatible; jobwatch-personal/0.3)"
 _state = {"curl": False, "insecure": False}
@@ -33,12 +41,84 @@ MIN_SPACING = 0.2   # seconds between requests to the same host
 BACKOFF = 1.5       # retry n waits BACKOFF * n seconds (tests shrink it)
 MAX_RETRY_AFTER = 30.0
 _NO_RETRY_4XX = lambda status: 400 <= status < 500 and status not in (408, 429)  # noqa: E731
+MAX_REDIRECTS = 5
+MAX_RESPONSE_BYTES = 20_000_000
+ALLOW_PRIVATE = False
+BLOCKED = 403
+TOO_LARGE = 413
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+_BAD_URL_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, url: str = "", retry_after: Optional[float] = None):
-        super().__init__(f"HTTP {status} for {url}")
-        self.status, self.url, self.retry_after = status, url, retry_after
+    def __init__(self, status: int, url: str = "", retry_after: Optional[float] = None, reason: str = ""):
+        super().__init__(f"{reason or 'HTTP %d' % status} for {url}")
+        self.status, self.url, self.retry_after, self.reason = status, url, retry_after, reason
+
+
+@contextlib.contextmanager
+def allow_private():
+    """Let requests reach loopback/private addresses (tests with local fixture servers)."""
+    global ALLOW_PRIVATE
+    old, ALLOW_PRIVATE = ALLOW_PRIVATE, True
+    try:
+        yield
+    finally:
+        ALLOW_PRIVATE = old
+
+
+def _public(ip: str) -> bool:
+    a = ipaddress.ip_address(ip.split("%", 1)[0])
+    return a.is_global and not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved
+                                or a.is_unspecified)
+
+
+def _proxied(scheme: str, host: str) -> bool:
+    return bool(urllib.request.getproxies().get(scheme)) and not urllib.request.proxy_bypass(host)
+
+
+def _check_target(url: str, what: str) -> None:
+    """Raise HttpError(BLOCKED) unless `url` may be requested; `what` names the hop in the error ('target' or 'redirect')."""
+    from .sources._common import off_limits_site
+    blocked = HttpError(BLOCKED, url, reason="blocked " + what)
+    try:
+        p = urlsplit(url)
+        host, port = p.hostname or "", p.port or (443 if p.scheme == "https" else 80)
+    except ValueError:
+        raise blocked from None
+    if p.scheme not in ("http", "https") or not host or "@" in p.netloc or "%" in host or _BAD_URL_CHARS.search(url) \
+            or off_limits_site(host):
+        raise blocked
+    if ALLOW_PRIVATE:
+        return
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        if _proxied(p.scheme, host):
+            return  # only the proxy can resolve it, and the proxy makes the connection
+        raise
+    if not infos or not all(_public(str(i[4][0])) for i in infos):
+        raise blocked
+
+
+def _next_hop(url: str, location: str, code: int, data, headers):
+    """(url, body, caller headers) for following a redirect: only 307/308 keep the body, and the caller's headers (API keys)
+    never go to another host."""
+    nxt = urljoin(url, location.strip())
+    same = urlsplit(nxt).hostname == urlsplit(url).hostname
+    return nxt, (data if code in (307, 308) else None), (headers if same else None)
+
+
+def _too_large(url: str) -> HttpError:
+    return HttpError(TOO_LARGE, url, reason="response too large")
+
+
+def _inflate(raw: bytes, wbits: int, url: str) -> bytes:
+    d = zlib.decompressobj(wbits)
+    out = d.decompress(raw, MAX_RESPONSE_BYTES)
+    if d.unconsumed_tail:
+        raise _too_large(url)
+    return out
 
 
 def set_insecure(flag: bool) -> None:
@@ -102,29 +182,75 @@ def _space(url: str) -> None:
         time.sleep(wait)
 
 
+def _run_curl(cmd, inp, timeout, url):
+    """(returncode, stdout, stderr) with stdout capped just past MAX_RESPONSE_BYTES (curl is killed beyond that)."""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    killer = threading.Timer(timeout + 15, p.kill)
+    err: list = []
+
+    def feed():
+        try:
+            p.stdin.write(inp or b"")
+            p.stdin.close()
+        except OSError:
+            pass
+    side = [threading.Thread(target=feed, daemon=True), threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)]
+    killer.start()
+    for t in side:
+        t.start()
+    out, over = bytearray(), False
+    try:
+        while True:
+            chunk = p.stdout.read(65536)
+            if not chunk:
+                break
+            out += chunk
+            if len(out) > MAX_RESPONSE_BYTES + 8192:
+                over = True
+                p.kill()
+                break
+        p.wait()
+    finally:
+        killer.cancel()
+        for t in side:
+            t.join(5)
+        p.stdout.close()
+        p.stderr.close()
+    if over:
+        raise _too_large(url)
+    return p.returncode, bytes(out), b"".join(err)
+
+
 def _via_curl(url, data, timeout, headers):
     exe = _curl_bin()
     if not exe:
         raise RuntimeError("curl not found")
-    cmd = [exe, "-sS", "-L", "--compressed", "-m", str(int(timeout)), "-A", UA, "-H", "Accept: application/json, */*;q=0.5",
-           "-w", "\n%{http_code}"]
-    for k, v in (headers or {}).items():
-        cmd += ["-H", f"{k}: {v}"]
-    if _state["insecure"]:
-        cmd.append("-k")
-    inp = None
-    if data is not None:
-        cmd += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
-        inp = data
-    cmd.append(url)
-    r = subprocess.run(cmd, input=inp, capture_output=True, timeout=timeout + 15)
-    if r.returncode != 0:
-        raise RuntimeError("curl: " + r.stderr.decode("utf-8", "replace").strip()[:200])
-    body, _, code = r.stdout.rpartition(b"\n")
-    code = int(code or 0)
-    if code >= 400:
-        raise HttpError(code, url)
-    return body.decode("utf-8", "replace")
+    for hop in range(MAX_REDIRECTS + 1):
+        _check_target(url, "redirect" if hop else "target")
+        cmd = [exe, "-sS", "--max-redirs", "0", "--compressed", "-m", str(int(timeout)), "-A", UA,
+               "-H", "Accept: application/json, */*;q=0.5", "-w", "\n%{http_code} %{redirect_url}"]
+        for k, v in (headers or {}).items():
+            cmd += ["-H", f"{k}: {v}"]
+        if _state["insecure"]:
+            cmd.append("-k")
+        if data is not None:
+            cmd += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
+        cmd.append(url)
+        rc, out, err = _run_curl(cmd, data, timeout, url)
+        if rc != 0:
+            raise RuntimeError("curl: " + err.decode("utf-8", "replace").strip()[:200])
+        body, _, tail = out.rpartition(b"\n")
+        code_s, _, loc = tail.decode("utf-8", "replace").partition(" ")
+        code = int(code_s or 0)
+        if code in _REDIRECT_CODES and loc.strip():
+            url, data, headers = _next_hop(url, loc, code, data, headers)
+            continue
+        if code >= 400:
+            raise HttpError(code, url)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise _too_large(url)
+        return body.decode("utf-8", "replace")
+    raise HttpError(BLOCKED, url, reason="too many redirects")
 
 
 def _retry_after(headers) -> Optional[float]:
@@ -135,25 +261,39 @@ def _retry_after(headers) -> Optional[float]:
         return None  # an HTTP-date form: fall back to the normal backoff
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
 def _via_urllib(url, data, timeout, headers):
-    h = {"User-Agent": UA, "Accept": "application/json, application/xml, text/*;q=0.8, */*;q=0.5", "Accept-Encoding": "gzip"}
-    h.update(headers or {})
-    if data is not None:
-        h["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=h)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as r:
-            raw = r.read()
-            enc = (r.headers.get("Content-Encoding") or "").lower()
-            if enc == "gzip" or raw[:2] == b"\x1f\x8b":
-                raw = gzip.decompress(raw)
-            elif enc == "deflate":
-                raw = zlib.decompress(raw)
-            return raw.decode(r.headers.get_content_charset() or "utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        ra = _retry_after(e.headers)
-        e.close()
-        raise HttpError(e.code, url, ra) from None
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_ssl_ctx()))
+    for hop in range(MAX_REDIRECTS + 1):
+        _check_target(url, "redirect" if hop else "target")
+        h = {"User-Agent": UA, "Accept": "application/json, application/xml, text/*;q=0.8, */*;q=0.5", "Accept-Encoding": "gzip"}
+        h.update(headers or {})
+        if data is not None:
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=h)
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                raw = r.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise _too_large(url)
+                enc = (r.headers.get("Content-Encoding") or "").lower()
+                if enc == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = _inflate(raw, 16 + zlib.MAX_WBITS, url)
+                elif enc == "deflate":
+                    raw = _inflate(raw, zlib.MAX_WBITS, url)
+                return raw.decode(r.headers.get_content_charset() or "utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") if e.code in _REDIRECT_CODES and e.headers is not None else None
+            ra = _retry_after(e.headers)
+            e.close()
+            if not loc:
+                raise HttpError(e.code, url, ra) from None
+            url, data, headers = _next_hop(url, loc, e.code, data, headers)
+    raise HttpError(BLOCKED, url, reason="too many redirects")
 
 
 def _request(url, data, timeout, retries, headers):

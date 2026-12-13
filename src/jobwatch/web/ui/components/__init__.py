@@ -13,6 +13,7 @@ from .layout import meta_list, page_head, page_index, prose, section
 from .ledger import Column, Row, ledger
 from .stamps import (STATE_LABELS, STATUS_LABELS, TIER_LABELS, VERDICT_LABELS, count_badge, stamp, state_stamp,
                      status_stamp, tier_stamp, verdict_note, verdict_stamp)
+from .tally import Tally, tally
 from .sweep import SweepView, derive as derive_sweep, mmss, sweep
 from .wire import WireJob, wire, wire_row
 
@@ -30,5 +31,6 @@ __all__ = [
     "STATE_LABELS", "STATUS_LABELS", "TIER_LABELS", "VERDICT_LABELS", "count_badge", "stamp", "state_stamp", "status_stamp",
     "tier_stamp", "verdict_note", "verdict_stamp",
     "SweepView", "derive_sweep", "mmss", "sweep",
+    "Tally", "tally",
     "WireJob", "wire", "wire_row",
 ]

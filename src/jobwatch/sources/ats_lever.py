@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List
 
-from jobwatch import net
+from jobwatch import net, posting_time
 from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceInfo, clean, epoch_iso, jget
 
@@ -22,9 +22,11 @@ def parse(data: list, token: str, company: str) -> List[Job]:
         desc = " ".join(x for x in ((j.get("descriptionPlain") or clean(j.get("description", ""))), extra,
                                     j.get("additionalPlain") or "") if x).strip()
         hosted = j.get("hostedUrl") or f"https://jobs.lever.co/{token}/{j['id']}"
+        posted = epoch_iso(j.get("createdAt"))
         out.append(Job(source=NAME, company=company, token=token, id=j["id"], title=j["text"], location=loc or "", url=hosted,
-                       apply_url=j.get("applyUrl") or hosted.rstrip("/") + "/apply", posted=epoch_iso(j.get("createdAt")),
-                       description=desc or None, remote=(j.get("workplaceType") == "remote") or "remote" in (loc or "").lower()))
+                       apply_url=j.get("applyUrl") or hosted.rstrip("/") + "/apply", posted=posted,
+                       posted_conf=posting_time.EXACT if posted else "", description=desc or None,
+                       remote=(j.get("workplaceType") == "remote") or "remote" in (loc or "").lower()))
     return out
 
 

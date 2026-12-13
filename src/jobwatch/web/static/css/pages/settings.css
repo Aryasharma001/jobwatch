@@ -24,6 +24,68 @@
 
   .settings__prose { max-inline-size: var(--prose); margin-block-end: var(--s-3); }
 
+  /* resume suggestions: a ruled ledger of pickable rows; the whole row is the checkbox's label */
+  .sugg-list {
+    list-style: none;
+    border-block-start: 1px solid var(--rule-strong);
+  }
+
+  .sugg { border-block-end: 1px solid var(--rule); }
+
+  .sugg__pick {
+    display: grid;
+    grid-template-columns: var(--s-6) minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--s-1) var(--s-4);
+    min-block-size: var(--target);
+    padding: var(--s-3) var(--s-2);
+    border-inline-start: 3px solid transparent;
+    cursor: pointer;
+    transition: background-color 140ms ease-out;
+
+    &:hover { background: color-mix(in oklch, var(--sunken) 60%, transparent); }
+
+    &:has(.sugg__box:checked) {
+      background: var(--sunken);
+      border-inline-start-color: var(--ink);
+    }
+  }
+
+  .sugg__box { margin-block-start: .2em; inline-size: 1rem; block-size: 1rem; accent-color: var(--ink); }
+
+  .sugg__body { display: grid; gap: var(--s-1); min-inline-size: 0; }
+
+  .sugg__label {
+    font-family: var(--font-display);
+    font-size: var(--t-m);
+    font-weight: 560;
+    letter-spacing: -.01em;
+    overflow-wrap: anywhere;
+  }
+
+  .sugg__value { font-family: var(--font-mono); font-size: var(--t-s); color: var(--ink); overflow-wrap: anywhere; }
+
+  .sugg__evidence { max-inline-size: var(--prose); color: var(--ink-3); font-size: var(--t-s); overflow-wrap: anywhere; }
+
+  .sugg__conf {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    white-space: nowrap;
+  }
+
+  .sugg__num {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  @container stage (max-width: 560px) {
+    .sugg__pick { grid-template-columns: var(--s-6) minmax(0, 1fr); }
+    .sugg__conf { grid-column: 2; }
+  }
+
   .settings__warning {
     max-inline-size: var(--prose);
     margin-block-end: var(--s-4);

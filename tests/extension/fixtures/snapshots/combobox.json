@@ -1,0 +1,91 @@
+{
+  "records": [
+    {
+      "ref": "id:country",
+      "label": "Country",
+      "signals": {
+        "label": "Country",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "country",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Data Engineer"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "India",
+          "text": "India"
+        },
+        {
+          "value": "Indonesia",
+          "text": "Indonesia"
+        },
+        {
+          "value": "Ireland",
+          "text": "Ireland"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:skills",
+      "label": "Skills",
+      "signals": {
+        "label": "Skills",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "skills",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Data Engineer"
+      },
+      "kind": "multiselect",
+      "type": "combobox",
+      "required": false,
+      "options": [
+        {
+          "value": "Python",
+          "text": "Python"
+        },
+        {
+          "value": "SQL",
+          "text": "SQL"
+        },
+        {
+          "value": "Spark",
+          "text": "Spark"
+        }
+      ],
+      "accept": "",
+      "multiple": true
+    },
+    {
+      "ref": "id:city",
+      "label": "City",
+      "signals": {
+        "label": "City",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "city",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Data Engineer"
+      },
+      "kind": "text",
+      "type": "combobox",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": []
+}

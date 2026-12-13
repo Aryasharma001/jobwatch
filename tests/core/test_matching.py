@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from jobwatch.matching import (is_engineering_title, location_variants, parse_posted, parse_required_yoe, score, title_families,
                                title_level)
@@ -356,6 +356,18 @@ class TestNeedsDescription(unittest.TestCase):
         self.assertFalse(score(job("Frontend Engineer"), prof(yoe=2)).needs_description)       # family
         self.assertFalse(score(job("Sales Engineer"), prof(yoe=2)).needs_description)          # excluded
 
+    def test_unusual_title_asks_for_the_description_and_title_families_is_unchanged(self):
+        for t in ("Technologist", "Support Engineer", "Code Wrangler"):
+            self.assertEqual(title_families(t), [], t)
+            self.assertFalse(is_engineering_title(t), t)
+            f = score(job(t), prof(yoe=2))
+            self.assertEqual((f.tier, f.needs_description), ("other", True), t)
+        j = job("Technologist")
+        j.description = "Write code in Python, review pull requests and build microservices with unit tests."
+        f = score(j, prof(yoe=2))
+        self.assertIn(f.tier, ("stretch", "other"))
+        self.assertFalse(f.needs_description)
+
     def test_rescoring_with_description_upgrades(self):
         j = job("Software Engineer")
         before = score(j, prof(yoe=2))
@@ -440,12 +452,23 @@ class TestScore(unittest.TestCase):
 
 class TestParsePosted(unittest.TestCase):
     def test_formats(self):
-        self.assertEqual(parse_posted("2026-12-10"), datetime(2026, 12, 10))
-        self.assertEqual(parse_posted("2026-12-10T08:30:00Z"), datetime(2026, 12, 10))
-        self.assertEqual(parse_posted("Wed, 09 Dec 2026 10:00:00 +0000"), datetime(2026, 12, 9, 10, 0))
+        utc = timezone.utc
+        self.assertEqual(parse_posted("2026-12-10"), datetime(2026, 12, 10, tzinfo=utc))
+        self.assertEqual(parse_posted("2026-12-10T08:30:00Z"), datetime(2026, 12, 10, 8, 30, tzinfo=utc))   # time of day kept
+        self.assertEqual(parse_posted("2026-12-10T08:30:00-08:00"), datetime(2026, 12, 10, 16, 30, tzinfo=utc))
+        self.assertEqual(parse_posted("Wed, 09 Dec 2026 10:00:00 +0000"), datetime(2026, 12, 9, 10, 0, tzinfo=utc))
         self.assertEqual(parse_posted("1765324800000").year, 2025)
         self.assertIsNone(parse_posted(""))
-        self.assertIsNone(parse_posted("yesterday-ish"))
+        self.assertIsNone(parse_posted("sometime-ish"))
+        self.assertAlmostEqual((datetime.now(timezone.utc) - parse_posted("yesterday")).total_seconds(), 86400, delta=60)
+        self.assertIsNone(parse_posted("2099-01-01"))                     # a future date would pin a job on top forever
+
+    def test_recency_uses_the_shared_30_day_window(self):
+        from jobwatch import matching
+        now = datetime.now(timezone.utc)
+        self.assertAlmostEqual(matching._recency((now - timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")), 0.5, places=3)
+        self.assertEqual(matching._recency((now - timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")), 0.0)
+        self.assertEqual(matching._recency(""), 0.3)
 
 
 if __name__ == "__main__":

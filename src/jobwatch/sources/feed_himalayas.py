@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import List
 
 from jobwatch.models import Job, Profile
-from jobwatch.sources._common import SourceInfo, clean, epoch_iso, jget, looks_engineering, remote_location
+from jobwatch.sources._common import SourceInfo, clean, iso, jget, looks_engineering, remote_location
 from urllib.parse import quote_plus
 
 NAME = "himalayas"
@@ -26,7 +26,7 @@ def parse(data: dict) -> List[Job]:
         url = j.get("applicationLink") or j.get("guid") or ""
         out.append(Job(source=NAME, company=j.get("companyName") or "Himalayas", token=NAME, id=str(jid), title=title,
                        location=remote_location(", ".join(restr[:6]) + (" +" if len(restr) > 6 else "") if restr else ""),
-                       url=url, apply_url=url, posted=epoch_iso(j.get("pubDate")),
+                       url=url, apply_url=url, posted=iso(j.get("pubDate")),
                        description=clean(j.get("description") or j.get("excerpt") or "") or None, remote=True,
                        salary=f"{j.get('currency') or ''} {lo}-{hi} {j.get('salaryPeriod') or ''}".strip() if lo and hi else ""))
     return out

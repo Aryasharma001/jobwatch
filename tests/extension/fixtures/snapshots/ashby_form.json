@@ -1,0 +1,306 @@
+{
+  "records": [
+    {
+      "ref": "id:_systemfield_name",
+      "label": "Name",
+      "signals": {
+        "label": "Name",
+        "aria": "",
+        "placeholder": "",
+        "name": "_systemfield_name",
+        "id": "_systemfield_name",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:_systemfield_email",
+      "label": "Email",
+      "signals": {
+        "label": "Email",
+        "aria": "",
+        "placeholder": "",
+        "name": "_systemfield_email",
+        "id": "_systemfield_email",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "text",
+      "type": "email",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:11111111-aaaa-bbbb-cccc-000000000001",
+      "label": "Phone",
+      "signals": {
+        "label": "Phone",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "11111111-aaaa-bbbb-cccc-000000000001",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "text",
+      "type": "tel",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:_systemfield_location",
+      "label": "Location",
+      "signals": {
+        "label": "Location",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "_systemfield_location",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "text",
+      "type": "combobox",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:_systemfield_resume",
+      "label": "Resume",
+      "signals": {
+        "label": "Resume",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "_systemfield_resume",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "file",
+      "type": "file",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:11111111-aaaa-bbbb-cccc-000000000002",
+      "label": "LinkedIn",
+      "signals": {
+        "label": "LinkedIn",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "11111111-aaaa-bbbb-cccc-000000000002",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:22222222-aaaa-bbbb-cccc-000000000001",
+      "label": "Are you legally authorized to work in India?",
+      "signals": {
+        "label": "Are you legally authorized to work in India?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "22222222-aaaa-bbbb-cccc-000000000001",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "radio",
+      "type": "buttons",
+      "required": false,
+      "options": [
+        {
+          "value": "Yes",
+          "text": "Yes"
+        },
+        {
+          "value": "No",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:22222222-aaaa-bbbb-cccc-000000000002",
+      "label": "Will you now or in the future require sponsorship for employment visa status?",
+      "signals": {
+        "label": "Will you now or in the future require sponsorship for employment visa status?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "22222222-aaaa-bbbb-cccc-000000000002",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "radio",
+      "type": "buttons",
+      "required": false,
+      "options": [
+        {
+          "value": "Yes",
+          "text": "Yes"
+        },
+        {
+          "value": "No",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:22222222-aaaa-bbbb-cccc-000000000003",
+      "label": "Do you have 3+ years of experience with distributed systems?",
+      "signals": {
+        "label": "Do you have 3+ years of experience with distributed systems?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "22222222-aaaa-bbbb-cccc-000000000003",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "radio",
+      "type": "buttons",
+      "required": false,
+      "options": [
+        {
+          "value": "Yes",
+          "text": "Yes"
+        },
+        {
+          "value": "No",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:22222222-aaaa-bbbb-cccc-000000000004",
+      "label": "Notice period",
+      "signals": {
+        "label": "Notice period",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "22222222-aaaa-bbbb-cccc-000000000004",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": false,
+      "options": [
+        {
+          "value": "Immediately",
+          "text": "Immediately"
+        },
+        {
+          "value": "15 days",
+          "text": "15 days"
+        },
+        {
+          "value": "1 month",
+          "text": "1 month"
+        },
+        {
+          "value": "2 months",
+          "text": "2 months"
+        },
+        {
+          "value": "3 months or more",
+          "text": "3 months or more"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:33333333-aaaa-bbbb-cccc-000000000001",
+      "label": "Gender",
+      "signals": {
+        "label": "Gender",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "33333333-aaaa-bbbb-cccc-000000000001",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": false,
+      "options": [
+        {
+          "value": "Male",
+          "text": "Male"
+        },
+        {
+          "value": "Female",
+          "text": "Female"
+        },
+        {
+          "value": "Decline to self-identify",
+          "text": "Decline to self-identify"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:22222222-aaaa-bbbb-cccc-000000000005",
+      "label": "Why do you want to work at Acme Corp?",
+      "signals": {
+        "label": "Why do you want to work at Acme Corp?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "22222222-aaaa-bbbb-cccc-000000000005",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Backend Engineer"
+      },
+      "kind": "textarea",
+      "type": "textarea",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": []
+}

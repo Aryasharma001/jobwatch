@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Analyst - Acme Corp</title></head>
+<body>
+<form id="application-form">
+  <fieldset>
+    <legend>Earliest start date *</legend>
+    <select id="start-month" name="start[month]" autocomplete="off" aria-label="Month" required><option value="">Month</option><option value="1">January</option><option value="2">February</option><option value="3">March</option></select>
+    <input id="start-day" name="start[day]" type="text" inputmode="numeric" placeholder="DD" aria-label="Day" required>
+    <input id="start-year" name="start[year]" type="text" inputmode="numeric" placeholder="YYYY" aria-label="Year" required>
+  </fieldset>
+  <div><label for="dob">Graduation date</label><input id="dob" name="graduation" type="date"></div>
+  <button type="submit">Submit</button>
+</form>
+</body></html>

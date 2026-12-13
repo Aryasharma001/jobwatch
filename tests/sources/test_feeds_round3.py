@@ -68,7 +68,7 @@ class Adzuna(unittest.TestCase):
         self.assertEqual(j.url, "https://www.adzuna.in/land/ad/4900000001?se=x&utm_medium=api")
         self.assertEqual(j.salary, "INR 1800000-2600000")
         self.assertIn("4+ years", j.description)
-        self.assertEqual(j.posted, "2026-12-10T09:30:00")
+        self.assertEqual(j.posted, "2026-12-10T09:30:00Z")
 
     def test_fetch_with_keys(self):
         urls = []

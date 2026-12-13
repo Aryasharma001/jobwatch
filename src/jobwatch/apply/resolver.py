@@ -482,25 +482,43 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
     form = questions if questions is not None else read_form(job)
     qs = list(form)
     plan = Plan(questions=qs, captcha=str((getattr(form, "meta", None) or {}).get("captcha", "")))
+    facts: List[Any] = []
     for q in qs:
         if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
             continue   # hidden fields the Location picker fills in by itself
         f = resolve(q, answers)
+        if f is None and q.required and not _profile_has(q, answers):
+            from . import resume_infer   # here, not at the top: resume_infer imports this module
+            if not facts:
+                facts.append(resume_infer.facts_for_answers(answers))
+            f = resume_infer.resolve_from_resume(q, facts[0])
         if f is not None and f.skip:
             plan.skipped.append(q)
         elif f is None:
             if q.required:
                 plan.missing.append(q)
-                plan.why[q.label] = missing_reason(q, answers)
+                plan.why[q.label] = missing_reason(q, answers, facts=facts[0] if facts else None)
         else:
             plan.fills.append(f)
     return plan
 
 
-def missing_reason(question: Any, answers: Dict[str, Any]) -> str:
-    """Why a required question has no confident answer: one short category for the UI / preflight / reports."""
+def _profile_has(q: Question, answers: Dict[str, Any]) -> bool:
+    # The user's own degree / school / year never loses to a resume inference, even when it fits none of the options.
+    key = next((k for rx, k in _STD_RX if rx.search(_norm_label(q.label))), None)
+    return key in ("degree", "graduation_year", "university") and answers.get(key) not in (None, "")
+
+
+def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None) -> str:
+    """Why a required question has no confident answer: one short category for the UI / preflight / reports.
+    facts: resume_infer.ResumeFacts; a weaker resume suggestion for the question is then reported for confirmation."""
     q = _as_question(question)
     label = _norm_label(q.label)
+    if facts is not None:
+        from . import resume_infer
+        s = resume_infer.suggestion_for(q, answers, facts)
+        if s is not None:
+            return f"confirm resume suggestion: {s.key}"
     if _EEO_RE.search(label):
         return "demographic question without a decline option"
     if q.kind == "file":

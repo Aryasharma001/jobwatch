@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from jobwatch import net
+from jobwatch import net, posting_time
 from jobwatch.models import Company, Job
 from jobwatch.sources import (ats_ashby, ats_greenhouse, ats_lever, ats_recruitee, ats_smartrecruiters, ats_workable, ats_workday)
 from jobwatch.sources._common import SourceError, clean, flatten, is_ssl_error, iso, jget, looks_engineering, off_limits_site, \
@@ -149,7 +149,7 @@ def rank(pool: List[Job], title: str = "", location: str = "") -> List[Job]:
         scored = [(s + (0.05 if _loc_match(location, j) else 0), j) for s, j in scored if s >= MIN_TITLE_SCORE]
     else:
         scored = [(1.0 + (0.05 if _loc_match(location, j) else 0), j) for j in uniq if looks_engineering(j.title)]
-    scored.sort(key=lambda p: (p[0], p[1].posted or ""), reverse=True)
+    scored.sort(key=lambda p: (p[0], posting_time.sort_key(posting_time.normalize(p[1].posted))), reverse=True)
     return [j for _, j in scored[:MAX_RESULTS]]
 
 
@@ -356,10 +356,16 @@ def _single(ats: str, tok: str, jid: str, url: str, budget: _Budget) -> List[Job
         if not info.get("title"):
             return []
         loc = info.get("location") or ""
+        start = iso(info.get("startDate"))
+        posted = start or relative_posted(info.get("postedOn", ""))
+        if start:
+            conf = posting_time.EXACT if "T" in start else posting_time.DATE_ONLY
+        else:
+            conf = posting_time.INFERRED if posted else ""
         return [Job(source="workday", company=_company_name(ats, tok, t), token=tok, id=jid.rstrip("/").rsplit("/", 1)[-1],
                     title=info["title"], location=loc, url=f"https://{t}.{wd}.myworkdayjobs.com/{site}{jid}",
                     apply_url=f"https://{t}.{wd}.myworkdayjobs.com/{site}{jid}",
-                    posted=iso(info.get("startDate")) or relative_posted(info.get("postedOn", "")),
+                    posted=posted, posted_conf=conf,
                     description=clean(info.get("jobDescription", "")) or None, remote="remote" in loc.lower())]
     return []
 

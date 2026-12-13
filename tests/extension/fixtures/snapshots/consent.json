@@ -1,0 +1,65 @@
+{
+  "records": [
+    {
+      "ref": "id:email",
+      "label": "Email",
+      "signals": {
+        "label": "Email",
+        "aria": "",
+        "placeholder": "",
+        "name": "email",
+        "id": "email",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "email",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:gdpr",
+      "label": "I consent to Acme Corp processing my data as described in the privacy policy.",
+      "signals": {
+        "label": "I consent to Acme Corp processing my data as described in the privacy policy.",
+        "aria": "",
+        "placeholder": "",
+        "name": "gdpr_consent",
+        "id": "gdpr",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:newsletter",
+      "label": "Send me news about future openings",
+      "signals": {
+        "label": "Send me news about future openings",
+        "aria": "",
+        "placeholder": "",
+        "name": "newsletter",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": []
+}

@@ -676,7 +676,7 @@ class AutoStartTests(Base):
 
 
 # ------------------------------------------------------------------------------------------------ round 3b
-from datetime import datetime, timedelta  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 from jobwatch.models import Job  # noqa: E402
@@ -723,6 +723,52 @@ class ApplyRankTests(unittest.TestCase):
         self.assertAlmostEqual(engine.apply_rank(unknown, now), 30 + 0.48 + 0.12)            # unknown posted = 0.3 recency
         self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 0, "posted": "2026-10-01"}, now), 30.0)
         self.assertEqual(engine.apply_rank({}, now), 0.12)                                   # never raises on a bare row
+
+    def test_recency_uses_aware_posting_times(self):
+        from datetime import timezone
+        now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc).timestamp()
+        self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 50, "posted": "2026-12-13T12:00:00Z"}, now), 30.7)
+        self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 50, "posted": "2026-11-28T12:00:00Z"}, now), 30.5)
+        stored = {"tier": "strong", "score": 50, "posted": "3 days ago", "posted_ts": "2026-12-13T12:00:00Z",
+                  "posted_conf": "inferred"}
+        self.assertAlmostEqual(engine.apply_rank(stored, now), 30.7)                          # the stored time, not a re-parse
+
+
+class ApplyOrderKeyTests(unittest.TestCase):
+    def test_newest_posting_time_then_score_then_id_with_first_seen_fallback(self):
+        rows = {
+            "afternoon": {"id": 5, "score": 60, "posted": "2026-12-11T15:00:00Z"},
+            "morning_best": {"id": 4, "score": 99, "posted": "2026-12-11T09:00:00Z"},
+            "morning_tie_low_id": {"id": 2, "score": 80, "posted": "2026-12-11T09:00:00Z"},
+            "morning_tie_high_id": {"id": 3, "score": 80, "posted": "2026-12-11T09:00:00Z"},
+            "date_only": {"id": 1, "score": 99, "posted": "2026-12-11"},
+            "unknown_seen_today": {"id": 6, "score": 10, "posted": "", "first_seen": "2026-12-12T08:00:00"},
+            "unknown_seen_old": {"id": 7, "score": 99, "posted": "", "first_seen": "2026-11-01T08:00:00"},
+            "unknown_never_seen": {"id": 8, "score": 99, "posted": "nonsense"},
+        }
+        got = sorted(rows, key=lambda k: engine.apply_order_key(rows[k]))
+        self.assertEqual(got, ["unknown_seen_today", "afternoon", "morning_best", "morning_tie_low_id", "morning_tie_high_id",
+                               "date_only", "unknown_seen_old", "unknown_never_seen"])
+
+    def test_stored_posting_time_wins_over_the_posted_text(self):
+        stored = {"id": 1, "score": 50, "posted": "30 days ago", "posted_ts": "2026-12-12T10:00:00Z", "posted_conf": "inferred"}
+        unknown = {"id": 2, "score": 50, "posted": "2026-12-12T11:00:00Z", "posted_ts": "", "posted_conf": "unknown",
+                   "first_seen": "2026-12-01T00:00:00"}
+        fresh = {"id": 3, "score": 50, "posted": "2026-12-12T09:00:00Z"}
+        self.assertEqual(sorted([unknown, fresh, stored], key=engine.apply_order_key), [stored, fresh, unknown])
+
+
+class PostedConfTests(Base):
+    def test_upsert_prefers_the_adapter_confidence(self):
+        jobs = [mk_job(1, "Backend Engineer"), mk_job(2, "Backend Developer"), mk_job(3, "Backend Engineer II")]
+        jobs[0].posted, jobs[0].posted_conf = "2026-12-10T00:00:00Z", "date_only"
+        jobs[1].posted, jobs[1].posted_conf = "2026-12-10T08:30:00Z", "unknown"
+        jobs[2].posted = "2026-12-10T08:30:00Z"
+        ids = self.store.upsert_jobs(jobs, [self.match.score(j, Profile()) for j in jobs])
+        rows = [self.store.get_job(i) for i in ids]
+        self.assertEqual([(r["posted_ts"], r["posted_conf"]) for r in rows],
+                         [("2026-12-10T00:00:00Z", "date_only"), ("", "unknown"), ("2026-12-10T08:30:00Z", "exact")])
+        self.assertEqual(Job("greenhouse", "Acme Corp", "acme", "9", "Backend Engineer").posted_conf, "")
 
 
 class VerdictIngestTests(Round3bBase):
@@ -898,7 +944,7 @@ class PacingTests(Base):
     def test_defaults_save_and_validation(self):
         p = Profile(max_apply_per_day=10)
         engine.save_profile(p)
-        auto = {"apply_workers": 3, "apply_headless": 1, "strict_captcha": 0}
+        auto = {"apply_workers": 3, "apply_headless": 1, "strict_captcha": 0, "apply_job_timeout_s": 300}
         self.assertEqual(engine.get_pacing(self.store), dict(auto, company_cooldown_days=7, apply_gap_min=20, apply_gap_max=60,
                                                              max_apply_per_day=10))
         got = engine.save_pacing(self.store, p, company_cooldown_days="3", apply_gap_min=0, apply_gap_max="90",
@@ -912,6 +958,23 @@ class PacingTests(Base):
                 engine.save_pacing(self.store, p, **bad)
         self.assertEqual(engine.get_pacing(self.store), got)          # nothing saved on error
         self.assertEqual(engine.save_pacing(self.store, p, apply_gap_min="")["apply_gap_min"], 0)   # blank keeps
+
+    def test_apply_job_timeout_round_trip_and_clamping(self):
+        p = Profile()
+        self.assertEqual(engine.save_pacing(self.store, p, apply_job_timeout_s="900")["apply_job_timeout_s"], 900)
+        self.assertEqual(engine.get_pacing(self.store, p)["apply_job_timeout_s"], 900)
+        self.assertEqual(self.store.get_setting("apply_job_timeout_s"), 900)
+        from jobwatch import applyqueue
+        self.assertEqual(applyqueue._job_timeout(self.store, 1.0), 900.0)
+        self.assertEqual(engine.save_pacing(self.store, p, apply_job_timeout_s=5)["apply_job_timeout_s"], 30)
+        self.assertEqual(engine.save_pacing(self.store, p, apply_job_timeout_s=99999)["apply_job_timeout_s"], 3600)
+        self.assertEqual(engine.save_pacing(self.store, p, apply_job_timeout_s="")["apply_job_timeout_s"], 3600)
+        self.assertEqual(engine.save_pacing(self.store, p, apply_gap_min=10)["apply_job_timeout_s"], 3600)
+        for bad in ("soon", 1.5):
+            with self.assertRaises(ValueError):
+                engine.save_pacing(self.store, p, apply_job_timeout_s=bad)
+        self.store.set_setting("apply_job_timeout_s", 7)
+        self.assertEqual(engine.get_pacing(self.store, p)["apply_job_timeout_s"], 300)
 
 
 SECRET_ID, SECRET_KEY = "ab12cd34", "zz9988secretkey"
@@ -1022,6 +1085,79 @@ class LeadTests(Round3bBase):
         self.assertEqual({(c.ats, c.tier) for c in self.store.list_companies(tier="watch")}, {("greenhouse", "watch"),
                                                                                               ("lever", "watch")})
         self.assertEqual(engine.import_companies(self.store, "Acme Corp")[0]["status"], "exists")
+
+class AdapterPostedConfTests(Base):
+    NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    EPOCH = 1796896800                  # 2026-12-10T10:00:00Z
+
+    def test_epoch_adapters_are_exact(self):
+        from jobwatch.sources import ats_lever, feed_arbeitnow, feed_remoteok
+        lever = ats_lever.parse([{"id": "a1", "text": "Backend Engineer", "createdAt": self.EPOCH * 1000},
+                                 {"id": "a2", "text": "Backend Engineer II"}], "acme", "Acme Corp")
+        self.assertEqual([(j.posted, j.posted_conf) for j in lever], [("2026-12-10T10:00:00Z", "exact"), ("", "")])
+        arbeitnow = feed_arbeitnow.parse({"data": [{"slug": "backend-engineer-acme", "title": "Backend Engineer",
+                                                    "company_name": "Acme Corp", "created_at": self.EPOCH}]})
+        self.assertEqual([j.posted_conf for j in arbeitnow], ["exact"])
+        remoteok = feed_remoteok.parse([{"legal": "notice"},
+                                        {"id": 1, "position": "Backend Engineer", "epoch": self.EPOCH},
+                                        {"id": 2, "position": "Backend Engineer", "date": "2026-12-10T08:00:00+00:00",
+                                         "epoch": self.EPOCH},
+                                        {"id": 3, "position": "Backend Engineer", "date": "2026-12-10"}])
+        self.assertEqual([j.posted_conf for j in remoteok], ["exact", "", ""])
+        ids = self.store.upsert_jobs(remoteok, [self.match.score(j, Profile()) for j in remoteok])
+        self.assertEqual([self.store.get_job(i)["posted_conf"] for i in ids], ["exact", "exact", "date_only"])
+
+    def test_workday_relative_dates_are_inferred(self):
+        from jobwatch.sources import ats_workday
+        jobs = ats_workday.parse({"jobPostings": [
+            {"externalPath": "/job/Pune/Backend-Engineer_R1", "title": "Backend Engineer", "postedOn": "Posted 3 Days Ago"},
+            {"externalPath": "/job/Pune/Backend-Engineer_R2", "title": "Backend Engineer II"}]},
+            "acme/wd5/External", "Acme Corp", today=self.NOW)
+        self.assertEqual([(j.posted, j.posted_conf) for j in jobs], [("2026-12-10T00:00:00Z", "inferred"), ("", "")])
+        ids = self.store.upsert_jobs(jobs[:1], [self.match.score(jobs[0], Profile())])
+        row = self.store.get_job(ids[0])
+        self.assertEqual((row["posted_ts"], row["posted_conf"]), ("2026-12-10T00:00:00Z", "inferred"))
+
+    def test_lead_workday_posting_states_its_confidence(self):
+        from jobwatch.sources import leads
+        tok, jid = "acme/wd5/External", "/job/Pune/Backend-Engineer_R1"
+        infos = [{"title": "Backend Engineer", "startDate": "2026-12-10"},
+                 {"title": "Backend Engineer", "startDate": "2026-12-10T09:30:00Z"},
+                 {"title": "Backend Engineer", "postedOn": "Posted Yesterday"}]
+        got = []
+        for info in infos:
+            with mock.patch.object(leads, "_get_json", return_value={"jobPostingInfo": info}):
+                got.append(leads._single("workday", tok, jid, "", leads._Budget())[0].posted_conf)
+        self.assertEqual(got, ["date_only", "exact", "inferred"])
+
+
+class WatchdogStopTests(Round3bBase):
+    def test_the_watchdog_tells_a_hung_run_to_stop(self):
+        saved = (engine.APPLY.job_timeout_s, engine.APPLY.idle_exit_s)
+        engine.APPLY.job_timeout_s, engine.APPLY.idle_exit_s = 0.2, 0.05
+        self.addCleanup(lambda: (setattr(engine.APPLY, "job_timeout_s", saved[0]),
+                                 setattr(engine.APPLY, "idle_exit_s", saved[1])))
+        seen = []
+
+        def run_apply(job, answers, *, auto_submit, on_event=lambda l, m: None, headless=False, unattended=False,
+                      strict_captcha=False, should_stop=None):
+            end = time.time() + 5
+            while not should_stop() and time.time() < end:
+                time.sleep(0.01)
+            seen.append(should_stop())
+            return "ERROR", "stopped"
+        self.apply.run_apply = run_apply
+        jid = self.add_job(1, "Backend Engineer")
+        self.assertTrue(engine.APPLY.submit(self.store, jid, auto_submit=True, origin="auto"))
+        self.assertTrue(wait_for(lambda: seen and engine.APPLY.pending() == 0, 5))
+        self.assertEqual(seen, [True])
+        row = self.store.get_job(jid)
+        self.assertEqual(row["app_status"], "ERROR")
+        self.assertIn("without finishing", row["app_note"])         # the stopped run does not write a second result
+        with self.store._tx() as db:
+            statuses = [r["status"] for r in db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id", (jid,))]
+        self.assertEqual(statuses, ["QUEUED", "ERROR"])
+
 
 if __name__ == "__main__":
     unittest.main()

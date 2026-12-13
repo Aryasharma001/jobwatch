@@ -1,0 +1,432 @@
+{
+  "records": [
+    {
+      "ref": "id:resume-upload-input",
+      "label": "Resume/CV",
+      "signals": {
+        "label": "Resume/CV",
+        "aria": "",
+        "placeholder": "",
+        "name": "resume",
+        "id": "resume-upload-input",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "file",
+      "type": "file",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:name",
+      "label": "Full name",
+      "signals": {
+        "label": "Full name",
+        "aria": "",
+        "placeholder": "",
+        "name": "name",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:pronouns",
+      "label": "Pronouns",
+      "signals": {
+        "label": "Pronouns",
+        "aria": "",
+        "placeholder": "",
+        "name": "pronouns",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": false,
+      "options": [
+        {
+          "value": "He/him",
+          "text": "He/him"
+        },
+        {
+          "value": "Use name only",
+          "text": "Use name only"
+        }
+      ],
+      "accept": "",
+      "multiple": true
+    },
+    {
+      "ref": "name:email",
+      "label": "Email",
+      "signals": {
+        "label": "Email",
+        "aria": "",
+        "placeholder": "",
+        "name": "email",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "text",
+      "type": "email",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:phone",
+      "label": "Phone",
+      "signals": {
+        "label": "Phone",
+        "aria": "",
+        "placeholder": "",
+        "name": "phone",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:location-input",
+      "label": "Current location",
+      "signals": {
+        "label": "Current location",
+        "aria": "",
+        "placeholder": "",
+        "name": "location",
+        "id": "location-input",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:org",
+      "label": "Current company",
+      "signals": {
+        "label": "Current company",
+        "aria": "",
+        "placeholder": "",
+        "name": "org",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Submit your application"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:urls[LinkedIn]",
+      "label": "LinkedIn URL",
+      "signals": {
+        "label": "LinkedIn URL",
+        "aria": "",
+        "placeholder": "",
+        "name": "urls[LinkedIn]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Links"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:urls[Twitter]",
+      "label": "Twitter URL",
+      "signals": {
+        "label": "Twitter URL",
+        "aria": "",
+        "placeholder": "",
+        "name": "urls[Twitter]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Links"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000001][field0]",
+      "label": "Current CTC",
+      "signals": {
+        "label": "Current CTC",
+        "aria": "",
+        "placeholder": "Type your response",
+        "name": "cards[11111111-0000-4000-8000-000000000001][field0]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Compensation Details"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000001][field1]",
+      "label": "Expected CTC",
+      "signals": {
+        "label": "Expected CTC",
+        "aria": "",
+        "placeholder": "",
+        "name": "cards[11111111-0000-4000-8000-000000000001][field1]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Compensation Details"
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": true,
+      "options": [
+        {
+          "value": "< 10 LPA",
+          "text": "< 10 LPA"
+        },
+        {
+          "value": "10 - 15 LPA",
+          "text": "10 - 15 LPA"
+        },
+        {
+          "value": "15 - 20 LPA",
+          "text": "15 - 20 LPA"
+        },
+        {
+          "value": "20 - 25 LPA",
+          "text": "20 - 25 LPA"
+        },
+        {
+          "value": "> 25 LPA",
+          "text": "> 25 LPA"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000001][field2]",
+      "label": "Notice Period",
+      "signals": {
+        "label": "Notice Period",
+        "aria": "",
+        "placeholder": "",
+        "name": "cards[11111111-0000-4000-8000-000000000001][field2]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Compensation Details"
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": true,
+      "options": [
+        {
+          "value": "Immediate Joiner",
+          "text": "Immediate Joiner"
+        },
+        {
+          "value": "0 - 7 days",
+          "text": "0 - 7 days"
+        },
+        {
+          "value": "15 - 30 days",
+          "text": "15 - 30 days"
+        },
+        {
+          "value": "60 days",
+          "text": "60 days"
+        },
+        {
+          "value": "90 days",
+          "text": "90 days"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000002][field0]",
+      "label": "Are you able to work from our Bengaluru office 3 days a week?",
+      "signals": {
+        "label": "Are you able to work from our Bengaluru office 3 days a week?",
+        "aria": "",
+        "placeholder": "",
+        "name": "cards[11111111-0000-4000-8000-000000000002][field0]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Work location"
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": true,
+      "options": [
+        {
+          "value": "Yes",
+          "text": "Yes"
+        },
+        {
+          "value": "No",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000002][field1]",
+      "label": "Will you now or in the future require visa sponsorship?",
+      "signals": {
+        "label": "Will you now or in the future require visa sponsorship?",
+        "aria": "",
+        "placeholder": "",
+        "name": "cards[11111111-0000-4000-8000-000000000002][field1]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Work location"
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": true,
+      "options": [
+        {
+          "value": "Yes, I will need sponsorship",
+          "text": "Yes, I will need sponsorship"
+        },
+        {
+          "value": "No, I do not need sponsorship",
+          "text": "No, I do not need sponsorship"
+        }
+      ],
+      "accept": "",
+      "multiple": true
+    },
+    {
+      "ref": "name:cards[11111111-0000-4000-8000-000000000003][field0]",
+      "label": "Why do you want to work at Acme Corp?",
+      "signals": {
+        "label": "Why do you want to work at Acme Corp?",
+        "aria": "",
+        "placeholder": "",
+        "name": "cards[11111111-0000-4000-8000-000000000003][field0]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Work location"
+      },
+      "kind": "textarea",
+      "type": "textarea",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:eeo[gender]",
+      "label": "Gender",
+      "signals": {
+        "label": "Gender",
+        "aria": "",
+        "placeholder": "",
+        "name": "eeo[gender]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "U.S. Equal Employment Opportunity information"
+      },
+      "kind": "select",
+      "type": "select-one",
+      "required": false,
+      "options": [
+        {
+          "value": "Male",
+          "text": "Male"
+        },
+        {
+          "value": "Female",
+          "text": "Female"
+        },
+        {
+          "value": "Decline to self-identify",
+          "text": "Decline to self-identify"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:consent[marketing]",
+      "label": "Yes, Acme Corp can contact me about future job opportunities for up to 3 years",
+      "signals": {
+        "label": "Yes, Acme Corp can contact me about future job opportunities for up to 3 years",
+        "aria": "",
+        "placeholder": "",
+        "name": "consent[marketing]",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": [
+    {
+      "ref": "id:security-code",
+      "reason": "hidden"
+    }
+  ]
+}

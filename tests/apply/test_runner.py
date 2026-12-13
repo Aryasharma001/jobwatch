@@ -476,5 +476,47 @@ class AshbyFillOneTests(HomeTestCase):
             self.fill(kind="select", name=sid, value="Never", option="Never")
 
 
+class ShouldStopTests(RunnerBase):
+    def run_stoppable(self, should_stop, auto_submit=False):
+        return runner.run_apply(self.job, self.ans, auto_submit=auto_submit, should_stop=should_stop,
+                                on_event=lambda lvl, msg: self.events.append((lvl, msg)))
+
+    def test_stop_during_the_human_wait_closes_the_browser(self):
+        self.prepare()
+        stop = []
+        self.clock.at(50, lambda: stop.append(True))
+        self.assertEqual(self.run_stoppable(lambda: bool(stop)), ("ERROR", runner.STOPPED_NOTE))
+        self.assertTrue(self.pw.chromium.context.closed)
+        self.assertEqual(self.page.submits, 0)
+        self.assertLess(self.clock.now, runner.HUMAN_WAIT_S)
+        self.assertIn(("warn", runner.STOPPED_NOTE), self.events)
+
+    def test_stop_set_before_the_run_never_opens_a_browser(self):
+        self.prepare()
+        self.assertEqual(self.run_stoppable(lambda: True, auto_submit=True), ("ERROR", runner.STOPPED_NOTE))
+        self.assertIsNone(self.pw.chromium.context)
+
+    def test_stop_while_a_captcha_page_waits_for_the_human(self):
+        self.prepare()
+        self.page.reveal("captcha-frame")
+        stop = []
+        self.clock.at(30, lambda: stop.append(True))
+        self.assertEqual(self.run_stoppable(lambda: bool(stop))[0], "ERROR")
+        self.assertTrue(self.pw.chromium.context.closed)
+        self.assertEqual(self.page.by_id("first_name").value, "")
+
+    def test_stop_after_our_submit_click_is_unconfirmed_never_an_error(self):
+        self.prepare(outcome="errors")
+        status, note = self.run_stoppable(lambda: self.page.submits > 0, auto_submit=True)
+        self.assertEqual(status, "UNCONFIRMED")
+        self.assertIn("watchdog", note)
+        self.assertEqual(self.page.submits, 1)
+        self.assertTrue(self.pw.chromium.context.closed)
+
+    def test_a_flag_that_never_fires_changes_nothing(self):
+        self.prepare()
+        self.assertEqual(self.run_stoppable(lambda: False, auto_submit=True), ("SUBMITTED", "auto-submitted"))
+
+
 if __name__ == "__main__":
     unittest.main()

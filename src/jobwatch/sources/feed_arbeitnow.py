@@ -8,6 +8,7 @@ import json
 import re
 from typing import List
 
+from jobwatch import posting_time
 from jobwatch.models import Job, Profile
 from jobwatch.sources._common import SourceInfo, clean, epoch_iso, looks_engineering, remote_location, tget
 
@@ -30,8 +31,9 @@ def parse(data: dict) -> List[Job]:
         if remote:
             loc = "Remote - Europe" if _GENERIC_REMOTE.match(loc) else remote_location(loc)
         url = j.get("url") or f"https://www.arbeitnow.com/jobs/{slug}"
+        posted = epoch_iso(j.get("created_at"))
         out.append(Job(source=NAME, company=j.get("company_name") or "Arbeitnow", token=NAME, id=str(slug), title=title, location=loc,
-                       url=url, apply_url=url, posted=epoch_iso(j.get("created_at")),
+                       url=url, apply_url=url, posted=posted, posted_conf=posting_time.EXACT if posted else "",
                        description=clean(j.get("description", "")) or None, remote=remote))
     return out
 

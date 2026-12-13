@@ -14,12 +14,13 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
 from . import domains as _domains
 from . import notify as _notify
 from . import paths
+from . import posting_time
 from .models import FAMILIES, Profile
 
 MAX_WORKERS = 6
@@ -31,13 +32,19 @@ MAP_SAMPLE_JOBS = 40      # jobs per company used to build the company domain ma
 MAP_SAMPLE_CHARS = 6000   # description characters per job used for it
 VERDICTS = ("auto", "assist", "alert")       # apply.runner.preflight verdicts
 LEAD_DESC_BUDGET = 10     # description fetches per add_leads call
+UNUSUAL_DESC_BUDGET = 40
+UNUSUAL_BUDGET_LIMITS = (0, 200)
+UNUSUAL_LAST_KEY = "unusual_last"
 MAX_IMPORT_NAMES = 200
 LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold jobs added from pasted leads (not baselined)
 # apply_workers: parallel unattended applications (Auto mode); apply_headless: those run in a headless browser;
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
 PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "apply_workers": 3, "apply_headless": 1,
-                   "strict_captcha": 0}
+                   "strict_captcha": 0, "apply_job_timeout_s": 300}
 ADZUNA_KEYS = ("adzuna_app_id", "adzuna_app_key")
+APPLY_RETRIES = 2                 # ERROR / NO_BROWSER: at most this many more attempts (NEEDS_HUMAN, SKIPPED: never)
+RETRY_BACKOFF_S = 10 * 60         # between two attempts of the same job
+clock: Callable[[], float] = time.time     # replaceable: tests move time forward for the retry backoff
 
 
 # ------------------------------------------------------------------------------------ lazy module accessors
@@ -265,6 +272,8 @@ class CycleResult:
     baselined: int = 0                  # companies whose first scan was stored silently
     errors: int = 0
     queued_apply: int = 0
+    discovered: int = 0                 # new jobs found through discovery (search API results); also counted in `new`
+    duplicates: int = 0
     error_messages: List[str] = field(default_factory=list)
 
     def asdict(self):
@@ -276,6 +285,10 @@ class CycleResult:
              f"({self.strong} strong, {self.stretch} stretch)")
         if self.baselined:
             s += f", {self.baselined} first-time scan(s) stored silently"
+        if self.discovered:
+            s += f", {self.discovered} found by discovery"
+        if self.duplicates:
+            s += f", {self.duplicates} duplicates merged"
         if self.queued_apply:
             s += f", {self.queued_apply} sent to apply"
         if self.errors:
@@ -309,7 +322,8 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 
 # ----------------------------------------------------------------------------------------- apply worker
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
-from .applyqueue import APPLY, ASSIST, UNATTENDED, ApplyWorker  # noqa: E402,F401
+from .applyqueue import (APPLY, ASSIST, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, UNATTENDED, ApplyWorker,  # noqa: E402,F401
+                         unattended_block)
 
 
 def _preflight(api, job, plan=None) -> tuple:
@@ -374,6 +388,14 @@ def _save_baselines(store, new: set) -> None:
 
 
 # --------------------------------------------------------------------------------------------- ingestion
+def _unusual_budget(store) -> int:
+    lo, hi = UNUSUAL_BUDGET_LIMITS
+    try:
+        return max(lo, min(hi, int(store.get_setting("unusual_desc_budget", UNUSUAL_DESC_BUDGET))))
+    except Exception:
+        return UNUSUAL_DESC_BUDGET
+
+
 class _Ctx:
     def __init__(self, store, profile, emit, res, secrets=()):
         self.store, self.profile, self.emit, self.res = store, profile, emit, res
@@ -392,7 +414,12 @@ class _Ctx:
         self.fetched_ok = 0
         self.api = None
         self.pacer: Optional[_Pacer] = None
-        self.auto_rows: List[dict] = []     # new strong jobs cleared for auto-apply; queued in apply_rank order at the end
+        self.auto_rows: List[dict] = []     # new strong jobs cleared for auto-apply; queued in apply_order_key order at the end
+        self.ident: Optional[dict] = None
+        self.unusual_budget = _unusual_budget(store)
+        self.unusual_fetched = 0
+        self.unusual_tried: set = set()
+        self.alerted: set = set()
 
     def applyable(self, source: str) -> bool:
         if self.src_info is None:
@@ -415,25 +442,34 @@ class _Ctx:
 
 
 # ------------------------------------------------------------------------------------------ auto-apply rules
+def _posted_time(row: dict, now: Optional[datetime] = None) -> posting_time.PostedTime:
+    # posted_ts was normalised when the job was stored; re-reading `posted` would let "3 days ago" drift.
+    if row.get("posted_conf"):
+        return posting_time.normalize(row.get("posted_ts") or None, now=now)
+    return posting_time.normalize(row.get("posted") or None, now=now)
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def apply_order_key(row: dict) -> tuple:
+    """Sort key (ascending) for every apply queueing decision: newest posting time first (first_seen when unknown), then
+    best fit score, then id."""
+    return (-posting_time.sort_key(_posted_time(row), row.get("first_seen") or ""), -_num(row.get("score")),
+            int(_num(row.get("id"))))
+
+
 def apply_rank(row: dict, now: Optional[float] = None) -> float:
     """Higher is better. Strong always outranks stretch (then other); inside a tier 0.6 * score/100 + 0.4 * recency, where
-    recency is 1.0 for a job posted today, decaying linearly to 0 at 30 days (0.3 when the posting date is unknown)."""
-    from .matching import parse_posted
+    recency is 1.0 for a job posted now, decaying linearly to 0 at 30 days (0.3 when the posting date is unknown)."""
     tier = {"strong": 3, "stretch": 2, "other": 1}.get(str(row.get("tier") or ""), 0)
-    try:
-        score = min(100.0, max(0.0, float(row.get("score") or 0)))
-    except (TypeError, ValueError):
-        score = 0.0
-    try:
-        posted = parse_posted(str(row.get("posted") or ""))
-    except Exception:
-        posted = None
-    if posted is None:
-        recency = 0.3
-    else:
-        age = (datetime.fromtimestamp(time.time() if now is None else now) - posted.replace(tzinfo=None)).total_seconds()
-        recency = min(1.0, max(0.0, 1.0 - age / (30 * 86400.0)))
-    return tier * 10.0 + 0.6 * score / 100.0 + 0.4 * recency
+    score = min(100.0, max(0.0, _num(row.get("score"))))
+    n = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)
+    return tier * 10.0 + 0.6 * score / 100.0 + 0.4 * posting_time.recency(_posted_time(row, n), n)
 
 
 def _norm_words(s) -> str:
@@ -454,7 +490,9 @@ class _Pacer:
         if self.days > 0:
             since = datetime.fromtimestamp(time.time() - self.days * 86400).isoformat(timespec="seconds")
             self.cooling = set(store.recent_application_companies(since))
-        self.seen = {_identity(r) for r in store.applied_job_identities()}
+        self.seen: dict = {}              # identity -> ids of jobs with that identity (a retried job is not its own duplicate)
+        for r in store.applied_job_identities():
+            self.seen.setdefault(_identity(r), set()).add(r.get("id"))
 
     def why_not(self, row: dict) -> str:
         if row.get("apply_verdict") == "alert":
@@ -462,14 +500,14 @@ class _Pacer:
         company = str(row.get("company") or "").lower()
         if self.days > 0 and company and company in self.cooling:
             return "cooldown"
-        if _identity(row) in self.seen:
+        if self.seen.get(_identity(row), set()) - {row.get("id")}:
             return "duplicate"
         return ""
 
     def take(self, row: dict) -> None:
         if self.days > 0 and row.get("company"):
             self.cooling.add(str(row["company"]).lower())
-        self.seen.add(_identity(row))
+        self.seen.setdefault(_identity(row), set()).add(row.get("id"))
 
 
 def _cap_left(store, profile: Profile, planned: int = 0) -> int:
@@ -498,21 +536,49 @@ def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
     return True
 
 
+def _send(store, row: dict, mode: str) -> str:
+    """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict: recorded for a person, no worker spent)
+    or "" (already queued)."""
+    if mode == "auto" and row.get("apply_verdict") == "assist":
+        note = unattended_block(None, "assist", str(row.get("apply_reason") or ""), False)
+        try:
+            store.set_application(row["id"], "NEEDS_HUMAN", note)
+        except Exception:
+            return ""
+        return "needs"
+    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto") else ""
+
+
+def _needs_notice(store, n: int) -> None:
+    if n:
+        _notify.notify("Needs you", f"{n} strong match(es) need you to finish the form.", True, "Jobs need you.",
+                       link="/needs-you", kind="needs")
+        try:
+            store.log_event("info", f"auto apply: {n} job(s) left for you (the form needs a person)")
+        except Exception:
+            pass
+
+
 def _queue_auto(ctx: _Ctx) -> None:
-    """Send the cleared new strong jobs to the apply queue (stage 1: after the waiting backlog), best apply_rank first, within
-    the daily cap. Serialised with kick_auto_apply so two queueing passes never both spend the same remaining cap."""
-    rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_rank, reverse=True), []
+    """Send the cleared new strong jobs to the apply queue, newest first (apply_order_key), within the daily cap; the queue
+    places them by posting time among the waiting ones. Serialised with kick_auto_apply so two queueing passes never both spend
+    the same remaining cap."""
+    rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_order_key), []
     if not rows:
         return
+    mode, needs = auto_mode(ctx.profile), 0
     with _kick_lock:
         for row in rows:
             if _cap_left(ctx.store, ctx.profile) <= 0:
                 break
-            if APPLY.submit(ctx.store, row["id"], auto_submit=bool(ctx.profile.auto_submit), origin="auto", stage=1):
-                ctx.res.queued_apply += 1
+            sent = _send(ctx.store, row, mode)
+            needs += sent == "needs"
+            ctx.res.queued_apply += sent == "queued"
+    _needs_notice(ctx.store, needs)
 
 
 def _alert_for(ctx: _Ctx, row: dict, auto: bool) -> None:
+    ctx.alerted.add(row.get("id"))
     strong = row.get("tier") == "strong"
     os_level = ctx.os_alerts < ALERT_OS_LIMIT
     if os_level:
@@ -534,16 +600,48 @@ def _alert_for(ctx: _Ctx, row: dict, auto: bool) -> None:
                    job_id=row["id"], os_level=os_level)
 
 
-def _score_new(ctx: _Ctx, new_jobs: list, fetch_desc: bool, should_stop: Optional[Callable] = None) -> list:
-    """[(job, fit)] for unseen jobs; descriptions are fetched (within budget) only when the fit needs one."""
+def _score_fn(ctx: _Ctx) -> Callable:
     if ctx.score is None:
         ctx.score = _scorer(ctx.profile, company_domain_map(ctx.store))
-    score, fits = ctx.score, []
+    return ctx.score
+
+
+def _unusual_title(job) -> bool:
+    fn = getattr(matching(), "title_signal", None)
+    try:
+        return fn is not None and fn(job.title or "") == "unknown"
+    except Exception:
+        return False
+
+
+def _unusual_fetch(ctx: _Ctx, job) -> str:
+    """One description fetch from the unusual-title budget; '' when it failed or came back empty."""
+    ctx.unusual_budget -= 1
+    ctx.unusual_fetched += 1
+    try:
+        text = sources().get_description(job) or ""
+    except Exception as e:
+        ctx.emit("warn", f"description fetch failed for {job.company}: {type(e).__name__}")
+        text = ""
+    if not text:
+        ctx.unusual_tried.add(job.key)
+    return text
+
+
+def _score_new(ctx: _Ctx, new_jobs: list, fetch_desc: bool, should_stop: Optional[Callable] = None) -> list:
+    """[(job, fit)] for unseen jobs; descriptions are fetched (within budget) only when the fit needs one. An unusual title
+    (matching.title_signal 'unknown') spends the unusual-title budget, also on a first scan: its title alone says nothing."""
+    score, fits = _score_fn(ctx), []
     for j in new_jobs:
         try:
             f = score(j)
-            if f.needs_description and fetch_desc and ctx.desc_budget > 0 and j.description is None \
-                    and not (should_stop and should_stop()):
+            need = f.needs_description and j.description is None and not (should_stop and should_stop())
+            if need and ctx.unusual_budget > 0 and _unusual_title(j):
+                text = _unusual_fetch(ctx, j)
+                if text:
+                    j.description = text
+                    f = score(j)
+            elif need and fetch_desc and ctx.desc_budget > 0:
                 ctx.desc_budget -= 1
                 try:
                     j.description = sources().get_description(j)
@@ -577,8 +675,103 @@ def _store_fits(ctx: _Ctx, fits: list) -> list:
     return ids
 
 
+def _row_job(row: dict):
+    from .models import Job
+    return Job(source=row.get("source") or "", company=row.get("company") or "", token=row.get("token") or "",
+               id=row.get("job_id") or "", title=row.get("title") or "", location=row.get("location") or "",
+               url=row.get("url") or "", apply_url=row.get("apply_url") or "", posted=row.get("posted") or "",
+               description=row.get("description"), remote=bool(row.get("remote")), salary=row.get("salary") or "")
+
+
+def _dedupe():
+    from . import dedupe as d
+    return d
+
+
+def _alert_new(ctx: _Ctx, rows: list) -> None:
+    """Alert (and clear for auto-apply) the strong/stretch rows not alerted yet this cycle, newest first."""
+    res = ctx.res
+    for row in sorted((r for r in rows if r.get("tier") in ("strong", "stretch") and r.get("id") not in ctx.alerted),
+                      key=apply_order_key):
+        auto = _may_auto_apply(ctx, row)
+        if row["tier"] == "strong":
+            res.strong += 1
+        else:
+            res.stretch += 1
+        _alert_for(ctx, row, auto)
+        if auto:
+            ctx.auto_rows.append(row)
+
+
+def _promoted(ctx: _Ctx, before: dict, after: Optional[dict]) -> None:
+    # A stored job re-scored into strong/stretch is news once; one the user already handled is not.
+    if not after or before.get("tier") in ("strong", "stretch") or after.get("tier") not in ("strong", "stretch"):
+        return
+    if after.get("state") != "new" or after.get("app_status"):
+        return
+    api = ctx.apply()
+    if not after.get("apply_verdict") and api is not None:
+        v, why = _preflight(api, after)
+        if v:
+            ctx.store.set_verdict(after["id"], v, why)
+            after["apply_verdict"], after["apply_reason"] = v, why
+    _alert_new(ctx, [after])
+
+
+def _rescore_stored(ctx: _Ctx, job_id: int, description: Optional[str] = None, alert: bool = True) -> Optional[dict]:
+    """Re-score a stored row with its (new) description; alerts when that made it a fit. The row after, or None."""
+    row = ctx.store.get_job(job_id)
+    if not row:
+        return None
+    job = _row_job(row)
+    if description:
+        job.description = description
+    if job.description is None:
+        return row
+    ctx.store.update_description(job_id, job.description, _score_fn(ctx)(job))
+    after = ctx.store.get_job(job_id)
+    if alert:
+        _promoted(ctx, row, after)
+    return after
+
+
+def _dedupe_group(ctx: _Ctx, jobs: list, alert: bool) -> tuple:
+    """(jobs to score and store, {dropped key: stored job id or the key of the kept copy}). Better data of a dropped copy is
+    folded into the stored row. Any dedupe failure keeps the whole group (the behaviour before dedupe existed)."""
+    if not jobs:
+        return [], {}
+    try:
+        if ctx.ident is None:
+            ctx.ident = ctx.store.identity_index()
+        r = _dedupe().dedupe_jobs(jobs, ctx.ident)
+    except Exception as e:
+        ctx.emit("warn", f"duplicate check skipped for {jobs[0].company}: {type(e).__name__}")
+        return list(jobs), {}
+    ctx.res.duplicates += len(jobs) - len(r.kept)
+    targets = {j.key: t for j, _, t in r.dropped}
+    for u in r.merged:
+        targets[u.job.key] = u.job_id
+        try:
+            if ctx.store.upgrade_job(u.job_id, **u.fields) and "description" in u.fields:
+                _rescore_stored(ctx, u.job_id, alert=alert)
+        except Exception as e:
+            ctx.emit("warn", f"could not merge a duplicate posting of {u.job.company}: {type(e).__name__}")
+    return r.kept, targets
+
+
+def _index_stored(ctx: _Ctx, rows: list) -> None:
+    if ctx.ident is None or not rows:
+        return
+    try:
+        for k, v in _dedupe().index_rows(rows).items():
+            ctx.ident.setdefault(k, v)
+    except Exception as e:
+        ctx.emit("warn", f"duplicate index not updated: {type(e).__name__}")
+
+
 def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optional[Callable] = None) -> None:
-    """Score and store the unseen jobs of one board/feed; alert for new strong/stretch ones (not on the first scan)."""
+    """Score and store the unseen jobs of one board/feed; alert for new strong/stretch ones (not on the first scan). Copies of
+    an opening already stored (from another board, feed or lead) are merged into that row instead of stored again."""
     store, res = ctx.store, ctx.res
     bkey = f"{source}:{token}"
     known = store.known_keys(source, token)
@@ -591,29 +784,18 @@ def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optiona
         seen.add(k)
         new_jobs.append(j)
     res.fetched += len(jobs)
-    ids = _store_fits(ctx, _score_new(ctx, new_jobs, not first_scan, should_stop))
+    kept, _ = _dedupe_group(ctx, new_jobs, alert=not first_scan)
+    ids = _store_fits(ctx, _score_new(ctx, kept, not first_scan, should_stop))
     ctx.new_baselines.add(bkey)
+    rows = [r for r in (store.get_job(i) for i in ids) if r]
+    _index_stored(ctx, rows)
     if first_scan:
         res.baselined += 1
         if new_jobs:
             ctx.emit("info", f"first scan of {new_jobs[0].company}: stored {len(ids)} job(s), no alerts")
         return
-    rows = []
-    for jid in ids:
-        row = store.get_job(jid)
-        if row:
-            res.new += 1
-            if row.get("tier") in ("strong", "stretch"):
-                rows.append(row)
-    for row in sorted(rows, key=apply_rank, reverse=True):
-        auto = _may_auto_apply(ctx, row)
-        if row["tier"] == "strong":
-            res.strong += 1
-        else:
-            res.stretch += 1
-        _alert_for(ctx, row, auto)
-        if auto:
-            ctx.auto_rows.append(row)
+    res.new += len(rows)
+    _alert_new(ctx, rows)
 
 
 def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _Ctx, ingest_extra=None) -> None:
@@ -669,6 +851,8 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
         d = dict(res.asdict(), summary=res.summary())
         ctx.store.set_setting("last_" + res.kind, d)
         ctx.store.set_setting("last_cycle", d)   # Store.stats() reads this
+        if res.kind == "market":
+            ctx.store.set_setting(UNUSUAL_LAST_KEY, {"fetched": ctx.unusual_fetched})
     except Exception:
         pass
     ctx.emit("info", res.summary())
@@ -678,11 +862,16 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
 def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = None,
                     should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
     res = CycleResult(kind="watch", started=time.time())
-    ctx = _Ctx(store, profile, _emitter(store, on_event), res)
+    secrets = tuple(v for v in (_brave_key(store),) if v)
+    ctx = _Ctx(store, profile, _emitter(store, on_event, secrets), res, secrets)
     try:
         companies = [c for c in store.list_companies(enabled_only=True, tier="watch")]
         _fetch_many(companies, 4, should_stop, on_progress, ctx)
         if not (should_stop and should_stop()):
+            try:
+                _watch_discovery(ctx)
+            except Exception as e:
+                ctx.emit("warn", f"discovery failed: {type(e).__name__}")
             _queue_auto(ctx)
             if auto_mode(profile) == "auto":     # keep the backlog moving (e.g. after the daily cap reset at midnight)
                 r = kick_auto_apply(store, profile, reason="watch cycle", wait=None)
@@ -699,7 +888,7 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
                      should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
     res = CycleResult(kind="market", started=time.time())
     feed_settings = _adzuna_settings(store)
-    secrets = tuple(v for v in (feed_settings or {}).values() if v)
+    secrets = tuple(v for v in list((feed_settings or {}).values()) + [_brave_key(store)] if v)
     ctx = _Ctx(store, profile, _emitter(store, on_event, secrets), res, secrets)
     _sweep_begin()
 
@@ -733,7 +922,15 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
                 except Exception as e:
                     res.errors += 1
                     ctx.emit("error", f"could not store feed {s}: {type(e).__name__}: {str(e)[:100]}")
+            try:
+                _run_discovery(ctx)
+            except Exception as e:
+                ctx.emit("warn", f"discovery failed: {type(e).__name__}")
         if not (should_stop and should_stop()):
+            try:
+                _unusual_backlog(ctx, should_stop)
+            except Exception as e:
+                ctx.emit("warn", f"unusual-title descriptions failed: {type(e).__name__}")
             _queue_auto(ctx)
             _after_sweep(ctx, res)
     except Exception as e:
@@ -742,6 +939,37 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
     finally:
         _sweep_end()
     return _finish(ctx, res)
+
+
+def _unusual_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
+    """Spend what is left of the unusual-title budget on stored 'other' rows still waiting for a description, newest first."""
+    if ctx.unusual_budget <= 0:
+        return
+    rows = ctx.store.unusual_pending(ctx.unusual_budget + len(ctx.unusual_tried))
+    promoted = 0
+    for row in rows:
+        if ctx.unusual_budget <= 0 or (should_stop and should_stop()):
+            break
+        if row.get("key") in ctx.unusual_tried:
+            continue
+        text = row.get("description") or _unusual_fetch(ctx, _row_job(row))
+        if not text:
+            continue
+        after = _rescore_stored(ctx, row["id"], text)
+        promoted += bool(after and after.get("tier") in ("strong", "stretch"))
+    if ctx.unusual_fetched or promoted:
+        ctx.emit("info", f"unusual titles: {ctx.unusual_fetched} description(s) fetched, {promoted} stored job(s) now fit")
+
+
+def unusual_status(store) -> dict:
+    """{"pending": stored rows with an unusual title waiting for a description, "fetched_last_sweep": descriptions fetched for
+    unusual titles by the latest market sweep}. Never raises."""
+    try:
+        pending = int(store.count_unusual_pending())
+    except Exception:
+        pending = 0
+    last = _setting(store, UNUSUAL_LAST_KEY, {})
+    return {"pending": pending, "fetched_last_sweep": int(_num(last.get("fetched"))) if isinstance(last, dict) else 0}
 
 
 def _after_sweep(ctx: _Ctx, res: CycleResult) -> None:
@@ -816,6 +1044,76 @@ def setup_checklist(answers: Optional[dict] = None) -> List[dict]:
         {"key": "phone", "label": "Phone number", "ok": bool(val("phone")), "fix_url": fix},
         {"key": "resume", "label": "Resume file (a path to an existing file)", "ok": resume_ok, "fix_url": fix},
     ]
+
+
+_SUGGESTION_LABELS = {"linkedin": "LinkedIn profile", "github": "GitHub profile", "website": "Website", "yoe": "Years of experience",
+                      "graduation_year": "Graduation year", "university": "University", "degree": "Degree", "city": "City",
+                      "country": "Country", "current_company": "Current company", "current_title": "Current job title"}
+PREVIEW_CHARS = 60
+
+
+def _resume_infer():
+    from .apply import resume_infer as r
+    return r
+
+
+def _suggestion_label(key: str) -> str:
+    if key.startswith("rule:"):
+        return f"Years of experience with {key[5:]}"
+    return _SUGGESTION_LABELS.get(key, key.replace("_", " ").capitalize())
+
+
+def _preview(value) -> str:
+    if isinstance(value, list):
+        value = next((r.get("answer") for r in value if isinstance(r, dict) and r.get("answer") is not None), "")
+    text = re.sub(r"\s+", " ", str(value if value is not None else "")).strip()
+    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS - 3].rstrip() + "..."
+
+
+def resume_suggestions(store) -> dict:
+    """{"has_resume": bool, "items": [{key, label, value_preview, confidence, evidence, needs_confirmation}]}: answers the resume
+    suggests but that are too uncertain to fill on their own (resume_infer.pending_suggestions). Never raises."""
+    try:
+        answers = apply_api().load_answers() or {}
+        r = _resume_infer()
+        has = r.facts_for_answers(answers) is not None
+        items = [{"key": s.key, "label": _suggestion_label(s.key), "value_preview": _preview(s.value),
+                  "confidence": float(s.confidence), "evidence": str(s.evidence or ""), "needs_confirmation": bool(s.needs_confirmation)}
+                 for s in (r.pending_suggestions(answers) if has else [])]
+    except Exception:
+        return {"has_resume": False, "items": []}
+    return {"has_resume": has, "items": items}
+
+
+def accept_resume_suggestions(store, keys: list) -> str:
+    """Save the chosen suggestions to the answers bank (never over a value that is already set). Returns a flash sentence."""
+    try:
+        api = apply_api()
+        answers = api.load_answers() or {}
+        r = _resume_infer()
+        pending = r.pending_suggestions(answers)
+        known = {s.key for s in pending}
+        wanted = list(dict.fromkeys(str(k) for k in ([keys] if isinstance(keys, str) else keys or []) if str(k).strip()))
+        take = [k for k in wanted if k in known]
+        unknown = len(wanted) - len(take)
+        if not take:
+            msg = "Nothing was saved: choose at least one suggestion."
+        else:
+            new = r.apply_suggestions(answers, pending, take)
+            labels = [_suggestion_label(k) for k in take if k.startswith("rule:") or new.get(k) != answers.get(k)]
+            if new != answers:
+                api.save_answers(new)
+            msg = (f"Saved {len(labels)} answer(s) from your resume: {', '.join(labels)}." if labels else
+                   "Nothing was saved: those answers are already filled in.")
+        if unknown:
+            msg += f" {unknown} unknown suggestion(s) ignored."
+        try:
+            store.log_event("info", f"resume suggestions accepted: {len(take)} of {len(wanted)}")
+        except Exception:
+            pass
+        return msg
+    except Exception as e:
+        return f"Could not save the suggestions ({type(e).__name__})."
 
 
 def _checklist_ok(items: Optional[List[dict]] = None) -> bool:
@@ -910,16 +1208,18 @@ _initial_lock = _kick_lock
 
 def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "", wait: Optional[float] = KICK_WAIT_S,
                     limit: Optional[int] = None) -> dict:
-    """Start or top up applying: queue every eligible strong job that is already waiting as stage 0 (before jobs that later
-    sweeps find). Called after every market sweep and watch cycle in Auto mode, by the Start page button (start_initial_apply)
-    and by the web layer when the profile is saved. Safe to call repeatedly and concurrently (a lock; queued jobs get an
-    application row, so they are never queued twice).
+    """Start or top up applying: queue every eligible strong job that is already waiting, newest first. Called after every
+    market sweep and watch cycle in Auto mode, by the Start page button (start_initial_apply), by the web layer when the
+    profile is saved and by the apply queue itself when a lane runs dry (refill_queue). Safe to call repeatedly and
+    concurrently (a lock; queued jobs get an application row, so they are never queued twice).
 
     Eligible: strong tier (stretch is never auto-applied; "new fitting jobs" means new STRONG fits), an applyable board, not
-    dismissed or applied by hand, no application row yet, not an alert-only verdict, outside the per-company cooldown, not the
-    same opening already applied to on another board, best apply_rank first, up to the remaining daily cap and `limit`.
-    Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); Review mode ->
-    the visible assist lane (fills, you submit); Off -> nothing.
+    dismissed or applied by hand, no application row yet (or a retry: latest ERROR / NO_BROWSER, at most APPLY_RETRIES more
+    attempts, RETRY_BACKOFF_S apart), not an alert-only verdict, outside the per-company cooldown, not the same opening already
+    applied to on another board, newest first (apply_order_key), up to the remaining daily cap and `limit`.
+    Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); a job whose
+    verdict is "assist" is recorded as NEEDS_HUMAN at once (it needs a person) without spending a worker. Review mode -> the
+    visible assist lane (fills, you submit); Off -> nothing.
 
     `wait`: seconds the caller waits for the pass, which runs in a background thread so a web request never blocks on the
     database (default 2 s); None runs it in the calling thread (sweeps and watch cycles are background work already).
@@ -961,8 +1261,9 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             n = remaining if limit is None else min(remaining, max(0, int(limit)))
             if n <= 0:
                 return out(0, "Nothing to queue (limit is 0).")
-            queued, skipped, pacer, api = 0, 0, _Pacer(store), None
-            rows = store.apply_candidates(_applyable_sources())
+            queued, skipped, needs, pacer, api = 0, 0, 0, _Pacer(store), None
+            retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
+            rows = store.apply_candidates(_applyable_sources(), retry_before=retry_before, max_attempts=APPLY_RETRIES + 1)
             for row in rows:
                 if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
                     api = api or apply_api()
@@ -970,16 +1271,22 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     if v:
                         store.set_verdict(row["id"], v, r)
                         row["apply_verdict"], row["apply_reason"] = v, r
-            for row in sorted(rows, key=apply_rank, reverse=True):
+            for row in sorted(rows, key=apply_order_key):
                 if queued >= n:
                     break
                 if pacer.why_not(row):
                     skipped += 1
                     continue
-                if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", stage=0):
+                sent = _send(store, row, mode)
+                if sent:
                     pacer.take(row)
-                    queued += 1
+                    queued += sent == "queued"
+                    needs += sent == "needs"
+            _needs_notice(store, needs)
             if not queued:
+                if needs:
+                    return out(0, f"{needs} strong match(es) need you to finish the form (see Needs you); nothing else can "
+                                  "be applied to automatically right now.")
                 if skipped:
                     return out(0, f"Nothing to queue right now: {skipped} strong match(es) wait for a company cooldown, were "
                                   "already applied to on another board, or must be applied to on the site itself.")
@@ -998,6 +1305,31 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             except Exception:
                 pass
             return out(0, f"Could not start applying: {type(e).__name__}.")
+
+
+def refill_queue(store, lane: str) -> dict:
+    """Called by the apply queue when `lane` ran dry: the unattended lane refills only in Auto mode, the assist lane only in
+    Review mode (in Auto mode a visible browser opens only when the user starts it). Uses the saved profile. Never raises."""
+    try:
+        profile = load_profile() if profile_exists() else Profile()
+    except Exception:
+        return {"queued": 0, "reason": "", "started": False}
+    if auto_mode(profile) != ("auto" if lane == UNATTENDED else "review"):
+        return {"queued": 0, "reason": "", "started": False}
+    return kick_auto_apply(store, profile, reason="queue refill", wait=None)
+
+
+def queue_status(store) -> dict:
+    """{"auto": {"queued", "running", "waiting_refill"}, "needs": {"count", "next_job_id"}}: the unattended lane, and the jobs
+    waiting for a person (latest application NEEDS_HUMAN, newest first; next_job_id is what a "next" button would open in the
+    assist lane, None when there is none). Never raises."""
+    st = APPLY.status()["lanes"][UNATTENDED]
+    try:
+        rows = sorted(store.needs_human_jobs(), key=apply_order_key)
+    except Exception:
+        rows = []
+    return {"auto": {"queued": int(st["queued"]), "running": int(st["running"]), "waiting_refill": bool(st["refilling"])},
+            "needs": {"count": len(rows), "next_job_id": rows[0]["id"] if rows else None}}
 
 
 def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None) -> dict:
@@ -1032,12 +1364,14 @@ def apply_stats(store) -> dict:
 
 # ----------------------------------------------------------------------------------------------------- pacing
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
-                  "max_apply_per_day": (0, 100), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1)}
+                  "max_apply_per_day": (0, 100), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1),
+                  "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS)}
+_PACING_CLAMPED = ("apply_job_timeout_s",)
 _PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
 _PACING_LABELS = {"company_cooldown_days": "Company cooldown (days)", "apply_gap_min": "Shortest gap (seconds)",
                   "apply_gap_max": "Longest gap (seconds)", "max_apply_per_day": "Applications per day",
                   "apply_workers": "Applications at the same time", "apply_headless": "Background browser (headless)",
-                  "strict_captcha": "Strict CAPTCHA rule"}
+                  "strict_captcha": "Strict CAPTCHA rule", "apply_job_timeout_s": "Longest time for one application (seconds)"}
 
 
 def _pacing(store) -> dict:
@@ -1058,7 +1392,8 @@ def _pacing(store) -> dict:
 def get_pacing(store, profile: Optional[Profile] = None) -> dict:
     """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_workers" (1-6: unattended applications at the same
     time in Auto mode), "apply_headless" (0/1: those run in a headless browser), "strict_captcha" (0/1: 1 = never auto-submit a
-    form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "max_apply_per_day"}."""
+    form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "apply_job_timeout_s"
+    (30-3600: one application running longer is stopped), "max_apply_per_day"}."""
     d = _pacing(store)
     if profile is None:
         profile = load_profile() if profile_exists() else Profile()
@@ -1074,14 +1409,16 @@ def _switch(v):
 
 
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
-                max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..100 per day, 1..6 workers, 0/1 switches) and persist; None (or blank)
+                max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None,
+                apply_job_timeout_s=None) -> dict:
+    """Validate (0..60 days, 0..600 s, min <= max, 0..100 per day, 1..6 workers, 0/1 switches; apply_job_timeout_s is clamped
+    to 30..3600 s) and persist; None (or blank)
     keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
     saved) when a value is invalid. Returns the new get_pacing() dict."""
     cur = get_pacing(store, profile)
     given = {"company_cooldown_days": company_cooldown_days, "apply_gap_min": apply_gap_min, "apply_gap_max": apply_gap_max,
              "max_apply_per_day": max_apply_per_day, "apply_workers": apply_workers, "apply_headless": apply_headless,
-             "strict_captcha": strict_captcha}
+             "strict_captcha": strict_captcha, "apply_job_timeout_s": apply_job_timeout_s}
     new = dict(cur)
     for k, v in given.items():
         if v is None or (isinstance(v, str) and not v.strip()):
@@ -1098,6 +1435,8 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
             if k in _PACING_SWITCHES:
                 raise ValueError(f"{_PACING_LABELS[k]} must be on (1) or off (0).") from None
             raise ValueError(f"{_PACING_LABELS[k]} must be a whole number.") from None
+        if k in _PACING_CLAMPED:
+            n = max(lo, min(hi, n))
         if not lo <= n <= hi:
             if k in _PACING_SWITCHES:
                 raise ValueError(f"{_PACING_LABELS[k]} must be on (1) or off (0).")
@@ -1107,6 +1446,7 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
         raise ValueError("The shortest gap cannot be longer than the longest gap.")
     for k in PACING_DEFAULTS:
         store.set_setting(k, new[k])
+    APPLY.set_workers(new["apply_workers"])
     store.set_setting("max_apply_per_day", new["max_apply_per_day"])
     if int(profile.max_apply_per_day) != new["max_apply_per_day"]:
         profile.max_apply_per_day = new["max_apply_per_day"]
@@ -1117,7 +1457,7 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
                                 "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "
-                                "strict CAPTCHA {strict_captcha}".format(**new))
+                                "strict CAPTCHA {strict_captcha}, {apply_job_timeout_s} s per application".format(**new))
     except Exception:
         pass
     return get_pacing(store, profile)
@@ -1165,6 +1505,273 @@ def save_adzuna(store, app_id: str, app_key: str) -> dict:
     return st
 
 
+# --------------------------------------------------------------------------------------------------------- discovery
+DISCOVERY_PER_RUN = 10            # Brave Search API queries per market sweep
+DISCOVERY_PER_DAY = 60            # and per day (the free plan allows about 2000 a month)
+DISCOVERY_WATCH_QUERIES = 2
+DISCOVERY_WATCH_GAP_S = 3600      # between two watch-cycle searches (watch cycles run every few minutes)
+DISCOVERY_DEFAULT_WINDOW = "week"
+DISCOVERY_MAX_TITLES = 4
+DISCOVERY_MAX_LINKS = 60
+_BRAVE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+
+
+def _discovery():
+    from . import discovery as d
+    return d
+
+
+def _setting(store, key: str, default=None):
+    try:
+        return store.get_setting(key, default)
+    except Exception:
+        return default
+
+
+def _brave_key(store) -> str:
+    return str(_setting(store, "brave_api_key", "") or "").strip()
+
+
+def _discovery_window(store, window: Optional[str] = None) -> str:
+    w = window if window is not None else _setting(store, "discovery_window", DISCOVERY_DEFAULT_WINDOW)
+    return w if isinstance(w, str) and w in _discovery().WINDOWS else DISCOVERY_DEFAULT_WINDOW
+
+
+def _discovery_ats(store, ats=None) -> List[str]:
+    D = _discovery()
+    raw = ats if ats is not None else _setting(store, "discovery_ats", [])
+    raw = [raw] if isinstance(raw, str) else raw
+    keys = [str(k) for k in (raw if isinstance(raw, (list, tuple)) else []) if str(k) in D.ATS_DOMAINS]
+    return list(dict.fromkeys(keys)) or list(D.DEFAULT_ATS)
+
+
+def _discovery_budget(store, per_run: int = DISCOVERY_PER_RUN):
+    return _discovery().Budget(lambda k: _setting(store, k), store.set_setting, per_run=per_run, per_day=DISCOVERY_PER_DAY)
+
+
+def _discovery_titles(profile: Profile) -> List[str]:
+    from .sources.feed_himalayas import QUERIES
+    out: List[str] = []
+    for t in [profile.current_title] + [QUERIES[f] for f in profile.families or () if f in QUERIES] + ["software engineer"]:
+        t = re.sub(r"\s+", " ", str(t or "")).strip()
+        if t and t.lower() not in {o.lower() for o in out}:
+            out.append(t)
+    return out[:DISCOVERY_MAX_TITLES]
+
+
+def _discovery_location(profile: Profile) -> str:
+    return next((str(x).strip() for x in profile.locations or () if str(x).strip()), "")
+
+
+def discovery_status(store) -> dict:
+    key = _brave_key(store)
+    last = _setting(store, "discovery_last", {})
+    last = last if isinstance(last, dict) else {}
+    try:
+        used = _discovery_budget(store).used_today
+    except Exception:
+        used = 0
+    return {"enabled": bool(_setting(store, "discovery_enabled", False)), "provider": "brave" if key else "",
+            "has_key": bool(key), "window": _discovery_window(store), "ats": _discovery_ats(store),
+            "per_day": DISCOVERY_PER_DAY, "used_today": used, "last_run": str(last.get("at") or ""),
+            "last_added": int(_num(last.get("added"))),
+            "notes": [_redact(n, (key,)) for n in last.get("notes") or () if isinstance(n, str)]}
+
+
+def save_discovery(store, *, enabled: bool, brave_api_key: Optional[str] = None, window: str = "week",
+                   ats: Optional[list] = None) -> str:
+    D = _discovery()
+    notes = []
+    key = str(brave_api_key or "").strip()
+    if key == "-":
+        store.set_setting("brave_api_key", "")
+    elif key and _BRAVE_KEY_RE.match(key):
+        store.set_setting("brave_api_key", key)
+    elif key:
+        notes.append("The Brave key was not saved: it may only contain letters, digits, '-' and '_'.")
+    if window in D.WINDOWS:
+        store.set_setting("discovery_window", window)
+    else:
+        notes.append(f"Unknown time window ignored; kept {_discovery_window(store)}.")
+    if ats is not None:
+        given = list(dict.fromkeys(str(k).strip() for k in ([ats] if isinstance(ats, str) else ats) if str(k).strip()))
+        known = [k for k in given if k in D.ATS_DOMAINS]
+        if len(known) < len(given):
+            notes.append(f"{len(given) - len(known)} unknown site group(s) ignored.")
+        store.set_setting("discovery_ats", known)
+    store.set_setting("discovery_enabled", bool(enabled))
+    has_key = bool(_brave_key(store))
+    if enabled and has_key:
+        head = "Discovery is on: market sweeps search the Brave Search API for new postings on employers' own job sites."
+    elif enabled:
+        head = ("Discovery is on, but scheduled searches need a Brave Search API key. Search links and pasted results work "
+                "without one.")
+    else:
+        head = "Discovery is off."
+    try:
+        store.log_event("info", "discovery settings saved: " + ("on" if enabled else "off")
+                        + (", Brave key set" if has_key else ", no Brave key"))
+    except Exception:
+        pass
+    return " ".join([head] + notes)
+
+
+def discovery_links(store, profile: Optional[Profile] = None, *, window: Optional[str] = None, ats=None,
+                    engines=None) -> List[dict]:
+    D = _discovery()
+    try:
+        if profile is None:
+            profile = load_profile() if profile_exists() else Profile()
+        engines = [engines] if isinstance(engines, str) else engines
+        engines = [e for e in (engines or D.ENGINES) if e in D.ENGINES] or list(D.ENGINES)
+        links = D.link_outs(_discovery_titles(profile), ats=_discovery_ats(store, ats), window=_discovery_window(store, window),
+                            location=_discovery_location(profile), engines=engines)
+    except Exception:
+        return []
+    return [asdict(x) for x in links[:DISCOVERY_MAX_LINKS]]
+
+
+def _discovery_fns(ctx: _Ctx, resolve=None, careers=None) -> tuple:
+    D, src = _discovery(), sources()
+    location = ", ".join(ctx.profile.locations or [])
+    if resolve is None:
+        fn = getattr(src, "resolve_lead", None)
+
+        def resolve(lead):
+            if fn is None:
+                return []
+            return fn(lead, location=location) if _accepts(fn, "location") else fn(lead)
+    if careers is None:
+        rc = getattr(src, "resolve_company", None) or (lambda name: [])
+        fb = getattr(src, "fetch_company", None)
+
+        def careers(company, title, domain=None):
+            return D.find_careers_postings(company, title, domain=domain, location=location, resolve_company=rc,
+                                           fetch_board=fb)
+    return resolve, careers
+
+
+def _ingest_discovered(ctx: _Ctx, jobs: list) -> int:
+    # Stored like pasted leads, never as a silent first-scan baseline: a discovered job is new by definition.
+    store, res = ctx.store, ctx.res
+    fresh = {j.key for j in jobs if store.job_id_for_key(j.key) is None}
+    rows = [r for r in _store_lead_jobs(ctx, jobs) if r.get("key") in fresh]
+    res.new += len(rows)
+    res.discovered += len(rows)
+    _alert_new(ctx, rows)
+    return len(rows)
+
+
+def _discover_hits(ctx: _Ctx, hits: list, resolve=None, careers=None, now: Optional[datetime] = None) -> dict:
+    D = _discovery()
+    out = {"jobs": 0, "new": 0, "dead": [], "notes": [], "age_unknown": 0}
+    try:
+        cands = D.extract(hits)
+        by_url = {c.url: c for c in cands if c.url}
+        max_age = _setting(ctx.store, "discovery_max_age_hours", None)
+        max_age = float(max_age) if isinstance(max_age, (int, float)) and not isinstance(max_age, bool) and max_age > 0 else None
+        resolve, careers = _discovery_fns(ctx, resolve, careers)
+        r = D.discover(cands, resolve=resolve, careers=careers, now=now, max_age_hours=max_age)
+        out["notes"] += r.notes
+        out["age_unknown"] = len(r.age_unknown)
+        out["dead"] = [{"url": u, "company": by_url[u].company if u in by_url else "",
+                        "title": by_url[u].title if u in by_url else ""} for u in r.dead]
+        out["jobs"] = len(r.jobs)
+        out["new"] = _ingest_discovered(ctx, r.jobs) if r.jobs else 0
+    except Exception as e:
+        out["notes"].append(f"discovery failed: {type(e).__name__}")
+    return out
+
+
+def discover_text(store, profile: Profile, text: str, *, resolve=None, careers=None) -> dict:
+    key = _brave_key(store)
+    out = {"jobs": 0, "new": 0, "dead": [], "notes": [], "age_unknown": 0}
+    try:
+        from .discovery.extract import URL_RE
+        from .sources._common import off_limits_site
+        ctx = _Ctx(store, profile, _emitter(store, None, (key,)), CycleResult(kind="discovery", started=time.time()), (key,))
+        ctx.desc_budget = LEAD_DESC_BUDGET
+        off = {u for u in URL_RE.findall(text or "") if off_limits_site(u)}
+        out = _discover_hits(ctx, _discovery().parse_pasted(text or ""), resolve, careers)
+        if off:
+            out["notes"].append(f"{len(off)} link(s) to sites jobwatch never fetches were skipped.")
+        _queue_auto(ctx)
+        ctx.emit("info", f"pasted search results: {out['jobs']} posting(s) found, {out['new']} new")
+    except Exception as e:
+        out["notes"].append(f"could not read the pasted results: {type(e).__name__}")
+    out["notes"] = [_redact(n, (key,)) for n in out["notes"]]
+    return out
+
+
+def run_discovery(store, profile: Profile, *, provider=None, fetch_json=None, now: Optional[datetime] = None) -> dict:
+    key = _brave_key(store)
+    secrets = (key,) if key else ()
+    try:
+        ctx = _Ctx(store, profile, _emitter(store, None, secrets), CycleResult(kind="discovery", started=time.time()), secrets)
+        out = _run_discovery(ctx, provider=provider, fetch_json=fetch_json, now=now)
+        _queue_auto(ctx)
+    except Exception as e:
+        out = {"jobs": 0, "new": 0, "dead": [], "notes": [f"discovery failed: {type(e).__name__}"], "age_unknown": 0,
+               "queries": 0, "blocked": False}
+    return out
+
+
+def _run_discovery(ctx: _Ctx, *, provider=None, fetch_json=None, now: Optional[datetime] = None,
+                   window: Optional[str] = None, max_queries: Optional[int] = None) -> dict:
+    store = ctx.store
+    key = _brave_key(store)
+    out = {"jobs": 0, "new": 0, "dead": [], "notes": [], "age_unknown": 0, "queries": 0, "blocked": False}
+    if not _setting(store, "discovery_enabled", False):
+        out["notes"].append("Discovery is off.")
+        return out
+    if not key:
+        out["notes"].append("Discovery needs a Brave Search API key.")
+        return out
+    D = _discovery()
+    try:
+        budget = _discovery_budget(store, max_queries or DISCOVERY_PER_RUN)
+        if budget.blocked:
+            out["blocked"] = True
+            out["notes"].append("The search API reported its limit earlier today; searching again tomorrow.")
+        else:
+            if provider is None:
+                provider = D.provider_from_settings({"discovery_enabled": True, "brave_api_key": key}, fetch_json)
+            queries = D.build_queries(_discovery_titles(ctx.profile), ats=_discovery_ats(store),
+                                      window=window or _discovery_window(store), location=_discovery_location(ctx.profile))
+            if max_queries:
+                queries = queries[:max_queries]
+            notes: List[str] = []
+            hits = D.run_provider(provider, queries, budget=budget, notes=notes)
+            out.update(queries=budget.used_run, blocked=budget.blocked)
+            out["notes"] += notes
+            if hits:
+                found = _discover_hits(ctx, hits, now=now)
+                out.update(jobs=found["jobs"], new=found["new"], dead=found["dead"], age_unknown=found["age_unknown"])
+                out["notes"] += found["notes"]
+    except Exception as e:
+        out["notes"].append(f"discovery failed: {type(e).__name__}")
+    out["notes"] = [_redact(n, ctx.secrets + (key,)) for n in out["notes"]]
+    at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+    try:
+        store.set_setting("discovery_last", {"at": at, "added": out["new"], "queries": out["queries"],
+                                             "notes": out["notes"][:5]})
+    except Exception:
+        pass
+    ctx.emit("info", f"discovery: {out['queries']} search(es), {out['jobs']} posting(s) found, {out['new']} new"
+             + (" (search API limit reached)" if out["blocked"] else ""))
+    return out
+
+
+def _watch_discovery(ctx: _Ctx) -> None:
+    store = ctx.store
+    if not _setting(store, "discovery_enabled", False) or not _brave_key(store):
+        return
+    if clock() - _num(_setting(store, "discovery_watch_at", 0)) < DISCOVERY_WATCH_GAP_S:
+        return
+    store.set_setting("discovery_watch_at", clock())
+    _run_discovery(ctx, window="24h", max_queries=DISCOVERY_WATCH_QUERIES)
+
+
 # ------------------------------------------------------------------------------------------ leads + import
 def _real_sources_attr(name: str):
     from . import sources as real
@@ -1196,18 +1803,25 @@ def _store_lead_jobs(ctx: _Ctx, jobs: list) -> List[dict]:
         if j.key not in order:
             order.append(j.key)
             groups.setdefault((j.source, j.token), []).append(j)
-    lead_boards = set()
+    lead_boards, targets = set(), {}
     for (source, token), js in groups.items():
         known = store.known_keys(source, token)
         bkey = f"{source}:{token}"
         if not known and bkey not in ctx.baselines:
             lead_boards.add(bkey)    # the board's other jobs stay unseen: its first real scan is still a quiet baseline
-        _store_fits(ctx, _score_new(ctx, [j for j in js if j.key not in known], True))
+        kept, dropped = _dedupe_group(ctx, [j for j in js if j.key not in known], alert=False)
+        targets.update(dropped)
+        ids = _store_fits(ctx, _score_new(ctx, kept, True))
+        _index_stored(ctx, [r for r in (store.get_job(i) for i in ids) if r])
     _mark_lead_boards(store, lead_boards)
-    rows = []
+    rows, done = [], set()
     for k in order:
-        jid = store.job_id_for_key(k)
-        row = store.get_job(jid) if jid is not None else None
+        t = targets.get(k)
+        jid = t if isinstance(t, int) else store.job_id_for_key(t if isinstance(t, str) else k)
+        if jid is None or jid in done:
+            continue
+        done.add(jid)
+        row = store.get_job(jid)
         if row and not row.get("apply_verdict") and row.get("tier") in ("strong", "stretch") and ctx.apply() is not None:
             v, why = _preflight(ctx.apply(), row)
             if v:
@@ -1248,6 +1862,8 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
                 continue
             resolve = src.resolve_lead
             jobs = list((resolve(lead, location=location) if _accepts(resolve, "location") else resolve(lead)) or [])
+            if not jobs:
+                jobs = [j for j in _careers_fallback(src, lead, location) if not off(j.url) and not off(j.apply_url)]
             rows = _store_lead_jobs(ctx, jobs) if jobs else []
             r["jobs"] = [{"id": x["id"], "title": x.get("title", ""), "company": x.get("company", ""),
                           "url": x.get("url") or x.get("apply_url") or "", "tier": x.get("tier", ""),
@@ -1266,6 +1882,21 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
     n = sum(1 for r in out if r["status"] == "found")
     ctx.emit("info", f"added leads: {n} of {len(out)} found")
     return out
+
+
+def _careers_fallback(src, lead: str, location: str) -> list:
+    # Only a company given as a domain adds anything: for a plain name resolve_lead already probed the same boards.
+    if re.match(r"(?:https?://|www\.)", lead, re.I):
+        return []
+    from .sources import leads as _leads
+    title, company, _ = _leads.split_lead(lead)
+    domain = company.strip().lower()
+    if not title or not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain):
+        return []
+    return list(_discovery().find_careers_postings(
+        company, title, domain=domain, location=location,
+        resolve_company=getattr(src, "resolve_company", None) or (lambda name: []),
+        fetch_board=getattr(src, "fetch_company", None)) or [])
 
 
 def _lead_error(e: Exception) -> str:

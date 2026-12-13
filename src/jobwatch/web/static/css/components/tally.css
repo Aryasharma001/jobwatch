@@ -1,0 +1,52 @@
+/* Tally: one ruled row of labelled figures (queues, paste results). */
+@layer components {
+  .tally {
+    display: flex;
+    flex-wrap: wrap;
+    border-block: 1px solid var(--rule-strong);
+  }
+
+  .tally__item {
+    display: grid;
+    flex: 1 1 11rem;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+    padding: var(--s-3) var(--s-4);
+    border-inline-start: 1px solid var(--rule);
+
+    &:first-child { border-inline-start: 0; }
+  }
+
+  .tally__label {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .tally__value {
+    color: var(--ink);
+    font-size: var(--t-body);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .tally__link { color: inherit; }
+
+  .tally__item--signal {
+    background: var(--signal-wash);
+
+    & .tally__label { color: var(--signal); }
+  }
+
+  @media (max-width: 499.98px) {
+    .tally__item { flex-basis: 100%; border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+    .tally__item:first-child { border-block-start: 0; }
+  }
+
+  @media (forced-colors: active) {
+    .tally__item--signal { outline: 1px solid Highlight; outline-offset: -1px; }
+  }
+}

@@ -1,0 +1,47 @@
+{
+ "id": 50716700,
+ "type": "story",
+ "title": "Ask HN: Who is hiring? (December 2026)",
+ "children": [
+  {
+   "id": 50716701,
+   "author": "alice",
+   "created_at": "2026-12-01T16:02:00.000Z",
+   "parent_id": 50716700,
+   "text": "Acme Corp | Building the developer platform for AI | Senior Backend Engineer | REMOTE (EU)<p>Python and Go services.",
+   "children": []
+  },
+  {
+   "id": 50716702,
+   "author": "carol",
+   "created_at": "2026-12-01T16:03:00.000Z",
+   "parent_id": 50716700,
+   "text": "Globex | Digital payments for everyone | Technologist | Berlin<p>Write code across our stack.",
+   "children": []
+  },
+  {
+   "id": 50716703,
+   "author": "dave",
+   "created_at": "2026-12-01T16:04:00.000Z",
+   "parent_id": 50716700,
+   "text": "Initech | Making cloud data simple | Code Wrangler | Bengaluru, India | ONSITE<p>Keep the pipelines running.",
+   "children": []
+  },
+  {
+   "id": 50716704,
+   "author": "erin",
+   "created_at": "2026-12-01T16:05:00.000Z",
+   "parent_id": 50716700,
+   "text": "Hooli | Reinventing digital banking with automation | London | ONSITE<p>We are growing.",
+   "children": []
+  },
+  {
+   "id": 50716705,
+   "author": "frank",
+   "created_at": "2026-12-01T16:06:00.000Z",
+   "parent_id": 50716700,
+   "text": "Vandelay Industries | Data Platform | Staff Data Engineer | Remote<p>Spark and SQL.",
+   "children": []
+  }
+ ]
+}

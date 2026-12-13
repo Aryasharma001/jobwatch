@@ -1,26 +1,31 @@
-"""The apply queue: applications run in background threads, in two lanes.
+"""The apply queue: applications run in background threads, in two independent lanes that never wait for each other.
 
-UNATTENDED lane (Auto mode: origin "auto" with auto_submit=True)
-    A pool of up to `apply_workers` threads (setting, 1-6, default 3). Every job gets its own throwaway browser (headless unless
-    the setting `apply_headless` is 0) and NEVER waits for a human: a CAPTCHA / human-verification challenge, an emailed security
-    code step, a required question without an answer, a field that could not be filled, or a form the preflight calls "assist"
-    (visible CAPTCHA checkbox, Workable, ...) ends the job at once as NEEDS_HUMAN; the human finishes it later from the job page or
-    Needs you (that runs in the assist lane). Submit is clicked only when the verdict is "auto" and nothing is missing or failed.
-    With the setting `strict_captcha` = 1 a form that embeds ANY CAPTCHA (also an invisible one) is never submitted unattended;
-    with the default 0 an invisible / score-based CAPTCHA that never shows a challenge does not block, a visible one always does.
-    Order: stage 0 (strong jobs that were already waiting when Auto mode started or was topped up, see engine.kick_auto_apply)
-    strictly before stage 1 (new strong jobs found later by sweeps and watch cycles): a stage 1 job starts only when no stage 0
-    job is queued or running. Inside a stage: best apply_rank first, then first come first served.
-ASSIST lane (Review mode and every apply the user starts from the UI)
+UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" with auto_submit=True)
+    A pool of up to `apply_workers` threads (setting, 1-6, default 3, read again after every job: lowering it shrinks the pool,
+    raising it grows it). Every job gets its own throwaway browser (headless unless the setting `apply_headless` is 0) and NEVER
+    waits for a human: a CAPTCHA / human-verification challenge, an emailed security code step, a required question without an
+    answer, a field that could not be filled, or a form the preflight calls "assist" (visible CAPTCHA checkbox, Workable, ...)
+    ends the job at once as NEEDS_HUMAN and the worker goes on with the next job; the human finishes it later from the job page
+    or Needs you (that runs in the assist lane). Submit is clicked only when the verdict is "auto" and nothing is missing or
+    failed. With the setting `strict_captcha` = 1 a form that embeds ANY CAPTCHA (also an invisible one) is never submitted
+    unattended; with the default 0 an invisible / score-based CAPTCHA that never shows a challenge does not block.
+    Order: newest posting time first (first_seen when it is unknown), then best fit score (engine.apply_order_key). A job queued
+    while the lane is busy is placed by its posting time, so it can start before older waiting ones.
+    Watchdog: each job runs in its own daemon thread; one that runs longer than JOB_TIMEOUT_S (setting `apply_job_timeout_s`,
+    30-3600) is recorded as ERROR and its slot goes to the next job. The hung thread is abandoned (Python cannot kill it), but
+    its stop flag is set: run_apply(should_stop=...) checks it between steps and in every wait loop, closes the browser and
+    returns. A real result (e.g. UNCONFIRMED after a Submit click) is still recorded; the job is not queued again until it ended.
+    Refill: when a job ends and nothing is waiting, one background pass (engine.refill_queue) queues the newest eligible jobs.
+ASSIST lane, the NEEDS-HUMAN queue (Review mode and every apply the user starts from the UI)
     One thread and the user's own visible browser (persistent profile): fills the form and waits for the human, first come first
-    served. Unchanged from the single-worker design.
+    served. After an automatic (Review mode) job it refills the same way; in Auto mode it only runs what the user starts.
 
 A random gap of apply_gap_min..apply_gap_max seconds separates consecutive automatic applications of the same thread (each
 unattended worker, and the assist lane). `sleep` and `rng` are replaceable so tests never wait. Threads are daemons and exit
-after `idle_exit_s` seconds without work.
+after `idle_exit_s` seconds without work; `stop()` drains both lanes and waits for running jobs.
 
-The engine helpers used here (apply_api, _preflight, _pacing, ...) are looked up on the engine module at call time, so tests that
-swap engine.apply_api keep working.
+The engine helpers used here (apply_api, _preflight, _pacing, apply_order_key, refill_queue, ...) are looked up on the engine
+module at call time, so tests that swap engine.apply_api keep working.
 """
 from __future__ import annotations
 
@@ -30,7 +35,6 @@ import queue
 import random
 import threading
 import time
-from collections import Counter
 from typing import Callable, Dict, List, Optional
 
 from . import notify as _notify
@@ -38,6 +42,8 @@ from . import notify as _notify
 UNATTENDED, ASSIST = "unattended", "assist"
 IDLE_EXIT_S = 5.0
 DEFAULT_WORKERS = 3
+JOB_TIMEOUT_S = 300.0
+JOB_TIMEOUT_LIMITS = (30, 3600)
 
 
 def _engine():
@@ -46,8 +52,8 @@ def _engine():
 
 
 class ApplyWorker:
-    """Queued applications with status for the UI. Public API: submit, pending, auto_pending, status, wait_idle, current, detail,
-    sleep, rng."""
+    """Queued applications with status for the UI. Public API: submit, pending, auto_pending, status, wait_idle, set_workers,
+    stop, current, detail, sleep, rng, idle_exit_s, job_timeout_s."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -56,6 +62,7 @@ class ApplyWorker:
         self._auto_pending = 0
         self._idle = threading.Event()
         self._idle.set()
+        self._stop = threading.Event()
         self._slots: Dict[str, dict] = {}         # running jobs: "assist" | "unattended-<n>" -> {lane, job_id, label, since, detail}
         # assist lane
         self._q: "queue.Queue" = queue.Queue()
@@ -64,25 +71,29 @@ class ApplyWorker:
         self._streak = False                      # an assist run finished and the assist lane has not been idle since
         self._last_end = 0.0
         # unattended lane
-        self._heap: list = []                     # (stage, -rank, seq, item)
+        self._heap: list = []                     # (apply_order_key, seq, item)
         self._seq = itertools.count()
         self._workers: Dict[int, threading.Thread] = {}
         self._wnum = itertools.count(1)
         self._max_workers = DEFAULT_WORKERS
-        self._stage_running: Counter = Counter()
+        self._abandoned: Dict[int, threading.Thread] = {}   # job id -> hung job thread the watchdog gave up on
+        # refill
+        self._refill_lanes: set = set()
+        self._refilling = False
+        self._refill_thread: Optional[threading.Thread] = None
         # replaceable so tests never really wait
         self.sleep: Callable[[float], None] = time.sleep
         self.rng = random.Random()
         self.idle_exit_s = IDLE_EXIT_S
+        self.job_timeout_s = JOB_TIMEOUT_S
 
     # ------------------------------------------------------------------------------------------------ public API
-    def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui",
-               stage: int = 1) -> bool:
-        """Queue one job; False when it is already queued or running. origin "auto" + auto_submit -> unattended lane (stage 0
-        before stage 1); everything else -> the assist lane."""
+    def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui") -> bool:
+        """Queue one job; False when it is already queued or running (or applying is stopping). origin "auto" + auto_submit ->
+        the unattended lane (newest posting first); everything else -> the assist lane."""
         lane = UNATTENDED if origin == "auto" and auto_submit else ASSIST
         with self._lock:
-            if job_id in self._queued_ids:
+            if self._stop.is_set() or job_id in self._queued_ids or job_id in self._abandoned:
                 return False
             self._queued_ids.add(job_id)
             if origin == "auto":
@@ -101,29 +112,65 @@ class ApplyWorker:
         if lane == ASSIST:
             self._q.put(item)
             return True
-        rank, workers = _rank(store, job_id), _workers_setting(store)
+        key, workers = _order_key(store, job_id), _workers_setting(store)
         with self._cond:
-            heapq.heappush(self._heap, (int(stage), -rank, next(self._seq), item))
+            if self._stop.is_set():
+                self._done_locked(job_id, origin)
+                return False
+            heapq.heappush(self._heap, (key, next(self._seq), item))
             self._max_workers = workers
-            for n in [n for n, t in self._workers.items() if not t.is_alive()]:
-                del self._workers[n]
-            need = min(self._max_workers, len(self._heap) + self._running(UNATTENDED))
-            while len(self._workers) < need:
-                n = next(self._wnum)
-                t = threading.Thread(target=self._worker, args=(n,), name=f"jobwatch-apply-{n}", daemon=True)
-                self._workers[n] = t
-                t.start()
+            self._spawn_locked()
             self._cond.notify_all()
         return True
+
+    def set_workers(self, n: int) -> None:
+        """Resize the unattended pool now (the setting is also read again after every job)."""
+        with self._cond:
+            self._max_workers = max(1, min(6, int(n)))
+            self._spawn_locked()
+            self._cond.notify_all()
+
+    def stop(self, timeout: float = 30.0) -> bool:
+        """Graceful shutdown: drop every waiting job (recorded as ERROR, so the bounded retry picks it up later), let running
+        jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
+        afterwards."""
+        self._stop.set()
+        dropped = []
+        with self._cond:
+            dropped += [e[-1] for e in self._heap]
+            self._heap.clear()
+            while True:
+                try:
+                    item = self._q.get_nowait()
+                except queue.Empty:
+                    break
+                if item is not None:
+                    dropped.append(item)
+            for _, job_id, _, _, origin in dropped:
+                self._done_locked(job_id, origin)
+            self._refill_lanes.clear()
+            self._cond.notify_all()
+        self._q.put(None)
+        for store, job_id, *_ in dropped:
+            try:
+                store.set_application(job_id, "ERROR", "not started: applying was stopped")
+            except Exception:
+                pass
+        end = time.monotonic() + max(0.0, float(timeout))
+        for t in self._threads():
+            t.join(max(0.0, end - time.monotonic()))
+        ok = not self._threads()
+        self._stop.clear()
+        return ok
 
     def auto_pending(self) -> int:
         with self._lock:
             return self._auto_pending
 
     def pending(self) -> int:
-        """Jobs queued or being applied right now (both lanes)."""
+        """Jobs queued or being applied right now (both lanes, and hung jobs the watchdog gave up on)."""
         with self._lock:
-            return len(self._queued_ids)
+            return len(self._queued_ids | set(self._abandoned))
 
     def status(self) -> dict:
         """{"current", "detail", "queued"} as before, plus "running" (jobs being applied now), "workers" (one dict per running job:
@@ -133,7 +180,7 @@ class ApplyWorker:
             running_u = self._running(UNATTENDED)
             assist_running = 1 if ASSIST in self._slots else 0
             lanes = {UNATTENDED: {"running": running_u, "queued": len(self._heap), "threads": len(self._workers),
-                                  "max_threads": self._max_workers},
+                                  "max_threads": self._max_workers, "refilling": self._refilling},
                      ASSIST: {"running": assist_running, "queued": max(0, len(self._assist_ids) - assist_running)}}
             queued = max(0, len(self._queued_ids) - len(workers))
         first = workers[0] if workers else None
@@ -156,23 +203,24 @@ class ApplyWorker:
     def _running(self, lane: str) -> int:
         return sum(1 for s in self._slots.values() if s["lane"] == lane)
 
+    def _threads(self) -> List[threading.Thread]:
+        with self._lock:
+            ts = list(self._workers.values()) + list(self._abandoned.values()) + [self._thread, self._refill_thread]
+        return [t for t in ts if t is not None and t.is_alive() and t is not threading.current_thread()]
+
     def _done_locked(self, job_id: int, origin: str) -> None:
         self._queued_ids.discard(job_id)
         self._assist_ids.discard(job_id)
         if origin == "auto":
             self._auto_pending = max(0, self._auto_pending - 1)
-        if not self._queued_ids:
+        if not self._queued_ids and not self._refilling:
             self._idle.set()
 
-    def _run_one(self, store, job_id, auto_submit, rules, *, unattended, slot) -> None:
+    def _run_one(self, store, job_id, auto_submit, rules, *, unattended, slot, stop=None) -> None:
         try:
-            self._do(store, job_id, auto_submit, rules, unattended=unattended, slot=slot)
+            self._do(store, job_id, auto_submit, rules, unattended=unattended, slot=slot, stop=stop)
         except Exception as e:  # never die
-            try:
-                store.set_application(job_id, "ERROR", f"{type(e).__name__}: {str(e)[:120]}")
-                store.log_event("error", f"apply failed: {type(e).__name__}")
-            except Exception:
-                pass
+            _record_error(store, job_id, e)
 
     def _gap(self, store, last_end: float, slot: dict) -> None:
         """Random gap in [apply_gap_min, apply_gap_max] seconds since this thread's previous automatic application."""
@@ -187,15 +235,58 @@ class ApplyWorker:
         except Exception:
             pass
 
+    # ------------------------------------------------------------------------------------------------ refill
+    def _refill_locked(self, lane: str) -> bool:
+        """Ask for a refill of `lane`; True when the caller must start the (single) refill thread."""
+        if self._stop.is_set():
+            return False
+        self._refill_lanes.add(lane)
+        self._idle.clear()
+        if self._refilling:
+            return False
+        self._refilling = True
+        return True
+
+    def _start_refill(self, store) -> None:
+        t = threading.Thread(target=self._refill_loop, args=(store,), name="jobwatch-apply-refill", daemon=True)
+        with self._lock:
+            self._refill_thread = t
+        try:
+            t.start()
+        except Exception:
+            with self._lock:
+                self._refilling = False
+                self._refill_lanes.clear()
+                if not self._queued_ids:
+                    self._idle.set()
+
+    def _refill_loop(self, store) -> None:
+        while True:
+            with self._lock:
+                lanes, self._refill_lanes = self._refill_lanes, set()
+                if not lanes or self._stop.is_set():
+                    self._refilling = False
+                    if not self._queued_ids:
+                        self._idle.set()
+                    return
+            for lane in sorted(lanes):
+                try:
+                    _engine().refill_queue(store, lane)
+                except Exception:
+                    pass
+
     # ------------------------------------------------------------------------------------------------ assist lane
     def _assist_loop(self) -> None:
         while True:
             try:
                 item = self._q.get(timeout=self.idle_exit_s)
             except queue.Empty:
+                item = None
+            if item is None:
                 with self._lock:
-                    if not self._assist_ids:
-                        self._thread = None
+                    if self._stop.is_set() or not self._assist_ids:
+                        if self._thread is threading.current_thread():
+                            self._thread = None
                         return
                 continue
             store, job_id, auto_submit, rules, origin = item
@@ -203,69 +294,119 @@ class ApplyWorker:
             with self._lock:
                 self._slots[ASSIST] = slot
                 streak, last = self._streak, self._last_end
+            start = False
             try:
                 if origin == "auto" and streak:
                     self._gap(store, last, slot)
                 self._run_one(store, job_id, auto_submit, rules, unattended=False, slot=slot)
+            except Exception as e:
+                _record_error(store, job_id, e)
             finally:
                 with self._lock:
                     self._slots.pop(ASSIST, None)
+                    if origin == "auto" and not (self._assist_ids - {job_id}):
+                        start = self._refill_locked(ASSIST)
                     self._done_locked(job_id, origin)
                     self._last_end, self._streak = time.time(), bool(self._assist_ids)
+            if start:
+                self._start_refill(store)
 
     # --------------------------------------------------------------------------------------------- unattended lane
-    def _take_locked(self):
-        """The next heap entry this worker may start, or None (empty, or a lower stage is still running)."""
-        if not self._heap:
-            return None
-        stage = self._heap[0][0]
-        if any(n > 0 and s < stage for s, n in self._stage_running.items()):
-            return None
-        return heapq.heappop(self._heap)
+    def _spawn_locked(self) -> None:
+        for n in [n for n, t in self._workers.items() if not t.is_alive()]:
+            del self._workers[n]
+        need = min(self._max_workers, len(self._heap) + self._running(UNATTENDED))
+        while len(self._workers) < need and not self._stop.is_set():
+            n = next(self._wnum)
+            t = threading.Thread(target=self._worker, args=(n,), name=f"jobwatch-apply-{n}", daemon=True)
+            self._workers[n] = t
+            t.start()
+
+    def _take_locked(self, wnum: int):
+        """The next heap entry for this worker, or None when it must exit (stopping, pool too big, idle too long)."""
+        deadline = time.monotonic() + self.idle_exit_s
+        while True:
+            if self._stop.is_set() or len(self._workers) > self._max_workers:
+                break
+            if self._heap and self._running(UNATTENDED) < self._max_workers:
+                return heapq.heappop(self._heap)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            self._cond.wait(left)
+        self._workers.pop(wnum, None)
+        return None
 
     def _worker(self, wnum: int) -> None:
         key = f"{UNATTENDED}-{wnum}"
         last_end: Optional[float] = None
-        while True:
-            with self._cond:
-                deadline = time.monotonic() + self.idle_exit_s
-                entry = None
-                while entry is None:
-                    if len(self._workers) > self._max_workers:      # the setting was lowered: shrink
-                        self._workers.pop(wnum, None)
-                        return
-                    entry = self._take_locked()
-                    if entry is not None:
-                        break
-                    if self._heap:                                   # waiting for the previous stage to finish
-                        self._cond.wait(0.5)
-                        deadline = time.monotonic() + self.idle_exit_s
-                        continue
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        self._workers.pop(wnum, None)
-                        return
-                    self._cond.wait(left)
-                stage, _, _, (store, job_id, auto_submit, rules, origin) = entry
-                self._stage_running[stage] += 1
-                slot = {"lane": UNATTENDED, "worker": wnum, "job_id": job_id, "label": "", "since": time.time(),
-                        "detail": "starting"}
-                self._slots[key] = slot
-            try:
-                if last_end is not None:
-                    self._gap(store, last_end, slot)
-                self._run_one(store, job_id, auto_submit, rules, unattended=True, slot=slot)
-            finally:
+        try:
+            while True:
                 with self._cond:
-                    self._slots.pop(key, None)
-                    self._stage_running[stage] -= 1
-                    self._done_locked(job_id, origin)
-                    self._cond.notify_all()
-                last_end = time.time()
+                    entry = self._take_locked(wnum)
+                    if entry is None:
+                        return
+                    store, job_id, auto_submit, rules, origin = entry[-1]
+                    slot = {"lane": UNATTENDED, "worker": wnum, "job_id": job_id, "label": "", "since": time.time(),
+                            "detail": "starting"}
+                    self._slots[key] = slot
+                try:
+                    if last_end is not None:
+                        self._gap(store, last_end, slot)
+                    self._guarded(store, job_id, auto_submit, rules, slot, wnum)
+                except Exception as e:
+                    _record_error(store, job_id, e)
+                finally:
+                    workers = _workers_setting(store)
+                    with self._cond:
+                        self._slots.pop(key, None)
+                        start = not self._heap and self._refill_locked(UNATTENDED)
+                        self._done_locked(job_id, origin)
+                        self._max_workers = workers
+                        self._spawn_locked()
+                        self._cond.notify_all()
+                    last_end = time.time()
+                if start:
+                    self._start_refill(store)
+        finally:
+            with self._cond:
+                if self._workers.get(wnum) is threading.current_thread():
+                    del self._workers[wnum]
+                self._cond.notify_all()
+
+    def _guarded(self, store, job_id: int, auto_submit: bool, rules, slot: dict, wnum: int) -> None:
+        box = {"done": False}
+        stop = threading.Event()
+
+        def body():
+            try:
+                self._run_one(store, job_id, auto_submit, rules, unattended=True, slot=slot, stop=stop)
+            finally:
+                with self._lock:
+                    box["done"] = True
+                    if self._abandoned.get(job_id) is threading.current_thread():
+                        del self._abandoned[job_id]
+
+        t = threading.Thread(target=body, name=f"jobwatch-apply-job-{wnum}", daemon=True)
+        t.start()
+        limit = _job_timeout(store, self.job_timeout_s)
+        t.join(limit)
+        with self._lock:
+            if box["done"]:
+                return
+            self._abandoned[job_id] = t
+        stop.set()
+        mins = max(1, int(round(limit / 60.0))) if limit >= 60 else 0
+        took = f"{mins} min" if mins else f"{limit:g} s"
+        try:
+            store.set_application(job_id, "ERROR", f"stopped after {took} without finishing (the page did not respond)")
+            store.log_event("warn", f"apply watchdog: job {job_id} took longer than {took}, its slot goes to the next job")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------------------------------------- one job
     def _do(self, store, job_id: int, auto_submit: bool, extra_rules, *, unattended: bool = False,
-            slot: Optional[dict] = None) -> None:
+            slot: Optional[dict] = None, stop: Optional[threading.Event] = None) -> None:
         eng = _engine()
         slot = slot if slot is not None else {}
         job = store.get_job(job_id)
@@ -334,7 +475,14 @@ class ApplyWorker:
                     kw["unattended"] = True
                 if eng._accepts(api.run_apply, "strict_captcha"):
                     kw["strict_captcha"] = strict
+            if stop is not None:
+                if stop.is_set():
+                    return
+                if eng._accepts(api.run_apply, "should_stop"):
+                    kw["should_stop"] = stop.is_set
             status, note = api.run_apply(job, answers, **kw)
+            if stop is not None and stop.is_set() and status == "ERROR":
+                return              # the watchdog already recorded this job as ERROR
         store.set_application(job_id, status, note or "")
         _notify_outcome(job, job_id, status, note)
 
@@ -366,12 +514,31 @@ def _notify_outcome(job: dict, job_id: int, status: str, note: str) -> None:
                        link="/needs-you" if status == "NEEDS_HUMAN" else f"/job/{job_id}", job_id=job_id, kind="needs")
 
 
-def _rank(store, job_id: int) -> float:
+def _record_error(store, job_id: int, e: Exception) -> None:
+    try:
+        store.set_application(job_id, "ERROR", f"{type(e).__name__}: {str(e)[:120]}")
+        store.log_event("error", f"apply failed: {type(e).__name__}")
+    except Exception:
+        pass
+
+
+def _order_key(store, job_id: int) -> tuple:
     try:
         row = store.get_job(job_id)
-        return float(_engine().apply_rank(row)) if row else 0.0
+        if row:
+            return tuple(_engine().apply_order_key(row))
     except Exception:
-        return 0.0
+        pass
+    return (0.0, 0.0, int(job_id))
+
+
+def _job_timeout(store, default: float) -> float:
+    try:
+        v = int(store.get_setting("apply_job_timeout_s", 0) or 0)
+    except Exception:
+        v = 0
+    lo, hi = JOB_TIMEOUT_LIMITS
+    return float(v) if lo <= v <= hi else float(default)
 
 
 def _workers_setting(store) -> int:
@@ -383,4 +550,4 @@ def _workers_setting(store) -> int:
 
 APPLY = ApplyWorker()
 
-__all__: List[str] = ["APPLY", "ApplyWorker", "ASSIST", "UNATTENDED", "unattended_block"]
+__all__: List[str] = ["APPLY", "ApplyWorker", "ASSIST", "JOB_TIMEOUT_S", "UNATTENDED", "unattended_block"]

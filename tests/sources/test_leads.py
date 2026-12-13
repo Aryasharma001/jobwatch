@@ -42,6 +42,26 @@ class OffLimits(unittest.TestCase):
         for ok in ("https://job-boards.greenhouse.io/acme/jobs/1", "Senior Engineer at Indeed", "Acme Corp", "https://acme.example/careers"):
             self.assertEqual(off_limits_site(ok), "", ok)
 
+    def test_spellings_that_resolve_to_an_off_limits_host_are_caught(self):
+        variants = ["https://www.linkedin。com/jobs", "https://www.linkedin．com/jobs", "https://www.linkedin｡com/jobs",
+                    "https://ｗｗｗ．ｌｉｎｋｅｄｉｎ．ｃｏｍ/jobs",
+                    "https://LINKEDIN.COM./x", "https://linked%69n.com/x", "https://www%2Elinkedin%2Ecom/x",
+                    "https://linked­in.com/", "https://linked​in.com/", "https://in‍deed.com/viewjob",
+                    "https://user:pw@www.linkedin.com:443/x", "https://glaßdoor.com/x", "https://ANGEL。co/x",
+                    "https://wellfound️.com/jobs", "lnkd。in/abc"]
+        for u in variants:
+            host = u.split("//", 1)[-1].split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0]
+            if "%" not in host:
+                self.assertIn(host.encode("idna").lower().rstrip(b".").split(b".")[-2], (b"linkedin", b"lnkd", b"indeed", b"glassdoor",
+                                                                                         b"angel", b"wellfound"), u)
+            self.assertTrue(off_limits_site(u), u)
+        from jobwatch.ext import queue
+        self.assertEqual(queue.off_limits_url("https://www.linkedin。com/jobs/view/1"), "LinkedIn")
+        self.assertEqual(queue.off_limits({"url": "https://acme.example/x", "apply_url": "https://linked%69n.com/x"}), "LinkedIn")
+        for ok in ("https://café.example.com/jobs", "100% remote, Bengaluru", "https://acme.example/careers?q=a%20b",
+                   "Senior Engineer at Indeed。", "https://job-boards.greenhouse.io/acme/jobs/1"):
+            self.assertEqual(off_limits_site(ok), "", ok)
+
     def test_resolve_lead_never_requests_off_limits_sites(self):
         with no_network() as req:
             for u in OFF_LIMITS_URLS:
@@ -143,6 +163,12 @@ class Names(unittest.TestCase):
         self.assertNotIn("4", got)
         self.assertEqual([j.id for j in leads.rank(pool, "", "")][0], "1")      # no title: engineering jobs, newest first
         self.assertLessEqual(len(leads.rank(pool * 3, "", "")), leads.MAX_RESULTS)
+
+    def test_rank_compares_posting_times_not_raw_strings(self):
+        pool = [Job("lever", "Acme", "acme", "1", "Backend Engineer", "Pune", posted="2026-12-10T23:00:00-08:00"),
+                Job("lever", "Acme", "acme", "2", "Backend Engineer", "Pune", posted="2026-12-11T05:00:00+05:30"),
+                Job("lever", "Acme", "acme", "3", "Backend Engineer", "Pune", posted="Wed, 09 Dec 2026 10:00:00 +0000")]
+        self.assertEqual([j.id for j in leads.rank(pool, "", "")], ["1", "2", "3"])
 
 
 def lever_board():

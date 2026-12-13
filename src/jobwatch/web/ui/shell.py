@@ -26,6 +26,7 @@ NAV: Sequence[Tuple[str, str, str, bool]] = (
     ("/needs-you", "Needs you", "needs", True),
     ("/applications", "Applications", "applications", True),
     ("/companies", "Companies", "companies", True),
+    ("/search", "Search", "search", False),
     ("/profile", "Profile & answers", "profile", False),
     ("/settings", "Settings", "settings", False),
     ("/welcome", "How it works", "help", False),

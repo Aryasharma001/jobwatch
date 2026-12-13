@@ -15,7 +15,8 @@ from ..ui.components.fit import TIER_WORDS
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
-from .jobs import JobRow, age, apply_form, fact_chips
+from ._ext import ExtState, send_control
+from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
 STATUS_HINTS = {"UNCONFIRMED": UNCONFIRMED_HINT,
@@ -40,6 +41,7 @@ class JobDetail:
     description: str = ""
     timeline: Tuple[TimelineEntry, ...] = ()          # newest first
     related: Tuple[JobRow, ...] = ()                  # other openings at the same company
+    ext: ExtState = ExtState()                        # the browser extension's view of this job
 
 
 def _when(iso: str) -> str:
@@ -71,6 +73,16 @@ def _actions(ctx: Ctx, j: JobRow) -> Markup:
                   icon_name="bookmark", extra_class="is-on" if saved else ""),
         post_form(ctx, nxt + ("/seen" if dismissed else "/dismissed"), "Restore" if dismissed else "Dismiss", nxt, kind="ghost",
                   icon_name="refresh" if dismissed else "dismiss"))
+
+
+def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
+    """Offered where manual help is: a job that is not applied, submitted or dismissed (unpaired: only one that needs you, so
+    every other job does not carry a disabled button). A queued job always shows its state."""
+    done = j.app_status in APPLIED_STATUSES or j.state in ("dismissed", "applied_manually")
+    if not st.queued and (done or (not st.paired and j.app_status != "NEEDS_HUMAN")):
+        return Markup("")
+    return el("div", el("p", "Browser extension", class_="job-detail__label"), send_control(ctx, j.id, st, "/job/%d" % j.id),
+              class_="job-detail__ext")
 
 
 def _why(j: JobRow) -> Markup:
@@ -117,7 +129,7 @@ def _related(j: JobRow, rel: Tuple[JobRow, ...]) -> Markup:
 
 def article(ctx: Ctx, vm: JobDetail) -> Markup:
     j = vm.job
-    return el("article", _head(j, vm.now), _actions(ctx, j), _why(j), _timeline(vm.timeline), _description(vm.description),
+    return el("article", _head(j, vm.now), _actions(ctx, j), _extension(ctx, j, vm.ext), _why(j), _timeline(vm.timeline), _description(vm.description),
               _related(j, vm.related), id="job-detail", class_="job-detail", aria_labelledby="job-detail-title")
 
 

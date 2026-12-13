@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import socket
 import threading
 import unittest
 from html.parser import HTMLParser
@@ -152,6 +153,22 @@ class Security(WebBase):
     def test_oversized_body_is_413(self):
         s, _, _ = fetch(self.port, "/settings", {"Content-Length": "1000001"}, method="POST")
         self.assertEqual(s, 413)
+
+    def raw_post(self, length: str) -> bytes:
+        """POST with a hand-written Content-Length over a socket whose write side stays open (a server reading to EOF hangs)."""
+        c = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        try:
+            c.sendall((f"POST /settings HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                       f"Content-Length: {length}\r\n\r\ncsrf={self.app.token}").encode())
+            return c.recv(4096)
+        finally:
+            c.close()
+
+    def test_negative_or_unparseable_content_length_is_refused_without_reading(self):
+        for length, status in (("-1", b" 413 "), ("-99999", b" 413 "), ("abc", b" 400 "), ("1e3", b" 400 ")):
+            with self.subTest(length=length):
+                data = self.raw_post(length)
+                self.assertIn(status, data.split(b"\r\n", 1)[0])
 
 
 class _Inline(HTMLParser):

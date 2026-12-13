@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jobwatch Helper</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Jobwatch Helper</h1>
+    <p id="headline" class="headline" role="status" aria-live="polite">Starting…</p>
+  </header>
+
+  <ul id="lines" class="lines"></ul>
+
+  <form id="pair-form" hidden>
+    <label for="pair-code">Pairing code from Jobwatch</label>
+    <div class="row">
+      <input id="pair-code" name="code" autocomplete="off" inputmode="text" maxlength="64" required>
+      <button type="submit">Pair</button>
+    </div>
+  </form>
+
+  <section id="controls" hidden>
+    <label class="toggle"><input id="pause" type="checkbox"> Pause new applications</label>
+    <div class="row wrap">
+      <button id="allow" type="button" hidden>Allow site</button>
+      <button id="show-tab" type="button" hidden>Show tab</button>
+      <button id="skip" type="button" hidden>Skip this job</button>
+      <button id="panel" type="button">Open side panel</button>
+    </div>
+  </section>
+
+  <section id="harvest" hidden>
+    <h2>Search results</h2>
+    <p class="small" id="disclosure"></p>
+    <div class="row wrap">
+      <button id="harvest-scan" type="button">Send this results page to Jobwatch</button>
+      <button id="harvest-send" type="button" hidden>Send</button>
+      <button id="harvest-cancel" type="button" hidden>Cancel</button>
+    </div>
+    <p id="harvest-status" class="small" aria-live="polite"></p>
+  </section>
+
+  <footer class="small"><button id="unpair" type="button" class="link" hidden>Unpair</button></footer>
+</body>
+</html>

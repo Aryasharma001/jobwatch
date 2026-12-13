@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SRE - Acme Corp</title></head>
+<body>
+<form id="application-form">
+  <div><label for="email">Email</label><input id="email" name="email" type="email"></div>
+  <iframe id="badge" title="reCAPTCHA" src="https://www.google.com/recaptcha/api2/anchor?k=x&amp;size=invisible" width="256" height="60"></iframe>
+  <iframe id="tiny" src="https://newassets.hcaptcha.com/captcha/v1/checkbox" width="20" height="20"></iframe>
+  <iframe id="video" src="https://video.example.com/embed/1" width="640" height="360"></iframe>
+  <iframe id="challenge" src="https://www.google.com/recaptcha/api2/bframe?k=x" width="400" height="580" hidden></iframe>
+  <iframe id="turnstile" src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile" width="300" height="65" style="display:none"></iframe>
+  <div id="human" hidden><p>Please verify you are human to continue.</p></div>
+  <div id="code" hidden><p>Check your email for a verification code and enter it below.</p></div>
+  <button type="submit">Submit application</button>
+</form>
+</body></html>

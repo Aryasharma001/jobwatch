@@ -15,17 +15,19 @@ domain signal lies outside the profile's domains into stretch. Standard library 
 """
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from typing import Dict, List, Optional, Set, Tuple
+from datetime import datetime
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import domains as _domains
+from . import posting_time
 from .models import FAMILIES, Fit, Job, Profile
 
 __all__ = ["score", "job_domain_strengths", "parse_required_yoe", "title_level", "title_families", "is_engineering_title",
-           "parse_posted", "location_variants", "TIER_RANK"]
+           "title_signal", "classify_by_description", "DescriptionVerdict", "WEAK_TECH_HINT_RX", "parse_posted",
+           "location_variants", "TIER_RANK"]
 
 TIER_RANK = {"excluded": 0, "other": 1, "stretch": 2, "strong": 3}
 
@@ -129,6 +131,212 @@ def title_families(title: str) -> List[str]:
 
 def is_engineering_title(title: str) -> bool:
     return bool(title_families(title))
+
+
+WEAK_TECH_HINT_RX = re.compile(
+    r"\b(?:tech|techie|technical|technolog\w*|systems?|code|coder|coders|coding|hackers?|wranglers?|ninjas?|wizards?|data|"
+    r"digital|cyber\w*|cloud|automation|network(?:s|ing)?|integrations?|platforms?|architect\w*|builders?|scientists?|"
+    r"programmers?|analyst programmer|solutions?|devtools|dev tools|mts|member of technical staff|technical staff|"
+    r"developers?|computing|compute)\b", _I)
+# without an engineer word these stay excluded even with a weak hint ("Digital Marketing Lead")
+_BUSINESS_RX = re.compile(r"\b(?:sales|marketing|finance|financial|legal|people|partners?|compliance|talent|accounting|accounts|"
+                          r"procurement|purchasing|merchandis\w*|retail|nurse|nursing|teacher|tutor|driver|warehouse)\b", _I)
+
+
+def title_signal(title: str) -> str:
+    t = _prep(title)
+    if not t.strip():
+        return "excluded"
+    if title_families(title):
+        return "family"
+    soft = bool(_SOFT_CORE_RX.search(t))
+    if _ALWAYS_EXCLUDE_RX.search(t) or (not soft and _NON_SOFTWARE_RX.search(t)):
+        return "excluded"
+    generic = bool(_GENERIC_RX.search(t))
+    if _BUSINESS_RX.search(t) and not generic:
+        return "excluded"
+    return "unknown" if generic or WEAK_TECH_HINT_RX.search(t) else "excluded"
+
+
+DESC_SCAN_CHARS = 20000
+MIN_EVIDENCE = 4.0
+MIN_DISTINCT_TERMS = 3
+STRONG_VERDICT = 15.0
+ANTI_WEIGHT = 1.5
+LEN_BASE_WORDS = 250
+LEN_DAMPING = 0.5
+FAMILY_MIN_HITS = 2
+FAMILY_KEEP_RATIO = 0.5
+MAX_FAMILIES = 3
+
+_ENG_TERMS: Tuple[Tuple[str, str, float], ...] = (
+    ("writing code", r"\b(?:writ(?:e|es|ing)|ship(?:s|ping)?|own(?:s|ing)?) (?:clean |production |high[- ]quality |quality |"
+                     r"maintainable |well[- ]tested )*code\b", 3.0),
+    ("code review", r"\bcode reviews?\b|\breview(?:ing)? (?:each other'?s |pull requests|code)", 3.0),
+    ("codebase", r"\bcode ?bases?\b", 3.0),
+    ("pull requests", r"\bpull requests?\b|\bmerge requests?\b", 3.0),
+    ("design and build", r"\b(?:design(?:ing)?|architect(?:ing)?),? (?:and|&) (?:implement|build|develop|ship)\w*", 2.0),
+    ("build services", r"\b(?:build|develop|implement|maintain)\w* (?:\w+ ){0,3}(?:services|backends?|apis|systems|libraries|sdks)\b",
+     2.0),
+    ("APIs", r"\b(?:rest(?:ful)?|graphql|grpc|public|internal|web) apis?\b", 2.0),
+    ("microservices", r"\bmicro-?services?\b", 2.5),
+    ("CI/CD", r"\bci ?/ ?cd\b|\bcontinuous (?:integration|delivery|deployment)\b", 2.0),
+    ("automated tests", r"\b(?:unit|integration|end[- ]to[- ]end|automated) tests?\b|\btest[- ]driven\b|\btdd\b", 2.5),
+    ("git", r"\bgit\b|\bgithub\b|\bgitlab\b|\bversion control\b", 1.5),
+    ("algorithms", r"\balgorithms?\b", 1.5),
+    ("data structures", r"\bdata structures\b", 2.5),
+    ("distributed systems", r"\bdistributed systems?\b", 2.5),
+    ("SQL", r"\bsql\b|\bpostgres(?:ql)?\b|\bmysql\b", 1.0),
+    ("NoSQL", r"\bnosql\b|\bmongodb\b|\bredis\b|\bcassandra\b|\bdynamodb\b", 1.5),
+    ("cloud", r"\baws\b|\bgcp\b|\bgoogle cloud\b|\bazure\b", 1.0),
+    ("Kubernetes", r"\bkubernetes\b|\bk8s\b", 2.0),
+    ("Docker", r"\bdocker\b|\bcontainers?\b", 1.5),
+    ("Terraform", r"\bterraform\b|\binfrastructure as code\b", 2.0),
+    ("Python", r"\bpython\b", 1.5),
+    ("Java", r"\bjava\b(?!script)", 1.5),
+    ("Go", r"\bgolang\b|\bgo (?:and|or|,)|\bin go\b", 2.0),
+    ("TypeScript", r"\btypescript\b", 2.0),
+    ("JavaScript", r"\bjavascript\b|\bnode\.?js\b", 1.5),
+    ("C/C++", r"\bc\+\+|\bc/c\+\+|\bembedded c\b", 2.0),
+    ("C#/.NET", r"\bc#|(?<!\w)\.net\b", 1.5),
+    ("Rust", r"\brust\b", 1.5),
+    ("Ruby/Rails", r"\bruby on rails\b|\brails\b", 2.0),
+    ("Kotlin/Swift", r"\bkotlin\b|\bswiftui\b|\bobjective-c\b|\bswift and\b", 2.0),
+    ("React", r"\breact(?:\.?js)?\b(?!\s+(?:to|quickly|fast|promptly|calmly))", 1.5),
+    ("web frameworks", r"\bdjango\b|\bflask\b|\bfastapi\b|\bspring boot\b|\bexpress\.?js\b|\bnext\.?js\b|\bvue\b|"
+                       r"\bangular\b", 2.0),
+    ("Kafka", r"\bkafka\b|\brabbitmq\b", 2.0),
+    ("ML frameworks", r"\bpytorch\b|\btensorflow\b|\bscikit-learn\b|\bjax\b", 2.0),
+    ("software engineering", r"\bsoftware (?:engineering|development|design)\b|\bsdlc\b", 2.0),
+    ("programming", r"\bprogramming\b|\bobject[- ]oriented\b", 1.5),
+    ("debugging", r"\bdebug(?:ging)?\b|\brefactor\w*\b", 2.0),
+    ("system design", r"\bsystem design\b|\btechnical design\b|\bdesign docs?\b|\bscalab(?:le|ility)\b", 1.5),
+    ("concurrency", r"\bconcurrency\b|\bmulti-?threading\b|\blow[- ]latency\b", 2.0),
+    ("Linux", r"\blinux\b|\bbash\b|\bshell scripting\b", 1.0),
+    ("production systems", r"\bproduction (?:systems?|services|code|environments?)\b|\bdeploy\w* to production\b|\bon-call\b",
+     1.5),
+    ("firmware", r"\bfirmware\b|\brtos\b|\bmicrocontrollers?\b|\bdevice drivers?\b", 2.0),
+    ("test automation", r"\btest automation\b|\bselenium\b|\bcypress\b|\bplaywright\b|\bappium\b", 2.0),
+    ("open source", r"\bopen[- ]source\b", 1.0),
+)
+_ANTI_TERMS: Tuple[Tuple[str, str, float], ...] = (
+    ("quota", r"\bquotas?\b|\bsales targets?\b|\brevenue targets?\b|\bclos(?:e|ing) deals\b|\bcommissions?\b", 3.0),
+    ("cold calling", r"\bcold[- ]call\w*|\boutbound calls\b|\bprospect(?:ing|s)\b", 3.0),
+    ("lead pipeline", r"\bpipeline of (?:leads|prospects)\b|\blead generation\b|\bgenerat\w* leads\b|\bbuild (?:a |your )?pipeline\b",
+     3.0),
+    ("CRM", r"\bcrm\b|\bhubspot\b", 2.0),
+    ("payroll", r"\bpayroll\b|\bbenefits administration\b|\bhris\b|\bemployee relations\b|\bonboarding new hires\b", 3.0),
+    ("recruiting", r"\brecruit(?:ing|ment|ers?)\b|\bsourcing candidates\b|\btalent acquisition\b|\bhiring managers\b", 3.0),
+    ("campaigns", r"\bcampaigns?\b|\bsocial media\b|\bseo\b|\bcontent calendar\b", 2.0),
+    ("brand", r"\bbrand(?:ing| awareness| guidelines| strategy| voice| identity)\b", 2.0),
+    ("copywriting", r"\bcopy ?writ\w*|\bpress releases?\b", 3.0),
+    ("patient care", r"\bpatients?\b|\bpatient care\b|\bnursing\b|\bbedside\b|\bclinical care\b|\bmedication\b", 3.0),
+    ("customer success", r"\bcustomer success\b|\baccount management\b|\bupsell\w*|\brenewals\b|\bchurn\b", 2.5),
+    ("support tickets", r"\btickets?\b|\bticket queue\b|\bzendesk\b|\bfreshdesk\b|\bcustomer inquiries\b|\bhelp ?desk\b|"
+                        r"\bresolve customer issues\b", 2.0),
+    ("bookkeeping", r"\bbookkeeping\b|\baccounts (?:payable|receivable)\b|\binvoic\w*|\breconciliation\b", 2.5),
+    ("warehouse", r"\bwarehouse\b|\bforklift\b|\bpick(?:ing)? and pack\w*|\blift (?:up to )?\d+ ?(?:lbs|pounds|kg)\b|"
+                  r"\bshifts?\b", 2.5),
+    ("teaching", r"\bclassroom\b|\blesson plans?\b|\bstudents\b|\bcurriculum\b", 2.0),
+    ("retail", r"\bstore (?:manager|associates?)\b|\bpoint of sale\b|\bcash register\b|\bmerchandis\w*", 2.5),
+)
+_FAMILY_TERMS: Dict[str, Tuple[str, ...]] = {
+    "backend": (r"\bmicro-?services?\b", r"\b(?:rest(?:ful)?|graphql|grpc) apis?\b|\bapis?\b", r"\bback[- ]?end\b",
+                r"\bserver[- ]side\b", r"\bdistributed systems?\b", r"\bpostgres(?:ql)?\b|\bmysql\b", r"\bjava\b(?!script)",
+                r"\bgolang\b", r"\bspring boot\b|\bdjango\b|\bflask\b|\bfastapi\b|\brails\b", r"\bkafka\b|\brabbitmq\b",
+                r"\bredis\b|\bdatabases?\b"),
+    "frontend": (r"\bfront[- ]?end\b", r"\breact(?:\.?js)?\b(?!\s+(?:to|quickly|fast|promptly|calmly))", r"\bvue\b|\bangular\b",
+                 r"\btypescript\b", r"\bcss\b|\bhtml\b", r"\bnext\.?js\b", r"\bweb performance\b|\baccessibility\b",
+                 r"\bui components?\b|\bdesign system\b"),
+    "fullstack": (r"\bfull[- ]?stack\b", r"\bend[- ]to[- ]end features\b", r"\bfront[- ]?end and back[- ]?end\b"),
+    "ml": (r"\bmachine learning\b", r"\bdeep learning\b", r"\bpytorch\b|\btensorflow\b|\bjax\b", r"\bllms?\b",
+           r"\bnlp\b|\bcomputer vision\b", r"\bmodel (?:training|serving|evaluation)\b|\bfine-?tun\w*", r"\bmlops\b",
+           r"\bneural networks?\b|\btransformers\b", r"\bscikit-learn\b"),
+    "data": (r"\bdata pipelines?\b", r"\betl\b|\belt\b", r"\bairflow\b|\bdbt\b", r"\bspark\b|\bpyspark\b",
+             r"\bdata warehouses?\b|\bsnowflake\b|\bbigquery\b|\bredshift\b", r"\bdata model(?:l)?ing\b", r"\bdatabricks\b",
+             r"\bhadoop\b|\bkafka\b"),
+    "devops": (r"\bkubernetes\b|\bk8s\b", r"\bterraform\b|\binfrastructure as code\b", r"\bci ?/ ?cd\b|\bjenkins\b",
+               r"\bansible\b|\bhelm\b", r"\bobservability\b|\bprometheus\b|\bgrafana\b", r"\bsite reliability\b|\bsre\b",
+               r"\bon-call\b|\bincident response\b", r"\bdocker\b"),
+    "mobile": (r"\bios\b", r"\bandroid\b", r"\bswift(?:ui)?\b", r"\bkotlin\b", r"\breact native\b|\bflutter\b",
+               r"\bmobile apps?\b", r"\bxcode\b|\bobjective-c\b"),
+    "security": (r"\bapplication security\b|\bappsec\b", r"\bpenetration test\w*|\bpentest\w*", r"\bthreat model\w*",
+                 r"\bvulnerabilit\w*", r"\bowasp\b", r"\bsiem\b", r"\bsecure (?:code|coding)\b", r"\bcryptograph\w*"),
+    "qa": (r"\btest automation\b", r"\bselenium\b|\bcypress\b|\bplaywright\b|\bappium\b", r"\btest (?:plans?|cases)\b",
+           r"\bregression test\w*", r"\bquality assurance\b|\bqa\b", r"\btest frameworks?\b"),
+    "embedded": (r"\bfirmware\b", r"\bembedded\b", r"\brtos\b", r"\bmicrocontrollers?\b", r"\bdevice drivers?\b",
+                 r"\blinux kernel\b", r"\bfpga\b", r"\bi2c\b|\buart\b|\bspi\b"),
+}
+_ENG_RXS = [(label, re.compile(p, _I), w) for label, p, w in _ENG_TERMS]
+_ANTI_RXS = [(label, re.compile(p, _I), w) for label, p, w in _ANTI_TERMS]
+_FAMILY_RXS = {f: [re.compile(p, _I) for p in ps] for f, ps in _FAMILY_TERMS.items()}
+
+_ROLE_HEAD = (r"about (?:the|this) (?:role|job|position|team|opportunity)|the role|role overview|(?:key )?responsibilities|"
+              r"what you(?:'|’)?ll do|what you will do|your (?:role|impact|responsibilities)|requirements|(?:minimum |preferred )?"
+              r"qualifications|what we(?:'|’)?re looking for|who you are|(?:required )?skills|must[- ]haves?|nice to haves?|"
+              r"job description|in this role|day to day")
+_BOILER_HEAD = (r"about (?:us|[\w&.' -]{1,40})|who we are|our (?:story|mission|values|culture)|(?:our |the )?benefits|perks"
+                r"(?: (?:and|&) benefits)?|what we offer|why join us|why work (?:with|for) us|compensation(?: (?:and|&) benefits)?|"
+                r"equal (?:employment )?opportunit\w*|eeo\b|diversity(?:,? equity)?(?: (?:and|&) inclusion)?|privacy (?:notice|policy)|"
+                r"life at [\w&.' -]{1,30}")
+_HEAD_SPLIT_RX = re.compile(r"(?<=[.!?])\s+(?=(?:" + _ROLE_HEAD + "|" + _BOILER_HEAD + r")\s*:)", _I)
+_ROLE_LINE_RX = re.compile(r"^\W*(?:" + _ROLE_HEAD + r")\b\W*(?::|$)", _I)
+_BOILER_LINE_RX = re.compile(r"^\W*(?:" + _BOILER_HEAD + r")\W*(?::|$)", _I)
+_EEO_RX = re.compile(r"equal opportunity employer|regardless of (?:race|gender|age)|without regard to (?:race|gender)|"
+                     r"reasonable accommodations?", _I)
+
+
+class DescriptionVerdict(NamedTuple):
+    families: List[str]
+    strength: float
+    evidence: str
+
+
+def _as_text(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, (bytes, bytearray)):
+        v = bytes(v[:DESC_SCAN_CHARS * 4]).decode("utf-8", "ignore")
+    return str(v)[:DESC_SCAN_CHARS]
+
+
+def _role_text(text: str) -> str:
+    text = _HEAD_SPLIT_RX.sub("\n", text)
+    keep, skip = [], False
+    for line in text.splitlines():
+        head = line.strip()
+        if _ROLE_LINE_RX.match(head):
+            skip = False
+        elif _BOILER_LINE_RX.match(head):
+            skip = True
+        if not skip and not _EEO_RX.search(line):
+            keep.append(line)
+    return "\n".join(keep)
+
+
+def classify_by_description(title: Any, description: Any) -> Optional[DescriptionVerdict]:
+    try:
+        text = _role_text(_as_text(description))
+    except Exception:
+        return None
+    if not text.strip():
+        return None
+    hits = [(label, w) for label, rx, w in _ENG_RXS if rx.search(text)]
+    if len(hits) < MIN_DISTINCT_TERMS:
+        return None
+    anti = sum(w for _, rx, w in _ANTI_RXS if rx.search(text))
+    words = max(len(text.split()), LEN_BASE_WORDS)
+    strength = (sum(w for _, w in hits) - ANTI_WEIGHT * anti) / (1.0 + LEN_DAMPING * math.log2(words / LEN_BASE_WORDS))
+    if strength < MIN_EVIDENCE:
+        return None
+    scan = _as_text(title) + "\n" + text
+    counts = {f: sum(1 for rx in rxs if rx.search(scan)) for f, rxs in _FAMILY_RXS.items()}
+    top = max(counts.values()) if counts else 0
+    fams = [f for f in FAMILIES if counts.get(f, 0) >= max(FAMILY_MIN_HITS, top * FAMILY_KEEP_RATIO)]
+    fams = sorted(fams, key=lambda f: -counts[f])[:MAX_FAMILIES]
+    fams = [f for f in FAMILIES if f in fams] or ["generic"]
+    evidence = ", ".join(label for label, _ in sorted(hits, key=lambda h: -h[1])[:3])
+    return DescriptionVerdict(fams, round(strength, 2), evidence)
 
 
 # --------------------------------------------------------------------------------------------------- required years parse
@@ -280,28 +488,12 @@ _BANDS = {"strong": (70, 30), "stretch": (40, 29), "other": (10, 29)}  # tier ->
 
 
 def parse_posted(text: str) -> Optional[datetime]:
-    """Best-effort posted-date parse (ISO, epoch seconds/ms, RFC 2822). Returns a naive datetime or None."""
-    s = (text or "").strip()
-    if not s:
-        return None
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
-    try:
-        if m:
-            return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        if s.isdigit() and len(s) in (10, 13):
-            return datetime.fromtimestamp(int(s) / (1000 if len(s) == 13 else 1), tz=timezone.utc).replace(tzinfo=None)
-        d = parsedate_to_datetime(s)
-        return d.replace(tzinfo=None) if d else None
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
+    """Posted value -> timezone-aware UTC datetime, or None when unknown (see posting_time.normalize)."""
+    return posting_time.normalize(text).dt
 
 
 def _recency(posted: str) -> float:
-    d = parse_posted(posted)
-    if d is None:
-        return 0.3
-    days = (datetime.now() - d).days
-    return 1.0 if days <= 0 else max(0.0, 1.0 - min(days, 60) / 60.0)
+    return posting_time.recency(posting_time.normalize(posted))
 
 
 def _fmt(n: float) -> str:
@@ -330,12 +522,23 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
     """Fit of one job. `company_domains` maps company name -> {domain: strength} (see engine.company_domain_map); domains only
     change the result when profile.domain_mode is prefer/focus and profile.domains is non-empty."""
     title = job.title or ""
-    fams = title_families(title)
-    if not fams:
+    signal = title_signal(title)
+    if signal == "excluded":
         return Fit(tier="excluded", score=0, reasons=["not a software engineering role"])
+    desc = job.description
+    inferred = None
+    if signal == "family":
+        fams = title_families(title)
+    elif desc is None:
+        return Fit(tier="other", score=_BANDS["other"][0], level=title_level(title), reasons=["unusual title: description needed"],
+                   needs_description=True)
+    else:
+        inferred = classify_by_description(title, desc)
+        if inferred is None:
+            return Fit(tier="excluded", score=0, reasons=["not a software engineering role"])
+        fams = list(inferred.families)
     yoe = float(profile.yoe)
     level = title_level(title)
-    desc = job.description
     req = parse_required_yoe(desc) if desc else None
     req_lo = req[0] if req else None
     hard: List[str] = []
@@ -350,6 +553,8 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
             hard.append(f"excluded word '{w}'")
 
     # --- role family ---
+    if inferred is not None:
+        good.append("role inferred from the description: " + inferred.evidence)
     targets: Set[str] = set(profile.families or [])
     if not targets or "generic" in targets:
         good.append("role: engineer" if fams == ["generic"] else "role: " + "/".join(fams))
@@ -426,6 +631,8 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
         tier = "stretch"
     else:
         tier = "strong"
+    if inferred is not None and tier == "strong" and inferred.strength < STRONG_VERDICT:
+        tier = "stretch"
 
     # --- industry domains (never demote in prefer; focus: a strong job with a domain signal outside yours -> stretch) ---
     dstr = job_domain_strengths(job, company_domains)

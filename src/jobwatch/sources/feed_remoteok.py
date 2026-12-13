@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import List
 
+from jobwatch import posting_time
 from jobwatch.models import Job, Profile
 from jobwatch.sources._common import SourceInfo, clean, epoch_iso, iso, jget, looks_engineering, remote_location
 
@@ -18,9 +19,12 @@ def parse(data: list) -> List[Job]:
         if not looks_engineering(j["position"]):
             continue
         lo, hi = j.get("salary_min"), j.get("salary_max")
+        dated = iso(j.get("date"))
+        posted = dated or epoch_iso(j.get("epoch"))
         out.append(Job(source=NAME, company=j.get("company") or "RemoteOK", token=NAME, id=str(j["id"]), title=j["position"],
                        location=remote_location(j.get("location", "")), url=j.get("url") or j.get("apply_url") or "",
-                       apply_url=j.get("url") or "", posted=iso(j.get("date")) or epoch_iso(j.get("epoch")),
+                       apply_url=j.get("url") or "", posted=posted,
+                       posted_conf=posting_time.EXACT if posted and not dated else "",
                        description=clean(j.get("description", "")) or None, remote=True,
                        salary=f"${lo}-${hi}" if lo and hi else ""))
     return out

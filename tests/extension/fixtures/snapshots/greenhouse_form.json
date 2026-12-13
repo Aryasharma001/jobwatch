@@ -1,0 +1,367 @@
+{
+  "records": [
+    {
+      "ref": "id:first_name",
+      "label": "First Name",
+      "signals": {
+        "label": "First Name",
+        "aria": "",
+        "placeholder": "",
+        "name": "first_name",
+        "id": "first_name",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:last_name",
+      "label": "Last Name",
+      "signals": {
+        "label": "Last Name",
+        "aria": "",
+        "placeholder": "",
+        "name": "last_name",
+        "id": "last_name",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:email",
+      "label": "Email",
+      "signals": {
+        "label": "Email",
+        "aria": "",
+        "placeholder": "",
+        "name": "email",
+        "id": "email",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:phone",
+      "label": "Phone",
+      "signals": {
+        "label": "Phone",
+        "aria": "",
+        "placeholder": "",
+        "name": "phone",
+        "id": "phone",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "tel",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:candidate-location",
+      "label": "Location (City)",
+      "signals": {
+        "label": "Location (City)",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "candidate-location",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "combobox",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:resume",
+      "label": "Resume/CV",
+      "signals": {
+        "label": "Resume/CV",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "resume",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "file",
+      "type": "file",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:cover_letter",
+      "label": "Cover Letter",
+      "signals": {
+        "label": "Cover Letter",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "cover_letter",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "file",
+      "type": "file",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000001",
+      "label": "LinkedIn Profile",
+      "signals": {
+        "label": "LinkedIn Profile",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000001",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000003",
+      "label": "Do you currently or have you previously worked for Acme Corp?",
+      "signals": {
+        "label": "Do you currently or have you previously worked for Acme Corp?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000003",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "I am currently employed by Acme Corp",
+          "text": "I am currently employed by Acme Corp"
+        },
+        {
+          "value": "I was previously employed by Acme Corp",
+          "text": "I was previously employed by Acme Corp"
+        },
+        {
+          "value": "I have never been employed by Acme Corp, nor have I performed services for Acme Corp as a contractor",
+          "text": "I have never been employed by Acme Corp, nor have I performed services for Acme Corp as a contractor"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000004",
+      "label": "Privacy Notice",
+      "signals": {
+        "label": "Privacy Notice",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000004",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "I acknowledge that I have read the Privacy Notice",
+          "text": "I acknowledge that I have read the Privacy Notice"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000005",
+      "label": "Do you have more than 3+ years of experience?",
+      "signals": {
+        "label": "Do you have more than 3+ years of experience?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000005",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "Yes",
+          "text": "Yes"
+        },
+        {
+          "value": "No",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000008",
+      "label": "Are you subject to any of the following sanctions or restrictions?",
+      "signals": {
+        "label": "Are you subject to any of the following sanctions or restrictions?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000008",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "I am a sanctioned individual",
+          "text": "I am a sanctioned individual"
+        },
+        {
+          "value": "I am a restricted party",
+          "text": "I am a restricted party"
+        },
+        {
+          "value": "None of the above",
+          "text": "None of the above"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000009",
+      "label": "What do you identify as?",
+      "signals": {
+        "label": "What do you identify as?",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000009",
+        "autocomplete": "off",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "select",
+      "type": "combobox",
+      "required": true,
+      "options": [
+        {
+          "value": "Man",
+          "text": "Man"
+        },
+        {
+          "value": "Woman",
+          "text": "Woman"
+        },
+        {
+          "value": "Non-binary",
+          "text": "Non-binary"
+        },
+        {
+          "value": "Prefer not to say",
+          "text": "Prefer not to say"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000010",
+      "label": "Achievements you are proud of",
+      "signals": {
+        "label": "Achievements you are proud of",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000010",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "textarea",
+      "type": "textarea",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:question_9000016",
+      "label": "University",
+      "signals": {
+        "label": "University",
+        "aria": "",
+        "placeholder": "",
+        "name": "",
+        "id": "question_9000016",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Software Engineer, Platform"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": [
+    {
+      "ref": "id:security-code",
+      "reason": "hidden"
+    }
+  ]
+}

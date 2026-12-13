@@ -1,4 +1,5 @@
-"""Jobs area: GET /jobs (filters, pagination), GET /job/<id> (detail) and POST /job/<id>/<action>. HTTP in, HTTP out.
+"""Jobs area: GET /jobs (filters, pagination), GET /job/<id> (detail), POST /job/<id>/<action> and
+POST /job/<id>/extension[/cancel] (the browser extension's queue). HTTP in, HTTP out.
 
 Filter parsing, listing and the POST actions are copied from the legacy App handlers so query parameters, form fields, flashes and
 redirects behave exactly as before; only the rendering moved to views/jobs.py and views/job_detail.py.
@@ -11,11 +12,13 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from ... import engine
+from ...ext import queue as ext_queue
 from ...models import FAMILIES
 from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import job_detail as detail_view
 from ..views import jobs as jobs_view
+from . import _shared
 
 PER_PAGE = 25
 TIER_SETS = {"fit": ["strong", "stretch"], "strong": ["strong"], "stretch": ["stretch"], "all": ["strong", "stretch", "other"]}
@@ -139,8 +142,10 @@ def job_page(app: Any, req: Req, jid: str) -> Resp:
         return app.not_found()
     mine = my_domains(webapp.domain_taxonomy()[1])
     row = jobs_view.job_row(j, mine, app.applyable(str(j.get("source") or "")))
+    paired = bool(_shared.ext_status(app.store).get("paired"))
     vm = detail_view.JobDetail(job=row, now=time.time(), description=str(j.get("description") or "").strip(),
-                               timeline=timeline(app.store, j), related=related(app.store, j, mine))
+                               timeline=timeline(app.store, j), related=related(app.store, j, mine),
+                               ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)))
     ctx = app._ctx(req.path)
     return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
 
@@ -170,8 +175,40 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
     return redirect(nxt)
 
 
+def send_to_extension(app: Any, req: Req, jid_s: str) -> Resp:
+    """Queue the job for the paired extension (it picks it up from /api/ext/next). Off-limits sites are refused by ext.queue."""
+    jid = int(jid_s)
+    nxt = safe_next(req.f("next", "/job/%d" % jid))
+    job = app.store.get_job(jid)
+    if not job:
+        return app.not_found()
+    if not _shared.ext_status(app.store).get("paired"):
+        app.flash("Pair the browser extension in Settings first.", "warn")
+    elif ext_queue.add(app.store, jid):
+        app.flash("Sent. Waiting for the extension: open its popup in Chrome or Edge.", "ok")
+    elif ext_queue.off_limits(dict(job)):
+        app.flash("The extension cannot take this job: its site is one jobwatch never automates. Open the posting and apply "
+                  "there.", "warn")
+    else:
+        app.flash("The extension cannot take this job: its posting address is not a plain https site address. Open the "
+                  "posting and apply there.", "warn")
+    return redirect(nxt)
+
+
+def cancel_extension(app: Any, req: Req, jid_s: str) -> Resp:
+    jid = int(jid_s)
+    nxt = safe_next(req.f("next", "/job/%d" % jid))
+    if not app.store.get_job(jid):
+        return app.not_found()
+    ext_queue.remove(app.store, jid)
+    app.flash("Taken back from the extension.", "ok")
+    return redirect(nxt)
+
+
 ROUTES = [
     ("GET", "/jobs", jobs_page),
+    ("POST", re.compile(r"/job/(\d+)/extension"), send_to_extension),
+    ("POST", re.compile(r"/job/(\d+)/extension/cancel"), cancel_extension),
     ("GET", re.compile(r"/job/(\d+)"), job_page),
     ("POST", re.compile(r"/job/(\d+)/(" + "|".join(JOB_ACTIONS) + ")"), job_action),
 ]

@@ -5,11 +5,12 @@ from .components import (AlertItem, ChipLink, Choice, Column, FunnelStep, ICON_N
                          alert_feed, briefing, button, check, chip, chip_bar, choices, domain_chips, empty, external_link,
                          field, fieldset, fig, fit_meter, flash, form_actions, funnel, icon, ledger, link_button, meta_list,
                          meter, notice, page_head, page_index, path_check, post_form, progress_bar, prose, search_field, section, sparkline, stamp,
-                         stat, state_stamp, stats, status_stamp, sweep, tier_stamp, verdict_note, verdict_stamp, wire)
+                         stat, state_stamp, stats, status_stamp, sweep, tally, Tally, tier_stamp, verdict_note, verdict_stamp, wire)
 from .components.stamps import STAMP_VARIANTS, STATUS_LABELS
 from .context import Ctx
 from .html import Markup, el, join, tpl
 from .shell import document
+from ..views import _resume
 
 SWATCHES = ("paper", "surface", "sunken", "rule", "rule-strong", "ink", "ink-2", "ink-3", "signal", "signal-wash",
             "fit-strong", "fit-stretch", "fit-other")
@@ -69,8 +70,12 @@ def _figures() -> Markup:
     brief = briefing(tpl("Since you last looked, {a} new strong fits arrived and {b} things need you.", a=fig(14), b=fig(3, True)),
                      [link_button("/jobs?tier=strong", "Review strong fits", "primary"), link_button("/needs-you", "Answer 3 questions")],
                      note="Last check 4 minutes ago. Nothing was submitted without a confirmation.")
+    queues = tally([Tally("Auto queue", tpl("{w} waiting, {r} running", w=fig(4), r=fig(1)), "/applications?status=QUEUED"),
+                    Tally("Needs you", fig(3, True), "/needs-you", signal=True), Tally("Discovery", "last run 14:05, 6 added")],
+                   "Queues")
     return join([section("Briefing", brief, level=3, id="g-briefing"),
                  section("Stats and sparkline", row, level=3, id="g-stats"),
+                 section("Tally", queues, level=3, id="g-tally"),
                  section("Funnel", steps, level=3, id="g-funnel")])
 
 
@@ -123,7 +128,23 @@ def _forms(ctx: Ctx) -> Markup:
                  el("p", "Daily cap", class_="field__label"), meter("Applications today", 4, 10, high=8), class_="gallery-bars"),
               form_actions(button("Save", "primary", type_="submit"), button("Cancel", "ghost")),
               method="post", action="/_design", class_="form")
-    return section("Fields and forms", form, level=3, id="g-forms")
+    return join([section("Fields and forms", form, level=3, id="g-forms"), _resume_states(ctx)])
+
+
+def _resume_states(ctx: Ctx) -> Markup:
+    items = (_resume.Suggestion("rule:kafka", "Years of experience with Kafka", "3 years", 0.72,
+                                "Built event pipelines on Kafka for 3 years at Acme Corp"),
+             _resume.Suggestion("degree", "Highest degree", "B.Tech in Computer Science", 0.6,
+                                "B.Tech, Computer Science, Northwind Institute of Technology, 2019"),
+             _resume.Suggestion("city", "Current city", "Bengaluru", 0.91, "Test User, Bengaluru, India", False))
+    return el("div",
+              _resume.settings_section(ctx, _resume.ResumeVM(True, True, items), id="g-resume-list", level=3,
+                                       title="Resume suggestions, waiting"),
+              _resume.settings_section(ctx, _resume.ResumeVM(True, True, ()), id="g-resume-empty", level=3,
+                                       title="Resume suggestions, nothing to confirm"),
+              _resume.settings_section(ctx, _resume.ResumeVM(True, False), id="g-resume-none", level=3,
+                                       title="Resume suggestions, no resume"),
+              class_="stack")
 
 
 def _data(ctx: Ctx) -> Markup:

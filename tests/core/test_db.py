@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -228,7 +228,7 @@ class TestListJobs(StoreCase):
     def setUp(self):
         super().setUp()
         self.today = datetime.now().strftime("%Y-%m-%d")
-        d = lambda n: (datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d")  # noqa: E731
+        d = lambda n: (datetime.now(timezone.utc) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
         rows = [
             (mk(1, "Backend Engineer I", "Acme Corp", location="Bengaluru, India", posted=d(1)),
              Fit("strong", 90, "entry", ["backend"], 1, ["a"])),
@@ -331,6 +331,15 @@ class TestListJobs(StoreCase):
         self.assertEqual(sorted(self.jids(since=cut)), ["1", "3", "4", "7"])  # undated job counts by first_seen (today)
         self.assertEqual(sorted(self.jids(since=cut + "T00:00:00")), ["1", "3", "4", "7"])
         self.assertEqual(sorted(self.jids(since=self.today, tiers=list(TIERS))), ["6", "7"])
+
+    def test_since_is_a_time_window_not_a_calendar_day(self):
+        now = datetime.now(timezone.utc)
+        stamp = lambda h: (now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        a, b = self.add([mk(20, posted=stamp(2)), mk(21, posted=stamp(30))])
+        day = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")      # what the web 'last 24 hours' sends
+        got = [r["id"] for r in self.s.list_jobs(since=day, limit=100)]
+        self.assertIn(a, got)
+        self.assertNotIn(b, got)
 
     def test_combined_filters_and_count_agree(self):
         kw = dict(tiers=["strong", "stretch", "other"], location="India", q="engineer", sort="score")
@@ -749,7 +758,7 @@ class TestVerdictColumns(StoreCase):
         c.close()
         s = Store(path)
         try:
-            self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], dbmod.SCHEMA_VERSION)
             row = s.get_job(1)
             self.assertEqual((row["title"], row["state"], row["domains"], row["app_status"]),
                              ("Backend Engineer", "saved", ["fintech"], "FILLED"))
@@ -800,6 +809,177 @@ class TestVerdictColumns(StoreCase):
         future = (datetime.now() + timedelta(days=1)).isoformat(timespec="seconds")
         self.assertEqual(self.s.recent_application_companies(future), set())
         self.assertEqual(sorted(r["company"] for r in self.s.applied_job_identities()), ["Acme Corp", "Example Labs", "Globex"])
+
+
+class TestPostingTime(StoreCase):
+    def row(self, i):
+        return self.s._conn.execute("SELECT posted, posted_ts, posted_conf, sort_date FROM jobs WHERE id=?", (i,)).fetchone()
+
+    def test_columns_are_filled_in_utc(self):
+        a, b, c = self.add([mk(1, posted="2026-12-10T08:30:00-08:00"), mk(2, posted="2026-12-10"), mk(3, posted="")])
+        self.assertEqual(tuple(self.row(a)), ("2026-12-10T08:30:00-08:00", "2026-12-10T16:30:00Z", "exact", "2026-12-10T16:30:00Z"))
+        self.assertEqual(tuple(self.row(b))[1:], ("2026-12-10T00:00:00Z", "date_only", "2026-12-10T00:00:00Z"))
+        r = self.row(c)
+        self.assertEqual((r["posted_ts"], r["posted_conf"]), ("", "unknown"))
+        first_seen = self.s.get_job(c)["first_seen"]
+        self.assertEqual(r["sort_date"], datetime.fromisoformat(first_seen).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual((self.s.get_job(a)["posted_ts"], self.s.get_job(a)["posted_conf"]), ("2026-12-10T16:30:00Z", "exact"))
+
+    def test_same_day_jobs_order_by_time_of_day(self):
+        late, early = self.add([mk(1, posted="2026-12-10T07:00:00Z"), mk(2, posted="2026-12-10T21:00:00Z")])
+        self.assertEqual([r["id"] for r in self.s.list_jobs(sort="newest")], [early, late])
+
+    def test_offset_times_compare_in_utc(self):
+        a, b = self.add([mk(1, posted="2026-12-10T23:00:00-08:00"), mk(2, posted="2026-12-11T05:00:00+05:30")])
+        self.assertEqual([r["id"] for r in self.s.list_jobs(sort="newest")], [a, b])   # 07:00Z on the 11th beats 23:30Z on the 10th
+
+    def test_unknown_date_falls_back_to_first_seen(self):
+        old_dated, undated = self.add([mk(1, posted="2026-11-01T10:00:00Z"), mk(2, posted="not a date")])
+        new_dated = self.add([mk(3, posted=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))])[0]
+        self.assertEqual([r["id"] for r in self.s.list_jobs(sort="newest")][-1], old_dated)
+        self.assertEqual(set(r["id"] for r in self.s.list_jobs(sort="newest")[:2]), {undated, new_dated})
+
+    def test_future_and_epoch_zero_dates_count_as_unknown(self):
+        a, b = self.add([mk(1, posted="2099-01-01T00:00:00Z"), mk(2, posted="0")])
+        self.assertEqual((self.row(a)["posted_conf"], self.row(b)["posted_conf"]), ("unknown", "unknown"))
+        self.assertFalse(self.row(a)["sort_date"].startswith("2099"))
+
+    def test_later_real_date_upgrades_an_unknown_one_only(self):
+        (i,) = self.add([mk(1, posted="")])
+        self.assertEqual(self.add([mk(1, posted="2026-12-09T10:00:00Z")]), [])
+        self.assertEqual(tuple(self.row(i)), ("2026-12-09T10:00:00Z", "2026-12-09T10:00:00Z", "exact", "2026-12-09T10:00:00Z"))
+        self.add([mk(1, posted="2026-12-12T10:00:00Z")])                  # a known date is never overwritten
+        self.assertEqual(self.row(i)["posted_ts"], "2026-12-09T10:00:00Z")
+        self.add([mk(1, posted="")])
+        self.assertEqual(self.row(i)["posted_conf"], "exact")
+
+    def test_apply_candidates_newest_first_then_score(self):
+        old_best, new_low, new_high = self.add(
+            [mk(1, posted="2026-12-01T10:00:00Z"), mk(2, posted="2026-12-12T10:00:00Z"), mk(3, posted="2026-12-12T10:00:00Z")],
+            [fit("strong", 99), fit("strong", 70), fit("strong", 90)])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [new_high, new_low, old_best])
+        self.assertEqual(self.s.apply_candidates(["greenhouse"])[0]["posted_conf"], "exact")
+
+    def test_v3_database_without_posting_columns_is_backfilled(self):
+        import sqlite3
+        path = Path(self._tmp.name) / "v3" / "jobwatch.db"
+        path.parent.mkdir()
+        c = sqlite3.connect(str(path))
+        c.execute(_V2_JOBS[:-1] + ", apply_verdict TEXT NOT NULL DEFAULT '', apply_reason TEXT NOT NULL DEFAULT '')")
+        for n, (posted, seen) in enumerate([("2026-12-10T08:30:00+05:30", "2026-12-10T09:00:00"), ("", "2026-12-11T09:00:00"),
+                                            ("Wed, 09 Dec 2026 10:00:00 +0000", "2026-12-09T12:00:00")], 1):
+            c.execute("INSERT INTO jobs(key, source, token, job_id, title, tier, score, posted, sort_date, first_seen) "
+                      "VALUES(?, 'greenhouse', 'acme', ?, 'Backend Engineer', 'strong', 80, ?, ?, ?)",
+                      (f"greenhouse:acme:{n}", str(n), posted, seen[:10], seen))
+        c.execute("PRAGMA user_version=3")
+        c.commit()
+        c.close()
+        s = Store(path)
+        try:
+            self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], dbmod.SCHEMA_VERSION)
+            rows = {r["job_id"]: r for r in s._conn.execute("SELECT job_id, posted_ts, posted_conf, sort_date FROM jobs")}
+            self.assertEqual((rows["1"]["posted_ts"], rows["1"]["posted_conf"]), ("2026-12-10T03:00:00Z", "exact"))
+            self.assertEqual((rows["3"]["posted_ts"], rows["3"]["sort_date"]), ("2026-12-09T10:00:00Z", "2026-12-09T10:00:00Z"))
+            seen_utc = datetime(2026, 12, 11, 9, 0).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.assertEqual((rows["2"]["posted_ts"], rows["2"]["posted_conf"], rows["2"]["sort_date"]), ("", "unknown", seen_utc))
+            self.assertEqual(s.upsert_jobs([mk(2, posted="2026-12-11T01:00:00Z")], [fit()]), [])
+            self.assertEqual(s.get_job(2)["posted_ts"], "2026-12-11T01:00:00Z")
+        finally:
+            s.close()
+        Store(path).close()
+
+
+class TestIdentityIndex(StoreCase):
+    def test_index_maps_every_layer_with_one_query(self):
+        from jobwatch import dedupe
+        gh = Job("greenhouse", "Acme Corp", "acme", "1", "Sr. Backend Engineer", location="Bengaluru, India",
+                 url="https://example.com/acme/1", apply_url="https://boards.greenhouse.io/acme/jobs/1")
+        a, b = self.add([gh, mk(2, source="remoteok", token="remoteok", location="Remote")])
+        sql = []
+        self.s._conn.set_trace_callback(sql.append)
+        try:
+            idx = self.s.identity_index()
+        finally:
+            self.s._conn.set_trace_callback(None)
+        self.assertEqual(len([q for q in sql if q.lstrip().upper().startswith("SELECT")]), 1)
+        self.assertEqual(idx[("key", "greenhouse:acme:1")], a)
+        self.assertEqual(idx[("ats", "greenhouse", "acme", "1")], a)
+        self.assertEqual(idx[dedupe.canonical_url("https://example.com/acme/1")], a)
+        self.assertEqual(idx[("acme", "senior backend engineer", dedupe.norm_location("Bengaluru, India"))], a)
+        self.assertEqual(idx[("acme", "software engineer 1", "remote")], b)
+        self.assertEqual(idx[("meta", b)], (dedupe.RANK_FEED, "unknown"))
+
+    def test_index_window_uses_last_seen(self):
+        a = self.add([mk(1)])[0]
+        self.s._conn.execute("UPDATE jobs SET last_seen=? WHERE id=?", ((datetime.now() - timedelta(days=200)).isoformat(), a))
+        self.assertEqual(self.s.identity_index(days=120), {})
+        self.assertEqual(self.s.identity_index(days=365)[("key", "greenhouse:acme:1")], a)
+
+    def test_index_feeds_dedupe(self):
+        from jobwatch import dedupe
+        self.add([mk(1, title="Backend Engineer")])
+        dup = Job("remoteok", "Acme Corp.", "remoteok", "9", "Backend Engineer", location="Bengaluru, India")
+        r = dedupe.dedupe_jobs([dup, mk(2, title="Frontend Engineer")], self.s.identity_index())
+        self.assertEqual(([j.key for j in r.kept], [w for _, w, _ in r.dropped]), (["greenhouse:acme:2"], ["stored:identity"]))
+
+
+class TestUpgradeJob(StoreCase):
+    def row(self, i):
+        return self.s._conn.execute("SELECT key, url, apply_url, posted, posted_ts, posted_conf, sort_date, description FROM jobs "
+                                    "WHERE id=?", (i,)).fetchone()
+
+    def test_better_source_replaces_urls_and_keeps_key(self):
+        a = self.add([mk(1, source="remoteok", token="remoteok")])[0]
+        ats_url = "https://job-boards.greenhouse.io/acme/jobs/1"
+        self.assertTrue(self.s.upgrade_job(a, url=ats_url, apply_url=ats_url, source_rank=3))
+        r = self.row(a)
+        self.assertEqual((r["key"], r["url"], r["apply_url"]), ("remoteok:remoteok:1", ats_url, ats_url))
+        self.assertFalse(self.s.upgrade_job(a, url="https://other.example.com/1", apply_url="https://other.example.com/1",
+                                            source_rank=2))
+        self.assertEqual(self.row(a)["url"], ats_url)
+
+    def test_equal_or_worse_source_never_replaces_urls(self):
+        a = self.add([mk(1)])[0]
+        before = tuple(self.row(a))
+        self.assertFalse(self.s.upgrade_job(a, url="https://x.example.com/1", apply_url="https://x.example.com/1", source_rank=3))
+        self.assertFalse(self.s.upgrade_job(a, url="https://x.example.com/1", source_rank=1))
+        self.assertFalse(self.s.upgrade_job(a, url="", apply_url="", description="", posted=""))
+        self.assertEqual(tuple(self.row(a)), before)
+
+    def test_posting_time_only_improves(self):
+        a, b = self.add([mk(1, posted=""), mk(2, posted="2026-12-10T08:00:00Z")])
+        self.assertTrue(self.s.upgrade_job(a, posted="2026-12-09", posted_conf="date_only"))
+        self.assertEqual(tuple(self.row(a))[3:7], ("2026-12-09", "2026-12-09T00:00:00Z", "date_only", "2026-12-09T00:00:00Z"))
+        self.assertTrue(self.s.upgrade_job(a, posted="2026-12-09T10:15:00Z", posted_conf="exact"))
+        self.assertEqual(self.row(a)["posted_conf"], "exact")
+        self.assertFalse(self.s.upgrade_job(a, posted="2026-12-01", posted_conf="date_only"))
+        self.assertFalse(self.s.upgrade_job(b, posted="2026-12-01T00:00:00Z", posted_conf="exact"))
+        self.assertFalse(self.s.upgrade_job(b, posted="3 days ago", posted_conf="inferred"))
+        self.assertEqual(self.row(b)["posted_ts"], "2026-12-10T08:00:00Z")
+        self.assertFalse(self.s.upgrade_job(a, posted="not a date"))
+
+    def test_explicit_posted_ts(self):
+        a = self.add([mk(1, posted="")])[0]
+        self.assertTrue(self.s.upgrade_job(a, posted="2026-12-09T10:15:00+05:30", posted_ts="2026-12-09T04:45:00Z",
+                                           posted_conf="exact"))
+        self.assertEqual((self.row(a)["posted_ts"], self.row(a)["sort_date"]), ("2026-12-09T04:45:00Z", "2026-12-09T04:45:00Z"))
+
+    def test_description_fills_and_grows_but_never_blanks(self):
+        a = self.add([mk(1)])[0]
+        self.assertTrue(self.s.upgrade_job(a, description="short text"))
+        self.assertFalse(self.s.upgrade_job(a, description="tiny"))
+        self.assertFalse(self.s.upgrade_job(a, description=""))
+        self.assertTrue(self.s.upgrade_job(a, description="a much longer description text"))
+        self.assertEqual(self.row(a)["description"], "a much longer description text")
+
+    def test_blank_url_is_filled(self):
+        a = self.add([Job("remoteok", "Acme Corp", "remoteok", "1", "Backend Engineer")])[0]
+        self.assertTrue(self.s.upgrade_job(a, url="https://example.com/1", apply_url="https://example.com/1/apply"))
+        self.assertEqual((self.row(a)["url"], self.row(a)["apply_url"]), ("https://example.com/1", "https://example.com/1/apply"))
+
+    def test_unknown_job(self):
+        self.assertFalse(self.s.upgrade_job(999, description="x"))
+
 
 if __name__ == "__main__":
     unittest.main()

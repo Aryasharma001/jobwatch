@@ -1,0 +1,31 @@
+Test User
+Senior Software Engineer
+Bengaluru, India | test@example.com | +91 98765 43210
+linkedin.com/in/test-user | https://github.com/testuser | https://testuser.example.dev
+
+SUMMARY
+Backend engineer with 6+ years of experience building distributed systems.
+
+EXPERIENCE
+Senior Software Engineer, Acme Corp          Jan 2021 - Present
+- Built services in Python and Go (golang) on Kubernetes (k8s) and AWS.
+- Data stored in Postgres and Redis; events on Kafka.
+
+Software Engineer | Example Labs | Mar 2018 – Dec 2021
+- Java and Spring Boot services backed by MySQL.
+
+Software Engineering Intern at Sample Systems
+Jun 2017 - Aug 2017
+- JS dashboards with React.
+
+EDUCATION
+Bachelor of Technology in Computer Science
+Acme University, 2014 - 2018
+
+SKILLS
+Languages: Python (6 years), Java (4 yrs), Go, JS, TypeScript
+Cloud & Tools: AWS, Docker, k8s, Terraform, Git
+Databases: Postgres, MySQL, Redis
+
+CERTIFICATIONS
+AWS Certified Solutions Architect – Associate (2022)

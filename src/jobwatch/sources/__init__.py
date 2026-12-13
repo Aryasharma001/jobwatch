@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from jobwatch import net
+from jobwatch import dedupe, net
 from jobwatch.models import Company, Job, Profile
 from jobwatch.sources import (ats_amazon, ats_ashby, ats_bamboohr, ats_breezy, ats_gem, ats_greenhouse, ats_lever, ats_personio, ats_radancy,
                               ats_recruitee, ats_rippling, ats_smartrecruiters, ats_teamtailor, ats_workable, ats_workday,
@@ -200,14 +200,11 @@ def feed_status() -> Dict[str, dict]:
         return {k: dict(v) for k, v in _feed_status.items()}
 
 
-def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
-
-
 def fetch_market_feeds(profile: Profile, on_error: Optional[Callable[[str, Exception], None]] = None,
                        settings: Optional[dict] = None) -> List[Job]:
     """Broad non-company feeds (remote boards, HN 'Who is hiring'). One feed failing never loses the others; raises SourceError only
-    when every feed that ran failed. Cross-feed duplicates (same company + title) are dropped. `settings` carries optional keys
+    when every feed that ran failed. Cross-feed duplicates (dedupe.dedupe_jobs: same ATS posting, URL or company + title +
+    compatible location) are dropped. `settings` carries optional keys
     for keyed feeds (adzuna_app_id + adzuna_app_key); a keyed feed without its keys is skipped (status "skipped") and never
     makes a request. Key values never appear in feed_status, errors or logs."""
     def run(name):
@@ -221,19 +218,15 @@ def fetch_market_feeds(profile: Profile, on_error: Optional[Callable[[str, Excep
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = list(ex.map(run, names))
     status = {n: {"jobs": 0, "error": None, "skipped": "no API key in Settings"} for n in FEEDS if n not in names}
-    jobs, seen, errors = [], set(), []
+    found, errors = [], []
     for name, got, err in results:
         status[name] = {"jobs": len(got), "error": None if err is None else f"{type(err).__name__}: {str(err)[:160]}"}
         if err is not None:
             errors.append((name, err))
             if on_error:
                 on_error(name, err)
-        for j in got:
-            k = (_norm(j.company), _norm(j.title))
-            if k in seen:
-                continue
-            seen.add(k)
-            jobs.append(j)
+        found.extend(got)
+    jobs = dedupe.dedupe_jobs(found).kept
     with _feed_lock:
         _feed_status.clear()
         _feed_status.update(status)

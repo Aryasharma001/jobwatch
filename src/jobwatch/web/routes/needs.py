@@ -1,4 +1,6 @@
-"""Needs you: GET /needs-you (the queue) and POST /needs-you/<id> (save answers, optionally remember them, apply again)."""
+"""Needs you: GET /needs-you (the queue, newest posting first like the engine's apply order), POST /needs-you/<id> (save
+answers, optionally remember them, apply again) and POST /needs-you/next (the next waiting job into the visible assist lane,
+only on that explicit click)."""
 from __future__ import annotations
 
 import re
@@ -8,6 +10,7 @@ from typing import Any, List
 from ... import engine
 from ..routing import Req, Resp, redirect
 from ..views import needs as view
+from . import _shared
 
 
 def label_regex(label: str) -> str:
@@ -32,28 +35,51 @@ def _waiting_jobs(app: Any) -> List[dict]:
         j = app.store.get_job(int(jid)) if jid is not None else None
         if j and j.get("state") != "dismissed" and all(x["id"] != j["id"] for x in jobs):
             jobs.append(j)
+    try:
+        jobs.sort(key=engine.apply_order_key)
+    except Exception:
+        pass
     return jobs
 
 
-def _item(app: Any, job: dict, questions: list, err: Any) -> view.NeedItem:
+def _item(app: Any, job: dict, questions: list, err: Any, ext: Any) -> view.NeedItem:
     qs = tuple(view.Question(i, q["label"], q["kind"], tuple(q["options"]), bool(q["required"])) for i, q in enumerate(questions))
     return view.NeedItem(job_id=int(job["id"]), title=str(job.get("title") or ""), company=str(job.get("company") or ""),
                          location=str(job.get("location") or ""), tier=str(job.get("tier") or ""), score=job.get("score"),
                          note=str(job.get("app_note") or ""), reason=str(job.get("apply_reason") or ""),
                          url=str(job.get("url") or job.get("apply_url") or ""), questions=qs, error=str(err or ""),
-                         can_apply=app.applyable(job.get("source", "")))
+                         can_apply=app.applyable(job.get("source", "")), ext=ext)
 
 
 def needs_page(app: Any, req: Req) -> Resp:
     jobs = _waiting_jobs(app)
     answers = app._answers()
     items: List[view.NeedItem] = []
+    paired, queued = bool(_shared.ext_status(app.store).get("paired")), _shared.ext_queued(app.store)
     if jobs:
         with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:
             for j, (qs, err) in zip(jobs, ex.map(lambda j: app._plan_for(j, answers), jobs)):
-                items.append(_item(app, j, qs or [], err))
+                items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued)))
+    q = _shared.queue_counts(app.store)
+    queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
+                         next_job_id=q["next_job_id"])
     ctx = app._ctx(req.path)
-    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode())), headers={"Cache-Control": "no-store"})
+    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues)), headers={"Cache-Control": "no-store"})
+
+
+def needs_next(app: Any, req: Req) -> Resp:
+    jid = _shared.queue_counts(app.store)["next_job_id"]
+    j = app.store.get_job(jid) if jid is not None else None
+    if not j:
+        app.flash("Nothing is waiting for you right now.", "info")
+    elif not app.applyable(j.get("source", "")):
+        app.flash("jobwatch cannot fill applications on %s's site. Use Open posting and apply there."
+                  % (j.get("company") or "this job"), "warn")
+    elif engine.APPLY.submit(app.store, int(j["id"]), origin="ui"):
+        app.flash("Opening %s in the browser window. Finish it there and click Submit." % (j.get("title") or "the next job"), "ok")
+    else:
+        app.flash("That application is already open or queued.", "info")
+    return redirect("/needs-you")
 
 
 def needs_submit(app: Any, req: Req, jid: str) -> Resp:
@@ -101,5 +127,6 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
 
 ROUTES = [
     ("GET", "/needs-you", needs_page),
+    ("POST", "/needs-you/next", needs_next),
     ("POST", re.compile(r"/needs-you/(\d+)"), needs_submit),
 ]

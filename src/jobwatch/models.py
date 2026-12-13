@@ -40,6 +40,7 @@ class Job:
     description: Optional[str] = None   # plain text. None = not fetched yet (use sources.get_description)
     remote: bool = False
     salary: str = ""
+    posted_conf: str = ""  # posting_time confidence when the adapter knows it; "" = infer from `posted`
 
     @property
     def key(self) -> str:

@@ -1,0 +1,256 @@
+{
+  "records": [
+    {
+      "ref": "id:full-name",
+      "label": "Full name",
+      "signals": {
+        "label": "Full name",
+        "aria": "",
+        "placeholder": "Jane Doe",
+        "name": "full_name",
+        "id": "full-name",
+        "autocomplete": "name",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:preferred",
+      "label": "Preferred name",
+      "signals": {
+        "label": "Preferred name",
+        "aria": "",
+        "placeholder": "",
+        "name": "preferred_name",
+        "id": "preferred",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:pronoun",
+      "label": "Pronouns you use",
+      "signals": {
+        "label": "",
+        "aria": "Pronouns you use",
+        "placeholder": "",
+        "name": "",
+        "id": "pronoun",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:github",
+      "label": "GitHub profile URL",
+      "signals": {
+        "label": "",
+        "aria": "GitHub profile URL",
+        "placeholder": "",
+        "name": "github",
+        "id": "github",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:portfolio",
+      "label": "Portfolio link",
+      "signals": {
+        "label": "",
+        "aria": "",
+        "placeholder": "Portfolio link",
+        "name": "portfolio_url",
+        "id": "portfolio",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:years",
+      "label": "Years of experience",
+      "signals": {
+        "label": "Years of experience",
+        "aria": "",
+        "placeholder": "",
+        "name": "years",
+        "id": "years",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "number",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:notes",
+      "label": "Anything else?",
+      "signals": {
+        "label": "Anything else?",
+        "aria": "",
+        "placeholder": "",
+        "name": "notes",
+        "id": "notes",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "textarea",
+      "type": "textarea",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:aria-req",
+      "label": "Current employer",
+      "signals": {
+        "label": "Current employer",
+        "aria": "",
+        "placeholder": "",
+        "name": "employer",
+        "id": "aria-req",
+        "autocomplete": "",
+        "legend": "",
+        "section": "About you"
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:sponsor",
+      "label": "Do you need visa sponsorship?",
+      "signals": {
+        "label": "Work eligibility",
+        "aria": "",
+        "placeholder": "",
+        "name": "sponsor",
+        "id": "",
+        "autocomplete": "",
+        "legend": "Do you need visa sponsorship?",
+        "section": "Work eligibility"
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": true,
+      "options": [
+        {
+          "value": "yes",
+          "text": "Yes"
+        },
+        {
+          "value": "no",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:office",
+      "label": "Which offices could you work from?",
+      "signals": {
+        "label": "",
+        "aria": "",
+        "placeholder": "",
+        "name": "office",
+        "id": "office-blr",
+        "autocomplete": "",
+        "legend": "Which offices could you work from?",
+        "section": "Work eligibility"
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": false,
+      "options": [
+        {
+          "value": "blr",
+          "text": "Bengaluru"
+        },
+        {
+          "value": "pune",
+          "text": "Pune"
+        },
+        {
+          "value": "remote",
+          "text": "Remote"
+        }
+      ],
+      "accept": "",
+      "multiple": true
+    },
+    {
+      "ref": "name:relocate",
+      "label": "Willing to relocate?",
+      "signals": {
+        "label": "",
+        "aria": "Willing to relocate?",
+        "placeholder": "",
+        "name": "relocate",
+        "id": "",
+        "autocomplete": "",
+        "legend": "",
+        "section": "Work eligibility"
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": false,
+      "options": [
+        {
+          "value": "1",
+          "text": "Yes"
+        },
+        {
+          "value": "0",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": []
+}

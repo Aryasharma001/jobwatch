@@ -1,0 +1,264 @@
+"""The browser-extension bridge, /api/ext/*: JSON only, bearer-token auth, pinned extension Origin, no cookies, no CSRF token.
+
+server.py hands every /api/ext request to `serve` before the CSRF/form handling. ROUTES stays empty on purpose: these endpoints
+must never be reachable through the app router, where the UI's CSRF token (not the extension's bearer token) is the guard.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from ... import engine
+from ...apply import runner
+from ...ext import VERSION, files, outcome, pairing
+from ...ext import plan as ext_plan
+from ...ext import queue as ext_queue
+from ...ext.guard import State, client_key, state_for
+from ...models import Profile
+from ..routing import Resp
+
+MAX_EXT_BODY = 256 * 1024
+MAX_WAIT_S = 20
+ALLOW_METHODS = "GET, POST, OPTIONS"
+ALLOW_HEADERS = "Authorization, Content-Type"
+
+ROUTES: list = []
+
+
+def _json(obj: Any, status: int = 200, headers: Optional[Dict[str, str]] = None) -> Resp:
+    return Resp(status, json.dumps(obj), "application/json; charset=utf-8", dict(headers or {}))
+
+
+def _err(status: int, msg: str) -> Resp:
+    return _json({"error": msg}, status)
+
+
+def _mode() -> str:
+    try:
+        m = engine.auto_mode(engine.load_profile())
+    except Exception:
+        m = "off"
+    return m if m in ("auto", "review") else "alert"
+
+
+def _answers() -> Dict[str, Any]:
+    try:
+        a = engine.apply_api().load_answers() or {}
+    except Exception:
+        return {}
+    return a if isinstance(a, dict) else {}
+
+
+def _job(app: Any, job_id: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0:
+        return None
+    return app.store.get_job(job_id)
+
+
+# --------------------------------------------------------------------------------------------------------------- handlers
+def ping(app: Any, st: State, req: "_ExtReq") -> Resp:
+    return _json({"ok": True, "version": VERSION, "paired": True, "mode": _mode()})
+
+
+def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
+    store = app.store
+    for jid in ext_queue.list(store):
+        job = store.get_job(jid)
+        if not job or ext_queue.off_limits(job) or job.get("app_status") in ("SUBMITTED", "UNCONFIRMED"):
+            ext_queue.remove(store, jid)
+            continue
+        url = ext_queue.offer_url(job)
+        if not ext_queue.site_url(url) or ext_queue.off_limits_url(url):
+            continue
+        if not st.lease(jid):
+            continue
+        _verdict, why = runner.preflight(job)
+        return {"id": jid, "url": url, "title": str(job.get("title") or ""), "company": str(job.get("company") or ""),
+                "source": str(job.get("source") or ""), "reason": why or "you sent this job to the extension",
+                "resume": files.checked_path(_answers()) is not None}
+    return None
+
+
+def next_job(app: Any, st: State, req: "_ExtReq") -> Resp:
+    try:
+        wait = min(MAX_WAIT_S, max(0, int(req.q("wait") or 0)))
+    except ValueError:
+        wait = 0
+    deadline = st.clock() + wait
+    for i in range(wait + 1):
+        job = _offer(app, st)
+        if job is not None:
+            return _json({"job": job})
+        if i == wait or st.clock() >= deadline or not req.alive():
+            break
+        st.sleep(1.0)
+    return _json({"job": None})
+
+
+def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
+    job = _job(app, req.json.get("job_id"))
+    if job is None:
+        return _err(404, "unknown job_id")
+    try:
+        return _json(ext_plan.build(job, req.json, _answers(), _mode()))
+    except ext_plan.BadPlan as e:
+        return _err(400, str(e))
+
+
+def resume(app: Any, st: State, req: "_ExtReq") -> Resp:
+    which = req.q("kind") or "resume"
+    if which not in files.KEYS:
+        return _err(400, "kind must be resume or cover_letter")
+    answers = _answers()
+    why = files.problem(answers, which)
+    data = None if why else files.payload(answers, which)
+    if data is None:
+        return _err(400, why or "the file could not be read")
+    return _json(data)
+
+
+def result(app: Any, st: State, req: "_ExtReq") -> Resp:
+    job = _job(app, req.json.get("job_id"))
+    if job is None:
+        return _err(404, "unknown job_id")
+    try:
+        return _json(outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation")))
+    except outcome.BadRequest as e:
+        return _err(400, str(e))
+
+
+def harvest(app: Any, st: State, req: "_ExtReq") -> Resp:
+    for k in ("engine", "query"):
+        if not isinstance(req.json.get(k, ""), str) or len(req.json.get(k, "")) > 500:
+            return _err(400, f"{k} must be a short string")
+    add_leads = st.add_leads or getattr(engine, "add_leads", None)
+    if add_leads is None:
+        return _err(503, "adding leads is not available in this install")
+    try:
+        profile = engine.load_profile() if engine.profile_exists() else Profile()
+        return _json(outcome.harvest(app.store, req.json, add_leads, profile))
+    except outcome.BadRequest as e:
+        return _err(400, str(e))
+
+
+def pair(app: Any, st: State, req: "_ExtReq") -> Resp:
+    origin = req.origin
+    if not pairing.EXT_ORIGIN_RE.fullmatch(origin):
+        return _err(403, "pairing is only possible from the browser extension")
+    token = pairing.redeem(app.store, req.json.get("code"), origin, clock=st.clock)
+    if token is None:
+        st.failed(req.client)
+        return _err(401, "that pairing code is wrong or has expired: make a new one in jobwatch")
+    return _json({"token": token, "version": VERSION, "origin_pinned": origin})
+
+
+EXT_ROUTES: Dict[str, Tuple[str, Callable[..., Resp]]] = {
+    "/api/ext/pair": ("POST", pair), "/api/ext/ping": ("GET", ping), "/api/ext/next": ("GET", next_job),
+    "/api/ext/plan": ("POST", plan), "/api/ext/resume": ("GET", resume), "/api/ext/result": ("POST", result),
+    "/api/ext/harvest": ("POST", harvest)}
+
+
+# ------------------------------------------------------------------------------------------------------------------ gate
+class _ExtReq:
+    def __init__(self, query: dict, origin: str, client: str, alive: Callable[[], bool]):
+        self.query, self.origin, self.client, self.alive = query, origin, client, alive
+        self.json: Dict[str, Any] = {}
+
+    def q(self, name: str, default: str = "") -> str:
+        v = self.query.get(name)
+        return v[0] if v else default
+
+
+def _bearer(headers: Any) -> str:
+    v = str(headers.get("Authorization") or "")
+    return v[7:].strip() if v[:7].lower() == "bearer " else ""
+
+
+def _read_json(headers: Any, rfile: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Resp]]:
+    if str(headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+        return None, _err(415, "Content-Type must be application/json")
+    if headers.get("Transfer-Encoding"):
+        return None, _err(411, "send a Content-Length")
+    try:
+        n = int(headers.get("Content-Length") or 0)
+    except ValueError:
+        return None, _err(400, "bad Content-Length")
+    if n < 0:
+        return None, _err(400, "bad Content-Length")
+    if n > MAX_EXT_BODY:
+        return None, _err(413, "request body too large")
+    try:
+        body = json.loads(rfile.read(n).decode("utf-8")) if n else None
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    if not isinstance(body, dict):
+        return None, _err(400, "the body must be a JSON object")
+    return body, None
+
+
+def _preflight(path: str, cors: str, headers: Any) -> Resp:
+    if path not in EXT_ROUTES or not cors:
+        return _json({"error": "origin not allowed"}, 403)
+    h = {"Access-Control-Allow-Methods": ALLOW_METHODS, "Access-Control-Allow-Headers": ALLOW_HEADERS,
+         "Access-Control-Max-Age": "600"}
+    if str(headers.get("Access-Control-Request-Private-Network") or "").lower() == "true":
+        h["Access-Control-Allow-Private-Network"] = "true"
+    return Resp(204, b"", "text/plain", h)
+
+
+def _dispatch(app: Any, st: State, method: str, path: str, query: dict, headers: Any, rfile: Any, client: str, origin: str,
+              alive: Callable[[], bool]) -> Resp:
+    route = EXT_ROUTES.get(path)
+    wait = st.admit(client)
+    if wait is not None:
+        return _json({"error": "too many requests: wait a moment"}, 429, {"Retry-After": str(wait)})
+    if route is None:
+        return _err(404, "unknown endpoint")
+    if method != route[0]:
+        return _json({"error": "method not allowed"}, 405, {"Allow": route[0] + ", OPTIONS"})
+    req = _ExtReq(query, origin, client, alive)
+    if path != "/api/ext/pair":
+        pinned = pairing.pinned_origin(app.store)
+        if origin and pinned and origin != pinned:
+            return _err(403, "origin not allowed")
+        token = _bearer(headers)
+        if not token:
+            return _err(401, "missing bearer token")
+        if not pairing.check_token(app.store, token):
+            st.failed(client)
+            return _err(401, "invalid token: pair the extension again")
+    if method == "POST":
+        body, bad = _read_json(headers, rfile)
+        if bad is not None:
+            return bad
+        req.json = body or {}
+    return route[1](app, st, req)
+
+
+def serve(app: Any, method: str, path: str, query: dict, headers: Any, rfile: Any, client_address: Tuple[Any, ...],
+          alive: Callable[[], bool] = lambda: True) -> Resp:
+    """Answer one /api/ext request (the Host header was already checked by the server)."""
+    st = state_for(app)
+    origin = str(headers.get("Origin") or "")
+    client = client_key(client_address, origin)
+    if path == "/api/ext/pair":
+        cors = origin if pairing.EXT_ORIGIN_RE.fullmatch(origin) else ""
+    else:
+        pinned = pairing.pinned_origin(app.store)
+        cors = origin if origin and pinned and origin == pinned else ""
+    try:
+        if method == "OPTIONS":
+            resp = _preflight(path, cors, headers)
+        else:
+            resp = _dispatch(app, st, method, path, query, headers, rfile, client, origin, alive)
+    except Exception as e:
+        try:
+            app.store.log_event("error", f"ext: {type(e).__name__}")
+        except Exception:
+            pass
+        resp = _err(500, "internal error")
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Vary"] = "Origin"
+    if cors:
+        resp.headers["Access-Control-Allow-Origin"] = cors
+    return resp

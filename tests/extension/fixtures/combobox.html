@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Data Engineer - Acme Corp</title></head>
+<body>
+<h1>Data Engineer</h1>
+<form id="application-form">
+  <div class="field select-shell">
+    <label for="country" id="country-label">Country<span>*</span></label>
+    <div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container"><input id="country" class="select__input" role="combobox" aria-autocomplete="list" aria-expanded="false" type="text" autocomplete="off"></div></div></div>
+    <div class="select__menu" role="listbox" hidden><div role="option">India</div><div role="option">Indonesia</div><div role="option">Ireland</div></div>
+  </div>
+  <div class="field select-shell">
+    <label for="skills">Skills</label>
+    <div class="select__control"><div class="select__value-container"><input id="skills" class="select__input" role="combobox" aria-autocomplete="list" aria-controls="skills-list" type="text"></div></div>
+    <div id="skills-list" class="select__menu" role="listbox" aria-multiselectable="true" hidden><div role="option">Python</div><div role="option">SQL</div><div role="option">Spark</div></div>
+  </div>
+  <div class="field">
+    <label for="city">City</label>
+    <input id="city" type="text" role="combobox" aria-autocomplete="list" autocomplete="off">
+    <ul id="city-list" role="listbox"></ul>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+</body></html>

@@ -1,0 +1,185 @@
+"""POST /api/ext/plan: the fields the extension read from a page -> what to fill, through the apply resolver and preflight."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Tuple
+
+from ..apply import resolver, runner
+from ..apply.forms import Question
+from . import files
+from .queue import off_limits, off_limits_url
+
+FIELD_KINDS = ("text", "textarea", "select", "multiselect", "radio", "checkbox", "file", "date", "other")
+SIGNALS = ("label", "aria", "placeholder", "name", "id", "autocomplete", "legend", "section")
+MAX_FIELDS = 300
+MAX_OPTIONS = 300
+_PLACEHOLDER_RE = re.compile(r"^\s*(select|choose|please select|--)", re.I)
+_RESUME_RE = re.compile(r"resume|résumé|curriculum vitae|(?<![a-z])cv(?![a-z])", re.I)
+_COVER_RE = re.compile(r"cover", re.I)
+CAPTCHA_REASON = "the page shows a CAPTCHA: you solve it and click Submit"
+CODE_REASON = "the site asks for an emailed security code: you enter it and click Submit"
+REVIEW_REASON = "review mode is on: check the form and click Submit yourself"
+
+
+class BadPlan(ValueError):
+    pass
+
+
+def _s(v: Any, n: int = 500) -> str:
+    return str(v)[:n] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+
+
+def _signals(f: Dict[str, Any]) -> Dict[str, str]:
+    sig = f.get("signals") if isinstance(f.get("signals"), dict) else {}
+    return {k: _s(sig.get(k)).strip() for k in SIGNALS}
+
+
+def _options(f: Dict[str, Any]) -> List[Tuple[str, str]]:
+    out: List[Tuple[str, str]] = []
+    for o in (f.get("options") or [])[:MAX_OPTIONS] if isinstance(f.get("options"), list) else []:
+        if not isinstance(o, dict):
+            continue
+        value, text = _s(o.get("value")), re.sub(r"\s+", " ", _s(o.get("text"))).strip()
+        text = text or value.strip()
+        if not text or (not value and _PLACEHOLDER_RE.match(text)):
+            continue
+        out.append((value or text, text))
+    return out
+
+
+def _label(f: Dict[str, Any], sig: Dict[str, str], opts: List[Tuple[str, str]]) -> str:
+    for v in (_s(f.get("label")).strip(), sig["label"], sig["aria"], sig["legend"], sig["placeholder"]):
+        if v:
+            return re.sub(r"\s+", " ", v)
+    if f.get("kind") == "checkbox" and len(opts) == 1:
+        return opts[0][1]
+    return sig["name"] or sig["id"]
+
+
+def _field(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise BadPlan("each field must be an object")
+    ref = _s(raw.get("ref"), 200)
+    if not ref:
+        raise BadPlan("each field needs a ref")
+    kind = raw.get("kind") if raw.get("kind") in FIELD_KINDS else "other"
+    sig = _signals(raw)
+    opts = _options(dict(raw, kind=kind))
+    return {"ref": ref, "kind": kind, "signals": sig, "options": opts, "required": raw.get("required") is True,
+            "type": _s(raw.get("type"), 40), "label": _label(dict(raw, kind=kind), sig, opts)}
+
+
+def to_question(fd: Dict[str, Any]) -> Question:
+    kind, texts = fd["kind"], [t for _v, t in fd["options"]]
+    if kind == "radio":
+        qkind = "select"
+    elif kind == "checkbox":
+        qkind = "multiselect" if len(texts) > 1 else "checkbox"
+    elif kind in ("text", "textarea", "select", "multiselect", "file"):
+        qkind = kind
+    else:
+        qkind = "other"
+    return Question(label=fd["label"], required=fd["required"], kind=qkind, name=fd["ref"],
+                    options=texts if qkind in ("select", "multiselect") else [], ftype=fd["type"] or kind)
+
+
+def _source(how: str) -> str:
+    if how.startswith("saved rule"):
+        return "answers"
+    if how in ("resume file", "cover letter file") or how.startswith("resume:"):
+        return "resume"
+    return "profile" if how.startswith("profile") else "rule"
+
+
+def _confidence(how: str, src: str) -> float:
+    if "closest" in how:
+        return 0.6
+    if how.startswith("resume:"):
+        from ..apply import resume_infer
+        return resume_infer.FILL_CONFIDENCE
+    return 0.95 if src == "answers" else 1.0
+
+
+def _out_fill(fill: resolver.Fill, fd: Dict[str, Any]) -> Dict[str, Any]:
+    value_of = {t: v for v, t in reversed(fd["options"])}
+    src = _source(fill.how)
+    out = {"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src,
+           "confidence": _confidence(fill.how, src)}
+    kind = fd["kind"]
+    if kind in ("multiselect",) or (kind == "checkbox" and len(fd["options"]) > 1):
+        chosen = list(fill.options or [])
+        out.update(action="select" if kind == "multiselect" else "check", value=chosen,
+                   option_value=[value_of.get(c, c) for c in chosen])
+    elif kind in ("select", "radio"):
+        out.update(action="select" if kind == "select" else "check", value=fill.option or "",
+                   option_value=value_of.get(fill.option or "", fill.option or ""))
+    elif kind == "checkbox":
+        on = fill.value is True
+        out.update(action="check" if on else "skip", value=on, option_value=fd["options"][0][0] if fd["options"] else "")
+    else:
+        out["value"] = "" if fill.value is None else str(fill.value)
+    return out
+
+
+def _file_plan(fds: List[Dict[str, Any]], answers: Dict[str, Any]):
+    fills: List[Dict[str, Any]] = []
+    missing: List[Tuple[Question, str]] = []
+    have = {w: files.checked_path(answers, w) is not None for w in ("resume", "cover_letter")}
+    for fd in fds:
+        text = " ".join([fd["label"]] + list(fd["signals"].values()))
+        cover = bool(_COVER_RE.search(text))
+        resume = not cover and (bool(_RESUME_RE.search(text)) or len(fds) == 1)
+        which = "resume" if resume else ("cover_letter" if cover else "")
+        if which and have[which]:
+            fills.append({"ref": fd["ref"], "action": "upload", "value": which, "option_value": "", "source": "resume",
+                          "confidence": 1.0})
+            continue
+        fills.append({"ref": fd["ref"], "action": "skip", "value": "", "option_value": "", "source": "rule", "confidence": 1.0})
+        if fd["required"]:
+            q = to_question(fd)
+            probe = Question(label={"resume": "resume", "cover_letter": "cover letter"}.get(which, q.label), required=True,
+                             kind="file", name=q.name)
+            missing.append((q, resolver.missing_reason(probe, answers)))
+    return fills, missing
+
+
+def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mode: str) -> Dict[str, Any]:
+    """The /plan response. Raises BadPlan for a malformed request."""
+    url = _s(body.get("url"), 2000)
+    if not re.match(r"https?://[^/\s]+", url):
+        raise BadPlan("url must be an http(s) address")
+    raw = body.get("fields")
+    if not isinstance(raw, list) or len(raw) > MAX_FIELDS:
+        raise BadPlan(f"fields must be a list of at most {MAX_FIELDS}")
+    fds = [_field(f) for f in raw]
+    captcha, code_gate = body.get("captcha") is True, body.get("code_gate") is True
+    site = off_limits_url(url) or off_limits(job)
+    if site:
+        return {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False,
+                "reason": f"{site} pages are never automated: apply there yourself"}
+    by_ref = {fd["ref"]: fd for fd in fds}
+    plain = [fd for fd in fds if fd["kind"] != "file"]
+    plan = resolver.build_plan(job, answers, questions=[to_question(fd) for fd in plain])
+    fills = [_out_fill(f, by_ref[f.name]) for f in plan.fills if f.name in by_ref]
+    file_fills, file_missing = _file_plan([fd for fd in fds if fd["kind"] == "file"], answers)
+    fills += file_fills
+    for q, why in file_missing:
+        plan.missing.append(q)
+        plan.why[q.label] = why
+    verdict, reason = runner.preflight(dict(job, apply_url=url), plan)
+    if verdict == "alert":
+        verdict = "assist"
+    reasons = [reason] if reason else []
+    if captcha or code_gate:
+        if verdict == "auto":
+            verdict, reasons = "assist", []
+        reasons += [r for on, r in ((captcha, CAPTCHA_REASON), (code_gate, CODE_REASON)) if on]
+    submit_allowed = verdict == "auto" and not plan.missing and not captcha and not code_gate and mode == "auto"
+    if verdict == "auto" and mode != "auto":
+        reasons.append(REVIEW_REASON)
+    order = {fd["ref"]: i for i, fd in enumerate(fds)}
+    fills.sort(key=lambda x: order.get(x["ref"], 0))
+    missing = sorted(({"ref": q.name, "label": q.label[:200], "category": plan.why.get(q.label, "unknown question")}
+                      for q in plan.missing), key=lambda m: order.get(m["ref"], 0))
+    return {"fills": fills, "missing": missing, "verdict": verdict, "reason": "; ".join(reasons), "submit_allowed": submit_allowed}
+

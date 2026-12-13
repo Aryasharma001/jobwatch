@@ -20,7 +20,7 @@ def parse(data: dict, token: str, company: str) -> List[Job]:
         out.append(Job(source=NAME, company=company, token=token, id=jid, title=j["title"], location=loc,
                        url=j.get("absolute_url") or f"https://job-boards.greenhouse.io/{token}/jobs/{jid}",
                        apply_url=f"https://job-boards.greenhouse.io/{token}/jobs/{jid}",
-                       posted=iso(j.get("first_published") or j.get("updated_at")),
+                       posted=iso(j.get("first_published")),
                        remote="remote" in loc.lower()))
     return out
 

@@ -1,7 +1,9 @@
 """Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), run-now tools
-(POST /settings/<action>), pacing incl. the Auto-mode workers, hidden window and strict CAPTCHA rule (POST /settings/pacing),
-the Adzuna key (POST /settings/adzuna; the key is a password field and is never echoed, only a masked App ID is shown),
-certificates, the data folder and recent events.
+(POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window and strict
+CAPTCHA rule (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
+/settings/resume/accept), the Adzuna key (POST /settings/adzuna; the key is a password field and is never echoed, only a masked
+App ID is shown), the browser extension (views/_ext.py), discovery (views/_discovery.py), certificates, the data folder and
+recent events.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
 next to the rail's copies); one-button forms are form[data-enhance].
@@ -16,6 +18,7 @@ from ..ui.components import (Column, button, csrf, empty, field, form_actions, h
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
+from . import _discovery, _ext, _resume
 
 TITLE = "Settings"
 NEXT = "/settings"
@@ -24,6 +27,8 @@ PACING_NUMBERS: Sequence[Tuple[str, str, int, int, int, str]] = (
     ("company_cooldown_days", "Days to wait before applying to the same company again", 0, 60, 7, ""),
     ("apply_gap_min", "Shortest pause between applications (seconds)", 0, 600, 20, ""),
     ("apply_gap_max", "Longest pause between applications (seconds)", 0, 600, 60, ""),
+    ("apply_job_timeout_s", "Longest time one application may take (seconds)", 30, 3600, 300,
+     "A single application that does not finish in this time is stopped and marked as an error."),
     ("max_apply_per_day", "Most applications per day", 0, 100, 10, "The same daily cap as in your profile."),
     ("apply_workers", "Applications at the same time", 1, 6, 3,
      "Auto mode only, 1 to 6. Each runs in its own browser; 1 means one after another."))
@@ -35,8 +40,9 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
      "Off: only a CAPTCHA that shows a challenge stops Auto. On: any CAPTCHA on the form stops it and the job waits on Needs you."))
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
-INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("adzuna", "Adzuna"),
-         ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
+INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"),
+         (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Discovery"),
+         ("adzuna", "Adzuna"), ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,9 @@ class SettingsVM:
     adzuna_id_masked: str = ""
     data_dir: str = ""
     events: Tuple[EventRow, ...] = ()
+    extension: _ext.ExtensionVM = _ext.ExtensionVM()
+    discovery: _discovery.DiscoveryVM = _discovery.DiscoveryVM()
+    resume: _resume.ResumeVM = _resume.ResumeVM()
 
 
 def _minutes(v: Any) -> str:
@@ -73,7 +82,9 @@ def fmt_time(s: Any) -> str:
 
 
 def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: bool, os_alerts: bool, network: Any,
-                pacing: Optional[Mapping[str, Any]], adzuna: Optional[Mapping[str, Any]], data_dir: str) -> SettingsVM:
+                pacing: Optional[Mapping[str, Any]], adzuna: Optional[Mapping[str, Any]], data_dir: str,
+                extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
+                resume: Optional[_resume.ResumeVM] = None) -> SettingsVM:
     """Pure: engine values in, view-model out. The Adzuna status dict only ever contributes `configured` and the masked id."""
     az = adzuna or {}
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
@@ -83,7 +94,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       market_interval_minutes=_minutes(getattr(profile, "market_interval_minutes", 120)),
                       os_alerts=bool(os_alerts), insecure=bool(insecure), network=net, pacing=dict(pacing or {}),
                       adzuna_configured=bool(az.get("configured")), adzuna_id_masked=str(az.get("app_id_masked") or ""),
-                      data_dir=str(data_dir or ""), events=rows)
+                      data_dir=str(data_dir or ""), events=rows, extension=extension or _ext.ExtensionVM(),
+                      discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM())
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -204,7 +216,9 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     body = el("div", page_index(INDEX),
-              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _adzuna(ctx, vm), _certificates(ctx, vm),
-                 _data(vm), _events(vm), class_="indexed__body"),
+              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _resume.settings_section(ctx, vm.resume),
+                 _ext.settings_section(ctx, vm.extension),
+                 _discovery.settings_section(ctx, vm.discovery), _adzuna(ctx, vm), _certificates(ctx, vm), _data(vm), _events(vm),
+                 class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

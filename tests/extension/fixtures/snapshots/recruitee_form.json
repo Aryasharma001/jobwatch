@@ -1,0 +1,261 @@
+{
+  "records": [
+    {
+      "ref": "id:input-candidate.name-radix-:R1:",
+      "label": "Full name",
+      "signals": {
+        "label": "Full name",
+        "aria": "",
+        "placeholder": "Full name",
+        "name": "candidate.name",
+        "id": "input-candidate.name-radix-:R1:",
+        "autocomplete": "name",
+        "legend": "My information",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.email-radix-:R2:",
+      "label": "Email address",
+      "signals": {
+        "label": "Email address",
+        "aria": "",
+        "placeholder": "Your email address",
+        "name": "candidate.email",
+        "id": "input-candidate.email-radix-:R2:",
+        "autocomplete": "email",
+        "legend": "My information",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "email",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.phone-radix-:R3:",
+      "label": "Phone number",
+      "signals": {
+        "label": "Phone number",
+        "aria": "",
+        "placeholder": "Your phone number",
+        "name": "candidate.phone",
+        "id": "input-candidate.phone-radix-:R3:",
+        "autocomplete": "tel",
+        "legend": "My information",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "tel",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.cv-radix-:R4:",
+      "label": "CV or resume",
+      "signals": {
+        "label": "CV or resume",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.cv",
+        "id": "input-candidate.cv-radix-:R4:",
+        "autocomplete": "off",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "file",
+      "type": "file",
+      "required": true,
+      "options": [],
+      "accept": "application/pdf",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.coverLetterFile-radix-:R5:",
+      "label": "Cover letter",
+      "signals": {
+        "label": "Cover letter",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.coverLetterFile",
+        "id": "input-candidate.coverLetterFile-radix-:R5:",
+        "autocomplete": "off",
+        "legend": "",
+        "section": ""
+      },
+      "kind": "file",
+      "type": "file",
+      "required": false,
+      "options": [],
+      "accept": "application/pdf",
+      "multiple": false
+    },
+    {
+      "ref": "name:candidate.openQuestionAnswers.7900001.flag",
+      "label": "Are you legally authorized to work in India?",
+      "signals": {
+        "label": "Are you legally authorized to work in India?",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.openQuestionAnswers.7900001.flag",
+        "id": "input-candidate.openQuestionAnswers.7900001.flag-radix-:R6:-0",
+        "autocomplete": "",
+        "legend": "Are you legally authorized to work in India?",
+        "section": ""
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": true,
+      "options": [
+        {
+          "value": "true",
+          "text": "Yes"
+        },
+        {
+          "value": "false",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.openQuestionAnswers.7900002.content-radix-:R7:",
+      "label": "How did you find out about Acme Corp?",
+      "signals": {
+        "label": "How did you find out about Acme Corp?",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.openQuestionAnswers.7900002.content",
+        "id": "input-candidate.openQuestionAnswers.7900002.content-radix-:R7:",
+        "autocomplete": "on",
+        "legend": "Questions",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:candidate.openQuestionAnswers.7900003.content",
+      "label": "What is your notice period?",
+      "signals": {
+        "label": "What is your notice period?",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.openQuestionAnswers.7900003.content",
+        "id": "input-candidate.openQuestionAnswers.7900003.content-radix-:R8:-0",
+        "autocomplete": "",
+        "legend": "What is your notice period?",
+        "section": ""
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": true,
+      "options": [
+        {
+          "value": "Immediately",
+          "text": "Immediately"
+        },
+        {
+          "value": "Up to 30 days",
+          "text": "Up to 30 days"
+        },
+        {
+          "value": "More than 30 days",
+          "text": "More than 30 days"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "id:input-candidate.openQuestionAnswers.7900004.content-radix-:R9:",
+      "label": "Where do you live?",
+      "signals": {
+        "label": "Where do you live?",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.openQuestionAnswers.7900004.content",
+        "id": "input-candidate.openQuestionAnswers.7900004.content-radix-:R9:",
+        "autocomplete": "on",
+        "legend": "Questions",
+        "section": ""
+      },
+      "kind": "text",
+      "type": "text",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:candidate.openQuestionAnswers.7900005.flag",
+      "label": "Are you willing and able to work from our Bengaluru office at least 2 days per week?",
+      "signals": {
+        "label": "Are you willing and able to work from our Bengaluru office at least 2 days per week?",
+        "aria": "",
+        "placeholder": "",
+        "name": "candidate.openQuestionAnswers.7900005.flag",
+        "id": "input-candidate.openQuestionAnswers.7900005.flag-radix-:R10:-0",
+        "autocomplete": "",
+        "legend": "Are you willing and able to work from our Bengaluru office at least 2 days per week?",
+        "section": ""
+      },
+      "kind": "radio",
+      "type": "radio",
+      "required": true,
+      "options": [
+        {
+          "value": "true",
+          "text": "Yes"
+        },
+        {
+          "value": "false",
+          "text": "No"
+        }
+      ],
+      "accept": "",
+      "multiple": false
+    },
+    {
+      "ref": "name:candidate.agreements.0.consent",
+      "label": "We value your privacy. The personal data that you provide for your application will be processed in accordance with our Job Applicant Privacy Policy and retained for 90 days. I hereby provide my consent to Acme Corp to retain my personal data for 90 days.",
+      "signals": {
+        "label": "",
+        "aria": "We value your privacy. The personal data that you provide for your application will be processed in accordance with our Job Applicant Privacy Policy and retained for 90 days. I hereby provide my consent to Acme Corp to retain my personal data for 90 days.",
+        "placeholder": "",
+        "name": "candidate.agreements.0.consent",
+        "id": "",
+        "autocomplete": "",
+        "legend": "Your personal data",
+        "section": ""
+      },
+      "kind": "checkbox",
+      "type": "checkbox",
+      "required": true,
+      "options": [],
+      "accept": "",
+      "multiple": false
+    }
+  ],
+  "excluded": [
+    {
+      "ref": "id:security-code",
+      "reason": "hidden"
+    }
+  ]
+}

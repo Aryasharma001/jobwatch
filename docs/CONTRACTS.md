@@ -422,39 +422,105 @@ by category (captcha, code, essay, unknown question, other) with the reason text
 
 ## Auto mode: parallel unattended applying (engine + apply runner)
 Auto mode starts applying as soon as it is enabled (the web layer calls `kick_auto_apply` on profile save), after every market
-sweep and at the end of every watch cycle. Order: the strong fits already waiting first, then new strong fits found later.
-Only strong jobs are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
+sweep and at the end of every watch cycle. Order everywhere: newest posting time first (first_seen when unknown), then best fit
+score (`engine.apply_order_key`); a job found later is placed by its posting time among the waiting ones. Only strong jobs are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
 when every required question is answered and filled, never on a CAPTCHA.
 ```python
 # engine.py
 def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None = 2.0, limit: int | None = None) -> dict
     # -> {"queued": int, "reason": str, "started": bool}. Off -> refused (started False); checklist incomplete -> refused with the
     # missing items; Review -> queues to the visible assist lane (like start_initial_apply); Auto -> queues every eligible waiting
-    # strong job (apply_candidates, alert verdicts / company cooldown / cross-board duplicates skipped, daily cap) as stage 0 on
-    # the unattended lane. Runs in a background thread and waits at most `wait` s (None = inline); started True = the queueing
-    # pass ran or is still running. Lock-protected, idempotent, sets "initial_apply_started" when it queued anything.
+    # strong job (apply_candidates, alert verdicts / company cooldown / cross-board duplicates skipped, daily cap) newest first
+    # on the unattended lane; an "assist" verdict is recorded NEEDS_HUMAN at once without a worker. Bounded retry: a job whose
+    # latest result is ERROR / NO_BROWSER is queued again at most APPLY_RETRIES (2) more times, RETRY_BACKOFF_S (10 min) apart;
+    # NEEDS_HUMAN and SKIPPED never. Runs in a background thread and waits at most `wait` s (None = inline); started True = the
+    # queueing pass ran or is still running. Lock-protected, idempotent, sets "initial_apply_started" when it queued anything.
+def refill_queue(store, lane) -> dict  # the queue calls this when a lane ran dry: Auto refills unattended, Review refills assist
 def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button: kick_auto_apply inline -> {"queued", "reason"}
 # settings (get_pacing / save_pacing keywords; older callers that only send the first four keep working)
 #   apply_workers 1..6 (default 3): unattended applications at the same time
 #   apply_headless 0/1 (default 1): unattended runs use a headless browser
 #   strict_captcha 0/1 (default 0): 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one;
 #                                   0 = an invisible/score-based CAPTCHA that never shows a challenge does not block, a visible one always does
+#   apply_job_timeout_s 30..3600 (default 300): one application running longer is stopped; out-of-range values are clamped
 # journey()["apply"] adds "applying_now", "waiting", "parallel"; apply_stats() adds "applying_now", "waiting" (not in "total").
 
 # applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
-APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui", stage: int = 1) -> bool
-    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, priority (stage, -apply_rank, sequence);
-    # a stage 1 job starts only when no stage 0 job is queued or running. Everything else -> ASSIST lane: one visible browser,
-    # FIFO, waits for the human. Random gap apply_gap_min..max per thread between its consecutive automatic applications.
+APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui") -> bool
+    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, a heap on apply_order_key (newest posting
+    # first). Everything else -> ASSIST lane: one visible browser, FIFO, waits for the human. The two lanes never wait for each
+    # other. Random gap apply_gap_min..max per thread between its consecutive automatic applications.
+    # Auto-refill: when a job ends and its lane has nothing waiting, one background pass calls engine.refill_queue.
+    # Watchdog: each unattended job runs in its own thread; past JOB_TIMEOUT_S (setting apply_job_timeout_s, 30..3600, default
+    # 300) it is recorded ERROR (so the bounded retry may pick it up), its slot goes to the next job, and its stop flag is set:
+    # run_apply(should_stop=...) closes the browser at the next step or wait. The job is not queued again until its thread ended.
 APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane", "worker", "job_id", "label", "since", "detail"}],
                    "lanes": {"unattended": {"running", "queued", "threads", "max_threads"}, "assist": {"running", "queued"}}}
 
 # apply/runner.py
-def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, unattended=False, strict_captcha=False)
+def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, unattended=False, strict_captcha=False,
+              should_stop=None)
     # unattended: never waits for a human; per-run throwaway browser profile (deleted afterwards, also on errors; the shared
     # persistent profile can only be open in one browser at a time); preflight "assist" -> NEEDS_HUMAN without opening a browser;
     # CAPTCHA / human-verification page, emailed security code step (also after our Submit click: stop, no retry, no second
     # click), or any unfilled field -> NEEDS_HUMAN at once. No mode ever clicks or solves a CAPTCHA widget.
     # NEEDS_HUMAN notes: "missing: <what> [<category>]" (captcha | code | unfilled field | needs review | question categories).
+    # should_stop: () -> bool, checked between steps and in every wait loop; True -> browser closed, ("ERROR", STOPPED_NOTE);
+    # after our own Submit click -> UNCONFIRMED (never ERROR, which would be retried). Default None: unchanged behaviour.
 ```
 The human finishes NEEDS_HUMAN jobs through the existing assist flow (job page / Needs you), which runs in the assist lane.
+
+## Discovery (engine + discovery/)
+Finds new postings on employers' own job sites through search: link-outs the user opens in their own browser, pasted search
+results, and (optional, off by default) the Brave Search API. Every candidate link is resolved on the employer's ATS
+(`sources.resolve_lead`; a dead link falls back to `discovery.find_careers_postings` by company + title), so only real
+postings with their exact posted time are stored; raw hits and snippets are never persisted. Off-limits sites are never fetched.
+```python
+# discovery/ (pure helpers, no engine imports): query.build_queries / WINDOWS / ATS_DOMAINS / DEFAULT_ATS, links.link_outs,
+#   extract.parse_pasted / extract, careers.find_careers_postings, providers.BraveProvider / Budget / ProviderBlocked /
+#   provider_from_settings, pipeline.discover / run_provider -> DiscoveryResult(jobs, dead, resolved, skipped, notes, age_unknown)
+# engine.py
+def discovery_status(store) -> dict   # {enabled, provider: "brave"|"", has_key, window, ats, per_day, used_today, last_run,
+                                      #  last_added, notes}; never the key
+def save_discovery(store, *, enabled, brave_api_key=None, window="week", ats=None) -> str   # flash sentence; key None/"" keeps,
+                                      # "-" clears; unknown window / ATS keys ignored with a note
+def discovery_links(store, profile=None, *, window=None, ats=None, engines=None) -> list   # [{label, engine, ats_key, window, url}]
+def discover_text(store, profile, text, *, resolve=None, careers=None) -> dict   # {jobs, new, dead: [{url, company, title}],
+                                      #  notes, age_unknown}; never raises
+def run_discovery(store, profile, *, provider=None, fetch_json=None, now=None) -> dict   # same + {queries, blocked}
+# settings: discovery_enabled, brave_api_key, discovery_window (default "week"), discovery_ats (list; [] = DEFAULT_ATS),
+#   discovery_budget (Budget state: DISCOVERY_PER_RUN 10 per sweep, DISCOVERY_PER_DAY 60), discovery_max_age_hours (optional),
+#   discovery_last ({at, added, queries, notes}), discovery_watch_at
+```
+Discovered jobs go through the lead path (`_store_lead_jobs`: scored, never a silent baseline, their boards still baseline on
+the first real scan), then alert and are cleared for auto-apply like any new job (`_may_auto_apply`, `_queue_auto`, newest
+first). `run_market_sweep` runs discovery once after the feeds; `run_watch_cycle` at most once an hour with a 24h window and
+2 queries. Both only when enabled with a key; a failure, the daily budget or a 429 (`ProviderBlocked`: stop for the day) is a
+note and never breaks the cycle. `CycleResult.discovered` counts the new jobs (also in `new`). `add_leads` keeps its signature
+and shape; a "Title at company.domain" lead nothing resolved tries that domain's careers pages.
+
+## Duplicates, unusual titles, resume suggestions (engine)
+Every ingest group (`_ingest`, `_store_lead_jobs`) runs `dedupe.dedupe_jobs(unseen, ctx.ident)` before scoring; `ctx.ident` is
+`Store.identity_index()` built once per cycle and extended with `dedupe.index_rows` of each stored group. Only `kept` jobs are
+scored and stored; `merged` upgrades go through `Store.upgrade_job` (a longer description re-scores the row); a dropped lead
+reports the stored job. Boards are ingested before feeds, so a feed copy folds into the ATS row. `CycleResult.duplicates`
+counts unseen postings recognised as stored (never in `new`), summary "N duplicates merged". A dedupe error keeps the group.
+Unusual titles (`matching.title_signal == "unknown"`, fit needs a description) are fetched from their own budget
+(`UNUSUAL_DESC_BUDGET` 40, setting `unusual_desc_budget` 0..200), also on a first scan; a market sweep spends the rest on stored
+rows still waiting (`Store.unusual_pending`, newest first). A stored row re-scored into strong/stretch alerts once (state new,
+no application) and goes through `_may_auto_apply` / `_queue_auto`.
+```python
+def unusual_status(store) -> dict             # {"pending": int, "fetched_last_sweep": int}; never raises
+def resume_suggestions(store) -> dict         # {"has_resume": bool, "items": [{key, label, value_preview (<= 60 chars),
+                                              #   confidence, evidence, needs_confirmation}]}; resume_infer.pending_suggestions
+def accept_resume_suggestions(store, keys: list) -> str   # applies only those keys (never over a set value), saves answers,
+                                              # returns a flash sentence without values; unknown keys noted; never raises
+# db.py: Store.unusual_pending(limit=None) -> list[dict], Store.count_unusual_pending() -> int
+```
+
+## Extension API (web/routes/ext.py + ext/)
+`/api/ext/*` is JSON only, bearer token (`ext.pairing`: one-time code -> token, pinned `chrome-extension://` Origin), no
+cookies or CSRF token, rate limited (`ext.guard.State`). Endpoints: `POST pair`, `GET ping`, `GET next` (long poll on the
+send-to-extension queue `ext.queue`, leased per job), `POST plan` (`ext.plan.build`: page fields -> fills with the same resolver
+rules), `GET resume` (`ext.files`), `POST result` (`ext.outcome.record`: stages only move forward), `POST harvest`
+(`ext.outcome.harvest`: result-page links -> `engine.add_leads`). Off-limits hosts are never offered or harvested.

@@ -21,6 +21,7 @@ export const BUILTIN_PAGES = [
   { label: "Go to Needs you", href: "/needs-you" },
   { label: "Go to Applications", href: "/applications" },
   { label: "Go to Companies", href: "/companies" },
+  { label: "Go to Search", href: "/search" },
   { label: "Go to Profile and answers", href: "/profile" },
   { label: "Go to Settings", href: "/settings" },
 ];

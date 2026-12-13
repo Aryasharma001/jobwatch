@@ -1,0 +1,19 @@
+:root { color-scheme: light dark; --ok: #1a7f37; --warn: #b35900; --muted: #6e7781; font: 13px/1.4 system-ui, sans-serif; }
+body { margin: 0; padding: 12px 14px; min-width: 320px; max-width: 380px; }
+h1 { font-size: 15px; margin: 0 0 2px; }
+h2 { font-size: 13px; margin: 12px 0 4px; }
+.headline { margin: 0 0 8px; font-weight: 600; }
+.headline.ok { color: var(--ok); }
+.headline.warn { color: var(--warn); }
+.headline.muted { color: var(--muted); }
+.lines { margin: 0 0 8px; padding-left: 18px; }
+.lines li { margin: 2px 0; overflow-wrap: anywhere; }
+.row { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.row.wrap { flex-wrap: wrap; }
+input[type="text"], input:not([type]) { flex: 1; padding: 4px 6px; }
+button { padding: 4px 10px; cursor: pointer; }
+button.link { background: none; border: none; padding: 0; color: var(--muted); text-decoration: underline; }
+.toggle { display: flex; gap: 6px; align-items: center; }
+.small { font-size: 12px; color: var(--muted); }
+section { border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); margin-top: 8px; padding-top: 4px; }
+ol.hits { padding-left: 18px; margin: 4px 0; font-size: 12px; }

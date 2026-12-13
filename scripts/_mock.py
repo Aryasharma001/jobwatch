@@ -28,7 +28,29 @@ from jobwatch.models import Profile  # noqa: E402
 
 SCENARIOS = ("full", "empty", "fresh")
 SEED = 7
+PREVIEW_EXT_ORIGIN = "chrome-extension://" + "abcdefghijklmnop" * 2
+PREVIEW_QUEUE_KEY = "preview_auto_queue"       # the auto lane's numbers in the preview (nothing ever runs there)
+PREVIEW_PASTE = {"jobs": 5, "new": 3, "age_unknown": 1,
+                 "dead": [{"url": "https://boards.greenhouse.io/acmecorp/jobs/4410021", "company": "Acme Corp",
+                           "title": "Backend Engineer, Payments"},
+                          {"url": "https://jobs.lever.co/northwind-labs/0d5c2b7e", "company": "Northwind Labs <script>alert(1)</script>",
+                           "title": "Platform Engineer"},
+                          {"url": "https://example.com/careers/openings/123", "company": "", "title": ""}],
+                 "notes": ["Acme Corp: found 1 matching posting(s) on Acme Corp's own boards",
+                           "2 link(s) to sites jobwatch never fetches were skipped."]}
+PREVIEW_RESUME_KEY = "preview_resume_suggestions"   # the full scenario's suggestions; absent = no resume set
+PREVIEW_UNUSUAL_KEY = "preview_unusual_status"
+PREVIEW_RESUME = [
+    {"key": "rule:kafka", "label": "Years of experience with Kafka", "value_preview": "3 years", "confidence": 0.72,
+     "evidence": "Built event pipelines on Kafka for 3 years at Acme Corp", "needs_confirmation": True},
+    {"key": "degree", "label": "Highest degree", "value_preview": "B.Tech in Computer Science", "confidence": 0.6,
+     "evidence": "B.Tech, Computer Science, Northwind Institute of Technology, 2019", "needs_confirmation": True},
+    {"key": "current_company", "label": "Current employer", "value_preview": "Acme Corp", "confidence": 0.78,
+     "evidence": "Software Engineer, Acme Corp (2021 to present)", "needs_confirmation": True},
+    {"key": "rule:go", "label": "<script>alert(1)</script> years with Go", "value_preview": "2 years & <b>more</b>",
+     "confidence": 0.81, "evidence": "Wrote Go services \"fast\" & <img src=x onerror=1> safe", "needs_confirmation": True}]
 LOOPBACK = ("127.0.0.1", "::1", "localhost", "0.0.0.0", "")
+_ABSENT = object()
 
 
 class OfflineError(OSError):
@@ -157,18 +179,55 @@ class PreviewApply:
         return ("SKIPPED", "preview mode: nothing is ever submitted")
 
 
+def preview_resume_suggestions(store) -> dict:
+    items = store.get_setting(PREVIEW_RESUME_KEY)
+    return {"has_resume": isinstance(items, list), "items": [dict(i) for i in items or []]}
+
+
+def preview_accept_resume_suggestions(store, keys) -> str:
+    items = store.get_setting(PREVIEW_RESUME_KEY) or []
+    keep = [i for i in items if i["key"] not in set(keys)]
+    store.set_setting(PREVIEW_RESUME_KEY, keep)
+    n = len(items) - len(keep)
+    return "Saved %d answer%s from your resume. jobwatch uses %s from the next application." % (
+        n, "" if n == 1 else "s", "it" if n == 1 else "them")
+
+
+def preview_unusual_status(store) -> dict:
+    st = store.get_setting(PREVIEW_UNUSUAL_KEY)
+    return dict(st) if isinstance(st, dict) else {"pending": 0, "fetched_last_sweep": 0}
+
+
+PREVIEW_ENGINE = {"resume_suggestions": preview_resume_suggestions,
+                  "accept_resume_suggestions": preview_accept_resume_suggestions, "unusual_status": preview_unusual_status}
+
+
 @contextmanager
 def preview_patches(registry=None) -> Iterator[None]:
     """Swap the engine's lazy accessors and the network preflight for offline stubs; restored on exit."""
     reg = registry if registry is not None else data.registry(random.Random(SEED))
-    saved = (engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED)
-    engine.sources, engine.apply_api = (lambda: PreviewSources(reg)), (lambda: PreviewApply())
+    saved = (engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status)
+    saved_extra = {name: getattr(engine, name, _ABSENT) for name in PREVIEW_ENGINE}
+    real_queue_status = engine.queue_status
+
+    def queue_status(store):
+        q = real_queue_status(store)
+        auto = store.get_setting(PREVIEW_QUEUE_KEY)
+        return dict(q, auto=dict(q["auto"], **auto)) if isinstance(auto, dict) else q
+    engine.sources, engine.apply_api, engine.queue_status = (lambda: PreviewSources(reg)), (lambda: PreviewApply()), queue_status
     net.preflight = lambda *a, **k: (True, "Preview mode: network checks are switched off.")   # type: ignore
     notify.OS_ENABLED = False
+    for name, fn in PREVIEW_ENGINE.items():
+        setattr(engine, name, fn)
     try:
         yield
     finally:
-        engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED = saved
+        engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status = saved
+        for name, old in saved_extra.items():
+            if old is _ABSENT:
+                delattr(engine, name)
+            else:
+                setattr(engine, name, old)
 
 
 # --------------------------------------------------------------------------------------------------- seeding
@@ -231,10 +290,30 @@ def seed(store, scenario: str, rng: Optional[random.Random] = None) -> dict:
     out.update(jobs=len(rows), applications=sum(counts.values()), by_status=counts)
     out["events"] = _seed_events(store, rng, now)
     out["alerts"] = _seed_alerts(rows, ids, now)
+    _seed_bridge(store, now)
     cyc = engine.CycleResult(kind="watch", started=time.time() - 500, finished=time.time() - 468, companies=15, fetched=412, new=4,
                              strong=2, stretch=1)
     store.set_setting("last_cycle", dict(cyc.asdict(), summary=cyc.summary()))
     return out
+
+
+def _seed_bridge(store, now: datetime) -> None:
+    """Full scenario: a paired extension holding one waiting job, discovery on with a key and a last run, numbers in the auto lane,
+    four resume suggestions waiting for an OK and jobs waiting for a description check."""
+    from jobwatch.ext import pairing
+    from jobwatch.ext import queue as ext_queue
+    pairing.redeem(store, pairing.mint_code(store), PREVIEW_EXT_ORIGIN)
+    waiting = sorted(store.needs_human_jobs(), key=engine.apply_order_key)
+    for job in waiting:
+        if ext_queue.add(store, job["id"]):
+            break
+    engine.save_discovery(store, enabled=True, brave_api_key="preview-placeholder-key", window="24h")
+    store.set_setting("discovery_last", {"at": _ago(now, 42), "added": 6,
+                                         "notes": ["search API query failed: preview mode, nothing is sent",
+                                                   "Northwind Labs: found 2 matching posting(s) on Northwind Labs's own boards"]})
+    store.set_setting(PREVIEW_QUEUE_KEY, {"queued": 4, "running": 1})
+    store.set_setting(PREVIEW_RESUME_KEY, PREVIEW_RESUME)
+    store.set_setting(PREVIEW_UNUSUAL_KEY, {"pending": 12, "fetched_last_sweep": 30})
 
 
 def _seed_events(store, rng: random.Random, now: datetime) -> int:
@@ -278,4 +357,7 @@ def build_app(scenario: str, home: Path):
     seed(store, scenario)
     app = App(store, StubScheduler(scenario))
     app.network = (True, "Preview mode: no network checks.") if scenario == "full" else None
+    if scenario == "full":
+        from jobwatch.web.routes import search
+        search.remember(app, PREVIEW_PASTE)
     return app, store

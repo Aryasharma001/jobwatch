@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Jobwatch Helper",
+  "version": "0.1.0",
+  "description": "Fills job applications from your local Jobwatch app and stops for anything that needs you.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "scripting", "alarms", "webNavigation", "sidePanel", "activeTab"],
+  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": {
+    "service_worker": "src/background/index.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Jobwatch Helper",
+    "default_popup": "src/ui/popup.html"
+  },
+  "side_panel": {
+    "default_path": "src/ui/panel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

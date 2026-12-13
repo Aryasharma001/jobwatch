@@ -184,7 +184,8 @@ def applications_plan(rows: List[Row], rng: random.Random) -> Dict[str, int]:
              + [("NEEDS_HUMAN", n) for n in ("stopped: a CAPTCHA appeared (only you can solve it)",
                                               "waiting for the emailed security code",
                                               "free-text question: Why do you want to work here? (essay)",
-                                              "missing: Expected salary, Earliest start date", "missing: Are you willing to travel?",
+                                              "missing: Expected salary, Earliest start date",
+                                              "missing: Years of experience with Kafka [confirm resume suggestion: rule:kafka]",
                                               "The form changed shape while filling; open it in your browser.")])
     before = {"SUBMITTED": ("QUEUED", "FILLED"), "FILLED": ("QUEUED",), "UNCONFIRMED": ("QUEUED", "FILLED"), "QUEUED": ()}
     counts: Dict[str, int] = {}

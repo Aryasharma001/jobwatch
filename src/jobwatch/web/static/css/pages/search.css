@@ -1,0 +1,155 @@
+/* Search page, plus the discovery and browser-extension pieces that Settings, Needs you and the job detail share. */
+@layer pages {
+  .search__prose { max-inline-size: var(--prose); margin-block-end: var(--s-4); color: var(--ink-2); }
+
+  .search__form { display: grid; gap: var(--s-3); margin-block-end: var(--s-6); }
+
+  .search__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--s-3) var(--s-4);
+
+    & .field { flex: 0 1 16rem; }
+  }
+
+  .search__boards {
+    border-block: 1px solid var(--rule);
+
+    & > .choices { padding-block: var(--s-3) var(--s-4); }
+  }
+
+  .search__summary {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    min-block-size: var(--target);
+    padding-block: var(--s-2);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    cursor: pointer;
+
+    &:hover { color: var(--ink); }
+  }
+
+  .engines {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    border-block-start: 1px solid var(--rule-strong);
+    margin-block-end: var(--s-4);
+  }
+
+  .engine {
+    display: grid;
+    align-content: start;
+    gap: var(--s-2);
+    padding: var(--s-4) var(--s-4) var(--s-5);
+    border-block-end: 1px solid var(--rule);
+    border-inline-start: 1px solid var(--rule);
+  }
+
+  .engine__name { font-size: var(--t-m); }
+
+  .engine__when { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  .engine__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    list-style: none;
+  }
+
+  .search__paste { display: grid; gap: var(--s-4); max-inline-size: 52rem; }
+
+  .search__sub { margin-block: var(--s-6) var(--s-2); font-size: var(--t-m); }
+
+  .search__url { font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+  #paste-result .ledger td:nth-child(1), #paste-result .ledger td:nth-child(2) { min-inline-size: 11rem; overflow-wrap: normal; }
+  #paste-result .ledger td:nth-child(3) { min-inline-size: 18rem; }
+
+  .tally + .note, .tally + .disc-notes { margin-block-start: var(--s-3); }
+
+  .disc-notes {
+    display: grid;
+    gap: var(--s-1);
+    max-inline-size: var(--prose);
+    margin-block: var(--s-3);
+    padding-inline-start: var(--s-5);
+    color: var(--ink-2);
+    font-size: var(--t-s);
+    overflow-wrap: anywhere;
+  }
+
+  .ext-send { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+
+  .ext-send--queued { gap: var(--s-1) var(--s-2); }
+
+  .ext-send--off .btn { cursor: not-allowed; }
+
+  .ext-send__why { max-inline-size: 40ch; color: var(--ink-3); font-size: var(--t-s); }
+
+  .ext-origin { font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+  .ext-code {
+    display: grid;
+    gap: var(--s-2);
+    max-inline-size: 30rem;
+    margin-block: var(--s-4);
+    padding: var(--s-4) var(--s-5);
+    border: 1px solid var(--rule-strong);
+    border-inline-start: 3px solid var(--signal);
+    border-radius: var(--r-1);
+    background: var(--surface);
+  }
+
+  .ext-code__label {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .ext-code__value {
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--t-xl);
+    font-weight: 600;
+    letter-spacing: .18em;
+    font-variant-numeric: tabular-nums;
+    user-select: all;
+  }
+
+  .ext-code__steps { display: grid; gap: var(--s-1); padding-inline-start: var(--s-5); color: var(--ink-2); font-size: var(--t-s); }
+
+  .needs__queues { display: grid; gap: var(--s-3); margin-block-end: var(--s-6); }
+
+  .needs__next { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+
+  .job-detail__ext {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-4);
+    margin-block-end: var(--s-2);
+  }
+
+  .job-detail__label {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .dash-apply > .tally { margin-block-end: var(--s-2); }
+
+  @media (max-width: 699.98px) {
+    .engine { border-inline-start: 0; padding-inline: 0; }
+    .search__bar .field { flex-basis: 100%; }
+  }
+}

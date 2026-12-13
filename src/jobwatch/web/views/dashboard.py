@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Tuple
 
-from ..ui.components import (AlertItem, FunnelStep, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
-                             notice, page_head, post_form, section, sparkline, stat, stats, sweep, wire)
+from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
+                             notice, page_head, post_form, section, sparkline, stat, stats, sweep, tally, wire)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
@@ -54,6 +54,16 @@ class ApplyState:
 
 
 @dataclass(frozen=True)
+class QueueLine:
+    auto_waiting: int = 0
+    auto_running: int = 0
+    needs: int = 0
+    discovery: str = ""               # "off", "on, not run yet" or "last run <when>, N added"; "" = not in this install
+    desc_pending: int = 0             # jobs waiting for a description check (engine.unusual_status)
+    desc_fetched: int = 0             # descriptions checked in the last sweep
+
+
+@dataclass(frozen=True)
 class Portal:
     site: str
     label: str
@@ -80,6 +90,7 @@ class DashboardVM:
     sweep_running: bool = False
     last_check: str = ""              # "14:41": when the newest watch or market check finished
     portals: Tuple[Portal, ...] = ()
+    queues: QueueLine = QueueLine()
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -164,6 +175,14 @@ def _top(ctx: Ctx, vm: DashboardVM) -> Markup:
                    actions=[link_button("/jobs", "All fits", "ghost", "sm", icon_name="chevron-right")] if rows else ())
 
 
+def desc_line(q: QueueLine) -> Markup:
+    jobs = _plural(q.desc_pending, "job", "jobs")
+    line = tpl("{n} {jobs} waiting for a description check", n=fig(q.desc_pending), jobs=jobs)
+    if q.desc_fetched:
+        line = line + tpl(", {f} checked in the last sweep", f=fig(q.desc_fetched))
+    return line
+
+
 def _applying(vm: DashboardVM) -> Markup:
     a = vm.apply
     line = tpl("Applying now: {a}, waiting: {w}.", a=fig(a.applying_now), w=fig(a.waiting))
@@ -182,6 +201,15 @@ def _applying(vm: DashboardVM) -> Markup:
         parts.append(notice(tpl("{n} {what} because no browser was available. {link}.", n=str(a.no_browser),
                                 what=_plural(a.no_browser, "application stopped", "applications stopped"),
                                 link=el("a", "See them", href="/applications?status=NO_BROWSER")), "warn"))
+    q = vm.queues
+    items = [Tally("Auto queue", tpl("{w} waiting, {r} running", w=fig(q.auto_waiting), r=fig(q.auto_running)),
+                   "/applications?status=QUEUED"),
+             Tally("Needs you", fig(q.needs, q.needs > 0), "/needs-you", signal=q.needs > 0)]
+    if q.discovery:
+        items.append(Tally("Discovery", q.discovery, "/search"))
+    if q.desc_pending > 0:
+        items.append(Tally("Description checks", desc_line(q)))
+    parts.insert(0, tally(items, "Queues and discovery", id="dash-queues"))
     return section("Applying", el("div", parts, class_="dash-apply"), id="dash-apply",
                    actions=[link_button("/profile", "Change mode", "ghost", "sm")])
 

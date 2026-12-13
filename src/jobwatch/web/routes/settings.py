@@ -1,6 +1,8 @@
-"""Settings: GET/POST /settings, POST /settings/adzuna, POST /settings/pacing, POST /settings/<action>. HTTP in, HTTP out.
+"""Settings: GET/POST /settings, POST /settings/adzuna, POST /settings/pacing, POST /settings/discovery,
+POST /settings/resume/accept, POST /settings/extension/pair|revoke, POST /settings/<action>. HTTP in, HTTP out.
 
-The Adzuna key is only ever passed to engine.save_adzuna: never echoed, flashed or logged.
+The Adzuna and Brave keys are only ever passed to the engine: never echoed, flashed or logged. The extension pairing code is
+shown on the next settings page only (it is single use and lives 10 minutes); the bearer token never reaches this module.
 """
 from __future__ import annotations
 
@@ -9,12 +11,17 @@ import re
 from typing import Any
 
 from ... import engine, notify, paths
+from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
+from ..views import _discovery, _resume
 from ..views import settings as settings_view
+from . import _shared
 from .profile import NO_STORE
 
-PACING_KEYS = ("company_cooldown_days", "apply_gap_min", "apply_gap_max", "max_apply_per_day", "apply_workers", "apply_headless",
-               "strict_captcha")
+PAIR_CODE = "ext_pair_code"
+
+PACING_KEYS = ("company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_job_timeout_s", "max_apply_per_day",
+               "apply_workers", "apply_headless", "strict_captcha")
 
 
 def settings_get(app: Any, req: Req) -> Resp:
@@ -28,7 +35,9 @@ def settings_get(app: Any, req: Req) -> Resp:
         data_dir = str(paths.home())
     except Exception:
         data_dir = ""
-    vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), app.adzuna(), data_dir)
+    vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), app.adzuna(), data_dir,
+                                   extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
+                                   discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -65,8 +74,9 @@ def save_adzuna(app: Any, req: Req) -> Resp:
 
 
 def save_pacing(app: Any, req: Req) -> Resp:
-    """The legacy four numbers plus apply_workers (1-6), apply_headless and strict_captcha (0/1). Blank keeps a value; the engine
-    validates ranges and raises ValueError with a plain sentence, which is flashed (escaped by the page)."""
+    """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-6), apply_headless and strict_captcha (0/1).
+    Blank keeps a value; the engine validates ranges and raises ValueError with a plain sentence, which is flashed (escaped by
+    the page)."""
     fn = getattr(engine, "save_pacing", None)
     if fn is None:
         app.flash("Pacing settings are not available in this install.", "warn")
@@ -91,6 +101,77 @@ def save_pacing(app: Any, req: Req) -> Resp:
         return redirect("/settings#pacing")
     app.flash("Pacing saved. It applies to the next applications.", "ok")
     return redirect("/settings#pacing")
+
+
+def accept_resume(app: Any, req: Req) -> Resp:
+    """keys: one per ticked suggestion. Only keys the engine offers right now reach it, so a forged key cannot accept an answer
+    it never suggested (or one from a category it excludes)."""
+    back = redirect(_resume.HREF)
+    fn = getattr(engine, "accept_resume_suggestions", None)
+    if fn is None:
+        app.flash("Resume suggestions are not available in this install.", "warn")
+        return back
+    offered = {s.key for s in _shared.resume_vm(app.store).items}
+    keys = [k for k in dict.fromkeys(req.fl("keys")) if k in offered]
+    if not keys:
+        app.flash("Tick at least one suggestion to accept it.", "info")
+        return back
+    try:
+        msg = fn(app.store, keys)
+    except Exception as e:
+        app.flash("Could not save those answers (%s)." % type(e).__name__, "warn")
+        return back
+    app.flash(str(msg or "")[:300] or "Saved. jobwatch uses these answers from the next application.", "ok")
+    return back
+
+
+def pair_extension(app: Any, req: Req) -> Resp:
+    try:
+        _shared.stash(app, PAIR_CODE, _shared.mint_pair_code(app.store))
+    except Exception as e:
+        app.flash("Could not make a pairing code (%s)." % type(e).__name__, "warn")
+        return redirect("/settings#extension")
+    app.flash("Pairing code ready. Enter it in the extension's popup within 10 minutes.", "ok")
+    return redirect("/settings#extension")
+
+
+def revoke_extension(app: Any, req: Req) -> Resp:
+    try:
+        pairing.revoke(app.store)
+    except Exception as e:
+        app.flash("Could not revoke the extension (%s)." % type(e).__name__, "warn")
+        return redirect("/settings#extension")
+    _shared.take(app, PAIR_CODE)
+    app.flash("Extension revoked. It can no longer reach jobwatch until you pair it again.", "ok")
+    return redirect("/settings#extension")
+
+
+def _scrub(text: str, secret: str) -> str:
+    return text.replace(secret, "(hidden)") if secret and secret != "-" else text
+
+
+def save_discovery(app: Any, req: Req) -> Resp:
+    """enabled, brave_api_key (blank keeps the key), clear_key ('-' removes it), window, ats. The flash never carries the key."""
+    fn = getattr(engine, "save_discovery", None)
+    if fn is None:
+        app.flash("Discovery settings are not available in this install.", "warn")
+        return redirect("/settings")
+    key = req.f("brave_api_key").strip()[:200]
+    if req.f("clear_key"):
+        key = "-"
+    window = req.f("window") if req.f("window") in _discovery.WINDOW_KEYS else "week"
+    allowed = {o.key for o in _shared.ats_options()}
+    ats = [a for a in dict.fromkeys(req.fl("ats")) if a in allowed]
+    try:
+        msg = fn(app.store, enabled=bool(req.f("enabled")), brave_api_key=key or None, window=window, ats=ats)
+    except ValueError as e:
+        app.flash("Not saved: %s." % (_scrub(str(e), key)[:200].rstrip(".") or "those values are not allowed"), "warn")
+        return redirect("/settings#discovery")
+    except Exception as e:
+        app.flash("Could not save discovery (%s)." % type(e).__name__, "warn")
+        return redirect("/settings#discovery")
+    app.flash(_scrub(str(msg or ""), key)[:300] or "Discovery settings saved.", "ok")
+    return redirect("/settings#discovery")
 
 
 def settings_action(app: Any, req: Req, action: str) -> Resp:
@@ -131,5 +212,9 @@ ROUTES = [
     ("POST", "/settings", save_settings),
     ("POST", "/settings/adzuna", save_adzuna),
     ("POST", "/settings/pacing", save_pacing),
+    ("POST", "/settings/discovery", save_discovery),
+    ("POST", "/settings/resume/accept", accept_resume),
+    ("POST", "/settings/extension/pair", pair_extension),
+    ("POST", "/settings/extension/revoke", revoke_extension),
     ("POST", re.compile(r"/settings/([a-z-]+)"), settings_action),
 ]

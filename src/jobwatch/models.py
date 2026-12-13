@@ -7,7 +7,7 @@ from typing import List, Optional
 # Fit tiers produced by matching.score(): strong > stretch > other. "excluded" = not a software/engineering role.
 TIERS = ("strong", "stretch", "other", "excluded")
 # Application lifecycle statuses stored in the DB (applications table).
-APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "ERROR", "NO_BROWSER", "SKIPPED")
+APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED", "ERROR", "NO_BROWSER", "SKIPPED")
 # What the user did with a job in the UI.
 JOB_STATES = ("new", "seen", "saved", "applied_manually", "dismissed")
 FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "mobile", "security", "qa", "embedded", "generic")
@@ -66,6 +66,10 @@ class Profile:
     auto_apply: bool = False
     auto_submit: bool = False            # False = fill the form and wait for the human to click Submit
     max_apply_per_day: int = 10
+    past_employers: List[str] = field(default_factory=list)   # free text, optional; used only to infer domains
+    domains: List[str] = field(default_factory=list)          # keys of domains.DOMAINS; filled automatically, user may edit
+    domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"
+    domains_auto: bool = True            # re-infer domains after each sweep / profile change
 
     def asdict(self):
         return asdict(self)
@@ -80,6 +84,7 @@ class Fit:
     required_yoe: Optional[int] = None                  # minimum years parsed from the description
     reasons: List[str] = field(default_factory=list)    # short human-readable bullets for the UI
     needs_description: bool = False   # True when a decision needs the description and it has not been fetched
+    domains: List[str] = field(default_factory=list)    # top domain keys detected for the job/company (may be empty)
 
     def asdict(self):
         return asdict(self)

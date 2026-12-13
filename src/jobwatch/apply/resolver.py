@@ -34,6 +34,7 @@ class Fill:
     required: bool = False
     options: List[str] = field(default_factory=list)   # multiselect: every option to choose
     skip: bool = False               # only ever returned by resolve() for `__skip__` rules; build_plan drops these
+    widget: str = ""                 # how the runner finds the control (forms.WIDGETS), copied from the Question
 
     def asdict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -45,6 +46,15 @@ class Plan:
     missing: List[Question] = field(default_factory=list)      # required questions nobody could answer confidently
     questions: List[Question] = field(default_factory=list)    # every question read from the form
     skipped: List[Question] = field(default_factory=list)      # dropped by a `__skip__` rule
+    why: Dict[str, str] = field(default_factory=dict)          # missing question label -> category (see missing_reason)
+    captcha: str = ""                                          # forms.captcha_from_html() verdict for the page, when known
+
+    def categories(self) -> Dict[str, List[str]]:
+        """Missing questions grouped by why they could not be answered (category -> labels)."""
+        out: Dict[str, List[str]] = {}
+        for q in self.missing:
+            out.setdefault(self.why.get(q.label, "unknown question"), []).append(q.label)
+        return out
 
     @property
     def ready(self) -> bool:
@@ -186,7 +196,8 @@ def _fmt_num(x: Any) -> str:
 
 # ------------------------------------------------------------------------------------------------------------- label rules
 _EEO_RE = re.compile(r"\b(gender|sex|race|ethnicity|ethnic|veteran|disabilit\w*|pronouns?|sexual orientation|transgender|lgbtq?\w*|"
-                     r"hispanic|latino|latinx|identify as|self[- ]identif\w*|protected class)\b", re.I)
+                     r"hispanic|latino|latinx|identify as|self[- ]identif\w*|protected class|age range|age group|age bracket|religio\w*|caste|"
+                     r"marital status)\b", re.I)
 DECLINE_RE = re.compile(r"decline|prefer not|do not wish|don.t wish|not to (say|answer|disclose|specify)|rather not|choose not|"
                         r"do not want to", re.I)
 _MARKETING_RE = re.compile(r"marketing|newsletter|promotional|text messages?|\bsms\b|whatsapp|receive (updates|emails?|communications?|news)|"
@@ -202,6 +213,9 @@ _SPECIFIC_EXP_RE = re.compile(r"experience\s+(?:\w+\s+){0,3}?(?:with|in|using|on
                               r"years?\b|the (?:industry|field)\b|this field\b|the role\b)\w", re.I)
 _SANCTIONS_RE = re.compile(r"sanction|export control|embargo|politically exposed|restricted part(y|ies)|denied part(y|ies)|"
                            r"specially designated", re.I)
+_NOT_ME_RE = re.compile(r"\b(partners?|relatives?|family|household|friends?|spouse|customers?|vendors?|competitors?|clients?)\b", re.I)
+_ESSAY_RE = re.compile(r"\b(why|describe|tell us|explain|share|introduce yourself|motivat\w*|cover letter|what makes|in your own words|"
+                       r"how would you|walk us through|give an example)\b", re.I)
 _NONE_OPTION_RE = re.compile(r"^\s*(none of the above|none|not applicable|n/?a|no[,.]? none)\b", re.I)
 
 # Plain profile-backed rules: (regex on the normalised label, answers key). Order matters: first match wins.
@@ -221,7 +235,7 @@ _STD: List[Tuple[str, str]] = [
     (r"current (company|employer)|present (company|employer)", "current_company"),
     (r"current (job )?(title|role|position|designation)", "current_title"),
     (r"(expected|desired|target|expecting).*(ctc|salary|compensation|pay\b)|salary expectation|compensation expectation|"
-     r"expectation.*(ctc|salary)|ctc expectation", "expected_ctc"),
+     r"expectation.*(ctc|salary)|ctc expectation|(salary|compensation|pay) (requirements?|expectations?)", "expected_ctc"),
     (r"(current|present|last drawn|existing).*(ctc|salary|compensation|pay\b)|\bctc\b|annual (salary|compensation)", "current_ctc"),
     (r"notice period|period of notice|notice (time|duration)|serving (your )?notice|how (soon|early|quickly).*(join|start)|"
      r"available to (join|start)|joining time|when can you (join|start)", "notice_days"),
@@ -235,10 +249,12 @@ _STD: List[Tuple[str, str]] = [
      r"ever (worked|been employed)", "worked_here_before"),
     (r"how did you (hear|find|learn)|where did you (hear|find|learn|see)|referral source|source of (application|referral)",
      "how_heard"),
-    (r"\bcity\b|current location|where are you (currently )?(based|located)|^location|location \(", "city"),
+    (r"\bcity\b|current location|where are you (currently )?(based|located)|^location|location \(|"
+     r"where do you (currently )?live\b|place of residence", "city"),
     (r"\bcountry\b", "country"),
     (r"\bconsent\b|\bagree\b|\backnowledg|\bcertify\b|privacy|terms (and|&) conditions|terms of (use|service)|\baccurate\b|\btruthful\b|"
-     r"gdpr|data (processing|protection)|i have read|i understand", "consent"),
+     r"gdpr|data (processing|protection)|i have read|i understand|i hereby|\bconfirm\b.*\b(true|correct|complete)\b|"
+     r"true and (correct|complete|your own)", "consent"),
 ]
 _STD_RX = [(re.compile(rx, re.I), k) for rx, k in _STD]
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult", "consent")
@@ -256,11 +272,13 @@ def _as_question(q: Any) -> Question:
     if isinstance(q, Question):
         return q
     return Question(label=str(q.get("label", "")), required=bool(q.get("required")), kind=str(q.get("kind", "other")),
-                    name=str(q.get("name", "")), options=list(q.get("options") or []))
+                    name=str(q.get("name", "")), options=list(q.get("options") or []), ftype=str(q.get("ftype", "") or ""),
+                    widget=str(q.get("widget", "") or ""))
 
 
 def _fill(q: Question, value: Any, how: str, option: Optional[str] = None, options: Optional[List[str]] = None) -> Fill:
-    return Fill(label=q.label, kind=q.kind, name=q.name, value=value, option=option, how=how, required=q.required, options=options or [])
+    return Fill(label=q.label, kind=q.kind, name=q.name, value=value, option=option, how=how, required=q.required, options=options or [],
+                widget=q.widget)
 
 
 def _file_fill(q: Question, raw: Any, how: str) -> Optional[Fill]:
@@ -277,7 +295,10 @@ def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: st
             return None
         return _fill(q, list(chosen), how, option=chosen[0], options=list(chosen))
     if kind == "select":
-        o = pick_option(raw, opts, unit)
+        if key in ("expected_ctc", "current_ctc") and any(_LPA_RE.search(x) for x in opts):
+            o = _pick_lpa(raw, opts)                 # rupees must never be compared with lakh bands ("> 25 LPA")
+        else:
+            o = pick_option(raw, opts, unit)
         if o is None and key == "degree":
             for rx, level in _DEGREE_LEVELS:
                 if re.search(rx, str(raw), re.I):
@@ -292,6 +313,21 @@ def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: st
             return _fill(q, "Yes" if raw else "No", how)
         return _fill(q, str(raw), how)
     return None
+
+
+_LPA_RE = re.compile(r"\b(lpa|lakhs?|lacs?)\b", re.I)
+
+
+def _pick_lpa(raw: Any, options: Sequence[str]) -> Optional[str]:
+    """Indian pay options are often bands in lakhs per annum ("20 - 25 LPA"); an answer in rupees (2400000) is converted."""
+    if not any(_LPA_RE.search(o) for o in options):
+        return None
+    m = re.fullmatch(r"\s*([\d,]+(?:\.\d+)?)\s*(lpa|lakhs?|lacs?)?\s*", str(raw), re.I)
+    if not m:
+        return None
+    n = float(m.group(1).replace(",", ""))
+    lakhs = n if m.group(2) or n < 1000 else n / 100000.0
+    return pick_option(_fmt_num(lakhs), options)
 
 
 def _threshold(label: str, q: Question) -> Optional[int]:
@@ -377,6 +413,8 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
         return _combined_work_auth(q, label, answers)
     if key == "needs_sponsorship" and re.search(r"authori[sz]ed|eligible|right to work", label):
         return _combined_work_auth(q, label, answers)
+    if key == "worked_here_before" and _NOT_ME_RE.search(label):
+        return None              # "employed by a partner / do relatives work here": not about you and this company
     if key == "__resume":
         return _file_fill(q, answers.get("resume_path"), "resume file") if kind == "file" else None
     if key == "__cover":
@@ -441,8 +479,9 @@ def _combined_work_auth(q: Question, label: str, answers: Dict[str, Any]) -> Opt
 # ------------------------------------------------------------------------------------------------------------------ planning
 def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Question]] = None) -> Plan:
     """Read the form (read-only network) and plan it. `questions` lets callers/tests supply an already-read form."""
-    qs = list(questions) if questions is not None else read_form(job)
-    plan = Plan(questions=qs)
+    form = questions if questions is not None else read_form(job)
+    qs = list(form)
+    plan = Plan(questions=qs, captcha=str((getattr(form, "meta", None) or {}).get("captcha", "")))
     for q in qs:
         if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
             continue   # hidden fields the Location picker fills in by itself
@@ -452,6 +491,38 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
         elif f is None:
             if q.required:
                 plan.missing.append(q)
+                plan.why[q.label] = missing_reason(q, answers)
         else:
             plan.fills.append(f)
     return plan
+
+
+def missing_reason(question: Any, answers: Dict[str, Any]) -> str:
+    """Why a required question has no confident answer: one short category for the UI / preflight / reports."""
+    q = _as_question(question)
+    label = _norm_label(q.label)
+    if _EEO_RE.search(label):
+        return "demographic question without a decline option"
+    if q.kind == "file":
+        return "file upload (set the resume / cover-letter path)" if re.search(r"resume|\bcv\b|cover", label) else "file upload"
+    if q.kind == "other":
+        return "unsupported field type (" + (q.ftype or "unknown") + ")"
+    if q.kind == "textarea" or (q.kind == "text" and _ESSAY_RE.search(label)):
+        return "essay / free text (never invented)"
+    if _MARKETING_RE.search(label):
+        return "marketing opt-in (never ticked)"
+    key = next((k for rx, k in _STD_RX if rx.search(label)), None)
+    if key == "consent":
+        return "consent box (turn on consent in your answers)" if not answers.get("consent") else "consent wording not recognised"
+    if _SPECIFIC_EXP_RE.search(label) or _threshold(label, q) is not None:
+        return "skill-specific experience"
+    if key in ("authorized_to_work", "needs_sponsorship") and re.search(r"sponsor", label) and re.search(r"authori|eligible", label):
+        return "combined work-authorisation question"
+    if key:
+        raw = answers.get(key.lstrip("_")) if key != "full_name" else answers.get("first_name")
+        if key == "yoe":
+            raw = answers.get("yoe")
+        if raw in (None, ""):
+            return f"profile answer missing: {key.lstrip('_')}"
+        return "no option matches your answer"
+    return "unknown question"

@@ -46,8 +46,34 @@
   document.querySelectorAll('input[type=file]').forEach(function (f) {
     f.addEventListener('change', function () { var n = document.getElementById(f.id + '_name'); if (n) n.textContent = f.files[0] ? f.files[0].name : ''; });
   });
+  // Lever-style location box (same behaviour as jobs.lever.co/js/retrieveLocations.js, with local suggestions): keydown searches
+  // after a debounce, a .dropdown-location must be chosen (mousedown), leaving the box without choosing clears it.
+  document.querySelectorAll('input[data-lever-locations]').forEach(function (input) {
+    var box = document.getElementById(input.dataset.results), all = JSON.parse(input.dataset.leverLocations);
+    var sel = document.getElementById('selected-location'), timer = null;
+    input.addEventListener('keydown', function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        box.innerHTML = ''; var q = input.value.toLowerCase();
+        all.forEach(function (s, i) {
+          if (!q || s.toLowerCase().indexOf(q) < 0) return;
+          var d = document.createElement('div'); d.className = 'break-word dropdown-location'; d.id = 'location-' + i; d.textContent = s;
+          box.appendChild(d);
+        });
+      }, 500);
+    });
+    input.addEventListener('input', function () { if (sel) sel.value = ''; });
+    document.addEventListener('mousedown', function (e) {
+      if (!e.target.classList || !e.target.classList.contains('dropdown-location')) return;
+      input.value = e.target.textContent; if (sel) sel.value = JSON.stringify({name: e.target.textContent}); box.innerHTML = '';
+    });
+    input.addEventListener('blur', function () { if (box.children.length || (sel && !sel.value)) { input.value = ''; box.innerHTML = ''; } });
+  });
   // Submit: the outcome is chosen by the page, so tests can exercise success / security code / captcha / validation errors.
-  var form = document.getElementById('application-form');
+  var form = document.getElementById('application-form') || document.getElementById('offer-application-form');
+  document.querySelectorAll('[data-fixture-submit]').forEach(function (b) {      // Lever: a type=button Submit that submits via JS
+    b.addEventListener('click', function () { form.requestSubmit(); });
+  });
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     window.__submits = (window.__submits || 0) + 1;
@@ -56,5 +82,7 @@
     else if (o === 'code') document.getElementById('code-step').hidden = false;
     else if (o === 'captcha') document.getElementById('captcha-frame').hidden = false;
     else if (o === 'errors') { document.getElementById('errors').hidden = false; }
+    else if (o === 'vanish') { form.hidden = true; }
+    else if (o === 'thanks') { form.hidden = true; history.pushState({}, '', location.pathname.replace(/\/apply\/?$/, '') + '/thanks'); }
   });
 })();

@@ -73,15 +73,18 @@ class ReadFormTests(unittest.TestCase):
             self.assertEqual(payload["variables"], {"o": "acme", "i": "abc"})
 
     def test_other_sources_rejected(self):
-        with self.assertRaises(ValueError):
-            forms.read_form(Job(source="lever", company="Acme Corp", token="acme", id="1", title="x"))
+        with mock.patch.object(forms.net, "get_json", side_effect=AssertionError("no network")), \
+                mock.patch.object(forms.net, "http_get", side_effect=AssertionError("no network")):
+            with self.assertRaises(ValueError):
+                forms.read_form(Job(source="smartrecruiters", company="Acme Corp", token="acme", id="1", title="x"))
 
     def test_apply_url(self):
         self.assertEqual(forms.apply_url(Job(source="greenhouse", company="A", token="acme", id="9", title="t")),
                          "https://job-boards.greenhouse.io/acme/jobs/9")
         self.assertEqual(forms.apply_url({"source": "ashby", "token": "acme", "job_id": "u-1"}),
                          "https://jobs.ashbyhq.com/acme/u-1/application")
-        self.assertEqual(forms.apply_url(Job(source="lever", company="A", token="a", id="1", title="t")), "")
+        self.assertEqual(forms.apply_url(Job(source="lever", company="A", token="a", id="1", title="t")), "https://jobs.lever.co/a/1/apply")
+        self.assertEqual(forms.apply_url(Job(source="smartrecruiters", company="A", token="a", id="1", title="t")), "")
 
 
 if __name__ == "__main__":

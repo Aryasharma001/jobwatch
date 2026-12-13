@@ -21,7 +21,7 @@ class SourceError(Exception):
 class SourceInfo:
     name: str
     kind: str          # "ats" (one company board) | "feed" (broad aggregator, not tied to a company)
-    applyable: bool    # True only where the apply agent can fill the form in the browser (greenhouse, ashby)
+    applyable: bool    # True only where the apply agent can fill the form (greenhouse, ashby, lever, workable, recruitee)
     notes: str = ""
 
     def asdict(self):
@@ -34,6 +34,26 @@ def is_ssl_error(e: BaseException) -> bool:
     import urllib.error
     return (isinstance(e, ssl.SSLError) or (isinstance(e, urllib.error.URLError) and isinstance(e.reason, ssl.SSLError))
             or "CERTIFICATE_VERIFY" in str(e) or "SSL certificate problem" in str(e))
+
+
+# Job sites that are never fetched (login/CAPTCHA walls, scraping forbidden by their terms). Keyed by a host label.
+OFF_LIMITS = {"linkedin": "LinkedIn", "lnkd": "LinkedIn", "indeed": "Indeed", "naukri": "Naukri", "glassdoor": "Glassdoor",
+              "instahyre": "Instahyre", "wellfound": "Wellfound", "cutshort": "Cutshort"}
+_HOST_RE = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", re.I)
+
+
+def off_limits_site(text: str) -> str:
+    """Display name of the off-limits job site when `text` is or contains a link/host of one (e.g. 'LinkedIn'), else ''.
+    Pure string check: callers use it BEFORE any request so those sites are never contacted."""
+    for m in _HOST_RE.finditer(str(text or "")):
+        host = m.group(0).lower()
+        labels = host.split(".")
+        for lab in labels[:-1]:
+            if lab in OFF_LIMITS:
+                return OFF_LIMITS[lab]
+        if host == "angel.co" or host.endswith(".angel.co"):
+            return "Wellfound"
+    return ""
 
 
 def jget(url: str, **kw):

@@ -238,9 +238,9 @@ class TestListJobs(StoreCase):
              Fit("other", 30, "mid", ["frontend"], None, ["c"])),
             (mk(4, "Software Engineer", "Globex", "lever", "globex", "London, UK", posted=d(2)),
              Fit("stretch", 55, None, ["generic"], None, ["d"])),
-            (mk(5, "Full Stack Engineer II", "Initech", "ashby", "initech", "Gurugram", posted=d(5)),
+            (mk(5, "Full Stack Engineer II", "Example Labs", "ashby", "initech", "Gurugram", posted=d(5)),
              Fit("stretch", 60, "mid", ["fullstack"], 3, ["e"])),
-            (mk(6, "Sales Engineer", "Initech", "ashby", "initech", "Pune", posted=d(0)), Fit("excluded", 0, None, [], None, ["f"])),
+            (mk(6, "Sales Engineer", "Example Labs", "ashby", "initech", "Pune", posted=d(0)), Fit("excluded", 0, None, [], None, ["f"])),
             (mk(7, "ML Platform Engineer", "Hooli_Co", "lever", "hooli", "Hyderabad", posted=""),
              Fit("strong", 80, "senior", ["ml", "backend"], 5, ["g"])),
         ]
@@ -580,6 +580,197 @@ class TestScale(StoreCase):
         self.assertEqual(self.s.upsert_jobs(jobs, fits), [])
         self.assertLess(time.time() - t0, 20)
 
+
+_V1_JOBS = """CREATE TABLE jobs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, source TEXT NOT NULL, company TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', apply_url TEXT NOT NULL DEFAULT '',
+    posted TEXT NOT NULL DEFAULT '', sort_date TEXT NOT NULL DEFAULT '', remote INTEGER NOT NULL DEFAULT 0,
+    salary TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT 'other', score INTEGER NOT NULL DEFAULT 0, level TEXT,
+    families TEXT NOT NULL DEFAULT '[]', required_yoe INTEGER, reasons TEXT NOT NULL DEFAULT '[]',
+    needs_description INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'new', first_seen TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL DEFAULT '', app_status TEXT NOT NULL DEFAULT '', app_note TEXT NOT NULL DEFAULT '',
+    description TEXT)"""
+
+
+class TestDomainsColumn(StoreCase):
+    def test_old_v1_database_is_migrated_and_keeps_data(self):
+        import sqlite3
+        path = Path(self._tmp.name) / "old" / "jobwatch.db"
+        path.parent.mkdir()
+        c = sqlite3.connect(str(path))
+        c.execute(_V1_JOBS)
+        c.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        c.execute("INSERT INTO jobs(key, source, company, token, job_id, title, tier, score, state) "
+                  "VALUES('greenhouse:acme:1','greenhouse','Acme Corp','acme','1','Backend Engineer','strong',88,'saved')")
+        c.execute("INSERT INTO settings VALUES('k', '{\"a\": 1}')")
+        c.execute("PRAGMA user_version=1")
+        c.commit()
+        c.close()
+        s = Store(path)
+        try:
+            row = s.list_jobs()[0]
+            self.assertEqual((row["title"], row["state"], row["score"], row["domains"]), ("Backend Engineer", "saved", 88, []))
+            self.assertEqual(s.get_setting("k"), {"a": 1})
+            self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], dbmod.SCHEMA_VERSION)
+            self.assertEqual(s.count_jobs(domain="fintech"), 0)
+            s.update_description(row["id"], "text", Fit("strong", 90, domains=["fintech"]))
+            self.assertEqual(s.get_job(row["id"])["domains"], ["fintech"])
+            self.assertEqual(s.upsert_jobs([mk(2)], [fit(domains=["health"])]), [2])
+        finally:
+            s.close()
+        s = Store(path)          # second open: migration is idempotent
+        self.assertEqual(s.count_jobs(domain="fintech"), 1)
+        s.close()
+
+    def test_domains_roundtrip_and_filter(self):
+        a, b, c = self.add([mk(1), mk(2), mk(3)], [fit(domains=["fintech", "ecommerce"]), fit(domains=["health"]), fit()])
+        self.assertEqual(self.s.get_job(a)["domains"], ["fintech", "ecommerce"])
+        self.assertEqual(self.s.get_job(c)["domains"], [])
+        self.assertEqual([r["id"] for r in self.s.list_jobs(domain="fintech")], [a])
+        self.assertEqual([r["id"] for r in self.s.list_jobs(domain="ecommerce")], [a])
+        self.assertEqual(self.s.count_jobs(domain="health"), 1)
+        self.assertEqual(self.s.count_jobs(domain=""), 3)
+        self.assertEqual(self.s.count_jobs(domain=["health", "fintech"]), 2)
+        self.assertEqual(self.s.count_jobs(domain="fin"), 0)        # whole keys only
+        for r in self.s.list_jobs():
+            self.assertIsInstance(r["domains"], list)
+
+    def test_upgrade_rescore_and_rescore_all_write_domains(self):
+        (i,) = self.add([mk(1)], [fit("stretch", 50)])
+        self.s.upsert_jobs([mk(1)], [fit("strong", 80, domains=["media"])])
+        self.assertEqual(self.s.get_job(i)["domains"], ["media"])
+        n = self.s.rescore_all(lambda j: Fit("other", 20, domains=["gaming"]), chunk=1)
+        self.assertEqual(n, 1)
+        self.assertEqual(self.s.get_job(i)["domains"], ["gaming"])
+
+    def test_rescore_all_in_chunks_covers_every_row(self):
+        ids = self.add([mk(i) for i in range(1, 12)], [fit("other", 20) for _ in range(11)])
+        seen = []
+        n = self.s.rescore_all(lambda j: (seen.append(j.id), Fit("strong", 77))[1], chunk=4)
+        self.assertEqual(n, 11)
+        self.assertEqual(sorted(seen, key=int), [str(i) for i in range(1, 12)])
+        self.assertTrue(all(self.s.get_job(i)["score"] == 77 for i in ids))
+
+    def test_company_names_and_sample(self):
+        self.add([mk(1, company="Acme Corp", description="x" * 50), mk(2, company="acme corp", token="a2"),
+                  mk(3, company="Globex", token="g"), mk(4, company="", token="e")])
+        names = self.s.company_names()
+        self.assertEqual(set(names), {"Acme Corp", "acme corp", "Globex"})      # empty names are left out
+        self.assertEqual(names[-1], "Globex")                                      # case-insensitive order
+        sample = self.s.company_job_sample("ACME CORP")
+        self.assertEqual(len(sample), 2)
+        self.assertEqual(set(sample[0]), {"company", "title", "description", "location"})
+        short = self.s.company_job_sample("Acme Corp", limit=5, max_chars=10)
+        self.assertTrue(all(len(r["description"] or "") <= 10 for r in short))
+        self.assertEqual(len(self.s.company_job_sample("Acme Corp", limit=1)), 1)
+        self.assertEqual(self.s.company_job_sample("Nobody"), [])
+
+    def test_engaged_domains(self):
+        a, b, c, d = self.add([mk(1), mk(2), mk(3), mk(4)], [fit(domains=["fintech"]), fit(domains=["health", "media"]),
+                                                             fit(domains=["gaming"]), fit(domains=["travel"])])
+        self.assertEqual(self.s.engaged_domains(), [])
+        self.s.set_job_state(a, "saved")
+        self.s.set_job_state(b, "applied_manually")
+        self.s.set_application(c, "SUBMITTED")
+        self.s.set_application(d, "ERROR")           # failed attempts teach nothing
+        self.assertEqual(sorted(map(tuple, self.s.engaged_domains())), [("fintech",), ("gaming",), ("health", "media")])
+
+    def test_apply_candidates(self):
+        a, b, c, d, e, f, g = self.add(
+            [mk(1), mk(2), mk(3), mk(4), mk(5, source="lever", token="l"), mk(6), mk(7)],
+            [fit("strong", 90), fit("strong", 95), fit("strong", 80), fit("stretch", 60), fit("strong", 99), fit("strong", 85),
+             fit("strong", 70)])
+        self.s.set_job_state(c, "dismissed")
+        self.s.set_application(f, "QUEUED")
+        self.s.set_job_state(g, "applied_manually")
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [b, a])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse", "lever"], limit=2)], [e, b])
+        self.assertEqual(self.s.apply_candidates([]), [])
+
+
+
+_V2_JOBS = """CREATE TABLE jobs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, source TEXT NOT NULL, company TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', apply_url TEXT NOT NULL DEFAULT '',
+    posted TEXT NOT NULL DEFAULT '', sort_date TEXT NOT NULL DEFAULT '', remote INTEGER NOT NULL DEFAULT 0,
+    salary TEXT NOT NULL DEFAULT '', tier TEXT NOT NULL DEFAULT 'other', score INTEGER NOT NULL DEFAULT 0, level TEXT,
+    families TEXT NOT NULL DEFAULT '[]', required_yoe INTEGER, reasons TEXT NOT NULL DEFAULT '[]',
+    needs_description INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'new', first_seen TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL DEFAULT '', app_status TEXT NOT NULL DEFAULT '', app_note TEXT NOT NULL DEFAULT '',
+    description TEXT, domains TEXT NOT NULL DEFAULT '[]')"""
+
+
+class TestVerdictColumns(StoreCase):
+    def test_old_v2_database_is_migrated_and_keeps_data(self):
+        import sqlite3
+        path = Path(self._tmp.name) / "v2" / "jobwatch.db"
+        path.parent.mkdir()
+        c = sqlite3.connect(str(path))
+        c.execute(_V2_JOBS)
+        c.execute("CREATE TABLE applications(id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, status TEXT NOT NULL, "
+                  "note TEXT NOT NULL DEFAULT '', screenshot TEXT NOT NULL DEFAULT '', time TEXT NOT NULL)")
+        c.execute("INSERT INTO jobs(key, source, company, token, job_id, title, tier, score, state, domains) "
+                  "VALUES('greenhouse:acme:1','greenhouse','Acme Corp','acme','1','Backend Engineer','strong',88,'saved',"
+                  "'[\"fintech\"]')")
+        c.execute("INSERT INTO applications(job_id, status, note, time) VALUES(1, 'FILLED', 'old row', '2026-12-01T10:00:00')")
+        c.execute("PRAGMA user_version=2")
+        c.commit()
+        c.close()
+        s = Store(path)
+        try:
+            self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            row = s.get_job(1)
+            self.assertEqual((row["title"], row["state"], row["domains"], row["app_status"]),
+                             ("Backend Engineer", "saved", ["fintech"], "FILLED"))
+            self.assertEqual((row["apply_verdict"], row["apply_reason"]), ("", ""))
+            self.assertEqual(s.count_jobs(verdict="alert"), 0)
+            s.set_verdict(1, "alert", "apply yourself")
+            self.assertEqual([r["id"] for r in s.list_jobs(verdict="alert")], [1])
+        finally:
+            s.close()
+        s = Store(path)          # idempotent second open keeps the verdict
+        try:
+            self.assertEqual(s.get_job(1)["apply_verdict"], "alert")
+        finally:
+            s.close()
+
+    def test_verdict_setters_filter_and_validation(self):
+        a, b, c = self.add([mk(1), mk(2), mk(3)])
+        self.s.set_verdict(a, "auto")
+        self.s.set_verdicts_by_key({"greenhouse:acme:2": ("alert", "needs an account"), "greenhouse:acme:3": ("bogus", "x")})
+        self.assertEqual(self.s.get_job(b)["apply_reason"], "needs an account")
+        self.assertEqual(self.s.get_job(c)["apply_verdict"], "")
+        self.assertEqual(self.s.count_jobs(verdict=["auto", "alert"]), 2)
+        self.assertEqual([r["id"] for r in self.s.list_jobs(verdict="auto")], [a])
+        with self.assertRaises(ValueError):
+            self.s.set_verdict(a, "maybe")
+        self.assertEqual(self.s.job_id_for_key("greenhouse:acme:2"), b)
+        self.assertIsNone(self.s.job_id_for_key("nope"))
+
+    def test_alert_only_count_and_latest_status_counts(self):
+        a, b, c, d = self.add([mk(1), mk(2), mk(3), mk(4)], [fit(), fit("stretch", 50), fit("other", 10), fit()])
+        for i in (a, b, c, d):
+            self.s.set_verdict(i, "alert")
+        self.s.set_application(d, "QUEUED")
+        self.assertEqual(self.s.count_alert_only(), 2)          # strong + stretch without an application row
+        self.s.set_application(d, "UNCONFIRMED")
+        self.s.set_application(a, "SUBMITTED")
+        self.assertEqual(self.s.latest_status_counts(), {"UNCONFIRMED": 1, "SUBMITTED": 1})
+        self.assertEqual(self.s.applications_today(), 2)         # unconfirmed submissions count towards the cap
+
+    def test_recent_application_companies_and_identities(self):
+        a, b, c = self.add([mk(1, company="Acme Corp"), mk(2, company="Globex", token="g"), mk(3, company="Example Labs", token="i")])
+        self.s.set_application(a, "FILLED")
+        self.s.set_application(b, "QUEUED")
+        self.s.set_application(b, "ERROR")                       # latest row is a failure: no cooldown
+        self.s.set_job_state(c, "applied_manually")
+        since = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
+        self.assertEqual(self.s.recent_application_companies(since), {"acme corp"})
+        future = (datetime.now() + timedelta(days=1)).isoformat(timespec="seconds")
+        self.assertEqual(self.s.recent_application_companies(future), set())
+        self.assertEqual(sorted(r["company"] for r in self.s.applied_job_identities()), ["Acme Corp", "Example Labs", "Globex"])
 
 if __name__ == "__main__":
     unittest.main()

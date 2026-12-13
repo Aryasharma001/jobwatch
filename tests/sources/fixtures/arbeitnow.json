@@ -1,0 +1,82 @@
+{
+ "data": [
+  {
+   "slug": "senior-python-backend-engineer-acme-corp-100001",
+   "company_name": "Acme Corp",
+   "title": "Senior Python Backend Engineer (m/f/x)",
+   "description": "&lt;p&gt;Build APIs. 5+ years of Python experience.&lt;/p&gt;",
+   "remote": true,
+   "url": "https://www.arbeitnow.com/jobs/companies/acme-corp/senior-python-backend-engineer-acme-corp-100001",
+   "tags": [
+    "Technology",
+    "Remote"
+   ],
+   "job_types": [
+    "Experienced",
+    "fulltime permanent"
+   ],
+   "location": "Homeoffice",
+   "created_at": 1797112522
+  },
+  {
+   "slug": "web-developer-initech-100002",
+   "company_name": "Initech",
+   "title": "Web Developer | Full Time (m/w/d)",
+   "description": "<p>React and Node.</p>",
+   "remote": true,
+   "url": "https://www.arbeitnow.com/jobs/companies/initech/web-developer-initech-100002",
+   "tags": [
+    "Remote",
+    "Software Development"
+   ],
+   "job_types": [],
+   "location": "Berlin",
+   "created_at": 1797100000
+  },
+  {
+   "slug": "platform-engineer-globex-100003",
+   "company_name": "Globex",
+   "title": "Platform Engineer",
+   "description": "<p>Kubernetes.</p>",
+   "remote": false,
+   "url": "https://www.arbeitnow.com/jobs/companies/globex/platform-engineer-globex-100003",
+   "tags": [
+    "DevOps"
+   ],
+   "job_types": [
+    "Mid"
+   ],
+   "location": "Munich",
+   "created_at": 1797000000
+  },
+  {
+   "slug": "account-executive-globex-100004",
+   "company_name": "Globex",
+   "title": "Account Executive DACH",
+   "description": "<p>Sell.</p>",
+   "remote": true,
+   "url": "https://www.arbeitnow.com/jobs/companies/globex/account-executive-globex-100004",
+   "tags": [
+    "Sales"
+   ],
+   "job_types": [],
+   "location": "Remote",
+   "created_at": 1797000001
+  }
+ ],
+ "links": {
+  "first": "https://www.arbeitnow.com/api/job-board-api?page=1",
+  "last": null,
+  "prev": null,
+  "next": "https://www.arbeitnow.com/api/job-board-api?page=2"
+ },
+ "meta": {
+  "current_page": 1,
+  "from": 1,
+  "path": "https://www.arbeitnow.com/api/job-board-api",
+  "per_page": 300,
+  "to": 4,
+  "terms": "This is a free public API for jobs, please do not abuse. I would appreciate linking back to the site.",
+  "info": "Jobs are updated every hour and order by the `created_at` timestamp. Use `?page=` to paginate."
+ }
+}

@@ -12,7 +12,7 @@ from tests.web.helpers import HOSTILE, Q, WebBase, mk_job
 
 ESC = "&lt;script&gt;alert(1)&lt;/script&gt;"
 PAGES = ["/", "/jobs", "/jobs?tier=all", "/needs-you", "/applications", "/companies", "/profile", "/settings", "/onboarding",
-         "/api/status", "/api/alerts", "/applications.csv", "/static/app.js", "/static/style.css"]
+         "/api/status", "/api/alerts", "/applications.csv", "/static/app.js", "/static/style.css", "/welcome", "/start", "/api/journey"]
 
 
 class _Strict(HTMLParser):
@@ -46,10 +46,11 @@ class PageTests(WebBase):
         self.assertEqual(self.get("/nope")[0], 404)
         self.assertEqual(self.get("/job/99999")[0], 404)
 
-    def test_dashboard_redirects_to_onboarding_until_profile_exists(self):
+    def test_dashboard_redirects_to_welcome_until_profile_exists(self):
         paths.profile_path().unlink()
         status, headers, _ = self.get("/")
-        self.assertEqual((status, headers["Location"]), (303, "/onboarding"))
+        self.assertEqual((status, headers["Location"]), (303, "/welcome"))
+        self.assertEqual(self.get("/welcome")[0], 200)
 
     def test_html_pages_have_security_headers_and_only_own_script(self):
         status, headers, body = self.get("/")
@@ -85,7 +86,7 @@ class PageTests(WebBase):
         engine.save_profile(Profile(current_title=f"Title {HOSTILE}", locations=[HOSTILE]))
         self.apply.answers["first_name"] = f'"><script>alert(3)</script>'
         for path in ["/", "/jobs?tier=all", f"/jobs?tier=all&q={HOSTILE}", f"/job/{jid2}", "/needs-you", "/applications", "/companies",
-                     "/profile", "/settings", "/onboarding", f"/jobs?company={HOSTILE}&location={HOSTILE}"]:
+                     "/profile", "/settings", "/onboarding", "/welcome", "/start", f"/jobs?company={HOSTILE}&location={HOSTILE}"]:
             status, _, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertNotIn(HOSTILE, body, path)
@@ -119,7 +120,7 @@ class PageTests(WebBase):
         jid = self.add_job(1, "Backend Engineer")
         for path in ["/onboarding", "/profile", "/settings", "/settings/test-alert", "/settings/check-now", "/settings/insecure",
                      "/settings/preflight", f"/job/{jid}/saved", f"/job/{jid}/apply", f"/needs-you/{jid}", "/companies/add",
-                     "/companies/remove", "/companies/market", "/api/check-path"]:
+                     "/companies/remove", "/companies/market", "/api/check-path", "/profile/domains", "/start/apply"]:
             self.assertEqual(self.post(path, {"x": "1"}, token=False)[0], 403, path)
 
     def test_get_cannot_mutate(self):
@@ -141,6 +142,17 @@ class PageTests(WebBase):
     def test_foreign_origin_rejected(self):
         s, _, _ = self.post("/settings/test-alert", {}, extra={"Origin": "http://evil.example.com"})
         self.assertEqual(s, 403)
+
+    def test_null_origin_ok_only_with_valid_token(self):
+        # browsers send "Origin: null" on same-origin form posts under a no-referrer policy
+        s, _, _ = self.post("/settings/test-alert", {}, extra={"Origin": "null"})
+        self.assertNotEqual(s, 403)
+        s, _, _ = self.post("/settings/test-alert", {"csrf": "wrong"}, token=False, extra={"Origin": "null"})
+        self.assertEqual(s, 403)
+
+    def test_referrer_policy_is_same_origin(self):
+        _, headers, _ = self.get("/")
+        self.assertEqual(headers.get("Referrer-Policy"), "same-origin")
 
     def test_open_redirect_blocked(self):
         jid = self.add_job(1, "Backend Engineer")
@@ -382,7 +394,7 @@ class PageTests(WebBase):
             "current_title": "Engineer", "yoe": "3.5", "families": ["backend", "ml", "bogus"], "locations": "Pune, India, pune",
             "allow_remote": "1", "auto_mode": "review", "max_apply_per_day": "5", "ans_present": "1", "ans_first_name": "Test",
             "ans_last_name": "User", "ans_email": "test@example.com", "ans_resume_path": '"/definitely/missing.pdf"'})
-        self.assertEqual((s, headers["Location"]), (303, "/"))
+        self.assertEqual((s, headers["Location"]), (303, "/start"))
         p = engine.load_profile()
         self.assertEqual((p.yoe, p.families, p.locations, p.allow_remote), (3.5, ["backend", "ml"], ["Pune", "India"], True))
         self.assertEqual((engine.auto_mode(p), p.max_apply_per_day, p.allow_intern), ("review", 5, False))

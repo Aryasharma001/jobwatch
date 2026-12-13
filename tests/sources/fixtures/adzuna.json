@@ -1,0 +1,59 @@
+{
+ "__CLASS__": "Adzuna::API::Response::JobSearchResults",
+ "count": 2,
+ "mean": 1500000,
+ "results": [
+  {
+   "__CLASS__": "Adzuna::API::Response::Job",
+   "id": "4900000001",
+   "title": "Senior <strong>Software</strong> <strong>Engineer</strong> - Backend",
+   "description": "We need 4+ years of Java and Spring experience to build payment services&hellip;",
+   "created": "2026-12-10T09:30:00Z",
+   "redirect_url": "https://www.adzuna.in/land/ad/4900000001?se=x&utm_medium=api",
+   "company": {
+    "__CLASS__": "Adzuna::API::Response::Company",
+    "display_name": "Acme Corp"
+   },
+   "location": {
+    "__CLASS__": "Adzuna::API::Response::Location",
+    "display_name": "Bangalore, Karnataka",
+    "area": [
+     "India",
+     "Karnataka",
+     "Bangalore"
+    ]
+   },
+   "category": {
+    "__CLASS__": "Adzuna::API::Response::Category",
+    "label": "IT Jobs",
+    "tag": "it-jobs"
+   },
+   "salary_min": 1800000,
+   "salary_max": 2600000,
+   "salary_is_predicted": "0",
+   "contract_type": "permanent",
+   "latitude": 12.97,
+   "longitude": 77.59
+  },
+  {
+   "__CLASS__": "Adzuna::API::Response::Job",
+   "id": "4900000002",
+   "title": "Inside Sales Executive",
+   "description": "Call customers.",
+   "created": "2026-12-09T08:00:00Z",
+   "redirect_url": "https://www.adzuna.in/land/ad/4900000002",
+   "company": {
+    "display_name": "Initech"
+   },
+   "location": {
+    "display_name": "India",
+    "area": [
+     "India"
+    ]
+   },
+   "salary_min": 300000,
+   "salary_max": 300000,
+   "salary_is_predicted": "1"
+  }
+ ]
+}

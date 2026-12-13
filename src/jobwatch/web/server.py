@@ -31,6 +31,8 @@ ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 TIER_SETS = {"fit": ["strong", "stretch"], "strong": ["strong"], "stretch": ["stretch"], "all": ["strong", "stretch", "other"]}
 VIEW_STATES = {"active": ["new", "seen", "saved", "applied_manually"], "saved": ["saved"], "applied": ["applied_manually"],
                "dismissed": ["dismissed"], "all": None}
+VERDICTS = ("auto", "assist", "alert")
+MAX_LEADS = 20_000
 JOB_ACTIONS = {"seen", "saved", "dismissed", "applied", "apply"}
 
 
@@ -95,6 +97,17 @@ def _clean_path(p: str) -> str:
     return str(p or "").strip().strip('"').strip("'").strip()
 
 
+def domain_taxonomy() -> tuple:
+    """(keys, {key: label}) from jobwatch.domains; empty when that module is not available."""
+    try:
+        from .. import domains
+        keys = tuple(domains.DOMAINS)
+        labels = dict(getattr(domains, "LABELS", None) or {})
+    except Exception:
+        return (), {}
+    return keys, {k: str(labels.get(k) or k.replace("_", " ").title()) for k in keys}
+
+
 def norm_question(q) -> dict:
     g = (lambda k, d=None: q.get(k, d)) if isinstance(q, dict) else (lambda k, d=None: getattr(q, k, d))
     opts = g("options") or []
@@ -150,6 +163,60 @@ class App:
                 "needs_you": by_app.get("NEEDS_HUMAN", 0), "applied_today": done,
                 "cap": engine.load_profile().max_apply_per_day}
 
+    def market_registry_size(self):
+        if self.market_size is None:
+            try:
+                self.market_size = len(engine.sources().market_companies())
+            except Exception:
+                self.market_size = None
+        return self.market_size
+
+    def journey(self, profile) -> dict:
+        """engine.journey, or a small local equivalent when the engine does not provide it."""
+        fn = getattr(engine, "journey", None)
+        if fn is not None:
+            try:
+                j = fn(self.store, profile)
+                if isinstance(j, dict):
+                    return j
+            except Exception:
+                pass
+        sc = (self.status().get("scheduler") or {})
+        running = sc.get("state") == "checking" and "market" in str(sc.get("what", ""))
+        done = bool(self.store.get_setting("first_sweep_done", False))
+        answers = self._answers()
+        rp = os.path.expanduser(_clean_path(answers.get("resume_path")))
+        checklist = [{"key": k, "label": lbl, "ok": ok, "fix_url": "/profile#answers"} for k, lbl, ok in (
+            ("name", "Your first and last name", bool(answers.get("first_name") and answers.get("last_name"))),
+            ("email", "Your email address", "@" in str(answers.get("email") or "")),
+            ("phone", "Your phone number", bool(answers.get("phone"))),
+            ("resume", "Your resume file", bool(rp) and os.path.isfile(rp)))]
+        mode = engine.auto_mode(profile)
+        try:
+            strong = self.store.count_jobs(tiers=["strong"])
+            stretch = self.store.count_jobs(tiers=["stretch"])
+        except Exception:
+            strong = stretch = 0
+        c = self.counts()
+        return {"stage": "ready" if done else "sweep", "profile_done": engine.profile_exists(), "sweep_running": running,
+                "sweep_done": done, "progress": sc.get("progress") if running else None,
+                "counts": {"strong": strong, "stretch": stretch, "applyable_strong": 0, "total": c.get("total", 0)}, "mode": mode,
+                "domains": list(getattr(profile, "domains", None) or []), "checklist": checklist,
+                "ready_to_apply": mode != "off" and all(x["ok"] for x in checklist),
+                "apply": {"started": bool(self.store.get_setting("initial_apply_started", False)), "queued": 0,
+                          "done_today": c.get("applied_today", 0), "cap": c.get("cap", 0)}}
+
+    def apply_stats(self):
+        """engine.apply_stats(store), or None when the engine does not provide it (the card is then left out)."""
+        fn = getattr(engine, "apply_stats", None)
+        if fn is None:
+            return None
+        try:
+            r = fn(self.store)
+        except Exception:
+            return None
+        return r if isinstance(r, dict) else None
+
     def source_info(self) -> dict:
         try:
             return engine.sources().list_sources() or {}
@@ -181,6 +248,10 @@ class App:
         if req.method == "GET":
             if p == "/":
                 return self.dashboard(req)
+            if p == "/welcome":
+                return self.welcome(req)
+            if p == "/start":
+                return self.start(req)
             if p == "/onboarding":
                 return self.onboarding(req)
             if p == "/jobs":
@@ -190,7 +261,8 @@ class App:
                 return self.job_detail(req, int(m.group(1)))
             for route, fn in (("/needs-you", self.needs), ("/applications", self.applications), ("/companies", self.companies),
                               ("/profile", self.profile), ("/settings", self.settings), ("/applications.csv", self.csv),
-                              ("/api/status", lambda r: json_resp(self.status())), ("/api/alerts", self.api_alerts)):
+                              ("/api/status", lambda r: json_resp(self.status())), ("/api/alerts", self.api_alerts),
+                              ("/api/journey", self.api_journey)):
                 if p == route:
                     return fn(req)
             if p.startswith("/static/"):
@@ -200,7 +272,11 @@ class App:
             return self.not_found()
         if req.method == "POST":
             if p == "/onboarding":
-                return self.save_profile_form(req, "/", onboarding=True)
+                return self.save_profile_form(req, "/start", onboarding=True)
+            if p == "/profile/domains":
+                return self.domains_action(req)
+            if p == "/start/apply":
+                return self.start_apply(req)
             if p == "/profile":
                 return self.save_profile_form(req, "/profile")
             if p == "/settings":
@@ -208,6 +284,14 @@ class App:
             if p == "/api/check-path":
                 path = _clean_path(req.f("path"))
                 return json_resp({"exists": bool(path) and os.path.isfile(os.path.expanduser(path)), "empty": not path})
+            if p == "/leads/add":
+                return self.leads_add(req)
+            if p == "/companies/import":
+                return self.companies_import(req)
+            if p == "/settings/adzuna":
+                return self.save_adzuna(req)
+            if p == "/settings/pacing":
+                return self.save_pacing(req)
             m = re.fullmatch(r"/settings/([a-z-]+)", p)
             if m:
                 return self.settings_action(req, m.group(1))
@@ -232,14 +316,39 @@ class App:
     # ----------------------------------------------------------------------------------------- GET pages
     def dashboard(self, req: Req) -> Resp:
         if not engine.profile_exists():
-            return redirect("/onboarding")
+            return redirect("/welcome")
         profile = engine.load_profile()
         st = self.status()
         alerts = notify.alerts_since(0)[-15:]
+        jr = self.journey(profile)
         return self.page(req, "Dashboard", lambda ctx: pages.dashboard(
-            ctx, st, alerts, profile, st["counts"], self.network, engine.auto_mode(profile)), "/")
+            ctx, st, alerts, profile, st["counts"], self.network, engine.auto_mode(profile), jr,
+            (jr.get("apply") or {}).get("stats") or self.apply_stats()), "/")
+
+    def welcome(self, req: Req) -> Resp:
+        profile = engine.load_profile()
+        has = engine.profile_exists()
+        size = self.market_registry_size()
+        ctx = self._ctx(req.path)
+        return Resp(200, pages.layout(ctx, "How jobwatch works", pages.welcome_page(ctx, profile, has, size), "/welcome", heading=False),
+                    headers={"Cache-Control": "no-store"})
+
+    def start(self, req: Req) -> Resp:
+        if not engine.profile_exists():
+            return redirect("/welcome")
+        j = self.journey(engine.load_profile())
+        labels = domain_taxonomy()[1]
+        return self.page(req, "Getting started", lambda ctx: pages.start_page(
+            ctx, j, labels, (j.get("apply") or {}).get("stats") or self.apply_stats()), "/start")
+
+    def api_journey(self, req: Req) -> Resp:
+        return json_resp(self.journey(engine.load_profile()))
 
     def onboarding(self, req: Req) -> Resp:
+        try:
+            self.store.set_setting("welcome_seen", True)   # lets engine.journey() tell "welcome" from "profile"
+        except Exception:
+            pass
         profile = engine.load_profile()
         answers = self._answers()
         return self.page(req, "Welcome: let's set you up", lambda ctx: pages.onboarding_page(
@@ -260,7 +369,9 @@ class App:
                 "family": req.q("family") if req.q("family") in FAMILIES else "", "company": req.q("company").strip()[:60],
                 "source": req.q("source").strip()[:40], "remote": "1" if req.q("remote") == "1" else "",
                 "since": req.q("since") if req.q("since") in ("1", "3", "7", "30") else "",
-                "view": view if view in VIEW_STATES else "active", "sort": sort if sort in ("score", "newest") else "score"}
+                "domain": req.q("domain") if req.q("domain") in domain_taxonomy()[0] else "",
+                "view": view if view in VIEW_STATES else "active", "sort": sort if sort in ("score", "newest") else "score",
+                "verdict": req.q("verdict") if req.q("verdict") in VERDICTS else ""}
 
     def jobs(self, req: Req) -> Resp:
         f = self._job_filters(req)
@@ -272,8 +383,11 @@ class App:
         kw = dict(tiers=TIER_SETS[f["tier"]], states=VIEW_STATES[f["view"]], q=f["q"] or None, company=f["company"] or None,
                   source=f["source"] or None, location=f["location"] or None, level=f["level"] or None,
                   family=f["family"] or None, remote=True if f["remote"] else None, since=since)
-        jobs = self.store.list_jobs(sort=f["sort"], limit=PER_PAGE, offset=(page - 1) * PER_PAGE, **kw)
-        total = self.store.count_jobs(**kw)
+        if f["domain"]:
+            kw["domain"] = f["domain"]
+        labels = domain_taxonomy()[1]
+        mine = {k: labels[k] for k in (engine.load_profile().domains or []) if k in labels}
+        jobs, total = self._list_jobs(f, kw, page)
         hidden = 0
         if f["tier"] == "fit":
             try:
@@ -284,14 +398,27 @@ class App:
         for j in jobs:
             j["_applyable"] = self.applyable(j.get("source", ""))
         return self.page(req, "Jobs", lambda ctx: pages.jobs_page(
-            ctx, jobs, total, f, page, PER_PAGE, sorted(info), hidden, req.raw_target), "/jobs")
+            ctx, jobs, total, f, page, PER_PAGE, sorted(info), hidden, req.raw_target, labels, mine), "/jobs")
+
+    def _list_jobs(self, f: dict, kw: dict, page: int) -> tuple:
+        offset = (page - 1) * PER_PAGE
+        if not f["verdict"]:
+            return self.store.list_jobs(sort=f["sort"], limit=PER_PAGE, offset=offset, **kw), self.store.count_jobs(**kw)
+        try:
+            return (self.store.list_jobs(sort=f["sort"], limit=PER_PAGE, offset=offset, verdict=f["verdict"], **kw),
+                    self.store.count_jobs(verdict=f["verdict"], **kw))
+        except TypeError:       # store without the verdict filter: filter the rows here
+            rows = [r for r in self.store.list_jobs(sort=f["sort"], limit=2000, **kw) if r.get("apply_verdict") == f["verdict"]]
+            return rows[offset:offset + PER_PAGE], len(rows)
 
     def job_detail(self, req: Req, jid: int) -> Resp:
         j = self.store.get_job(jid)
         if not j:
             return self.not_found()
         j["_applyable"] = self.applyable(j.get("source", ""))
-        return self.page(req, str(j.get("title") or "Job"), lambda ctx: pages.job_detail(ctx, j, f"/job/{jid}"), "/jobs")
+        labels = domain_taxonomy()[1]
+        mine = {k: labels[k] for k in (engine.load_profile().domains or []) if k in labels}
+        return self.page(req, str(j.get("title") or "Job"), lambda ctx: pages.job_detail(ctx, j, f"/job/{jid}", mine), "/jobs")
 
     def _plan_for(self, job: dict, answers: dict):
         cached = self.plan_cache.get(job["id"])
@@ -344,11 +471,7 @@ class App:
     def companies(self, req: Req, found: Optional[list] = None) -> Resp:
         comps = [c.asdict() if hasattr(c, "asdict") else dict(c) for c in self.store.list_companies(enabled_only=False)]
         comps = [c for c in comps if c.get("tier", "watch") == "watch"]
-        if self.market_size is None:
-            try:
-                self.market_size = len(engine.sources().market_companies())
-            except Exception:
-                self.market_size = None
+        self.market_registry_size()
         mk = bool(self.store.get_setting("market_enabled", True))
         return self.page(req, "Companies", lambda ctx: pages.companies_page(ctx, comps, self.market_size, mk, found or [], "/companies"),
                          "/companies")
@@ -357,7 +480,7 @@ class App:
         profile = engine.load_profile()
         answers = self._answers()
         return self.page(req, "Profile & answers", lambda ctx: pages.profile_page(
-            ctx, profile, answers, engine.auto_mode(profile), list(answers.get("rules") or [])), "/profile")
+            ctx, profile, answers, engine.auto_mode(profile), list(answers.get("rules") or []), domain_taxonomy()[1]), "/profile")
 
     def settings(self, req: Req) -> Resp:
         profile = engine.load_profile()
@@ -366,8 +489,27 @@ class App:
         except Exception:
             events = []
         insecure = bool(self.store.get_setting("insecure", False))
+        pacing, adzuna = self.pacing(), self.adzuna()
         return self.page(req, "Settings", lambda ctx: pages.settings_page(
-            ctx, profile, events, insecure, self.os_alerts_on(), self.network, "/settings"), "/settings")
+            ctx, profile, events, insecure, self.os_alerts_on(), self.network, "/settings", pacing, adzuna), "/settings")
+
+    def _engine_call(self, name: str, *args, **kw):
+        """Call an optional engine function; None when it is missing or raises (nothing sensitive is ever put in messages)."""
+        fn = getattr(engine, name, None)
+        if fn is None:
+            return None
+        try:
+            return fn(*args, **kw)
+        except Exception:
+            return None
+
+    def pacing(self) -> dict:
+        r = self._engine_call("get_pacing", self.store)
+        return r if isinstance(r, dict) else {}
+
+    def adzuna(self) -> dict:
+        r = self._engine_call("adzuna_status", self.store)
+        return r if isinstance(r, dict) else {}
 
     def api_alerts(self, req: Req) -> Resp:
         try:
@@ -454,6 +596,92 @@ class App:
             self.flash("That application is already running.", "info")
         return redirect("/needs-you")
 
+    def leads_add(self, req: Req) -> Resp:
+        """Pasted leads go to the engine, which never fetches an off-limits site; this layer makes no request of its own."""
+        blob = req.f("leads").strip()[:MAX_LEADS]
+        fn = getattr(engine, "add_leads", None)
+        if not blob:
+            self.flash("Paste at least one job: a line like \"Backend Engineer at Acme Corp\", a company name or the employer's own link.", "warn")
+            return redirect(self._next(req, "/"))
+        if fn is None:
+            self.flash("Adding leads is not available in this install.", "warn")
+            return redirect(self._next(req, "/"))
+        try:
+            results = [r for r in (fn(self.store, engine.load_profile(), blob) or []) if isinstance(r, dict)]
+        except Exception as e:
+            self.flash(f"Could not look those up right now ({type(e).__name__}). Check your connection and try again.", "warn")
+            return redirect(self._next(req, "/"))
+        self.plan_cache.clear()
+        return self._result_page(req, "Your leads", pages.leads_results_page(results), "/jobs")
+
+    def companies_import(self, req: Req) -> Resp:
+        names = req.f("names").strip()[:MAX_LEADS]
+        fn = getattr(engine, "import_companies", None)
+        if not names:
+            self.flash("Type or paste at least one company name.", "warn")
+            return redirect("/companies")
+        if fn is None:
+            self.flash("Bulk import is not available in this install.", "warn")
+            return redirect("/companies")
+        try:
+            results = [r for r in (fn(self.store, names) or []) if isinstance(r, dict)]
+        except Exception as e:
+            self.flash(f"Could not look those up right now ({type(e).__name__}). Check your connection and try again.", "warn")
+            return redirect("/companies")
+        if self.scheduler and any(r.get("status") == "added" for r in results):
+            self.scheduler.run_now("watch")
+        return self._result_page(req, "Import companies", pages.import_results_page(results), "/companies")
+
+    def _result_page(self, req: Req, title: str, body: str, active: str) -> Resp:
+        ctx = self._ctx(req.path)
+        return Resp(200, pages.layout(ctx, title, body, active), headers={"Cache-Control": "no-store"})
+
+    def save_adzuna(self, req: Req) -> Resp:
+        """The key is only ever passed to engine.save_adzuna: never echoed, flashed or logged."""
+        fn = getattr(engine, "save_adzuna", None)
+        if fn is None:
+            self.flash("Adzuna settings are not available in this install.", "warn")
+            return redirect("/settings")
+        app_id, app_key = req.f("app_id").strip()[:100], req.f("app_key").strip()[:200]
+        if req.f("clear"):
+            app_id = app_key = ""
+        elif not (app_id and app_key):
+            self.flash("Enter both the App ID and the key, or use Remove the key.", "warn")
+            return redirect("/settings#adzuna")
+        try:
+            st = fn(self.store, app_id, app_key) or {}
+        except Exception as e:
+            self.flash(f"Could not save that ({type(e).__name__}).", "warn")
+            return redirect("/settings#adzuna")
+        self.flash("Adzuna is now on. It is used from the next market sweep." if st.get("configured") else "Adzuna key removed.", "ok")
+        return redirect("/settings#adzuna")
+
+    def save_pacing(self, req: Req) -> Resp:
+        fn = getattr(engine, "save_pacing", None)
+        if fn is None:
+            self.flash("Pacing settings are not available in this install.", "warn")
+            return redirect("/settings")
+        vals = {}
+        for k in ("company_cooldown_days", "apply_gap_min", "apply_gap_max", "max_apply_per_day"):
+            raw = req.f(k).strip()
+            if not raw:
+                continue
+            try:
+                vals[k] = int(float(raw))
+            except ValueError:
+                self.flash("Pacing values must be whole numbers.", "warn")
+                return redirect("/settings#pacing")
+        try:
+            fn(self.store, engine.load_profile(), **vals)
+        except ValueError as e:
+            self.flash(f"Not saved: {str(e)[:200] or 'those numbers are not allowed'}.", "warn")
+            return redirect("/settings#pacing")
+        except Exception as e:
+            self.flash(f"Could not save pacing ({type(e).__name__}).", "warn")
+            return redirect("/settings#pacing")
+        self.flash("Pacing saved. It applies to the next applications.", "ok")
+        return redirect("/settings#pacing")
+
     def company_action(self, req: Req, action: str) -> Resp:
         nxt = self._next(req, "/companies")
         if action == "add":
@@ -508,6 +736,8 @@ class App:
         profile.allow_remote = bool(req.f("allow_remote"))
         profile.allow_intern = bool(req.f("allow_intern"))
         profile.exclude_words = [w.lower() for w in _split_list(req.f("exclude_words"))][:30]
+        if "past_employers" in req.form:
+            profile.past_employers = [x[:80] for x in _split_list(req.f("past_employers"))][:20]
         mode = req.f("auto_mode", "off")
         engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
         profile.max_apply_per_day = int(_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, 200))
@@ -516,6 +746,13 @@ class App:
         if any(getattr(before, k) != getattr(profile, k) for k in
                ("yoe", "families", "locations", "allow_remote", "allow_intern", "exclude_words")):
             engine.rescore_async(self.store, profile)
+        if (before.past_employers, before.current_title) != (profile.past_employers, profile.current_title):
+            refresh = getattr(engine, "refresh_domains", None)
+            if refresh is not None:
+                try:
+                    refresh(self.store, profile)
+                except Exception:
+                    pass
         warn = ""
         if req.f("ans_present"):
             api = engine.apply_api()
@@ -540,8 +777,67 @@ class App:
             self.plan_cache.clear()
         if onboarding and self.scheduler:
             self.scheduler.run_now("watch")
-        self.flash(("You are all set. jobwatch is checking now." if onboarding else "Saved.") + warn, "warn" if warn else "ok")
+            self.scheduler.run_now("market")
+        self.flash(("You are all set. The first market sweep has started; this page shows its progress." if onboarding else "Saved.") + warn,
+                   "warn" if warn else "ok")
         return redirect(back)
+
+    def domains_action(self, req: Req) -> Resp:
+        nxt = self._next(req, "/profile")
+        keys, labels = domain_taxonomy()
+        profile = engine.load_profile()
+        action, key = req.f("action"), req.f("domain")
+        if action in ("add", "remove"):
+            if key not in keys:
+                self.flash("Pick a domain from the list.", "warn")
+                return redirect(nxt)
+            cur = [k for k in profile.domains if k != key]
+            profile.domains = cur + [key] if action == "add" else cur
+            profile.domains_auto = False      # a manual choice must survive the next automatic re-detection
+            engine.save_profile(profile)
+            engine.rescore_async(self.store, profile)
+            self.flash(f"{'Added' if action == 'add' else 'Removed'} {labels.get(key, key)}. Automatic detection is now off so your choice "
+                       "stays; turn it back on in Profile, Your background.", "ok")
+        elif action == "redetect":
+            refresh = getattr(engine, "refresh_domains", None)
+            if refresh is None:
+                self.flash("Industry detection is not available in this install.", "warn")
+                return redirect(nxt)
+            try:
+                found = list(refresh(self.store, profile, force=True) or [])
+            except Exception:
+                found = []
+            self.flash("Detected: " + ", ".join(labels.get(k, k) for k in found) + "." if found else
+                       "No industry stood out yet. That is fine: matching works without one.", "ok")
+        elif action == "mode":
+            mode = req.f("domain_mode")
+            if mode in ("prefer", "focus", "off"):
+                profile.domain_mode = mode
+            if req.f("auto_present"):
+                profile.domains_auto = bool(req.f("domains_auto"))
+            engine.save_profile(profile)
+            engine.rescore_async(self.store, profile)
+            self.flash("Saved.", "ok")
+        else:
+            return self.not_found()
+        return redirect(nxt)
+
+    def start_apply(self, req: Req) -> Resp:
+        fn = getattr(engine, "start_initial_apply", None)
+        if fn is None:
+            self.flash("Starting applications from here is not available in this install.", "warn")
+            return redirect("/start")
+        try:
+            res = fn(self.store, engine.load_profile()) or {}
+        except Exception as e:
+            self.flash(f"Could not start applying ({type(e).__name__}). Details are in Settings, Recent events.", "warn")
+            return redirect("/start")
+        queued = int(res.get("queued") or 0)
+        if queued:
+            self.flash(f"Applying has started: {queued} queued. A browser window opens for each one; check it and click Submit.", "ok")
+        else:
+            self.flash(str(res.get("reason") or "Nothing was queued."), "warn")
+        return redirect("/start")
 
     def save_settings(self, req: Req) -> Resp:
         profile = engine.load_profile()
@@ -607,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(r.body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
         for k, v in r.headers.items():
             self.send_header(k, v)
@@ -626,7 +922,9 @@ class Handler(BaseHTTPRequestHandler):
             form: dict = {}
             if method == "POST":
                 origin = self.headers.get("Origin")
-                if origin and urlsplit(origin).hostname not in ("127.0.0.1", "localhost", "::1"):
+                # Browsers send "Origin: null" on same-origin form posts when the page's referrer policy is no-referrer, so
+                # "null" is tolerated here; the unguessable per-run CSRF token below is the real protection.
+                if origin and origin != "null" and urlsplit(origin).hostname not in ("127.0.0.1", "localhost", "::1"):
                     return self._send(Resp(403, "Forbidden origin", "text/plain"))
                 try:
                     n = int(self.headers.get("Content-Length") or 0)

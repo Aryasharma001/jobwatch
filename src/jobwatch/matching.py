@@ -9,7 +9,9 @@ How a tier is decided (see `score`):
     description asks for, and "level not stated"; they point at the same underlying question so they count once.
         0 soft dimensions -> strong, exactly 1 -> stretch, 2 or more -> other.
 Score is 0-100 and strictly banded by tier (strong 70-100, stretch 40-69, other 10-39, excluded 0); inside a band it grows with
-closeness (family, level, years, recency). Standard library only.
+closeness (family, level, years, recency). Industry domains (domains.py) only matter when profile.domain_mode is prefer/focus
+and profile.domains is non-empty: prefer boosts closeness for matching jobs (never demotes); focus also turns a strong job whose
+domain signal lies outside the profile's domains into stretch. Standard library only.
 """
 from __future__ import annotations
 
@@ -19,10 +21,11 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional, Set, Tuple
 
+from . import domains as _domains
 from .models import FAMILIES, Fit, Job, Profile
 
-__all__ = ["score", "parse_required_yoe", "title_level", "title_families", "is_engineering_title", "parse_posted",
-           "location_variants", "TIER_RANK"]
+__all__ = ["score", "job_domain_strengths", "parse_required_yoe", "title_level", "title_families", "is_engineering_title",
+           "parse_posted", "location_variants", "TIER_RANK"]
 
 TIER_RANK = {"excluded": 0, "other": 1, "stretch": 2, "strong": 3}
 
@@ -305,7 +308,27 @@ def _fmt(n: float) -> str:
     return f"{n:g}"
 
 
-def score(job: Job, profile: Profile) -> Fit:
+COMPANY_PRIOR_WEIGHT = 0.7     # a company's aggregated domains count at this weight for each of its jobs
+DOMAIN_BOOST = 0.15            # prefer/focus: closeness gain for a job in one of the profile's domains
+
+
+def job_domain_strengths(job: Job, company_domains: Optional[Dict[str, Dict[str, float]]] = None) -> Dict[str, float]:
+    """max(job's own domains, COMPANY_PRIOR_WEIGHT * the company's aggregated domains)."""
+    out = dict(_domains.job_domains(job))
+    prior = (company_domains or {}).get(job.company or "") or {}
+    for k, v in prior.items():
+        try:
+            pv = COMPANY_PRIOR_WEIGHT * float(v)
+        except (TypeError, ValueError):
+            continue
+        if k in _domains.LABELS and pv > out.get(k, 0.0):
+            out[k] = round(pv, 3)
+    return out
+
+
+def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[str, float]]] = None) -> Fit:
+    """Fit of one job. `company_domains` maps company name -> {domain: strength} (see engine.company_domain_map); domains only
+    change the result when profile.domain_mode is prefer/focus and profile.domains is non-empty."""
     title = job.title or ""
     fams = title_families(title)
     if not fams:
@@ -404,13 +427,30 @@ def score(job: Job, profile: Profile) -> Fit:
     else:
         tier = "strong"
 
+    # --- industry domains (never demote in prefer; focus: a strong job with a domain signal outside yours -> stretch) ---
+    dstr = job_domain_strengths(job, company_domains)
+    mode = getattr(profile, "domain_mode", "prefer") or "prefer"
+    wanted = [d for d in (getattr(profile, "domains", None) or []) if d in _domains.LABELS]
+    domain_fit, best_domain = 0.0, None
+    if mode != "off" and wanted:
+        for d in wanted:
+            if dstr.get(d, 0.0) > domain_fit:
+                domain_fit, best_domain = dstr[d], d
+        if mode == "focus" and tier == "strong" and dstr and domain_fit <= 0:
+            tier = "stretch"
+            soft["domain"] = "outside your domains"
+        if best_domain:
+            good.append("matches your background: " + _domains.LABELS[best_domain])
+
     # --- closeness (0..1) -> score inside the tier band ---
     lvl_close = 0.5 if level is None else max(0.0, 1.0 - abs(yoe - _LEVEL_CENTER.get(level, 4.5)) / 8.0)
     yrs_close = 0.5 if req_lo is None else max(0.0, 1.0 - abs(yoe - req_lo) / 6.0)
     closeness = 0.35 * fam_close + 0.25 * lvl_close + 0.20 * yrs_close + 0.20 * _recency(job.posted)
+    if domain_fit > 0:
+        closeness = min(1.0, closeness + DOMAIN_BOOST * domain_fit)
     floor, span = _BANDS[tier]
     final = floor + int(round(max(0.0, min(1.0, closeness)) * span))
 
     reasons = list(dict.fromkeys(hard + list(soft.values()) + good))
     return Fit(tier=tier, score=final, level=level, families=list(fams), required_yoe=req_lo, reasons=reasons,
-               needs_description=(desc is None and not hard))
+               needs_description=(desc is None and not hard), domains=_domains.top_domains(dstr, 2))

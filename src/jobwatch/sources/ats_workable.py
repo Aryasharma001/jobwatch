@@ -7,7 +7,7 @@ from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceError, SourceInfo, clean, iso, jget, jpost
 
 NAME = "workable"
-INFO = SourceInfo(NAME, "ats", False, "apply.workable.com/api/v3 public job list (POST, no auth); alert-only")
+INFO = SourceInfo(NAME, "ats", True, "apply.workable.com/api/v3 public job list (POST, no auth); browser auto-fill supported")
 _BODY = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
 
 
@@ -29,6 +29,24 @@ def parse(data: dict, token: str, company: str) -> List[Job]:
         url = f"https://apply.workable.com/{token}/j/{code}/"
         out.append(Job(source=NAME, company=company, token=token, id=code, title=j["title"], location=loc, url=url, apply_url=url,
                        posted=iso(j.get("published")), remote=remote))
+    return out
+
+
+def parse_widget(data: dict, token: str, company: str) -> List[Job]:
+    """The GET-only widget list (`/api/v1/widget/accounts/{token}`, 404 when the account does not exist); same Job ids/urls as parse()."""
+    out = []
+    for j in (data or {}).get("jobs", []):
+        code = j.get("shortcode")
+        if not code or not j.get("title"):
+            continue
+        locs = [_loc(l) for l in (j.get("locations") or []) if isinstance(l, dict) and not l.get("hidden")]
+        loc = "; ".join(dict.fromkeys(x for x in locs if x)) or ", ".join(x for x in (j.get("city"), j.get("state"), j.get("country")) if x)
+        remote = bool(j.get("telecommuting"))
+        if remote and "remote" not in loc.lower():
+            loc = (loc + " (remote)").strip()
+        url = f"https://apply.workable.com/{token}/j/{code}/"
+        out.append(Job(source=NAME, company=company or (data or {}).get("name") or token, token=token, id=code, title=j["title"],
+                       location=loc, url=url, apply_url=url, posted=iso(j.get("published_on") or j.get("created_at")), remote=remote))
     return out
 
 

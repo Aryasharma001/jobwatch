@@ -1,4 +1,4 @@
-/* jobwatch UI: live status + countdown, alert polling with a browser beep, onboarding wizard, small helpers.
+/* jobwatch UI: live status + countdown, alert polling with a browser beep, onboarding wizard, guided first run progress, small helpers.
    All dynamic text is inserted with textContent (never innerHTML). */
 (function () {
   "use strict";
@@ -170,6 +170,21 @@
     });
     back.addEventListener("click", function () { if (idx > 0) { idx--; show(); window.scrollTo(0, 0); } });
     wiz.classList.add("js"); show();
+  }
+  /* Guided first run: progress polling is an enhancement; the page works (and can be reloaded) without it. */
+  var jr = $("#journey");
+  if (jr && jr.dataset.poll) {
+    var bar = $("#sweep-bar"), txt = $("#sweep-text");
+    var tick = function () {
+      fetch("/api/journey", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.sweep_done) { window.location.reload(); return; }
+        var p = j.progress;
+        if (p && p[1] > 0 && bar) { bar.max = p[1]; bar.value = p[0]; }
+        if (txt) { txt.textContent = p && p[1] > 0 ? p[0] + " of " + p[1] + " companies checked" : (j.sweep_running ? "Sweep running..." : "Waiting for the sweep to start..."); }
+        setTimeout(tick, 2000);
+      }).catch(function () { setTimeout(tick, 4000); });
+    };
+    setTimeout(tick, 2000);
   }
   var fl = $(".flash.ok, .flash.info");
   if (fl) { setTimeout(function () { fl.style.display = "none"; }, 12000); }

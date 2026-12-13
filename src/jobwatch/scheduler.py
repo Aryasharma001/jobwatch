@@ -1,6 +1,7 @@
 """Background scheduler: watch cycles every profile.interval_minutes (+/- jitter), market sweeps on their own slower interval.
 
-`status()` feeds the live countdown in the UI. The thread never dies on exceptions and stops gracefully.
+`status()` feeds the live countdown in the UI ("kind" is "watch"/"market" while checking, else ""). The thread never dies on
+exceptions and stops gracefully.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ class Scheduler:
         self._lock = threading.Lock()
         self._force: set = set()
         now = time.time()
-        self._st = {"state": "idle", "what": "", "progress": None, "next_watch_at": None, "next_market_at": None,
+        self._st = {"state": "idle", "what": "", "kind": "", "progress": None, "next_watch_at": None, "next_market_at": None,
                     "last_watch": None, "last_market": None, "last_error": "", "running": False, "started_at": now}
 
     # ------------------------------------------------------------------------------------------ lifecycle
@@ -53,7 +54,7 @@ class Scheduler:
         if self._thread:
             self._thread.join(timeout)
         with self._lock:
-            self._st.update(running=False, state="idle", what="", progress=None)
+            self._st.update(running=False, state="idle", what="", kind="", progress=None)
 
     def run_now(self, kind: str = "watch") -> None:
         """Ask for an immediate watch cycle or market sweep."""
@@ -90,7 +91,7 @@ class Scheduler:
             except Exception as e:  # never die
                 with self._lock:
                     self._st["last_error"] = f"{type(e).__name__}: {str(e)[:120]}"
-                    self._st.update(state="waiting", what="", progress=None)
+                    self._st.update(state="waiting", what="", kind="", progress=None)
                 try:
                     self.store.log_event("error", f"scheduler: {type(e).__name__}")
                 except Exception:
@@ -118,7 +119,7 @@ class Scheduler:
         fn = self._watch if kind == "watch" else self._market
         with self._lock:
             self._st.update(state="checking", what="your watchlist" if kind == "watch" else "the whole market",
-                            progress=None, last_error="")
+                            kind=kind, progress=None, last_error="")
 
         def progress(done, total):
             with self._lock:
@@ -141,4 +142,4 @@ class Scheduler:
             nxt = self._next(kind)
             with self._lock:
                 self._st["next_watch_at" if kind == "watch" else "next_market_at"] = nxt
-                self._st.update(state="waiting", what="", progress=None)
+                self._st.update(state="waiting", what="", kind="", progress=None)

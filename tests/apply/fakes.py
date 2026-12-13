@@ -131,26 +131,47 @@ class FakeClock:
 
 
 # --------------------------------------------------------------------------------------------------------------- selectors
-_ATTR_RE = re.compile(r'\[([\w-]+)(?:="([^"]*)")?\]')
-_SIMPLE_RE = re.compile(r'^([a-zA-Z0-9*]*)((?:\[[\w-]+(?:="[^"]*")?\])*)$')
+_ATTR_RE = re.compile(r'\[([\w-]+)(?:="((?:[^"\\]|\\.)*)")?\]')
+_SIMPLE_RE = re.compile(r'^([a-zA-Z0-9*]*)((?:\.[\w-]+)*)((?:\[[\w-]+(?:="(?:[^"\\]|\\.)*")?\])*)$')
+
+
+def _unescape(v: str) -> str:
+    return re.sub(r'\\(.)', r'\1', v)
+
+
+def _split_selector_list(selector: str) -> List[str]:
+    """Split "a, b" on commas outside quoted attribute values (option values such as "Yes, I can" contain commas)."""
+    parts, cur, quoted = [], "", False
+    for i, ch in enumerate(selector):
+        if ch == '"' and (i == 0 or selector[i - 1] != "\\"):
+            quoted = not quoted
+        if ch == "," and not quoted:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    return [p for p in parts if p.strip()]
 
 
 def _match_simple(n: Node, sel: str) -> bool:
     m = _SIMPLE_RE.match(sel.strip())
     if not m:
         raise NotImplementedError(f"fake page does not support selector: {sel}")
-    tag, attrs = m.group(1), m.group(2)
+    tag, classes, attrs = m.group(1), m.group(2), m.group(3)
     if tag not in ("", "*") and n.tag != tag:
+        return False
+    if any(c not in n.classes for c in classes.split(".") if c):
         return False
     for am in _ATTR_RE.finditer(attrs):
         k, v = am.group(1), am.group(2)
-        if k not in n.attrs or (v is not None and n.attrs[k] != v):
+        if k not in n.attrs or (v is not None and n.attrs[k] != _unescape(v)):
             return False
     return True
 
 
 def query(root: Node, selector: str) -> List[Node]:
-    parts = [p for p in selector.split(",") if p.strip()]
+    parts = _split_selector_list(selector)
     return [n for n in root.walk() if n is not root and any(_match_simple(n, p) for p in parts)]
 
 
@@ -165,6 +186,12 @@ def _name_ok(text: str, name: Any, exact: bool) -> bool:
     if hasattr(name, "search"):
         return bool(name.search(text))
     return text == _norm_ws(name) if exact else _norm_ws(name).lower() in text.lower()
+
+
+def _text_no_aria_hidden(n: Node) -> str:
+    if n.attrs.get("aria-hidden") == "true":
+        return ""
+    return "".join(c if isinstance(c, str) else _text_no_aria_hidden(c) for c in n.children)
 
 
 # ------------------------------------------------------------------------------------------------------------------ locator
@@ -257,6 +284,7 @@ class FakeLocator:
         n = self._actionable()
         if n.tag not in ("input", "textarea") or n.attrs.get("type") in ("file", "checkbox", "radio"):
             raise PWTimeout("element is not fillable")
+        self.page._set_focus(n)
         if self.page.refuse_fill and n.attrs.get("id") in self.page.refuse_fill:
             return                               # fault injection: framework resets the value
         n.value = value
@@ -264,7 +292,10 @@ class FakeLocator:
 
     def check(self, **kw):
         n = self._actionable()
-        n.checked = True
+        if n.attrs.get("type") not in ("checkbox", "radio"):
+            raise PWTimeout("not a checkbox or radio")
+        self.page._set_focus(n)
+        self.page._set_checked(n)
 
     def uncheck(self, **kw):
         n = self._actionable()
@@ -274,6 +305,7 @@ class FakeLocator:
         n = self._actionable()
         if n.tag != "select":
             raise PWTimeout("not a <select>")
+        self.page._set_focus(n)
         labels = [label] if isinstance(label, str) else list(label)
         have = [_norm_ws(o.text()) for o in n.find(lambda x: x.tag == "option")]
         for lab in labels:
@@ -333,9 +365,12 @@ class FakePage:
         self.goto_calls: List[str] = []
         self.screenshots: List[str] = []
         self.clicks: List[str] = []
-        form = self.by_id("application-form")
+        form = self._form()
         if outcome and form is not None:
             form.attrs["data-outcome"] = outcome
+
+    def _form(self) -> Optional[Node]:
+        return self.by_id("application-form") or self.by_id("offer-application-form")
 
     # helpers for tests
     def by_id(self, i: str) -> Optional[Node]:
@@ -381,7 +416,7 @@ class FakePage:
         for n in self.root.find(lambda x: x.pending_suggest > 0):
             n.pending_suggest -= 1
             if n.pending_suggest == 0:
-                self._build_suggestions(n)
+                self._build_lever_results(n) if "data-lever-locations" in n.attrs else self._build_suggestions(n)
 
     def screenshot(self, path=None, **kw):
         self.screenshots.append(str(path))
@@ -394,6 +429,9 @@ class FakePage:
 
     def evaluate(self, expr, arg=None):
         if "iframe" in expr:                      # the runner's CAPTCHA probe
+            tokens = ("cf-turnstile-response", "h-captcha-response", "g-recaptcha-response")
+            if any(n.attrs.get("name") in tokens and n.value for n in self.root.walk()):
+                return False                      # a solved widget is not a challenge
             for f in self.root.find(lambda n: n.tag == "iframe"):
                 if re.search(r"recaptcha.*bframe|hcaptcha|turnstile", f.attrs.get("src", "")) and not f.hidden \
                         and int(f.attrs.get("width", 0)) >= 150 and int(f.attrs.get("height", 0)) >= 50:
@@ -423,7 +461,7 @@ class FakePage:
             ok = (role == "button" and (n.tag == "button" or r == "button")) or (role == "option" and r == "option") or \
                  (role == "radio" and (n.attrs.get("type") == "radio" or r == "radio")) or \
                  (role == "checkbox" and (n.attrs.get("type") == "checkbox" or r == "checkbox")) or \
-                 (role == "combobox" and r == "combobox")
+                 (role == "combobox" and r == "combobox") or (role == "group" and (n.tag == "fieldset" or r == "group"))
             if ok and _name_ok(self._accessible_name(n), name, exact):
                 out.append(n)
         return out
@@ -431,6 +469,9 @@ class FakePage:
     def _accessible_name(self, n: Node) -> str:
         if n.tag in ("button",) or n.attrs.get("role") in ("option", "button"):
             return n.visible_text()
+        if n.tag == "fieldset":                   # name = its <legend>, without aria-hidden parts (the required "*")
+            leg = [c for c in n.children if isinstance(c, Node) and c.tag == "legend"]
+            return _text_no_aria_hidden(leg[0]) if leg else ""
         lab = self.root.find(lambda x: x.tag == "label" and x.attrs.get("for") == n.attrs.get("id", "\0"))
         return lab[0].text() if lab else ""
 
@@ -489,7 +530,46 @@ class FakePage:
         else:
             lst.attrs["hidden"] = ""
 
+    # Lever's location box (mirrors jobs.lever.co/js/retrieveLocations.js): keydown searches after a debounce, a
+    # `.dropdown-location` must be chosen (sets #selected-location), leaving the box without choosing clears it.
+    def _lever_results(self, inp: Node) -> Node:
+        return self.by_id(inp.attrs["data-results"])
+
+    def _build_lever_results(self, inp: Node) -> None:
+        box = self._lever_results(inp)
+        box.children = []
+        q = inp.value.lower()
+        for i, s in enumerate(json.loads(inp.attrs["data-lever-locations"])):
+            if q and q in s.lower():
+                d = Node("div", {"class": "break-word dropdown-location width-full py1 px2", "id": f"location-{i}"}, box)
+                d.children = [s]
+                box.children.append(d)
+
+    def _set_focus(self, n: Optional[Node]) -> None:
+        old = self.focus
+        if old is not None and old is not n and "data-lever-locations" in old.attrs:
+            sel = self.by_id("selected-location")
+            if self._lever_results(old).children or (sel is not None and not sel.value):
+                old.value = ""                    # blur without choosing a suggestion: Lever clears the box
+                self._lever_results(old).children = []
+        self.focus = n
+
+    def _set_checked(self, n: Node) -> None:
+        if n.attrs.get("type") == "radio":
+            for o in self.root.find(lambda x: x.tag == "input" and x.attrs.get("type") == "radio" and
+                                    x.attrs.get("name") == n.attrs.get("name")):
+                o.checked = False
+        n.checked = True
+
     def _on_input(self, n: Node) -> None:
+        if "data-lever-locations" in n.attrs:
+            self._lever_results(n).children = []
+            if n.value:
+                n.pending_suggest = 2
+            sel = self.by_id("selected-location")
+            if sel is not None:
+                sel.value = ""
+            return
         shell = self._shell(n)
         if shell is not None:
             self._menu(shell).attrs.pop("hidden", None)
@@ -522,6 +602,22 @@ class FakePage:
 
     def _click(self, n: Node) -> None:
         self.clicks.append(n.attrs.get("id") or n.text()[:30])
+        if "dropdown-location" in n.classes:      # Lever: mousedown on a suggestion fills the box and #selected-location
+            inp = self.root.find(lambda x: x.attrs.get("data-results") == n.parent.attrs.get("id"))[0]
+            inp.value = n.text()
+            sel = self.by_id("selected-location")
+            if sel is not None:
+                sel.value = json.dumps({"name": n.text()})
+            n.parent.children = []
+            return
+        if n.tag == "input" and n.attrs.get("type") in ("radio", "checkbox"):
+            self._set_focus(n)
+            if n.attrs.get("type") == "radio":
+                return self._set_checked(n)
+            n.checked = not n.checked
+            return
+        if n.tag in ("input", "textarea", "select", "button"):
+            self._set_focus(n)
         if n.attrs.get("role") == "option":
             return self._choose(n)
         if n.tag == "input" and n.attrs.get("role") == "combobox":
@@ -531,23 +627,19 @@ class FakePage:
                 self._menu(shell).attrs.pop("hidden", None)
                 self._filter(shell, n.value)
             return
-        if n.tag == "input" and n.attrs.get("type") == "checkbox":
-            n.checked = not n.checked
-            return
         if n.tag in ("input", "textarea"):
-            self.focus = n
             return
         if n.tag == "button" and "yesno" in n.parent.classes:
             for b in n.parent.find(lambda x: x.tag == "button"):
                 b.attrs["class"] = " ".join(c for c in b.classes if c != "_active")
             n.attrs["class"] = (n.attrs.get("class", "") + " _active").strip()
             return
-        if n.tag == "button" and n.attrs.get("type") == "submit":
-            return self._submit()
+        if n.tag == "button" and (n.attrs.get("type") == "submit" or "data-fixture-submit" in n.attrs):
+            return self._submit()             # data-fixture-submit: Lever's type=button Submit that submits via JS
 
     def _submit(self) -> None:
         self.submits += 1
-        form = self.by_id("application-form")
+        form = self._form()
         o = form.attrs.get("data-outcome", "success")
         if o == "success":
             self.reveal("result")
@@ -559,6 +651,11 @@ class FakePage:
             self.reveal("captcha-frame")
         elif o == "errors":
             self.reveal("errors")
+        elif o == "vanish":                       # the form goes away but no confirmation is shown
+            form.attrs["hidden"] = ""
+        elif o == "thanks":                       # Lever: the browser lands on /<site>/<id>/thanks
+            form.attrs["hidden"] = ""
+            self.url = re.sub(r"/apply/?$", "", self.url.rstrip("/")) + "/thanks"
 
     def _evaluate_on(self, n: Node, expr: str) -> Any:
         if "tagName" in expr:

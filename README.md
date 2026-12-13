@@ -10,7 +10,9 @@ Needs Python 3.9+. Nothing to install.
 python run.py          # Windows: py run.py
 ```
 
-Works from any folder. It opens http://127.0.0.1:8765, and a short wizard asks about your role, experience and location. Leave it running. It checks your watchlist every 15 minutes and sweeps the wider market every 2 hours.
+Works from any folder. It opens http://127.0.0.1:8765. A landing page (`/welcome`, "How it works") explains the steps; a short wizard asks about your role, experience and where you have worked; then a guided first run (`/start`) shows the first market sweep and what to do next.
+
+Leave it running. It checks your watchlist every 15 minutes and sweeps the wider market every 2 hours.
 
 ## Optional extras
 
@@ -40,6 +42,8 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - Unanswered questions go to **Needs you**. You answer once and it remembers.
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
 - LinkedIn, Naukri, Indeed and similar sites are alert-only. The dashboard gives you search links to open yourself.
+- **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched.
+- Settings has optional Adzuna keys and pacing (pauses between applications, one application per company per cooldown).
 
 ## Tests
 

@@ -51,6 +51,7 @@ class RealBrowserTests(HomeTestCase):
         for p in (mock.patch.object(runner, "apply_url", return_value=self.url(page)),
                   mock.patch.object(resolver, "read_form", return_value=questions),
                   mock.patch.object(runner, "SETTLE_MS", 300), mock.patch.object(runner, "SUBMIT_WAIT_S", 4),
+                  mock.patch.object(runner, "UPLOAD_SETTLE_MS", 100),
                   mock.patch.object(runner, "POLL_S", 0.3)):
             p.start()
             self.addCleanup(p.stop)
@@ -90,6 +91,21 @@ class RealBrowserTests(HomeTestCase):
     def test_ashby_auto_submit(self):
         self.patches("ashby_form.html", ashby_questions())
         self.assertEqual(runner.run_apply(ASHBY_JOB, self.answers_(), auto_submit=True, headless=True), ("SUBMITTED", "auto-submitted"))
+
+    def test_lever_auto_submit(self):
+        from jobwatch.apply.forms import parse_lever
+        from tests.apply.test_adapters import LEVER_HTML
+        from tests.apply.test_ats_runner import LEVER_JOB
+        self.patches("lever_form.html", parse_lever(LEVER_HTML))
+        status = runner.run_apply(LEVER_JOB, self.answers(current_company="Example Labs"), auto_submit=True, headless=True)
+        self.assertEqual(status, ("SUBMITTED", "auto-submitted"))
+
+    def test_recruitee_auto_submit(self):
+        from jobwatch.apply.forms import parse_recruitee
+        from tests.apply._common import load_fixture
+        from tests.apply.test_ats_runner import RECRUITEE_JOB
+        self.patches("recruitee_form.html", parse_recruitee(load_fixture("recruitee_offers.json"), "4000001"))
+        self.assertEqual(runner.run_apply(RECRUITEE_JOB, self.answers(), auto_submit=True, headless=True), ("SUBMITTED", "auto-submitted"))
 
 
 if __name__ == "__main__":

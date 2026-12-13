@@ -313,5 +313,125 @@ class PlanFixtureTests(HomeTestCase):
         self.assertEqual([f.label for f in plan.fills if f.label != "Gender"], [])
 
 
+class Round3RuleTests(HomeTestCase):
+    """Deterministic rules for questions seen on real Lever / Workable / Recruitee forms."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.answers()
+
+    def test_lpa_bands_from_rupees(self):
+        bands = ["< 10 LPA", "10 - 15 LPA", "15 - 20 LPA", "20 - 25 LPA", "> 25 LPA"]
+        self.assertEqual(resolve(Q("Expected CTC", "select", options=bands), self.a).option, "20 - 25 LPA")   # 2400000 INR
+        self.assertEqual(resolve(Q("Current CTC", "select", options=bands), self.a).option, "15 - 20 LPA")    # 1800000 INR
+        self.assertIsNone(resolve(Q("Expected CTC", "select", options=bands), self.answers(expected_ctc="1500000")))  # 15: two bands
+        self.assertEqual(resolve(Q("Expected CTC", "select", options=bands), self.answers(expected_ctc="2500000")).option, "20 - 25 LPA")
+        self.assertEqual(resolve(Q("Expected CTC", "select", options=bands), self.answers(expected_ctc="18 LPA")).option, "15 - 20 LPA")
+        self.assertIsNone(resolve(Q("Expected CTC", "select", options=["$100k-$150k"]), self.a))         # no LPA bands: no conversion
+
+    def test_salary_wording(self):
+        self.assertEqual(resolve(Q("What are your salary requirements?"), self.a).value, "2400000")
+        self.assertEqual(resolve(Q("Expected salary"), self.a).value, "2400000")
+
+    def test_where_do_you_live(self):
+        self.assertEqual(resolve(Q("Where do you live?"), self.a).value, "Bengaluru")
+        self.assertEqual(resolve(Q("What country do you currently live in?"), self.a).value, "India")
+
+    def test_how_did_you_find_out(self):
+        self.assertEqual(resolve(Q("How did you find out about Acme Corp?"), self.a).value, "LinkedIn")
+
+    def test_more_demographics_only_decline(self):
+        ages = ["18-24", "25-34", "35-44", "Decline to self-identify"]
+        self.assertEqual(resolve(Q("What is your age range?", "select", options=ages), self.a).option, "Decline to self-identify")
+        self.assertIsNone(resolve(Q("Religion", "select", options=["A", "B"]), self.a))
+        self.assertIsNone(resolve(Q("Marital status", "text"), self.a))
+
+    def test_truth_and_consent_acknowledgements_need_consent(self):
+        q = Q("Can you confirm that everything in this application is true and your own?", "bool")
+        self.assertIs(resolve(q, self.a).value, True)
+        self.assertIsNone(resolve(q, self.answers(consent=False)))
+        box = Q("I hereby provide my consent to Acme Corp to retain my personal data for 90 days.", "checkbox")
+        self.assertIs(resolve(box, self.a).value, True)
+        self.assertIsNone(resolve(box, self.answers(consent=False)))
+        self.assertIs(resolve(Q("I have read and agree to the privacy policy", "checkbox"), self.a).value, True)
+        self.assertIsNone(resolve(Q("Yes, Acme Corp can contact me about future job opportunities", "checkbox"), self.a))   # marketing
+
+    def test_previously_worked_here_but_not_partner_or_relatives(self):
+        self.assertEqual(resolve(Q("Have you previously worked at Acme Corp?", "bool"), self.a).value, False)
+        self.assertIsNone(resolve(Q("Are you currently employed by an Acme Corp partner?", "select", options=YN), self.a))
+        self.assertIsNone(resolve(Q("Do any of your relatives currently work for Acme Corp?", "select", options=YN), self.a))
+
+    def test_sponsorship_checkbox_group(self):
+        opts = ["Yes, I will need sponsorship", "No, I do not need sponsorship"]
+        f = resolve(Q("Will you now or in the future require visa sponsorship?", "multiselect", options=opts), self.a)
+        self.assertEqual(f.options, ["No, I do not need sponsorship"])
+
+    def test_fill_carries_the_widget(self):
+        q = Question("Are you legally authorized to work in India?", True, "bool", "", widget="group")
+        self.assertEqual(resolve(q, self.a).widget, "group")
+        self.assertEqual(resolve({"label": "Email", "kind": "text", "widget": "x"}, self.a).widget, "x")
+
+
+class MissingReasonTests(HomeTestCase):
+    def test_categories(self):
+        from jobwatch.apply.answers import default_answers
+        a = default_answers()
+        r = resolver.missing_reason
+        self.assertEqual(r(Q("Why do you want to work at Acme Corp?", "textarea"), a), "essay / free text (never invented)")
+        self.assertTrue(r(Q("Resume/CV", "file"), a).startswith("file upload"))
+        self.assertEqual(r(Q("Gender", "select", options=["Male", "Female"]), a), "demographic question without a decline option")
+        self.assertTrue(r(Q("I agree to the privacy policy", "checkbox"), a).startswith("consent box"))
+        self.assertEqual(r(Q("Phone"), a), "profile answer missing: phone")
+        self.assertEqual(r(Q("Years of experience with Kubernetes"), self.answers()), "skill-specific experience")
+        self.assertTrue(r(Q("Video intro", "other"), a).startswith("unsupported field type"))
+        self.assertEqual(r(Q("Your favourite colour?", "select", options=["Red"]), a), "unknown question")
+
+    def test_plan_groups_missing_by_category(self):
+        from jobwatch.apply.forms import parse_lever
+        from tests.apply.test_adapters import LEVER_HTML
+        plan = build_plan({}, self.answers(), questions=parse_lever(LEVER_HTML))
+        cats = plan.categories()
+        self.assertEqual(cats, {"profile answer missing: current_company": ["Current company"]})
+        self.assertEqual(plan.captcha, "hcaptcha-invisible")
+
+
+class NewSourcePlanTests(HomeTestCase):
+    def test_lever_plan(self):
+        from jobwatch.apply.forms import parse_lever
+        from tests.apply.test_adapters import LEVER_HTML
+        plan = build_plan({}, self.answers(current_company="Example Labs"), questions=parse_lever(LEVER_HTML))
+        fills = {f.label: f for f in plan.fills}
+        self.assertTrue(plan.ready)
+        self.assertEqual(fills["Full name"].value, "Test User")
+        self.assertEqual((fills["Current location"].value, fills["Current location"].widget), ("Bengaluru", "lever-location"))
+        self.assertEqual(fills["Expected CTC"].option, "20 - 25 LPA")
+        self.assertEqual(fills["Notice Period"].option, "15 - 30 days")
+        self.assertEqual(fills["Are you able to work from our Bengaluru office 3 days a week?"].option, "Yes")
+        self.assertNotIn("Why do you want to work at Acme Corp?", fills)          # optional essay: left blank, never invented
+
+    def test_workable_plan(self):
+        from jobwatch.apply.forms import parse_workable
+        plan = build_plan({}, self.answers(github="https://example.com/gh/test"), questions=parse_workable(load_fixture("workable_form.json")))
+        fills = {f.label: f for f in plan.fills}
+        self.assertEqual(fills["Github profile"].value, "https://example.com/gh/test")
+        self.assertEqual(fills["Linkedin"].value, "https://example.com/in/test")
+        self.assertEqual(fills["Notice period / availability"].option, "1 month")
+        self.assertIs(fills["I have read and agree to the privacy policy"].value, True)
+        self.assertIs(fills["Can you confirm that everything in this application is true and your own?"].value, True)
+        self.assertEqual({q.label for q in plan.missing},
+                         {"Experience", "Why Acme Corp, and where would you make the biggest difference in this role?"})
+
+    def test_recruitee_plan(self):
+        from jobwatch.apply.forms import parse_recruitee
+        plan = build_plan({}, self.answers(), questions=parse_recruitee(load_fixture("recruitee_offers.json"), "4000001"))
+        fills = {f.label: f for f in plan.fills}
+        self.assertTrue(plan.ready)
+        self.assertEqual(fills["Full name"].value, "Test User")
+        self.assertIs(fills["Are you legally authorized to work in India?"].value, True)
+        self.assertEqual(fills["What is your notice period?"].option, "Up to 30 days")
+        self.assertEqual(fills["Where do you live?"].value, "Bengaluru")
+        self.assertIs(fills["Are you willing and able to work from our Bengaluru office at least 2 days per week?"].value, True)
+
+
 if __name__ == "__main__":
     unittest.main()

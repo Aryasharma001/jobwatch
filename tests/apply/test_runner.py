@@ -294,7 +294,7 @@ class BrowserLaunchTests(RunnerBase):
         self.assertEqual(self.page.submits, 0)
 
     def test_non_applyable_source_is_skipped_without_network(self):
-        self.job = Job(source="lever", company="Acme Corp", token="acme", id="1", title="x", url="https://example.com/job")
+        self.job = Job(source="remoteok", company="Acme Corp", token="acme", id="1", title="x", url="https://example.com/job")
         self.prepare()
         with mock.patch.object(resolver, "read_form", side_effect=AssertionError("must not read a form")):
             status, note = self.run_it()

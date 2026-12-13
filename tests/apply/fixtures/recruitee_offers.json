@@ -1,0 +1,160 @@
+{
+ "offers": [
+  {
+   "id": 4000001,
+   "guid": "acme0001",
+   "slug": "backend-engineer",
+   "status": "published",
+   "title": "Backend Engineer",
+   "company_name": "Acme Corp",
+   "careers_url": "https://acme.recruitee.com/o/backend-engineer",
+   "careers_apply_url": "https://acme.recruitee.com/o/backend-engineer/c/new",
+   "city": "Bengaluru",
+   "country": "India",
+   "options_cv": "required",
+   "options_phone": "required",
+   "options_cover_letter": "optional",
+   "options_photo": "off",
+   "options_salutation": "off",
+   "options_title": "off",
+   "location_question_visible": false,
+   "locations_question": "What is your preferred work location?",
+   "locations_question_required": true,
+   "locations_question_type": "single_choice",
+   "dynamic_fields": [],
+   "open_questions": [
+    {
+     "id": 5000001,
+     "position": 1,
+     "options": {},
+     "required": true,
+     "body": "Are you legally authorized to work in India?",
+     "kind": "boolean",
+     "open_question_options": []
+    },
+    {
+     "id": 5000002,
+     "position": 2,
+     "options": {},
+     "required": true,
+     "body": "How did you find out about Acme Corp?",
+     "kind": "string",
+     "open_question_options": []
+    },
+    {
+     "id": 5000009,
+     "position": 3,
+     "options": {},
+     "required": false,
+     "body": "<p>Each country has different rules for <strong>eligibility</strong> to work.</p>",
+     "kind": "infobox",
+     "open_question_options": []
+    },
+    {
+     "id": 5000003,
+     "position": 4,
+     "options": {},
+     "required": true,
+     "body": "What is your notice period?",
+     "kind": "single_choice",
+     "open_question_options": [
+      {
+       "id": 6000001,
+       "position": 0,
+       "body": "Immediately"
+      },
+      {
+       "id": 6000002,
+       "position": 1,
+       "body": "Up to 30 days"
+      },
+      {
+       "id": 6000003,
+       "position": 2,
+       "body": "More than 30 days"
+      }
+     ]
+    },
+    {
+     "id": 5000004,
+     "position": 5,
+     "options": {},
+     "required": true,
+     "body": "Where do you live?",
+     "kind": "string",
+     "open_question_options": []
+    },
+    {
+     "id": 5000005,
+     "position": 6,
+     "options": {},
+     "required": true,
+     "body": "Are you willing and able to work from our Bengaluru office at least 2 days per week?",
+     "kind": "boolean",
+     "open_question_options": []
+    }
+   ]
+  },
+  {
+   "id": 4000002,
+   "guid": "acme0002",
+   "slug": "platform-engineer",
+   "status": "published",
+   "title": "Platform Engineer",
+   "company_name": "Acme Corp",
+   "careers_url": "https://jobs.acme.example/o/platform-engineer",
+   "careers_apply_url": "https://jobs.acme.example/o/platform-engineer/c/new",
+   "options_cv": "optional",
+   "options_phone": "off",
+   "options_cover_letter": "off",
+   "options_photo": "required",
+   "options_salutation": "off",
+   "options_title": "off",
+   "location_question_visible": true,
+   "locations_question": "What is your preferred work location?",
+   "locations_question_required": true,
+   "open_questions": [
+    {
+     "id": 5000011,
+     "position": 1,
+     "options": {
+      "length": 300
+     },
+     "required": true,
+     "body": "Introduce yourself in a short video (max. 3 mins).",
+     "kind": "video",
+     "open_question_options": []
+    },
+    {
+     "id": 5000012,
+     "position": 2,
+     "options": {},
+     "required": true,
+     "body": "Why are you interested in this role?",
+     "kind": "text",
+     "open_question_options": []
+    },
+    {
+     "id": 5000013,
+     "position": 3,
+     "options": {},
+     "required": false,
+     "body": "Which of these have you used?",
+     "kind": "multi_choice",
+     "open_question_options": [
+      {
+       "id": 6000011,
+       "position": 0,
+       "body": "Go"
+      },
+      {
+       "id": 6000012,
+       "position": 1,
+       "body": "Python"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

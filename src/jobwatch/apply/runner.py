@@ -1,9 +1,17 @@
-"""Browser filling with Playwright, in the user's own Edge/Chrome (persistent profile), for Greenhouse and Ashby applications.
+"""Browser filling with Playwright, in the user's own Edge/Chrome (persistent profile), for Greenhouse, Ashby, Lever, Workable and
+Recruitee applications.
 
 Safety rules (enforced here, covered by tests):
-* Nothing is submitted while plan.missing is non-empty or any field failed to fill/verify. The human is asked instead.
-* CAPTCHA challenges and emailed security-code steps are never bypassed: the human is alerted and the run waits (up to 15 minutes).
+* `preflight` runs before any browser opens: sites we cannot fill (DataDome, Workday, iCIMS, ... and every source we have no
+  filler for) are "alert" (SKIPPED with the deep link); forms that need a human regardless are "assist" (never auto-submitted).
+* Nothing is submitted while plan.missing is non-empty or any field failed to fill/verify, or (Lever/Workable/Recruitee) while a
+  required control on the page is still empty. The human is asked instead.
+* CAPTCHA etiquette: a CAPTCHA that is merely present (invisible hCaptcha/Turnstile/reCAPTCHA) does not block anything; a challenge
+  that actually shows (visible widget/iframe, "verify you are human") stops the run and waits for the human (up to 15 minutes).
+  Nothing is ever solved or bypassed. Emailed security-code steps are handled the same way.
 * auto_submit=False fills the form, alerts the human, and waits for them to click Submit (success is detected, not assumed).
+* After our own Submit click, SUBMITTED is only returned when `verify_submitted` recognises a confirmation page; when the form went
+  away without one the result is UNCONFIRMED (never claimed as success); when the form is still showing it is NEEDS_HUMAN.
 
 on_event(level, message) levels: "info" (progress), "warn" (recoverable problem), "alert" (a human is needed right now: play a sound),
 "error" (the run is aborting).
@@ -16,18 +24,25 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import paths
-from .forms import APPLY_SOURCES, apply_url, job_ref
-from .resolver import Fill, Plan, build_plan, pick_option
+from .forms import APPLY_SOURCES, Question, apply_url, job_ref
+from .resolver import Fill, Plan, build_plan, pick_option, resolve
 
 HUMAN_WAIT_S = 15 * 60       # how long we wait for a human (CAPTCHA, security code, unfillable field, clicking Submit)
 SUBMIT_WAIT_S = 90           # after our own Submit click, how long before we call the result "not confirmed"
 SETTLE_MS = 2500             # let the single-page form hydrate after navigation
+UPLOAD_SETTLE_MS = 2500      # after a file upload (Lever parses the resume and may pre-fill fields)
 POLL_S = 2.0
 PLAYWRIGHT_HINT = ("Playwright is not installed. Run: pip install playwright   (jobwatch drives your own Edge/Chrome; "
                    "if you have neither, also run: python -m playwright install chromium)")
 
-SUCCESS_RE = re.compile(r"thank you for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|"
-                        r"thanks for applying|we.ve received your application|successfully submitted|application complete", re.I)
+# Confirmation text. "Thank you for your interest" is NOT here: posting pages say it before anyone has applied.
+SUCCESS_RE = re.compile(r"thank you for (applying|your application|submitting)|application (has been |was )?(submitted|received|sent)|"
+                        r"thanks for (applying|your application)|we.ve received your application|we have received your application|"
+                        r"successfully (submitted|applied)|application complete|your application is (in|complete|on its way)", re.I)
+# Confirmation URLs per ATS (Lever: verified `/<site>/<id>/thanks` page; Greenhouse: `/confirmation`) and generic ones.
+CONFIRM_URL_RE = {"lever": re.compile(r"lever\.co/[^?#]+/thanks/?(?:[?#]|$)", re.I),
+                  "greenhouse": re.compile(r"/confirmation\b", re.I)}
+GENERIC_CONFIRM_URL_RE = re.compile(r"/confirmation\b|/thank[-_]?you\b|/submitted/?(?:[?#]|$)|/thanks/?(?:[?#]|$)|/success/?(?:[?#]|$)", re.I)
 CODE_RE = re.compile(r"security code|verification code|enter the code|code (we|was) (just )?sent", re.I)
 CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the captcha|i.m not a robot|are you a robot|"
                           r"checking if the site connection is secure", re.I)
@@ -44,6 +59,8 @@ _COMBO_TEXT_JS = ("e => { let n = e.parentElement; for (let i = 0; i < 6 && n; i
                   "if (v.length) return Array.from(v).map(x => x.innerText).join('|'); } return e.value || ''; }")
 # A challenge the human must solve: a visible, reasonably large captcha iframe that is not the invisible-reCAPTCHA badge.
 _CAPTCHA_JS = ("() => { const re = /recaptcha.*bframe|hcaptcha|challenges\\.cloudflare|turnstile|recaptcha\\/api2\\/anchor/i; "
+               "for (const t of document.querySelectorAll('[name=\"cf-turnstile-response\"],[name=\"h-captcha-response\"],[name=\"g-recaptcha-response\"]')) "
+               "{ if (t.value) return false; } "
                "for (const f of document.querySelectorAll('iframe')) { if (!re.test(f.src || '')) continue; if (f.closest('.grecaptcha-badge')) continue; "
                "const r = f.getBoundingClientRect(), s = getComputedStyle(f); "
                "if (r.width >= 150 && r.height >= 50 && s.visibility !== 'hidden' && s.display !== 'none') return true; } return false; }")
@@ -171,8 +188,7 @@ def pick_in_combobox(page, ctrl, option: str, *, loose: bool = False) -> None:
                 break
         choice = pick_option(option, texts) if texts else None
         if choice is None and texts and loose:
-            hits = [t for t in texts if _norm(option) in _norm(t)]
-            choice = hits[0] if len(hits) == 1 else None
+            choice = _loose_suggestion(option, texts)
         if choice is not None:
             page.get_by_role("option").nth(texts.index(choice)).click()
             return
@@ -180,9 +196,24 @@ def pick_in_combobox(page, ctrl, option: str, *, loose: bool = False) -> None:
     raise FillError(f"option not found: {option[:50]}")
 
 
+def _loose_suggestion(want: str, texts: List[str]) -> Optional[str]:
+    """A suggestion that contains the typed city: the only one, or the only one whose first part IS the city
+    ("Bengaluru" -> "Bengaluru, Karnataka, India", not "Bengaluru Rural, ..."). Anything else is ambiguous -> None."""
+    hits = [t for t in texts if _norm(want) in _norm(t)]
+    if len(hits) > 1:
+        hits = [t for t in hits if _norm(t.split(",")[0]) == _norm(want.split(",")[0])]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _upload(page, f: Fill) -> str:
-    el = page.locator(_attr_sel("id", f.name)) if f.name else None
-    if el is not None and el.count() and (el.first.get_attribute("type") or "") == "file":
+    el = None
+    if f.name:
+        for sel in (_attr_sel("id", f.name), 'input[type="file"]' + _attr_sel("name", f.name)):
+            el = page.locator(sel)
+            if el.count() and (el.first.get_attribute("type") or "") == "file":
+                break
+            el = None
+    if el is not None:
         inp = el.first
     else:
         inputs = page.locator('input[type="file"]')
@@ -200,11 +231,89 @@ def _upload(page, f: Fill) -> str:
     raise FillError("upload did not register")
 
 
+def _wanted(f: Fill) -> List[str]:
+    if f.kind == "bool":
+        return ["Yes" if f.value else "No"]
+    if f.kind == "multiselect" and f.options:
+        return list(f.options)
+    return [f.option or str(f.value)]
+
+
+def _check_verified(el, what: str) -> None:
+    el.check()
+    if not el.is_checked():
+        raise FillError(f"'{what[:40]}' did not stay selected")
+
+
+def _fill_by_value(page, f: Fill) -> str:
+    """Lever cards: <input type=radio|checkbox name=NAME value=OPTION> (the value is the visible option text)."""
+    typ = "radio" if f.widget == "radio" else "checkbox"
+    for w in _wanted(f):
+        loc = page.locator(f'input[type="{typ}"]' + _attr_sel("name", f.name) + _attr_sel("value", w))
+        if loc.count() != 1:
+            raise FillError(f"choice '{w[:40]}' not found")
+        _check_verified(loc.first, w)
+    return ""
+
+
+def _label_core(label: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\s*\*\s*$", "", label)).strip()[:80]
+
+
+def _fill_group(page, f: Fill) -> str:
+    """Recruitee: a <fieldset> whose <legend> is the question; options are radios/checkboxes named by their <label>."""
+    grp = page.get_by_role("group", name=_label_core(f.label))
+    n = grp.count()
+    if n == 0:
+        raise FillError("question not found on page")
+    if n > 1:
+        raise FillError("question label is not unique on the page")
+    role = "checkbox" if f.kind == "multiselect" else "radio"
+    for w in _wanted(f):
+        opt = grp.first.get_by_role(role, name=w, exact=True)
+        if opt.count() != 1:
+            raise FillError(f"choice '{w[:40]}' not found")
+        _check_verified(opt.first, w)
+    return ""
+
+
+def _fill_lever_location(page, f: Fill) -> str:
+    """Lever's location box (public /js/retrieveLocations.js): typing (keydown) searches, a `.dropdown-location` must be
+    clicked (mousedown sets #selected-location), and leaving the box without choosing clears it."""
+    ctrl = find_control(page, f)
+    want = str(f.value)
+    ctrl.click()
+    ctrl.fill("")
+    page.keyboard.type(want[:40])
+    texts: List[str] = []
+    opts = page.locator(".dropdown-location")
+    for _ in range(12):                                      # 500 ms debounce + a network round trip
+        page.wait_for_timeout(400)
+        texts = [opts.nth(i).inner_text().strip() for i in range(min(opts.count(), 50))]
+        if texts:
+            break
+    choice = (pick_option(want, texts) or _loose_suggestion(want, texts)) if texts else None
+    if choice is None:
+        raise FillError(f"option not found: {want[:50]}")
+    opts.nth(texts.index(choice)).click()
+    page.wait_for_timeout(200)
+    sel = page.locator(_attr_sel("id", "selected-location"))
+    if _norm(want.split(",")[0]) not in _norm(ctrl.input_value()) or (sel.count() and not sel.first.input_value()):
+        raise FillError("location suggestion was not accepted")
+    return ""
+
+
 def fill_one(page, f: Fill) -> str:
     """Fill one planned field and verify it. Returns "" or a short note ("unverified"); raises FillError on failure."""
     kind = f.kind
     if kind == "file":
         return _upload(page, f)
+    if f.widget in ("radio", "checkboxes"):
+        return _fill_by_value(page, f)
+    if f.widget == "group":
+        return _fill_group(page, f)
+    if f.widget == "lever-location":
+        return _fill_lever_location(page, f)
     if kind == "bool":
         want = "Yes" if f.value else "No"
         other = "No" if f.value else "Yes"
@@ -283,14 +392,32 @@ def _gate(page, text: str) -> Optional[str]:
     return None
 
 
-def _succeeded(page, text: str, start_url: str) -> bool:
-    if SUCCESS_RE.search(text):
+def verify_submitted(page_text: str, url: str, source: str = "") -> bool:
+    """Pure check: does this page (visible text + URL) look like the ATS' confirmation page? Per-ATS URL patterns plus generic
+    "thank you for applying / application received / submitted" wording. Never True for an ordinary posting or form page."""
+    text, url = page_text or "", url or ""
+    rx = CONFIRM_URL_RE.get(source)
+    if rx is not None and rx.search(url):
         return True
+    return bool(SUCCESS_RE.search(text)) or bool(GENERIC_CONFIRM_URL_RE.search(urlsplit_path(url)))
+
+
+def urlsplit_path(url: str) -> str:
+    """Path + query of a URL (so a host name such as thank-you.example never counts as a confirmation)."""
+    m = re.match(r"^[a-z][a-z0-9+.-]*://[^/?#]*", url or "", re.I)
+    return (url or "")[m.end():] if m else (url or "")
+
+
+def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit: bool = False) -> bool:
     url = getattr(page, "url", "") or ""
-    return url != start_url and bool(re.search(r"/confirmation|thank[-_]?you|/submitted", url, re.I))
+    if url == start_url and (start_text_hit or not SUCCESS_RE.search(text)):
+        return False                     # same page: only new confirmation wording counts
+    # wording that was already on the page before submitting proves nothing: then only the URL counts
+    return verify_submitted("" if start_text_hit else text, url if url != start_url else "", source)
 
 
-def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "") -> str:
+def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "", source: str = "",
+                     start_text_hit: bool = False) -> str:
     """Poll until the application is confirmed ("success"), the window is closed ("closed") or time runs out ("timeout").
     A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window."""
     end, warned = time.monotonic() + seconds, False
@@ -298,7 +425,7 @@ def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None],
         text = _body(page)
         if text is None:
             return "closed"
-        if _succeeded(page, text, start_url):
+        if _succeeded(page, text, start_url, source, start_text_hit):
             return "success"
         g = _gate(page, text)
         if g and not warned:
@@ -352,6 +479,15 @@ def launch_browser(pw, headless: bool):
                        f"Chrome or Edge, or run: python -m playwright install chromium")
 
 
+def _still_on_form(page) -> bool:
+    """After a Submit click: is the application form (its Submit button) still showing?"""
+    try:
+        btn = _submit_button(page)
+        return btn is not None and bool(btn.is_visible())
+    except Exception:
+        return False
+
+
 def _submit_button(page):
     btn = page.get_by_role("button", name=SUBMIT_RE)
     if btn.count():
@@ -369,6 +505,8 @@ def _fill_all(page, fills: List[Fill], on_event) -> List[str]:
                 note = fill_one(page, f)
                 if note:
                     on_event("info", f"filled '{f.label[:50]}' ({note})")
+                if f.kind == "file":
+                    page.wait_for_timeout(UPLOAD_SETTLE_MS)
                 err = ""
                 break
             except Exception as e:
@@ -378,10 +516,15 @@ def _fill_all(page, fills: List[Fill], on_event) -> List[str]:
             failed.append(f"{f.label[:45]} ({err})")
     # A later field can reset an earlier one (location re-render); re-read every plain text field once more.
     for f in fills:
-        if f.kind in ("text", "textarea") and not any(f.label[:45] in x for x in failed):
+        if f.kind in ("text", "textarea") and f.widget in ("", "lever-location") and not any(f.label[:45] in x for x in failed):
             try:
                 ctrl = find_control(page, f)
-                if not _is_combo(_info(ctrl)) and not _same_text(ctrl.input_value(), str(f.value)):
+                got = ctrl.input_value()
+                if f.widget == "lever-location":
+                    reset = _norm(str(f.value).split(",")[0]) not in _norm(got)
+                else:
+                    reset = not _is_combo(_info(ctrl)) and not _same_text(got, str(f.value))
+                if reset:
                     failed.append(f"{f.label[:45]} (value was reset)")
             except Exception:
                 pass
@@ -393,13 +536,143 @@ def _fill_all(page, fills: List[Fill], on_event) -> List[str]:
     return failed
 
 
+# ------------------------------------------------------------------------------------- required controls the plan missed
+REQUIRED_SCAN_SOURCES = ("lever", "workable", "recruitee")    # DOMs whose `required` attributes were checked on real pages
+_REQ_SEL = "input[required], select[required], textarea[required]"
+
+
+def _control_label(page, el) -> str:
+    for attr in ("aria-labelledby", "id"):
+        v = el.get_attribute(attr)
+        if not v:
+            continue
+        sel = _attr_sel("id", v.split()[0]) if attr == "aria-labelledby" else "label" + _attr_sel("for", v)
+        loc = page.locator(sel)
+        if loc.count():
+            t = re.sub(r"\s+", " ", loc.first.inner_text()).strip()
+            if t:
+                return t
+    return el.get_attribute("aria-label") or el.get_attribute("name") or "unnamed field"
+
+
+def _planned(el, fills: List[Fill]) -> bool:
+    names = {f.name for f in fills if f.name}
+    return bool({el.get_attribute("name") or "\0", el.get_attribute("id") or "\0"} & names)
+
+
+def _fill_required_checkboxes(page, fills: List[Fill], answers: Dict[str, Any], on_event) -> List[str]:
+    """Required checkboxes the form JSON did not list (Recruitee legal agreements): resolved with the same rules as everything
+    else (consent boxes only when answers["consent"] is on; marketing never). Returns failure notes."""
+    failed: List[str] = []
+    loc = page.locator('input[type="checkbox"][required]')
+    for i in range(min(loc.count(), 20)):
+        el = loc.nth(i)
+        if _planned(el, fills) or el.is_checked():
+            continue
+        label = _control_label(page, el)
+        f = resolve(Question(label=label[:500], required=True, kind="checkbox", name=el.get_attribute("name") or ""), answers)
+        if f is None or f.skip or f.value is not True:
+            failed.append(f"{label[:45]} (required box not answered)")
+            continue
+        try:
+            _check_verified(el, label)
+            on_event("info", f"ticked '{label[:50]}' ({f.how})")
+        except Exception as e:
+            failed.append(f"{label[:45]} ({(str(e).splitlines() or ['failed'])[0][:60]})")
+    return failed
+
+
+def _empty_required(page, fills: List[Fill]) -> List[str]:
+    """Required controls on the page that are still empty and that no planned fill covers (we never submit past them)."""
+    out: List[str] = []
+    seen: set = set()
+    loc = page.locator(_REQ_SEL)
+    for i in range(min(loc.count(), 200)):
+        el = loc.nth(i)
+        typ = (el.get_attribute("type") or "").lower()
+        name = el.get_attribute("name") or el.get_attribute("id") or ""
+        if typ == "hidden" or name in seen or _planned(el, fills):
+            continue
+        seen.add(name)
+        try:
+            if typ in ("radio", "checkbox"):
+                grp = page.locator(f'input[type="{typ}"]' + _attr_sel("name", name)) if el.get_attribute("name") else el
+                filled = any(grp.nth(j).is_checked() for j in range(min(grp.count(), 50)))
+            elif typ == "file":
+                filled = bool(el.evaluate("e => (e.files && e.files.length) ? e.files[0].name : ''"))
+            else:
+                filled = bool((el.input_value() or "").strip())
+        except Exception:
+            filled = False
+        if not filled:
+            out.append(f"{_control_label(page, el)[:45]} (required, not in the plan)")
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------- preflight
+# Hosts/sources whose apply flow cannot be automated politely: bot-protection walls, account walls, or no filler.
+_ALERT_HOSTS = [
+    (re.compile(r"(^|\.)smartrecruiters\.com$"), "SmartRecruiters' apply page sits behind DataDome bot protection"),
+    (re.compile(r"(^|\.)(myworkdayjobs|myworkdaysite|workday)\.com$"), "Workday requires creating an account to apply"),
+    (re.compile(r"(^|\.)icims\.com$"), "iCIMS requires an account / login to apply"),
+    (re.compile(r"(^|\.)(taleo\.net|oraclecloud\.com)$"), "Taleo / Oracle requires an account to apply"),
+    (re.compile(r"(^|\.)(successfactors\.(com|eu)|sapsf\.(com|eu))$"), "SuccessFactors requires an account to apply"),
+    (re.compile(r"(^|\.)keka\.com$"), "Keka's apply flow is not automated"),
+    (re.compile(r"(^|\.)darwinbox\.(in|com)$"), "Darwinbox's apply flow is not automated"),
+    (re.compile(r"(^|\.)(applytojob\.com|jazzhr\.com|freshteam\.com)$"), "the form shows a visible reCAPTCHA checkbox"),
+    (re.compile(r"(^|\.)(linkedin|indeed|naukri|glassdoor|instahyre|wellfound|cutshort)\.(com|co\.in|in)$"),
+     "this site is never automated (login wall / terms)"),
+]
+_ALERT_SOURCES = {"smartrecruiters": "SmartRecruiters' apply page sits behind DataDome bot protection",
+                  "workday": "Workday requires creating an account to apply", "icims": "iCIMS requires an account to apply",
+                  "taleo": "Taleo requires an account to apply", "successfactors": "SuccessFactors requires an account to apply",
+                  "keka": "Keka's apply flow is not automated", "darwinbox": "Darwinbox's apply flow is not automated"}
+# Sources whose form can be filled but whose page DOM was not verified: fill and let the human check and submit.
+ASSIST_ONLY_SOURCES = {"workable": "Workable's page layout is not verified yet: jobwatch fills what it can, you check and submit"}
+
+
+def _deep_link(r: Dict[str, str]) -> str:
+    return r["apply_url"] or r["url"]
+
+
+def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
+    """Before any browser opens: "auto" (may finish unattended) | "assist" (a human is needed regardless) | "alert" (we cannot fill
+    this site: send the user the link). Pure apart from reading `job`/`plan`; never touches the network."""
+    r = job_ref(job)
+    src, link = r["source"], _deep_link(r)
+    where = f": {link}" if link else ""
+    for host in (r["apply_url"], r["url"]):
+        h = re.sub(r"^www\.", "", (re.match(r"^[a-z][a-z0-9+.-]*://([^/?#:]+)", host or "", re.I) or [None, ""])[1].lower())
+        for rx, why in _ALERT_HOSTS:
+            if h and rx.search(h):
+                return "alert", f"apply yourself ({why}){where}"
+    if src in _ALERT_SOURCES:
+        return "alert", f"apply yourself ({_ALERT_SOURCES[src]}){where}"
+    if src not in APPLY_SOURCES:
+        return "alert", f"auto-apply supports {', '.join(APPLY_SOURCES)}; open the posting yourself{where}"
+    if plan_or_none is None:
+        return ("assist", ASSIST_ONLY_SOURCES[src]) if src in ASSIST_ONLY_SOURCES else ("auto", "")
+    plan = plan_or_none
+    if plan.missing:
+        cats = plan.categories() if hasattr(plan, "categories") else {}
+        parts = [f"{c}: " + "; ".join(x[:50] for x in labels) for c, labels in cats.items()] or \
+            ["; ".join(q.label[:50] for q in plan.missing)]
+        return "assist", f"{len(plan.missing)} required question(s) need you ({' | '.join(parts)})"
+    if (plan.captcha or "").endswith("-checkbox"):
+        return "assist", f"the form has a visible CAPTCHA checkbox ({plan.captcha.split('-')[0]}): you tick it and click Submit"
+    if src in ASSIST_ONLY_SOURCES:
+        return "assist", ASSIST_ONLY_SOURCES[src]
+    return "auto", ""
+
+
 def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
               on_event: Callable[[str, str], None] = lambda level, msg: None, headless: bool = False) -> Tuple[str, str]:
     """Plan the application, fill it in the user's browser, and (only when everything is answered) optionally submit.
     Returns (APP_STATUS, note). Never raises."""
-    r = job_ref(job)
-    if r["source"] not in APPLY_SOURCES:
-        return "SKIPPED", f"auto-apply supports {', '.join(APPLY_SOURCES)}; open the posting yourself: {r['url'] or r['apply_url']}"
+    verdict, why = preflight(job)
+    if verdict == "alert":
+        on_event("info", why)
+        return "SKIPPED", why
     try:
         plan = build_plan(job, answers)
     except Exception as e:
@@ -407,22 +680,30 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
         return "ERROR", f"could not read the application form: {type(e).__name__}: {e}"
     if plan.missing:
         labels = "; ".join(q.label[:50] for q in plan.missing)
+        cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))
         on_event("alert", f"{len(plan.missing)} required question(s) need your answer: {labels}")
-        return "NEEDS_HUMAN", "missing: " + labels
+        return "NEEDS_HUMAN", f"missing: {labels} [{cats}]"
+    verdict, why = preflight(job, plan)
+    if verdict == "assist" and auto_submit:
+        on_event("info", f"will fill but not submit: {why}")
     sync_playwright = _load_playwright()
     if sync_playwright is None:
         on_event("warn", PLAYWRIGHT_HINT)
         return "NO_BROWSER", PLAYWRIGHT_HINT
     try:
-        return _run_in_browser(job, plan, sync_playwright, auto_submit, on_event, headless)
+        return _run_in_browser(job, plan, sync_playwright, auto_submit and verdict == "auto", on_event, headless,
+                               answers=answers, assist_reason=why if verdict == "assist" else "")
     except Exception as e:
         on_event("error", f"{type(e).__name__}: {e}")
         return "ERROR", f"{type(e).__name__}: {str(e)[:200]}"
 
 
-def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool) -> Tuple[str, str]:
+def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool,
+                    answers: Optional[Dict[str, Any]] = None, assist_reason: str = "") -> Tuple[str, str]:
     shot = screenshot_path(job)
     url = apply_url(job)
+    source = job_ref(job)["source"]
+    why = f" ({assist_reason})" if assist_reason else ""
     with sync_playwright() as pw:
         try:
             ctx = launch_browser(pw, headless)
@@ -440,6 +721,7 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
             page.wait_for_timeout(SETTLE_MS)
             start_url = getattr(page, "url", "") or url
             text = _body(page) or ""
+            start_text_hit = bool(SUCCESS_RE.search(text))
             if ALREADY_RE.search(text):
                 return "SKIPPED", "the form says you already applied"
             if _gate(page, text) == "challenge":
@@ -452,6 +734,9 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                 return "ERROR", f"the application form did not load (posting closed or page changed); screenshot: {shot}"
 
             failed = _fill_all(page, plan.fills, on_event)
+            if source in REQUIRED_SCAN_SOURCES:
+                failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event)
+                failed += _empty_required(page, plan.fills)
             page.screenshot(path=shot, full_page=True)
             on_event("info", f"filled {len(plan.fills) - len(failed)}/{len(plan.fills)} fields; screenshot: {shot}")
 
@@ -460,7 +745,7 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                 on_event("alert", f"{len(failed)} field(s) need you. Fix them in the browser window and click Submit. ({msg})")
                 if headless:
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
-                outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url)
+                outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit)
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -469,22 +754,25 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                     return "NEEDS_HUMAN", f"no Submit button found; screenshot: {shot}"
                 on_event("info", "every required field is answered and filled; clicking Submit")
                 btn.click()
-                outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url)
+                outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit)
                 if outcome == "success":
                     return "SUBMITTED", "auto-submitted"
                 try:
                     page.screenshot(path=shot, full_page=True)
                 except Exception:
                     pass
-                return "NEEDS_HUMAN", f"submit not confirmed; check the browser/screenshot: {shot}"
+                if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "")):
+                    return "NEEDS_HUMAN", f"submit not confirmed: the form (or a code / CAPTCHA step) is still showing; check the browser/screenshot: {shot}"
+                on_event("alert", "Submitted, but no confirmation page was detected. Check your email and the screenshot.")
+                return "UNCONFIRMED", f"submitted but no confirmation page was detected; screenshot: {shot}"
 
-            on_event("alert", "READY: the form is filled. Review it in the browser window and click Submit.")
+            on_event("alert", f"READY: the form is filled. Review it in the browser window and click Submit.{why}")
             if headless:
-                return "FILLED", f"filled, not submitted; screenshot: {shot}"
-            outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url)
+                return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
+            outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit)
             if outcome == "success":
                 return "SUBMITTED", "submitted by you"
-            return "FILLED", f"filled, not submitted; screenshot: {shot}"
+            return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
         finally:
             try:
                 ctx.close()

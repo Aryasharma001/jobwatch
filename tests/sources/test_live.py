@@ -61,6 +61,23 @@ class LiveFeeds(unittest.TestCase):
 
 
 @LIVE
+class LiveRound3(unittest.TestCase):
+    def test_arbeitnow(self):
+        from jobwatch.sources import feed_arbeitnow
+        jobs = feed_arbeitnow.fetch(Profile())
+        print(f"\n  live arbeitnow {len(jobs)} engineering jobs", end="")
+        self.assertGreater(len(jobs), 20)
+
+    def test_resolve_lead_url_and_title(self):
+        board = S.fetch_company(Company("databricks", "greenhouse", "databricks"))
+        got = S.resolve_lead(board[0].apply_url)
+        self.assertEqual([j.key for j in got], [board[0].key])
+        got = S.resolve_lead("Software Engineer at Palantir")
+        print(f"\n  live resolve_lead title -> {[(j.source, j.title) for j in got]}", end="")
+        self.assertTrue(got and all(j.apply_url for j in got))
+
+
+@LIVE
 class LiveRegistry(unittest.TestCase):
     def test_sample_of_registry_boards_still_work(self):
         cs = S.market_companies()

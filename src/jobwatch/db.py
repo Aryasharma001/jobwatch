@@ -19,7 +19,7 @@ from . import paths
 from .matching import TIER_RANK, location_variants, parse_posted
 from .models import APP_STATUSES, JOB_STATES, TIERS, Company, Fit, Job
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 _TABLES = [
     """CREATE TABLE IF NOT EXISTS companies(
@@ -34,7 +34,8 @@ _TABLES = [
         families TEXT NOT NULL DEFAULT '[]', required_yoe INTEGER, reasons TEXT NOT NULL DEFAULT '[]',
         needs_description INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'new', first_seen TEXT NOT NULL DEFAULT '',
         last_seen TEXT NOT NULL DEFAULT '', app_status TEXT NOT NULL DEFAULT '', app_note TEXT NOT NULL DEFAULT '',
-        description TEXT)""",
+        description TEXT, domains TEXT NOT NULL DEFAULT '[]', apply_verdict TEXT NOT NULL DEFAULT '',
+        apply_reason TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE IF NOT EXISTS applications(
         id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
         status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', screenshot TEXT NOT NULL DEFAULT '', time TEXT NOT NULL)""",
@@ -42,8 +43,13 @@ _TABLES = [
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, level TEXT NOT NULL, "
     "message TEXT NOT NULL)",
 ]
+VERDICTS = ("auto", "assist", "alert")
+# Statuses that mean "jobwatch is applying / has applied to this company" (company cooldown).
+_ACTIVE_APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED")
 # Columns added after the first release go here: (table, column, definition). Applied only when missing.
-_ADDED_COLUMNS: List[tuple] = []
+_ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'"),       # v2: industry domains (JSON list)
+                               ("jobs", "apply_verdict", "TEXT NOT NULL DEFAULT ''"),    # v3: apply preflight auto|assist|alert
+                               ("jobs", "apply_reason", "TEXT NOT NULL DEFAULT ''")]     # v3: why (plain sentence)
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -54,12 +60,15 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_first_seen ON jobs(first_seen)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_level ON jobs(level)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_appstatus ON jobs(app_status) WHERE app_status != ''",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_verdict ON jobs(apply_verdict) WHERE apply_verdict != ''",
     "CREATE INDEX IF NOT EXISTS ix_apps_job ON applications(job_id, id)",
     "CREATE INDEX IF NOT EXISTS ix_apps_time ON applications(time)",
 ]
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
-               "app_status, app_note")
+               "app_status, app_note, domains, apply_verdict, apply_reason")
+_FIT_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, needs_description=?, domains=? "
+               "WHERE id=?")
 _DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineering role) is shown only when asked for
 _REMOTE_RX = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere", re.I)
 _MAX_EVENTS = 5000
@@ -132,6 +141,7 @@ class Store:
         d["reasons"] = json.loads(d.get("reasons") or "[]")
         d["remote"] = bool(d.get("remote"))
         d["needs_description"] = bool(d.get("needs_description"))
+        d["domains"] = json.loads(d.get("domains") or "[]")
         return d
 
     # ------------------------------------------------------------------------------------------------ companies
@@ -167,7 +177,8 @@ class Store:
         if fit.tier not in TIERS:
             raise ValueError(f"unknown tier {fit.tier!r}")
         return (fit.tier, int(fit.score), fit.level, json.dumps(list(fit.families)), fit.required_yoe,
-                json.dumps(list(fit.reasons)), int(bool(fit.needs_description)))
+                json.dumps(list(fit.reasons)), int(bool(fit.needs_description)),
+                json.dumps(list(getattr(fit, "domains", None) or [])))
 
     def upsert_jobs(self, jobs: List[Job], fits: List[Fit]) -> List[int]:
         """Insert unseen jobs (by job.key) with their fit and first_seen; return the ids of NEWLY inserted rows only.
@@ -184,8 +195,8 @@ class Store:
                 cur = db.execute(
                     "INSERT OR IGNORE INTO jobs(key, source, company, token, job_id, title, location, url, apply_url, posted, "
                     "sort_date, remote, salary, description, tier, score, level, families, required_yoe, reasons, "
-                    "needs_description, state, first_seen, last_seen) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
+                    "needs_description, domains, state, first_seen, last_seen) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
                     (j.key, j.source, j.company, j.token, j.id, j.title, j.location, j.url, j.apply_url or j.url, j.posted,
                      _sort_date(j.posted, now), remote, j.salary, j.description) + fp + (now, now))
                 if cur.rowcount:
@@ -196,8 +207,7 @@ class Store:
                 if row["description"] is None and j.description is not None:
                     db.execute("UPDATE jobs SET description=? WHERE id=?", (j.description, row["id"]))
                 if TIER_RANK.get(f.tier, 0) > TIER_RANK.get(row["tier"], 0):
-                    db.execute("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, "
-                               "needs_description=? WHERE id=?", fp + (row["id"],))
+                    db.execute(_FIT_UPDATE, fp + (row["id"],))
         return new_ids
 
     def known_keys(self, source: str, token: str) -> Set[str]:
@@ -220,7 +230,7 @@ class Store:
         return d
 
     def _where(self, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None, family=None,
-               remote=None, since=None, **_ignored) -> tuple:
+               remote=None, since=None, domain=None, verdict=None, **_ignored) -> tuple:
         where, args = [], []
         tl = _as_list(tiers) or list(_DEFAULT_TIERS)
         where.append("tier IN (%s)" % ",".join("?" * len(tl)))
@@ -256,15 +266,24 @@ class Store:
         if since:
             where.append("sort_date >= ?")
             args.append(str(since)[:10])
+        dl = _as_list(domain)
+        if dl:
+            where.append("(" + " OR ".join("domains LIKE ?" for _ in dl) + ")")
+            args += ['%"' + d.replace('"', "") + '"%' for d in dl]
+        vl = _as_list(verdict)
+        if vl:
+            where.append("apply_verdict IN (%s)" % ",".join("?" * len(vl)))
+            args += vl
         return " AND ".join(where), args
 
     def list_jobs(self, *, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None,
-                  family=None, remote=None, since=None, sort: str = "newest", limit: int = 100, offset: int = 0
-                  ) -> List[Dict[str, Any]]:
+                  family=None, remote=None, since=None, domain=None, verdict=None, sort: str = "newest", limit: int = 100,
+                  offset: int = 0) -> List[Dict[str, Any]]:
         """Filtered, sorted, paginated job rows. `tiers=None` means strong+stretch+other (not 'excluded'). `since` is an ISO
         date: jobs posted on/after it (first_seen when the posting date is unknown). sort 'newest' = posting date then
-        discovery order; 'score' = fit score then newest."""
-        where, args = self._where(tiers, states, q, company, source, location, level, family, remote, since)
+        discovery order; 'score' = fit score then newest. `domain` = a domains.DOMAINS key (or a list of keys): the job's stored
+        domains contain it. `verdict` = an apply preflight verdict ("auto" | "assist" | "alert", or a list of them)."""
+        where, args = self._where(tiers, states, q, company, source, location, level, family, remote, since, domain, verdict)
         order = ("score DESC, sort_date DESC, id DESC" if sort == "score" else "sort_date DESC, id DESC")
         sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
         args += [max(0, int(limit)), max(0, int(offset))]
@@ -288,27 +307,136 @@ class Store:
         with self._tx() as db:
             db.execute("UPDATE jobs SET description=? WHERE id=?", (text, job_id))
             if fit is not None:
-                db.execute("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, "
-                           "needs_description=? WHERE id=?", self._fit_params(fit) + (job_id,))
+                db.execute(_FIT_UPDATE, self._fit_params(fit) + (job_id,))
             else:
                 db.execute("UPDATE jobs SET needs_description=0 WHERE id=?", (job_id,))
 
-    def rescore_all(self, score_fn) -> int:
+    def rescore_all(self, score_fn, chunk: int = 500) -> int:
         """Re-score every stored job with `score_fn(Job) -> Fit` (e.g. after the profile changed). Keeps state, applications
-        and first_seen. Returns the number of rows updated."""
+        and first_seen. Fits are computed outside the lock and written in chunks, so the UI stays responsive meanwhile.
+        Returns the number of rows updated."""
         with self._lock:
-            rows = self._conn.execute("SELECT id, source, company, token, job_id, title, location, url, apply_url, posted, "
-                                      "description, remote, salary FROM jobs").fetchall()
-        n = 0
-        with self._tx() as db:
+            ids = [r[0] for r in self._conn.execute("SELECT id FROM jobs ORDER BY id").fetchall()]
+        n, step = 0, max(1, int(chunk))
+        for i in range(0, len(ids), step):
+            part = ids[i:i + step]
+            with self._lock:
+                rows = self._conn.execute("SELECT id, source, company, token, job_id, title, location, url, apply_url, posted, "
+                                          "description, remote, salary FROM jobs WHERE id IN (%s)" % ",".join("?" * len(part)),
+                                          part).fetchall()
+            params = []
             for r in rows:
                 j = Job(source=r["source"], company=r["company"], token=r["token"], id=r["job_id"], title=r["title"],
                         location=r["location"], url=r["url"], apply_url=r["apply_url"], posted=r["posted"],
                         description=r["description"], remote=bool(r["remote"]), salary=r["salary"])
-                db.execute("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, "
-                           "needs_description=? WHERE id=?", self._fit_params(score_fn(j)) + (r["id"],))
-                n += 1
+                params.append(self._fit_params(score_fn(j)) + (r["id"],))
+            with self._tx() as db:
+                db.executemany(_FIT_UPDATE, params)
+            n += len(params)
         return n
+
+    # ------------------------------------------------------------------------------------------------ domains support
+    def company_names(self) -> List[str]:
+        """Distinct non-empty company names of stored jobs."""
+        with self._lock:
+            rows = self._conn.execute("SELECT DISTINCT company FROM jobs WHERE company != ''").fetchall()
+        return sorted({r[0] for r in rows}, key=str.lower)
+
+    def company_job_sample(self, company: str, limit: int = 200, max_chars: int = 0) -> List[Dict[str, Any]]:
+        """Newest jobs of one company: [{company, title, description, location}]. `max_chars` > 0 truncates descriptions."""
+        desc = "substr(description, 1, %d)" % int(max_chars) if max_chars and int(max_chars) > 0 else "description"
+        with self._lock:
+            rows = self._conn.execute(f"SELECT company, title, {desc} AS description, location FROM jobs "
+                                      "WHERE company = ? COLLATE NOCASE ORDER BY id DESC LIMIT ?",
+                                      (company, max(0, int(limit)))).fetchall()
+        return [dict(r) for r in rows]
+
+    def engaged_domains(self, limit: int = 300) -> List[List[str]]:
+        """Stored domains of jobs the user engaged with (saved / applied manually / has an application row), newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT domains FROM jobs WHERE state IN ('saved','applied_manually') OR "
+                "EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id AND a.status IN ('FILLED','SUBMITTED')) "
+                "ORDER BY id DESC LIMIT ?", (max(0, int(limit)),)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                v = json.loads(r[0] or "[]")
+            except ValueError:
+                v = []
+            out.append([str(x) for x in v] if isinstance(v, list) else [])
+        return out
+
+    def apply_candidates(self, sources: List[str], limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Strong jobs from `sources` (applyable boards) that the user has not dismissed or applied to and that have no
+        application row yet, best score first."""
+        srcs = [s for s in (sources or []) if s]
+        if not srcs:
+            return []
+        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier='strong' AND source IN (%s) "
+               "AND state NOT IN ('dismissed','applied_manually') "
+               "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id) "
+               "ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(srcs)))
+        args: List[Any] = list(srcs)
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(max(0, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [self._row(r) for r in rows]
+
+    # ------------------------------------------------------------------------------------------------ apply verdicts
+    def set_verdict(self, job_id: int, verdict: str, reason: str = "") -> None:
+        """Store the apply preflight verdict ("auto" | "assist" | "alert") and its reason for one job."""
+        if verdict not in VERDICTS:
+            raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
+        with self._tx() as db:
+            db.execute("UPDATE jobs SET apply_verdict=?, apply_reason=? WHERE id=?", (verdict, (reason or "")[:1000], job_id))
+
+    def set_verdicts_by_key(self, items: Dict[str, tuple]) -> None:
+        """{job key: (verdict, reason)} -> stored verdicts (unknown verdicts are ignored)."""
+        params = [(v, (r or "")[:1000], k) for k, (v, r) in (items or {}).items() if v in VERDICTS]
+        if params:
+            with self._tx() as db:
+                db.executemany("UPDATE jobs SET apply_verdict=?, apply_reason=? WHERE key=?", params)
+
+    def job_id_for_key(self, key: str) -> Optional[int]:
+        with self._lock:
+            r = self._conn.execute("SELECT id FROM jobs WHERE key=?", (key,)).fetchone()
+        return r["id"] if r else None
+
+    def recent_application_companies(self, since: str) -> Set[str]:
+        """Lower-cased company names with an active application (queued, needs you, filled, submitted, unconfirmed: the
+        job's latest application row) whose latest row is at or after the ISO time `since`."""
+        sql = ("SELECT DISTINCT lower(j.company) FROM applications a JOIN jobs j ON j.id = a.job_id "
+               "WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id) AND a.time >= ? "
+               "AND a.status IN (%s)" % ",".join("?" * len(_ACTIVE_APP_STATUSES)))
+        with self._lock:
+            rows = self._conn.execute(sql, [since] + list(_ACTIVE_APP_STATUSES)).fetchall()
+        return {r[0] for r in rows if r[0]}
+
+    def applied_job_identities(self) -> List[Dict[str, Any]]:
+        """(company, title, location) of jobs that already have an application row or that the user applied to by hand:
+        used to recognise the same opening posted on another board."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT company, title, location FROM jobs WHERE state = 'applied_manually' OR "
+                "EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)").fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_status_counts(self) -> Dict[str, int]:
+        """{status: number of jobs whose latest application row has that status}."""
+        with self._lock:
+            rows = self._conn.execute("SELECT a.status, COUNT(*) n FROM applications a WHERE a.id = "
+                                      "(SELECT MAX(id) FROM applications WHERE job_id = a.job_id) GROUP BY a.status").fetchall()
+        return {r["status"]: r["n"] for r in rows}
+
+    def count_alert_only(self) -> int:
+        """Strong/stretch jobs whose apply verdict is "alert" (the user must apply on the site) and that have no application row."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE tier IN ('strong','stretch') AND apply_verdict = 'alert' "
+                "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)").fetchone()[0]
 
     # ------------------------------------------------------------------------------------------------ applications
     def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "") -> None:
@@ -345,11 +473,11 @@ class Store:
         return out
 
     def applications_today(self) -> int:
-        """Jobs filled or submitted today (local date): what the daily auto-apply cap counts."""
+        """Jobs filled, submitted or submitted-unconfirmed today (local date): what the daily auto-apply cap counts."""
         today = datetime.now().strftime("%Y-%m-%d")
         with self._lock:
             return self._conn.execute("SELECT COUNT(DISTINCT job_id) FROM applications WHERE time >= ? "
-                                      "AND status IN ('FILLED','SUBMITTED')", (today,)).fetchone()[0]
+                                      "AND status IN ('FILLED','SUBMITTED','UNCONFIRMED')", (today,)).fetchone()[0]
 
     def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
         """Write every application event (oldest first) as CSV: time, company, title, location, url, fit, status, note."""
@@ -410,10 +538,7 @@ class Store:
             by_state = {}
             for r in c.execute("SELECT state, COUNT(*) n FROM jobs WHERE tier != 'excluded' GROUP BY state"):
                 by_state[r["state"]] = r["n"]
-            apps = {}
-            for r in c.execute("SELECT a.status, COUNT(*) n FROM applications a WHERE a.id = "
-                               "(SELECT MAX(id) FROM applications WHERE job_id = a.job_id) GROUP BY a.status"):
-                apps[r["status"]] = r["n"]
+            apps = self.latest_status_counts()
             companies = c.execute("SELECT COUNT(*) FROM companies WHERE enabled=1").fetchone()[0]
         total = sum(by_tier.values())
         return {"total": total, "total_visible": total - by_tier["excluded"], "by_tier": by_tier, "by_state": by_state,

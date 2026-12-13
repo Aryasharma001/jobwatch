@@ -41,6 +41,8 @@ def setup_cli() -> None:
         p.yoe = float(_ask("Years of experience", str(p.yoe)))
     except ValueError:
         pass
+    emp = _ask("Where have you worked? (comma separated, optional; only used to favour similar industries)", ", ".join(p.past_employers))
+    p.past_employers = [x.strip()[:80] for x in emp.split(",") if x.strip()][:20]
     print("Areas: " + ", ".join(FAMILIES))
     fams = [f.strip().lower() for f in _ask("Which areas do you want (comma separated)", ",".join(p.families)).split(",")]
     p.families = engine.clean_families(fams)

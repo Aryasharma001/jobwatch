@@ -168,3 +168,250 @@ per-process CSRF token. The UI must always show what it is doing (checking / wai
 ## Cross-module data flow
 `scheduler -> engine.run_watch_cycle -> sources.fetch_company -> matching.score -> Store.upsert_jobs -> (new jobs) -> notify -> [auto]
 apply.runner.run_apply -> Store.set_application`. The UI reads only from `Store` and calls `engine`/`apply` for actions.
+
+---
+
+# Round 2: automatic domains, landing page, guided first run
+
+Rules above still apply (stdlib only, Windows/macOS/Linux, public feeds only, neutral fake data: "Acme Corp", "Test User",
+test@example.com; **no real company names from the user's own history in code, tests, fixtures or docs**; no git commands; stay
+inside the files you own; Python from repo root with `PYTHONPATH=src`).
+`models.py` already has the new fields (lead edited it): `Profile.past_employers, domains, domain_mode ("prefer"|"focus"|"off"),
+domains_auto`; `Fit.domains`. `pyproject.toml` package-data already includes `data/*.json`.
+
+## A. Owners
+* **engine agent**: `src/jobwatch/domains.py`, `src/jobwatch/data/domains.json`, `src/jobwatch/matching.py`, `src/jobwatch/db.py`,
+  `src/jobwatch/engine.py`, `src/jobwatch/scheduler.py`, `tests/core/**`, `tests/web/test_engine.py`.
+* **web agent**: `src/jobwatch/web/**`, `src/jobwatch/cli.py`, `README.md`, `tests/web/test_web.py` (and new `tests/web/test_journey.py`).
+
+## B. domains (engine agent)
+Domains are inferred automatically; the user never has to pick one (but may remove/add chips).
+```python
+# domains.py  (pure, no I/O except loading data/domains.json once)
+DOMAINS: tuple[str, ...]            # ~12 stable keys, e.g. ecommerce, fintech, health, edtech, travel, logistics, media, gaming,
+                                    # devtools, security, enterprise, ai_data, telecom, mobility (final list is the agent's call)
+LABELS: dict[str, str]              # key -> display label
+def classify_text(text: str, *, min_hits: int = 2) -> dict[str, float]    # domain -> strength 0..1; needs >= min_hits DISTINCT
+                                                                          # lexicon terms; word-boundary regex; no single-word accidents
+def job_domains(job: Job) -> dict[str, float]                             # from title + description + company name
+def company_domains(jobs: Iterable[Job | dict]) -> dict[str, float]       # aggregate over a company's jobs (titles + descriptions)
+def infer_user_domains(store, profile, *, limit: int = 3) -> list[str]    # see below
+```
+`data/domains.json`: generic lexicon only (domain -> list of terms/phrases). Terms are industry vocabulary, never company names.
+`infer_user_domains` combines, in this order of weight: (1) `profile.past_employers`: each name is matched (normalised,
+case/punctuation/suffix-insensitive) against companies already in the store; if found, use that company's aggregated domains;
+if not found, run `classify_text` on the name itself (lexicon may catch "bank", "pay", "health"...); (2) `profile.current_title`;
+(3) learning: jobs the user marked applied/saved (store job states / applications) add their domains. Returns up to `limit`
+keys by combined strength, only those above a minimum confidence; **empty list is a valid answer** (then domains play no role).
+
+Scoring (`matching.score(job, profile, company_domains: Optional[dict[str, dict[str, float]]] = None)`; the new parameter maps
+company name -> domain strengths and defaults to None so every existing call and test keeps working):
+* job domain strengths = max(job_domains(job), company prior from `company_domains` at 0.7 weight); `Fit.domains` = top 2 keys.
+* `profile.domain_mode == "off"` or `profile.domains` empty: no change at all (byte-identical Fit apart from `domains`).
+* `prefer`: `domain_fit` in 0..1 (best strength over profile.domains); closeness gains `+0.15 * domain_fit` (clamped), reason
+  `"matches your background: <label>"`. A non-matching job is **never** demoted.
+* `focus`: as prefer, and a job whose tier would be `strong` and which HAS a domain signal but none in profile.domains drops to
+  `stretch` with reason `"outside your domains"`. A job with no domain signal at all is neutral (not demoted).
+* Never changes `excluded`.
+
+`db.py`: jobs table gets a `domains` column (JSON list; add via the existing migration mechanism, default `[]`); rows returned by
+`get_job/list_jobs` expose `row["domains"]` as `list[str]`; `list_jobs/count_jobs` accept `domain: str = ""` filter (job's
+domains contains the key). Add `Store.company_job_sample(company: str, limit: int = 200) -> list[dict]` (title, description,
+location) and `Store.company_names() -> list[str]` if useful for matching.
+
+`engine.py`:
+```python
+def refresh_domains(store, profile, *, force: bool = False) -> list[str]
+    # if not profile.domains_auto and not force: return profile.domains unchanged. Else recompute company domain map (persisted in
+    # settings key "company_domains": {company: {domain: strength}}), run infer_user_domains, save profile if changed, and call
+    # rescore_async. Safe to call from any thread. Never raises.
+def company_domain_map(store) -> dict   # reads the settings cache (rebuilds cheaply if missing)
+```
+`_ingest`/`rescore_async`/description re-scoring pass `company_domains=company_domain_map(store)` into `score`. `refresh_domains` runs
+automatically at the end of every market sweep and after a watch cycle that stored new companies, and is exposed to the web layer.
+`load_profile` must round-trip the new fields (list/str/bool typing already handled; validate `domain_mode` in the 3 values and
+`domains` keys against `domains.DOMAINS`, silently dropping unknown keys).
+
+## C. Guided first run (engine agent: engine.py; web agent: UI)
+```python
+def journey(store, profile) -> dict
+# {"stage": "welcome"|"profile"|"sweep"|"ready"|"applying",
+#  "profile_done": bool,                 # profile.json exists
+#  "sweep_running": bool, "sweep_done": bool,   # sweep_done = settings key "first_sweep_done" truthy
+#  "progress": [done, total] | None,     # live market sweep progress from the scheduler when running
+#  "counts": {"strong": int, "stretch": int, "applyable_strong": int, "total": int},
+#  "mode": "off"|"review"|"auto",
+#  "domains": list[str],
+#  "checklist": [{"key": "name"|"email"|"phone"|"resume", "label": str, "ok": bool, "fix_url": "/profile#answers"}],
+#  "ready_to_apply": bool,               # every checklist item ok and mode != "off"
+#  "apply": {"started": bool, "queued": int, "done_today": int, "cap": int}}
+def start_initial_apply(store, profile, *, limit: int | None = None) -> dict
+# -> {"queued": int, "reason": str}. Queues the best strong, applyable, not-yet-applied, not-dismissed jobs (score desc) up to the
+# remaining daily cap (`profile.max_apply_per_day - applications_today - pending`) and `limit`. `auto_submit` follows the profile
+# mode ("auto" -> True, "review" -> False = fill and wait for the human). Refuses (queued 0 + reason) when mode == "off" or the
+# checklist is incomplete. Idempotent: never queues a job that already has an application row or is already queued. Sets settings
+# key "initial_apply_started".
+```
+`run_market_sweep` sets settings key `first_sweep_done = True` when it finishes un-stopped with at least one company fetched,
+then calls `refresh_domains`, and, **only when `auto_mode(profile) == "auto"`**, `ready_to_apply` is true and
+`initial_apply_started` is not set, calls `start_initial_apply` once (so Auto means it starts applying without a click).
+Review mode never starts by itself: the user presses a button. Tests must use fake sources/apply (never real network or browser).
+Checklist `ok` rules: name = first_name and last_name non-empty; email contains "@"; phone non-empty; resume = `resume_path`
+points to an existing file (strip surrounding quotes like the profile page does).
+
+## D. Web (web agent)
+* **`/welcome`** landing page (reachable without a profile; linked in the nav as "How it works"; `/` redirects to it when there
+  is no profile). Honest, concise, scannable. Hero: what jobwatch does in one sentence. The 4-step journey as a visual stepper
+  (1 Create your profile, 2 First market sweep, 3 Review your matches, 4 Apply: assisted or Auto), then "Use it optimally":
+  keep the window open (watchlist every N min, market every N h), fill your answers once, add a resume path, pick Review before
+  Auto, use exclude words, check Needs you daily, click the page once for sound, work-laptop certificate tip, what it will never
+  do (CAPTCHA, logins, LinkedIn/Naukri scraping, unanswered required fields, demographic questions). Primary CTA "Create my
+  profile" -> `/onboarding`; secondary "Open dashboard" when a profile exists. No fake statistics: any number shown must come from
+  real data (e.g. registry size via `sources.market_companies()`), otherwise omit.
+* **Onboarding**: add optional "Where have you worked? (comma separated, optional)" -> `past_employers`; explain it is only used
+  to tailor strong matches and stays on this machine. No domain picker at this stage. On successful save: start the first market
+  sweep (`scheduler.run_now("market")` when a scheduler exists) and redirect to `/start`.
+* **`/start`** guided progress page + **`/api/journey`** JSON (same dict as `engine.journey`, CSRF not needed for GET). Stepper
+  with four steps and live state: sweep progress bar (done/total), counts when finished, detected domains as removable chips
+  with "Add domain" (taxonomy select) and "Re-detect", the checklist with fix links, and by mode: **off** -> "Review matches"
+  button; **review** -> button "Start applying to the top N (you check each one)" -> POST `/start/apply`; **auto** -> shows
+  "Applying has started: N queued" (or the checklist items still blocking it). Polls `/api/journey` every 2 s while sweeping, then
+  stops. Works with JS disabled (page reload shows state).
+* **Profile page**: field `past_employers`; section "Your background" showing detected domains as chips, a mode select
+  (Prefer / Focus / Off with one-line explanations), "Detect automatically" toggle, "Re-detect now". POST routes
+  `/profile/domains` (actions add/remove/redetect/mode) with CSRF like every other POST.
+* **Jobs page**: domain filter (select of DOMAINS labels) and a small domain badge on cards where `row["domains"]` intersects the
+  profile's domains; `Fit` reasons already show "matches your background".
+* **Dashboard**: if `journey.stage != "ready"/applying` and the profile exists, a "Finish setup" banner linking to `/start`.
+* `cli.py --setup-cli`: ask past employers (optional).
+* README: mention the landing page and guided first run in two or three lines only (README stays concise).
+All HTML escaped, all POST routes CSRF-protected, no inline event handlers (CSP), works at 127.0.0.1 only, accessible labels.
+
+---
+
+# Round 3: more sources, more applyable sites, smarter auto-apply
+
+Evidence (verified by GET on 2026-12-12; see the research notes in the lead's report): keyless search-engine scraping is not
+viable (blocked/challenged) and is forbidden by site terms, so it is NOT built. Job discovery grows through (a) a **lead resolver**
+that maps "Title at Company" text or a pasted job link to the employer's own ATS posting, (b) a few extra feeds, and (c) a
+bulk company importer. Applying grows to Lever, Workable and Recruitee, plus an early **preflight** that routes the sites we
+cannot fill (DataDome, visible reCAPTCHA v2, account walls) to "needs you / alert" with a deep link before a browser opens.
+Honest ceiling: ~30-40% of discovered jobs can finish with no human, ~25-35% are "fill and wait", the rest alert-only. The product
+promise is "98% found, ranked, prepared and queued", never "98% submitted unattended". Never bypass CAPTCHAs, never log in to
+LinkedIn/Indeed/Naukri/Glassdoor/Instahyre/Wellfound/Cutshort, never fetch those sites, never submit anything in tests.
+`models.APP_STATUSES` now includes `"UNCONFIRMED"` (form submitted but no confirmation page detected: do not claim success).
+
+## Round 3a (sources agent + apply agent, run in parallel; disjoint files)
+
+### Sources agent: `src/jobwatch/sources/**`, `tests/sources/**`, `docs/SOURCES.md`, `scripts/**`
+```python
+# sources/__init__.py additions
+def resolve_lead(text: str, *, location: str = "") -> list[Job]
+    # `text` is one lead: "Senior Backend Engineer at Acme Corp", "Acme Corp - Software Engineer", a bare company name, or a job URL.
+    # URL on a supported ATS (greenhouse/lever/ashby/workable/recruitee/smartrecruiters/rippling/workday...) -> that exact job via the
+    # source's fetch (use detect/parse existing helpers). URL on an off-limits site (linkedin, indeed, naukri, glassdoor, instahyre,
+    # wellfound, cutshort) is NEVER fetched: return [] and let the caller explain. Title+company -> probe company-name slug variants
+    # (lowercase, hyphen/underscore/no-space, drop Inc/Ltd/Pvt/Technologies suffixes, ...) against Greenhouse, Lever, Ashby, Workable,
+    # Recruitee (public GET APIs, 404 means no such board), then fuzzy-match the title (token overlap) and return the best postings
+    # (<= 5), each a normal Job with apply_url. Polite: <= 12 probes per lead, shared per-host spacing from net.py, 8 s timeout.
+def resolve_company(name: str) -> list[Company]      # all boards found for a company name (for bulk import)
+def parse_leads(blob: str) -> list[str]             # split pasted text into leads (lines/bullets/urls), de-noise, cap at 200
+```
+Also: (1) set `INFO.applyable = True` for `ats_lever`, `ats_workable`, `ats_recruitee` (the apply agent ships their adapters in the same round); `APPLYABLE`
+must then be ("greenhouse", "ashby", "lever", "workable", "recruitee") - update the existing tests; (2) new feed `feed_arbeitnow.py`
+(keyless, `www.arbeitnow.com/api/job-board-api`, paginated, mostly Europe/remote; credit/link-back preserved in the job url);
+(3) optional keyed feed `feed_adzuna.py` for India (`api.adzuna.com/v1/api/jobs/in/search/{page}`) that is a no-op unless the
+settings values `adzuna_app_id` and `adzuna_app_key` are supplied via `fetch_market_feeds(profile, ...)` (read them through a new
+optional argument `settings: dict | None = None`; keys are NEVER logged, never put in exception text/URLs shown to the user); (4) Remotive
+stays rate-limited (<= 4 calls/day, attribution); (5) keep every fixture neutral and recorded from real response SHAPES with
+fake names; (6) `docs/SOURCES.md`: add the "rejected/not built" table from the research (search engines, Indian portals, ...) with reasons.
+Tests: URL parsing, slug variants, 404-vs-200 probing with mocked net, fuzzy title match, off-limits URL never fetched, parse_leads, new feeds with fixtures.
+
+### Apply agent: `src/jobwatch/apply/**`, `tests/apply/**`
+Read `forms.py`, `resolver.py`, `runner.py`, `answers.py` and the existing fixtures first; keep every existing behaviour and test.
+1. **Adapters** for Lever (`jobs.lever.co/<site>/<id>/apply`: static form: name, email, phone, org, `urls[...]`, `cards[uuid][fieldN]` custom
+   questions, file input `resume`, hCaptcha element), Workable (`GET https://apply.workable.com/api/v1/jobs/<shortcode>/form` returns the
+   field list as JSON incl. required/type/limits; Cloudflare Turnstile flag) and Recruitee (`GET https://<co>.recruitee.com/api/offers/`
+   returns `open_questions`, `options_cv`, `options_phone`, `options_cover_letter`; hCaptcha flag). Read real public examples with GET only
+   (never POST) to record small NEUTRAL fixtures; map each field into the existing `Question` model so the existing resolver/answer bank
+   works unchanged; extend `read_form`, `apply_url`, `APPLY_SOURCES`, and the runner's browser fill paths (selectors from what you observed).
+2. **Preflight** `preflight(job, plan_or_none=None) -> (verdict, reason)` with verdict `"auto" | "assist" | "alert"`: `alert` for sources/hosts we
+   cannot fill (SmartRecruiters apply UI / DataDome, Workday, iCIMS, Taleo, SuccessFactors, Keka, Darwinbox), `assist` when the form needs a
+   human regardless (visible reCAPTCHA v2 checkbox as on JazzHR/Freshteam-style forms, an essay question, an unanswerable required question),
+   `auto` otherwise. Runs BEFORE any browser opens; `run_apply` uses it and returns NEEDS_HUMAN/SKIPPED with the deep link and a precise reason.
+3. **Invisible-captcha etiquette**: hCaptcha/Turnstile/reCAPTCHA that are merely present (invisible/passive) must not block automation; a
+   challenge that actually appears (visible widget/iframe, "verify you are human") must stop and wait for the human, with a clear message and
+   a timeout. Never solve or bypass. Keep the existing emailed security-code handling.
+4. **Success verification**: after a submit click, only return `SUBMITTED` when the page URL/text matches confirmation patterns (per ATS +
+   generic "thank you / application received / submitted"); otherwise return `UNCONFIRMED` with a note and screenshot. Add `verify_submitted(page_text, url, source) -> bool` as a pure, tested function.
+5. **Answer-bank improvements** (no AI): richer deterministic rules for common required questions seen on real forms (work authorisation,
+   sponsorship, notice period, expected pay, relocation, onsite, referral/how-heard, prior employment at the company, links, consent
+   acknowledgements only when `consent` is on, EEO -> decline-to-self-identify); learned rules from human answers stay as they are;
+   report which required-question categories remain unanswerable. Free-text essays are never invented.
+6. Everything unit-tested with fixtures and the strict fake Playwright already in `tests/apply/`; real-browser tests remain gated by `JOBWATCH_BROWSER=1`.
+
+## Round 3b (after 3a; engine agent then web agent)
+* **Engine**: `apply_rank(row)` = relevance and recency: strong tier first, then by `score * 0.6 + recency * 0.4` (newest posted first
+  within equal relevance); used by `start_initial_apply` and by the auto-apply of newly found jobs. Per-company cooldown (default 1
+  application per company per 7 days, setting `company_cooldown_days`), de-duplication of the same job across boards (company +
+  normalised title + location), randomised gaps between applications (setting `apply_gap_seconds`, default 20-60 s), daily cap.
+  Preflight verdict stored per job; `alert` verdicts raise a loud "apply now" alert with the deep link, `assist` goes to Needs you
+  with the reason (captcha / code / essay / unknown question). `journey()["apply"]` and a new `engine.apply_stats(store)` report
+  {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed}. Lead ingestion: `engine.add_leads(store, profile, blob)` uses
+  `sources.parse_leads/resolve_lead`, stores the found jobs (scored, tier-aware) and returns per-lead results.
+* **Web**: "Add leads" box on Dashboard/Jobs (paste links or "Title at Company" lines from alert emails; explains why LinkedIn/Indeed
+  pages are never fetched), bulk company import on Companies, Settings for Adzuna key (stored locally, masked, optional) and pacing,
+  Needs-you reasons, "how much did jobwatch do by itself" stats card with the honest split.
+
+## Round 3b interface (binding; engine agent implements, web agent consumes)
+Facts from 3a: `apply.runner.preflight(job, plan_or_none=None) -> ("auto"|"assist"|"alert", reason)` (pure); `run_apply` already
+returns SKIPPED+deep link for `alert`; new status `UNCONFIRMED`; NEEDS_HUMAN notes look like `missing: <labels> [<categories>]`;
+`sources.resolve_lead(text) -> list[Job]`, `sources.resolve_company(name) -> list[Company]`, `sources.parse_leads(blob)`,
+`sources.off_limits_site(text) -> str`; `fetch_market_feeds(profile, on_error=None, settings=None)` (settings carries
+`adzuna_app_id`/`adzuna_app_key`; the sweep must pass them, read from the store, never log them).
+```python
+# engine.py (engine agent)
+def apply_rank(row: dict, now: float | None = None) -> float
+    # higher is better; strong tier always outranks stretch; inside a tier: 0.6*score/100 + 0.4*recency (1.0 = posted today, decays
+    # to ~0 after 30 days; unknown posted = 0.3). Used by start_initial_apply and by every auto-apply queueing decision.
+def add_leads(store, profile, blob: str) -> list[dict]
+    # one dict per lead from sources.parse_leads(blob): {"lead": str, "status": "found"|"not_found"|"off_limits"|"error",
+    #  "site": str ("LinkedIn"... when off_limits), "message": str (plain sentence for the user),
+    #  "jobs": [{"id": int, "title": str, "company": str, "url": str, "tier": str, "score": int, "verdict": "auto|assist|alert|"}]}
+    # Found jobs are stored via the normal ingest path (scored, domains, dedupe) with source/token of their ATS, state "new", and NO
+    # baseline silencing (the user asked for them). Never raises; one bad lead does not stop the rest. Never fetches off-limits sites.
+def import_companies(store, blob: str) -> list[dict]
+    # bulk watchlist import: one dict per name: {"name", "status": "added"|"exists"|"not_found", "boards": ["greenhouse:acme", ...]}
+    # using sources.resolve_company; adds Company(tier="watch").
+def apply_stats(store) -> dict
+    # {"auto_submitted": n, "filled_waiting": n, "needs_you": n, "alert_only": n, "unconfirmed": n, "total": n}
+    # from applications rows + per-job apply verdicts (alert_only counts strong/stretch jobs whose verdict is "alert" and that have no
+    # application row). journey()["apply"] additionally carries this dict under "stats".
+def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "max_apply_per_day": int}
+def save_pacing(store, profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None, max_apply_per_day=None) -> dict
+    # validates (0..60 days, 0..600 s, min<=max, 0..100/day), persists in store settings (+ profile.max_apply_per_day), returns the new dict
+def adzuna_status(store) -> dict     # {"configured": bool, "app_id_masked": "ab****"}  (never returns the key)
+def save_adzuna(store, app_id: str, app_key: str) -> dict   # empty strings clear it; returns adzuna_status
+```
+Engine behaviour: store the preflight verdict and reason per job in new jobs columns `apply_verdict`, `apply_reason` (schema v3 with a
+backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs
+using `preflight(job)` and refine with `preflight(job, plan)` after a form is read. Auto-queueing (`start_initial_apply` and new-job
+auto-apply) skips `alert` verdicts, skips companies applied within `company_cooldown_days`, skips duplicates of the same job on
+another board (company + normalised title + location), orders by `apply_rank`, and spaces runs with a random gap in
+[apply_gap_min, apply_gap_max] seconds (use an injectable sleep/rng so tests are instant). `alert` verdict + tier strong raises the
+loud "apply now" alert with the deep link; `UNCONFIRMED` raises a soft "check this application" alert and is counted in stats;
+`NEEDS_HUMAN` alerts include the categories. The sweep passes Adzuna settings to `fetch_market_feeds`. Keys never appear in logs/events/errors.
+
+```text
+# web agent routes (all POST need CSRF; GET pages are no-store)
+POST /leads/add            field "leads" (textarea) -> engine.add_leads; renders/flash results; per-lead messages shown verbatim (escaped);
+                           off-limits message explains: that site is never fetched; paste "Title at Company" or the employer's own link.
+POST /companies/import     field "names" -> engine.import_companies; shows per-name result
+POST /settings/adzuna      fields app_id, app_key -> engine.save_adzuna (key input type=password, never echoed back)
+POST /settings/pacing      fields company_cooldown_days, apply_gap_min, apply_gap_max, max_apply_per_day -> engine.save_pacing
+```
+UI: Dashboard and Jobs get an "Add leads" box; Companies gets "Import many"; Settings gets Adzuna and Pacing sections; Needs you groups
+by category (captcha, code, essay, unknown question, other) with the reason text; Jobs cards show an apply-verdict badge
+(Auto / You click Submit / Apply yourself) with the reason as title text, `verdict` filter; Applications page shows UNCONFIRMED with
+"check the confirmation email or the employer's page"; a stats card ("what jobwatch did by itself") on Dashboard and /start using
+`apply_stats`, with the honest split and no inflated wording.

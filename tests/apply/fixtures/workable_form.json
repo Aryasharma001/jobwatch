@@ -1,0 +1,178 @@
+[
+ {
+  "name": "Personal information",
+  "fields": [
+   {
+    "id": "firstname",
+    "label": "First name",
+    "required": true,
+    "maxLength": 127,
+    "type": "text"
+   },
+   {
+    "id": "lastname",
+    "label": "Last name",
+    "required": true,
+    "maxLength": 127,
+    "type": "text"
+   },
+   {
+    "id": "email",
+    "label": "Email",
+    "required": true,
+    "maxLength": 255,
+    "type": "email"
+   },
+   {
+    "id": "phone",
+    "label": "Phone",
+    "required": false,
+    "helper": "The hiring team may use this number to contact you about this job.",
+    "maxLength": 255,
+    "type": "phone"
+   }
+  ]
+ },
+ {
+  "name": "Profile",
+  "fields": [
+   {
+    "id": "education",
+    "label": "Education",
+    "required": false,
+    "type": "group",
+    "fields": [
+     {
+      "id": "school",
+      "label": "School",
+      "required": true,
+      "maxLength": 255,
+      "type": "text"
+     }
+    ]
+   },
+   {
+    "id": "experience",
+    "label": "Experience",
+    "required": true,
+    "type": "group",
+    "fields": [
+     {
+      "id": "title",
+      "label": "Title",
+      "required": true,
+      "maxLength": 255,
+      "type": "text"
+     }
+    ]
+   },
+   {
+    "id": "resume",
+    "label": "Resume",
+    "required": true,
+    "maxFileSize": 12000000,
+    "supportedFileTypes": [
+     ".pdf",
+     ".doc",
+     ".docx"
+    ],
+    "type": "file"
+   },
+   {
+    "id": "CA_10001",
+    "label": "Github profile",
+    "required": true,
+    "type": "paragraph"
+   },
+   {
+    "id": "CA_10002",
+    "label": "Linkedin",
+    "required": true,
+    "type": "paragraph"
+   }
+  ]
+ },
+ {
+  "name": "Details",
+  "fields": [
+   {
+    "id": "cover_letter",
+    "label": "Cover letter",
+    "required": false,
+    "maxLength": 200000,
+    "type": "paragraph"
+   },
+   {
+    "id": "CA_10003",
+    "label": "Expected salary",
+    "required": false,
+    "maxLength": 127,
+    "type": "text"
+   },
+   {
+    "id": "CA_10004",
+    "label": "Notice period / availability",
+    "required": true,
+    "options": [
+     {
+      "name": "200001",
+      "value": "Available immediately"
+     },
+     {
+      "name": "200002",
+      "value": " 2 weeks"
+     },
+     {
+      "name": "200003",
+      "value": " 1 month"
+     },
+     {
+      "name": "200004",
+      "value": " 3 months or more"
+     }
+    ],
+    "singleOption": true,
+    "type": "dropdown"
+   },
+   {
+    "id": "CA_10005",
+    "label": "Are you eligible to work in the country you are applying?",
+    "required": true,
+    "type": "boolean"
+   },
+   {
+    "id": "QA_20001",
+    "label": "Can you confirm that everything in this application is true and your own?",
+    "required": true,
+    "type": "boolean"
+   },
+   {
+    "id": "QA_20002",
+    "label": "Why Acme Corp, and where would you make the biggest difference in this role?",
+    "required": true,
+    "type": "paragraph"
+   },
+   {
+    "id": "QA_20003",
+    "label": "Start date",
+    "required": false,
+    "type": "date"
+   }
+  ]
+ },
+ {
+  "fields": [
+   {
+    "id": "privacy_policy",
+    "omit": false,
+    "onlyTrueAllowed": true,
+    "required": true,
+    "submissionMeta": {
+     "policyId": 1
+    },
+    "type": "boolean",
+    "url": "https://apply.workable.com/acme/privacy_policies/AAAAAAAAAA"
+   }
+  ]
+ }
+]

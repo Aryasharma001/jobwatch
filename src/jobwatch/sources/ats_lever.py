@@ -8,7 +8,7 @@ from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceInfo, clean, epoch_iso, jget
 
 NAME = "lever"
-INFO = SourceInfo(NAME, "ats", False, "api.lever.co public postings JSON (EU fallback api.eu.lever.co); alert-only")
+INFO = SourceInfo(NAME, "ats", True, "api.lever.co public postings JSON (EU fallback api.eu.lever.co); browser auto-fill supported")
 
 
 def parse(data: list, token: str, company: str) -> List[Job]:

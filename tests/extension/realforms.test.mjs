@@ -228,7 +228,7 @@ test("Lever location: several towns of one name are refused without the profile 
 
   const twoStates = setupTowns(["Springfield, Illinois, USA", "Springfield, Missouri, USA", "Springfield, Ontario, Canada"]);
   const still = await fillCombobox(twoStates.entry, "Springfield", makeEnv(twoStates.doc), twoStates.dom, { city: "Springfield", country: "United States" });
-  assert.deepEqual([still.status, still.reason], ["unconfirmed", "More than one option matched."], "never first-wins");
+  assert.deepEqual([still.status, still.reason], ["unconfirmed", "More than one place matches your city: add your state or region to your answers."], "never first-wins");
   assert.equal(twoStates.input.value, "");
 
   const elsewhere = setupTowns(["Springfield, Saint Elizabeth, Jamaica", "Springfield, Ontario, Canada"]);

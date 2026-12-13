@@ -461,7 +461,8 @@
   }
 
   // Only this control's own menu: its aria-controls/aria-owns target, else the nearest ancestors that hold no other control, else
-  // the one visible listbox on the page when it belongs to no other control. A list another control left open never counts.
+  // the one visible listbox on the page when it belongs to no other control and no other combobox is expanded. A list another
+  // control left open never counts.
   function controlOptions(el, dom, sel = OPTION_SEL) {
     const visible = (scope) => [...scope.querySelectorAll(sel)].filter((o) => dom.isVisible(o));
     for (const key of ["aria-controls", "aria-owns"]) {
@@ -475,7 +476,8 @@
       if (opts.length) return opts;
     }
     const boxes = [...dom.root.querySelectorAll('[role="listbox"]')].filter((b) => visible(b).length);
-    return boxes.length === 1 && [null, el].includes(listOwner(boxes[0])) ? visible(boxes[0]) : [];
+    const openElsewhere = [...dom.root.querySelectorAll('[role="combobox"][aria-expanded="true"]')].some((c) => c !== el);
+    return boxes.length === 1 && !openElsewhere && [null, el].includes(listOwner(boxes[0])) ? visible(boxes[0]) : [];
   }
 
   function openOptions(el, dom) {

@@ -151,8 +151,9 @@ test("native selects are set by option value or exact text and fire change", asy
 
 // A react-select menu in a background tab: focus() fires no focus event and mousedown, click or typing into a closed control open
 // nothing; a keydown ArrowDown opens the menu on the next task with the first option focused, ArrowDown/ArrowUp move the focus,
-// Enter picks the focused option, a click on an option picks it, Escape and blur close the menu.
-function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false, marksFocus = true } = {}) {
+// Enter picks the focused option, a click on an option picks it, Escape and blur close the menu. In a frame without focus
+// (frameFocused: false) blur does nothing and only Escape closes it. shows(text) is what the control displays once chosen.
+function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false, marksFocus = true, frameFocused = true, shows = (t) => t } = {}) {
   const input = doc.getElementById(inputId);
   const shell = input.closest(".select-shell");
   const menu = shell.querySelector('[role="listbox"]');
@@ -167,8 +168,9 @@ function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false, mark
     vc.querySelector(".select__placeholder")?.remove();
     const d = doc.createElement("div");
     d.setAttribute("class", multi ? "select__multi-value" : "select__single-value");
-    d.textContent = o.textContent;
+    d.textContent = shows(o.textContent);
     vc.insertBefore(d, vc.children[0] ?? null);
+    o.setAttribute("aria-selected", "true");
     close();
   };
   input.addEventListener("input", () => {
@@ -193,7 +195,7 @@ function reactSelect(doc, inputId, { clickWorks = true, enterWorks = false, mark
     if (e.key === "Enter" && enterWorks && !menu.hidden && shown()[focused]) choose(shown()[focused]);
     if (e.key === "Escape") close();
   });
-  input.addEventListener("blur", close);
+  if (frameFocused) input.addEventListener("blur", close);
   for (const o of menu.children) o.addEventListener("click", () => { if (clickWorks) choose(o); });
 }
 
@@ -256,7 +258,7 @@ test("combobox: the option search is scoped to the control's own menu, never a l
     const scan = scanFields(doc, dom);
     const visa = scan.lookup.get("id:visa");
     assert.equal(visa.record.kind, "select");
-    assert.deepEqual(ns.fill.visibleOptions(doc.getElementById("visa"), dom), [], "the other control's open list is not this control's");
+    assert.deepEqual(ns.fill.visibleOptions(doc.getElementById("visa"), dom).map((o) => o.textContent), [], "the other control's open list is not this control's");
     const res = await fillCombobox(visa, "No", env, dom);
     assert.equal(res.status, "filled", res.reason);
     assert.equal(comboDisplay(doc.getElementById("visa")), "No");
@@ -268,7 +270,129 @@ test("combobox: a menu rendered elsewhere on the page counts only through aria-c
   const input = doc.getElementById("visa");
   assert.deepEqual(ns.fill.visibleOptions(input, dom).map((o) => o.textContent), ["Yes", "No"]);
   const stale = twoSelects(`${SHELL("visa", "Do you need sponsorship?")}${SHELL("gender", "Gender", STALE)}`);
-  assert.deepEqual(ns.fill.visibleOptions(stale.doc.getElementById("visa"), stale.dom), []);
+  assert.deepEqual(ns.fill.visibleOptions(stale.doc.getElementById("visa"), stale.dom).map((o) => o.textContent), []);
+});
+
+// A react-select whose options load as you type, in a frame without focus: ArrowDown opens an empty menu (aria-expanded true),
+// typing into the open menu renders the matching items on the next task, typing into a closed one does nothing, clearing the
+// text keeps the last items on show, blur does nothing, Escape closes (unless escapeCloses is false), a click on an option picks it.
+function searchSelect(doc, inputId, items, { portal = null, escapeCloses = true } = {}) {
+  const input = doc.getElementById(inputId);
+  const shell = input.closest(".select-shell");
+  const listId = `${inputId}-listbox`;
+  const menu = () => doc.getElementById(listId);
+  const close = () => {
+    menu()?.remove();
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-controls");
+  };
+  const choose = (text) => {
+    const vc = shell.querySelector(".select__value-container");
+    vc.querySelector(".select__placeholder")?.remove();
+    const d = doc.createElement("div");
+    d.setAttribute("class", "select__single-value");
+    d.textContent = text;
+    vc.insertBefore(d, vc.children[0] ?? null);
+    input.value = "";
+    close();
+  };
+  const render = (texts) => {
+    menu()?.remove();
+    const box = doc.createElement("div");
+    box.setAttribute("role", "listbox");
+    box.setAttribute("id", listId);
+    texts.forEach((t, i) => {
+      const o = doc.createElement("div");
+      o.setAttribute("role", "option");
+      o.setAttribute("class", i === 0 ? "select__option select__option--is-focused" : "select__option");
+      o.textContent = t;
+      o.addEventListener("click", () => choose(t));
+      box.appendChild(o);
+    });
+    (portal ? doc.getElementById(portal) : shell).appendChild(box);
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-controls", listId);
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && !menu()) setImmediate(() => render([]));
+    if (e.key === "Escape" && escapeCloses) close();
+  });
+  input.addEventListener("input", () => {
+    const q = input.value.toLowerCase();
+    if (menu() && q) setImmediate(() => render(items.filter((t) => t.toLowerCase().includes(q))));
+  });
+  return input;
+}
+
+const GENDER_MENU = '<div class="select__menu" role="listbox" hidden><div role="option">Male</div><div role="option">Female</div><div role="option">Decline To Self Identify</div></div>';
+const TOWNS = ["Springfield, Illinois, United States", "Springfield, Missouri, United States", "Springfield, Ontario, Canada"];
+const PLACE = { city: "Springfield", country: "United States" };
+const AMBIGUOUS_PLACE = "More than one place matches your city: add your state or region to your answers.";
+
+function embeddedForm({ escapeCloses = true } = {}) {
+  const doc = parseHTML(`<!doctype html><html><body><form>${SHELL("candidate-location", "Location (City)")}${SHELL("gender", "Gender", GENDER_MENU)}
+    <button type="submit">Submit application</button></form><div id="portal"></div></body></html>`);
+  const dom = makeDom(doc);
+  const location = searchSelect(doc, "candidate-location", TOWNS, { portal: "portal", escapeCloses });
+  reactSelect(doc, "gender", { frameFocused: false });
+  const scan = scanFields(doc, dom);
+  return { doc, dom, env: makeEnv(doc), location, entry: (ref) => scan.lookup.get(ref) };
+}
+
+test("embedded frame: a failed location choice is typed after the menu opened, then cleared and closed with Escape; the next dropdown finds its own options", async () => {
+  const { doc, dom, env, location, entry } = embeddedForm();
+  const loc = await fillCombobox(entry("id:candidate-location"), "Springfield", env, dom, PLACE);
+  assert.deepEqual([loc.status, loc.reason], ["unconfirmed", AMBIGUOUS_PLACE]);
+  assert.ok(env.log.findIndex((x) => x[0] === "set") > env.log.findIndex((x) => x[0] === "keydown"), "typed only after the menu opened");
+  assert.equal(location.value, "", "the typed text is cleared");
+  assert.equal(location.getAttribute("aria-expanded"), "false", "the menu is closed although blur does nothing here");
+  assert.equal(doc.querySelectorAll('[role="listbox"]').length, 1, "only the gender menu, still hidden, is left");
+  const gender = await fillCombobox(entry("id:gender"), "Decline To Self Identify", env, dom);
+  assert.equal(gender.status, "filled", gender.reason);
+  assert.equal(comboDisplay(doc.getElementById("gender")), "Decline To Self Identify");
+});
+
+test("embedded frame: a menu that will not close is pressed twice, reported, and never read as another control's options", async () => {
+  const { doc, dom, env, location, entry } = embeddedForm({ escapeCloses: false });
+  const loc = await fillCombobox(entry("id:candidate-location"), "Springfield", env, dom, PLACE);
+  assert.equal(loc.status, "unconfirmed");
+  assert.equal(doc.events.filter((e) => e.type === "keydown" && e.event.key === "Escape" && e.target === location).length, 2);
+  assert.equal(location.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(ns.fill.visibleOptions(doc.getElementById("gender"), dom).map((o) => o.textContent), [], "the location list is not the gender list");
+  const gender = await fillCombobox(entry("id:gender"), "Decline To Self Identify", env, dom);
+  assert.equal(gender.status, "filled", gender.reason);
+});
+
+test("combobox: options that load as you type are typed for with the first three letters once the menu is open", async () => {
+  const doc = parseHTML(`<!doctype html><html><body><form>${SHELL("degree", "Degree")}<button type="submit">Submit application</button></form></body></html>`);
+  const dom = makeDom(doc);
+  const env = makeEnv(doc);
+  searchSelect(doc, "degree", ["Bachelor's Degree", "Master's Degree", "Doctorate"]);
+  const entry = scanFields(doc, dom).lookup.get("id:degree");
+  assert.equal(entry.record.kind, "text");
+  const res = await fillCombobox(entry, "Bachelor's Degree", env, dom);
+  assert.equal(res.status, "filled", res.reason);
+  assert.equal(comboDisplay(doc.getElementById("degree")), "Bachelor's Degree");
+  assert.deepEqual(env.log.filter((x) => x[0] === "set").map((x) => x[2]), ["Bac"]);
+});
+
+test("phone country picker: a control that shows only the dial code or marks the option selected is confirmed; other controls stay strict", async () => {
+  const phoneMenu = '<div class="select__menu" role="listbox" hidden><div role="option">United States +1</div><div role="option">Canada +1</div><div role="option">India +91</div></div>';
+  const page = () => twoSelects(SHELL("phone-country", "Country", phoneMenu));
+  const dial = page();
+  reactSelect(dial.doc, "phone-country", { shows: (t) => t.match(/\+\d+/)[0] });
+  const res = await fillCombobox(scanFields(dial.doc, dial.dom).lookup.get("id:phone-country"), "United States", dial.env, dial.dom);
+  assert.equal(res.status, "filled", res.reason);
+  assert.equal(comboDisplay(dial.doc.getElementById("phone-country")), "+1");
+  const flag = page();
+  reactSelect(flag.doc, "phone-country", { shows: () => "" });
+  assert.equal((await fillCombobox(scanFields(flag.doc, flag.dom).lookup.get("id:phone-country"), "India", flag.env, flag.dom)).status, "filled");
+
+  const plainMenu = '<div class="select__menu" role="listbox" hidden><div role="option">United States</div><div role="option">Canada</div></div>';
+  const strict = twoSelects(SHELL("country", "Country", plainMenu));
+  reactSelect(strict.doc, "country", { shows: () => "US" });
+  const no = await fillCombobox(scanFields(strict.doc, strict.dom).lookup.get("id:country"), "United States", strict.env, strict.dom);
+  assert.deepEqual([no.status, no.reason], ["unconfirmed", "The choice did not stick."], "aria-selected alone never confirms a non-phone control");
 });
 
 test("combobox: no list, no exact match or a choice that does not stick is unconfirmed", async () => {

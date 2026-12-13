@@ -8,6 +8,9 @@
   const OPTION_WAIT_MS = 2500;
   const TYPEAHEAD_WAIT_MS = 5000;
   const LONG_LIST = 40;
+  const CLOSE_WAIT_MS = 600;
+  const DIAL = /\+\d{1,4}(?!\d)/;
+  const AMBIGUOUS_PLACE = "More than one place matches your city: add your state or region to your answers.";
   const OPTION_SEL = '[role="option"], .dropdown-location';
   const FALSE_WORDS = /^(?:false|no|0|off|unchecked|uncheck)$/i;
 
@@ -127,6 +130,16 @@
     return shown !== "" && shown.includes(foldText(text));
   }
 
+  // A phone country picker may show only the dial code once chosen; every other control must show the chosen text.
+  function stuck(input, target, chosen, displayOnly) {
+    if (comboShows(input, chosen, displayOnly)) return true;
+    const dial = DIAL.exec(chosen)?.[0];
+    if (!dial || !displayOnly) return false;
+    return attr(target, "aria-selected") === "true" || new RegExp(`(?:^|[^\\d+])\\${dial}(?!\\d)`).test(comboDisplay(input));
+  }
+
+  const expanded = (input) => attr(input, "aria-expanded") === "true";
+
   function looseMatches(wanted, texts) {
     const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const want = key(wanted);
@@ -157,59 +170,80 @@
     return hits.length > 1 && context?.city && context?.country ? inPlace(hits, texts, context) : hits;
   }
 
-  async function dropTyped(input, env) {
-    env.setValue(input, "");
-    env.dispatch(input, "input", { inputType: "deleteContentBackward" });
-    env.blur(input);
-    await env.tick();
-  }
-
   function typeQuery(input, text, env) {
     env.setValue(input, text);
     env.dispatch(input, "input", { inputType: "insertText", data: text });
   }
 
-  async function chooseOne(input, text, env, dom, displayOnly, loose = false, context = null) {
-    let typed = !displayOnly;
-    if (displayOnly) openCombo(input, env);
-    else {
+  // A frame without focus fires no blur, and a menu left open would offer its options to the next control.
+  async function abandon(input, env, dom, typed) {
+    if (typed) {
+      env.setValue(input, "");
+      env.dispatch(input, "input", { inputType: "deleteContentBackward" });
+    }
+    for (let round = 0; round < 2; round++) {
+      env.key(input, "Escape");
+      env.blur(input);
+      if (await env.waitFor(() => !expanded(input) && !visibleOptions(input, dom).length, CLOSE_WAIT_MS)) return;
+    }
+  }
+
+  async function pickOne(input, text, env, dom, displayOnly, loose, context, state) {
+    const type = (query) => {
+      typeQuery(input, query, env);
+      state.typed = true;
+      if (!displayOnly) env.key(input, query.slice(-1));
+    };
+    let options = null;
+    if (displayOnly || attr(input, "role") === "combobox") {
+      openCombo(input, env);
+      const seen = await env.waitFor(() => {
+        const opts = visibleOptions(input, dom);
+        return opts.length || expanded(input) ? opts : null;
+      }, OPTION_WAIT_MS);
+      if (seen?.length) options = seen;
+      else if (seen || !displayOnly) {
+        // Options that load as you type: the first letters filter a list, a place search needs the whole name.
+        type(seen && !loose ? text.slice(0, 3) : text);
+        options = await waitOptions(input, env, dom, displayOnly ? OPTION_WAIT_MS : TYPEAHEAD_WAIT_MS);
+      }
+    } else {
       env.focus(input);
       env.dispatch(input, "mousedown");
       env.click(input);
-      typeQuery(input, text, env);
-      env.key(input, text.slice(-1));
+      type(text);
+      options = await waitOptions(input, env, dom, TYPEAHEAD_WAIT_MS);
     }
-    let options = await waitOptions(input, env, dom, displayOnly ? OPTION_WAIT_MS : TYPEAHEAD_WAIT_MS);
-    const fail = async (reason) => {
-      if (typed) await dropTyped(input, env);
-      else {
-        env.key(input, "Escape");
-        env.blur(input);
-        await env.tick();
-      }
-      return reason;
-    };
-    if (!options) return fail("No option list opened.");
+    if (!options) return "No option list opened.";
     let indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
     if (!indexes.length && displayOnly && options.length > LONG_LIST) {
       const before = options.length;
-      typeQuery(input, text, env);
-      typed = true;
+      type(text);
       options = (await waitOptions(input, env, dom, OPTION_WAIT_MS, (opts) => opts.length > 0 && opts.length < before)) ?? options;
       indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
     }
-    if (!indexes.length) return fail("No option matched.");
-    if (indexes.length > 1) return fail("More than one option matched.");
+    if (!indexes.length) return "No option matched.";
+    if (indexes.length > 1) return loose && context?.city && context?.country ? AMBIGUOUS_PLACE : "More than one option matched.";
     const target = options[indexes[0]];
     const chosen = collapse(target.textContent);
     env.dispatch(target, "mousedown");
     env.click(target);
     await env.tick();
-    if (displayOnly && !comboShows(input, chosen, displayOnly)) await keyTo(input, chosen, env, dom);
+    if (displayOnly && !stuck(input, target, chosen, displayOnly)) await keyTo(input, chosen, env, dom);
     env.blur(input);
     await env.tick();
-    if (comboShows(input, chosen, displayOnly)) return "";
-    return fail("The choice did not stick.");
+    return stuck(input, target, chosen, displayOnly) ? "" : "The choice did not stick.";
+  }
+
+  async function chooseOne(input, text, env, dom, displayOnly, loose = false, context = null) {
+    const state = { typed: false };
+    let problem = "The choice was interrupted.";
+    try {
+      problem = await pickOne(input, text, env, dom, displayOnly, loose, context, state);
+      return problem;
+    } finally {
+      if (problem) await abandon(input, env, dom, state.typed);
+    }
   }
 
   async function fillCombobox(entry, wanted, env, dom, context = null) {

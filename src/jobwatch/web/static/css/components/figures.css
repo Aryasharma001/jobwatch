@@ -1,0 +1,153 @@
+/* Figures: stat row, sparkline, funnel, and the dashboard briefing sentence. */
+@layer components {
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr));
+    border-block: 1px solid var(--rule-strong);
+  }
+
+  .stat {
+    display: grid;
+    align-content: start;
+    gap: var(--s-1);
+    padding: var(--s-4) var(--s-5) var(--s-5);
+    border-inline-start: 1px solid var(--rule);
+    color: inherit;
+    text-decoration: none;
+    transition: background-color var(--dur) var(--ease);
+  }
+
+  .stat:first-child { border-inline-start: 0; }
+
+  .stat__label {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .stat__value {
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 2rem;
+    font-weight: 500;
+    line-height: 1.1;
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  .stat__hint { color: var(--ink-3); font-size: var(--t-s); line-height: 1.35; }
+
+  .stat--signal .stat__value { color: var(--signal); }
+
+  .stat--link {
+    &:hover { background: var(--wash); }
+    &:hover .stat__label { color: var(--ink); }
+    &:hover .stat__value { text-decoration: underline 1px; text-underline-offset: .15em; }
+  }
+
+  .spark {
+    inline-size: 96px;
+    block-size: 24px;
+    margin-block: var(--s-1);
+    color: var(--ink-3);
+  }
+
+  .spark__line {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .spark__dot { fill: var(--ink); }
+
+  .funnel {
+    display: grid;
+    grid-template-columns: minmax(8rem, 13rem) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    column-gap: var(--s-5);
+    margin: 0;
+  }
+
+  .funnel__title {
+    grid-column: 1 / -1;
+    margin-block-end: var(--s-2);
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .funnel__steps { grid-column: 1; grid-row: 2; list-style: none; border-block-start: 1px solid var(--rule); }
+
+  .funnel__step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    block-size: 2.25rem;
+    border-block-end: 1px solid var(--rule);
+    font-size: var(--t-s);
+  }
+
+  .funnel__count { font-family: var(--font-mono); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+
+  .funnel__chart {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: stretch;
+    inline-size: 100%;
+    block-size: 100%;
+    contain: size;
+    color: var(--ink-3);
+  }
+
+  .funnel__track { fill: var(--sunken); }
+  .funnel__bar { fill: currentColor; }
+  .funnel__bar--last { fill: var(--ink); }
+
+  .briefing {
+    display: grid;
+    gap: var(--s-4);
+    padding-block: var(--s-2) var(--s-7);
+    border-block-end: 1px solid var(--rule);
+  }
+
+  .briefing__text {
+    max-width: 32ch;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: clamp(1.375rem, 1.05rem + 1.1vw, 1.95rem);
+    font-weight: 450;
+    line-height: 1.28;
+    letter-spacing: -.012em;
+    text-wrap: pretty;
+  }
+
+  .briefing__note { color: var(--ink-3); font-size: var(--t-s); }
+
+  .briefing__actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+  .fig {
+    padding-inline: .1em;
+    border-block-end: 2px solid var(--rule-strong);
+    font-family: var(--font-mono);
+    font-size: .84em;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+  }
+
+  .fig--signal { color: var(--signal); border-block-end-color: currentColor; }
+
+  @media (forced-colors: active) {
+    .funnel__bar, .funnel__bar--last { fill: CanvasText; }
+    .funnel__track { fill: Canvas; }
+    .spark__dot { fill: CanvasText; }
+  }
+}

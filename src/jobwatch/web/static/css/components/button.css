@@ -1,0 +1,93 @@
+/* Buttons: ink-filled primary (never a colour), outlined secondary, ghost, danger. 36px (32px small) targets. */
+@layer components {
+  .btn {
+    --btn-bg: var(--surface);
+    --btn-fg: var(--ink);
+    --btn-bd: var(--rule-strong);
+
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s-2);
+    min-block-size: var(--control-h);
+    padding: 0 var(--s-4);
+    border: 1px solid var(--btn-bd);
+    border-radius: var(--r-1);
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    font-family: var(--font-ui);
+    font-size: var(--t-s);
+    font-weight: 560;
+    line-height: 1.1;
+    letter-spacing: .005em;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease),
+      translate 60ms linear;
+
+    &:hover { --btn-bd: var(--ink-2); --btn-bg: color-mix(in oklch, var(--surface), var(--ink) 5%); }
+    &:active { translate: 0 1px; }
+
+    &:disabled, &[aria-disabled="true"] {
+      opacity: .48;
+      cursor: not-allowed;
+      translate: none;
+      --btn-bd: var(--rule-strong);
+      --btn-bg: var(--surface);
+    }
+  }
+
+  .btn--primary {
+    --btn-bg: var(--ink);
+    --btn-fg: var(--paper);
+    --btn-bd: var(--ink);
+
+    &:hover { --btn-bg: color-mix(in oklch, var(--ink), var(--paper) 16%); --btn-bd: var(--btn-bg); }
+    &:disabled, &[aria-disabled="true"] { --btn-bg: var(--ink); --btn-bd: var(--ink); }
+  }
+
+  .btn--ghost {
+    --btn-bg: transparent;
+    --btn-bd: transparent;
+    --btn-fg: var(--ink-2);
+
+    &:hover { --btn-bg: var(--wash); --btn-bd: transparent; --btn-fg: var(--ink); }
+    &:active { --btn-bg: var(--wash-strong); }
+  }
+
+  .btn--danger {
+    --btn-fg: var(--signal);
+    --btn-bd: color-mix(in oklch, var(--signal) 60%, var(--surface));
+
+    &:hover { --btn-bd: var(--signal); --btn-bg: var(--signal-wash); }
+  }
+
+  .btn--sm {
+    min-block-size: var(--target);
+    padding: 0 var(--s-3);
+    gap: 6px;
+    font-size: var(--t-xs);
+  }
+
+  .btn--icon {
+    inline-size: var(--control-h);
+    padding: 0;
+
+    &.btn--sm { inline-size: var(--target); }
+  }
+
+  .btn.is-on { --btn-fg: var(--ink); --btn-bg: var(--sunken); }
+
+  .btn__label { overflow: hidden; text-overflow: ellipsis; }
+
+  .inline-form { display: inline-flex; margin: 0; }
+
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+
+  @media (forced-colors: active) {
+    .btn { border-color: ButtonText; }
+    .btn--primary { background: ButtonText; color: ButtonFace; }
+  }
+}

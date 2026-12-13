@@ -1,0 +1,174 @@
+"""Profile and answers: GET/POST /profile, POST /profile/domains, plus the profile-save logic shared with onboarding
+(save_profile_form) and the Auto-mode kick (kick_apply). HTTP in, HTTP out; rendering lives in views/profile.py.
+
+Privacy: answers and personal details are never logged; the resume path is only checked for existence.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from ... import engine
+from .. import app as webapp
+from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
+from ..views import profile as profile_view
+from ..views._profile_fields import ANSWER_BOOL, ANSWER_TEXT, answers_form, domains_form, profile_form
+
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def resume_state(path: Any) -> str:
+    """ok | missing | empty for a resume path; only existence is checked, the file is never read."""
+    p = clean_path(path)
+    if not p:
+        return "empty"
+    try:
+        return "ok" if os.path.isfile(os.path.expanduser(p)) else "missing"
+    except (OSError, ValueError):
+        return "missing"
+
+
+def profile_get(app: Any, req: Req) -> Resp:
+    profile = engine.load_profile()
+    answers = app._answers()
+    labels = webapp.domain_taxonomy()[1]
+    rules = list(answers.get("rules") or [])
+    vm = profile_view.ProfileVM(
+        form=profile_form(profile, engine.auto_mode(profile)),
+        answers=answers_form(answers, resume_state(answers.get("resume_path"))),
+        domains=domains_form(getattr(profile, "domains", None) or [], labels, getattr(profile, "domain_mode", "prefer"),
+                             getattr(profile, "domains_auto", True)),
+        rules=profile_view.rules_from(rules), rules_total=len(rules))
+    return Resp(200, profile_view.render(app._ctx(req.path), vm), headers=NO_STORE)
+
+
+def kick_apply(app: Any, profile: Any, reason: str) -> str:
+    """Start applying to the strong jobs already waiting as soon as Auto is on. Runs after the answers are saved so the checklist
+    sees them. Returns a short sentence for the flash message, or ''. Never raises."""
+    fn = getattr(engine, "kick_auto_apply", None)
+    if fn is None or engine.auto_mode(profile) != "auto":   # Review mode waits for the Start page button, never opens forms on save
+        return ""
+    try:
+        r = fn(app.store, profile, reason=reason) or {}
+    except Exception:
+        return ""
+    if r.get("started") or int(r.get("queued", 0) or 0) > 0:
+        return " " + str(r.get("reason") or "Applying has started.")
+    return " " + str(r["reason"]) if r.get("reason") else ""
+
+
+def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -> Resp:
+    """POST /profile and POST /onboarding: validate, save profile and answers, re-score and re-detect when needed, flash."""
+    profile = engine.load_profile()
+    try:
+        yoe = float(req.f("yoe", str(profile.yoe)).strip())
+        if not 0 <= yoe <= 60:
+            raise ValueError
+    except ValueError:
+        app.flash("Years of experience should be a number between 0 and 60.", "warn")
+        return redirect("/onboarding" if onboarding else back)
+    profile.yoe = yoe
+    profile.current_title = req.f("current_title").strip()[:120]
+    profile.families = engine.clean_families(req.fl("families"))
+    profile.locations = split_list(req.f("locations"))[:20] or ["India"]
+    profile.allow_remote = bool(req.f("allow_remote"))
+    profile.allow_intern = bool(req.f("allow_intern"))
+    profile.exclude_words = [w.lower() for w in split_list(req.f("exclude_words"))][:30]
+    if "past_employers" in req.form:
+        profile.past_employers = [x[:80] for x in split_list(req.f("past_employers"))][:20]
+    mode = req.f("auto_mode", "off")
+    engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
+    profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, 200))
+    before = engine.load_profile()
+    engine.save_profile(profile)
+    if any(getattr(before, k) != getattr(profile, k) for k in
+           ("yoe", "families", "locations", "allow_remote", "allow_intern", "exclude_words")):
+        engine.rescore_async(app.store, profile)
+    if (before.past_employers, before.current_title) != (profile.past_employers, profile.current_title):
+        refresh = getattr(engine, "refresh_domains", None)
+        if refresh is not None:
+            try:
+                refresh(app.store, profile)
+            except Exception:
+                pass
+    warn = ""
+    if req.f("ans_present"):
+        api = engine.apply_api()
+        a = api.load_answers() or {}
+        for key, _l, _p in ANSWER_TEXT:
+            if "ans_" + key in req.form:
+                a[key] = req.f("ans_" + key).strip()[:300]
+        if "ans_resume_path" in req.form:
+            a["resume_path"] = clean_path(req.f("ans_resume_path"))
+            if a["resume_path"] and not os.path.isfile(os.path.expanduser(a["resume_path"])):
+                warn = " Your resume file was not found at that path, so applications cannot upload it yet."
+        if "ans_cover_letter_path" in req.form:
+            a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
+        if "ans_authorized_to_work" in req.form:   # full form (not the short onboarding one)
+            for key, _l in ANSWER_BOOL:
+                v = req.f("ans_" + key)
+                a[key] = True if v == "yes" else False if v == "no" else None
+            a["consent"] = bool(req.f("ans_consent"))
+        a["yoe"] = yoe
+        a["current_title"] = profile.current_title
+        api.save_answers(a)
+        app.plan_cache.clear()
+    if onboarding and app.scheduler:
+        app.scheduler.run_now("watch")
+        app.scheduler.run_now("market")
+    kicked = kick_apply(app, profile, "profile saved")
+    app.flash(("You are all set. The first market sweep has started; this page shows its progress." if onboarding else "Saved.")
+              + warn + kicked, "warn" if warn else "ok")
+    return redirect(back)
+
+
+def profile_post(app: Any, req: Req) -> Resp:
+    return save_profile_form(app, req, "/profile")
+
+
+def domains_post(app: Any, req: Req) -> Resp:
+    nxt = safe_next(req.f("next", "/profile"))
+    keys, labels = webapp.domain_taxonomy()
+    profile = engine.load_profile()
+    action, key = req.f("action"), req.f("domain")
+    if action in ("add", "remove"):
+        if key not in keys:
+            app.flash("Pick a domain from the list.", "warn")
+            return redirect(nxt)
+        cur = [k for k in profile.domains if k != key]
+        profile.domains = cur + [key] if action == "add" else cur
+        profile.domains_auto = False      # a manual choice must survive the next automatic re-detection
+        engine.save_profile(profile)
+        engine.rescore_async(app.store, profile)
+        app.flash("%s %s. Automatic detection is now off so your choice stays; turn it back on in Profile, Your background."
+                  % ("Added" if action == "add" else "Removed", labels.get(key, key)), "ok")
+    elif action == "redetect":
+        refresh = getattr(engine, "refresh_domains", None)
+        if refresh is None:
+            app.flash("Industry detection is not available in this install.", "warn")
+            return redirect(nxt)
+        try:
+            found = list(refresh(app.store, profile, force=True) or [])
+        except Exception:
+            found = []
+        app.flash("Detected: " + ", ".join(labels.get(k, k) for k in found) + "." if found else
+                  "No industry stood out yet. That is fine: matching works without one.", "ok")
+    elif action == "mode":
+        mode = req.f("domain_mode")
+        if mode in ("prefer", "focus", "off"):
+            profile.domain_mode = mode
+        if req.f("auto_present"):
+            profile.domains_auto = bool(req.f("domains_auto"))
+        engine.save_profile(profile)
+        engine.rescore_async(app.store, profile)
+        app.flash("Saved.", "ok")
+    else:
+        return app.not_found()
+    return redirect(nxt)
+
+
+ROUTES = [
+    ("GET", "/profile", profile_get),
+    ("POST", "/profile", profile_post),
+    ("POST", "/profile/domains", domains_post),
+]

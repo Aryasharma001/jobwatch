@@ -1,0 +1,67 @@
+/* profile page, plus the .indexed layout shared with onboarding and settings: a sticky in-page index beside ruled sections
+   (a wrapped row of links above the content on narrow stages). Also the remembered answers and the domain tools, which the
+   start page reuses. */
+@layer pages {
+  .indexed { display: grid; gap: var(--s-6); }
+
+  .indexed__body { min-inline-size: 0; }
+
+  .indexed > .index { position: static; padding-block-end: var(--s-3); border-block-end: 1px solid var(--rule); }
+
+  .indexed > .index .index__list { display: flex; flex-wrap: wrap; gap: 0 var(--s-2); border-inline-start: 0; }
+
+  .indexed__body > .section, .profile-form > .fieldset { scroll-margin-block-start: var(--s-6); }
+
+  @container stage (min-width: 56rem) {
+    .indexed { grid-template-columns: 11rem minmax(0, 1fr); gap: var(--s-8); }
+    .indexed > .index { position: sticky; inset-block-start: var(--s-6); padding-block-end: 0; border-block-end: 0; }
+    .indexed > .index .index__list { display: block; border-inline-start: 1px solid var(--rule); }
+  }
+
+  .profile-form { max-inline-size: 52rem; }
+
+  .profile-form .fieldset__body > .choices { grid-column: 1 / -1; }
+
+  .resume-field { display: grid; gap: 6px; }
+
+  .rules { list-style: none; border-block-start: 1px solid var(--rule); }
+
+  .rules__item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--s-3);
+    padding-block: var(--s-2);
+    border-block-end: 1px solid var(--rule);
+    font-size: var(--t-s);
+  }
+
+  .rules__match { justify-self: start; overflow-wrap: anywhere; }
+
+  .rules__arrow {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .rules__answer { overflow-wrap: anywhere; }
+
+  .domain-tools { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); margin-block-end: var(--s-6); }
+
+  .domain-tools__add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--s-2);
+
+    & .field { min-inline-size: 14rem; }
+  }
+
+  .domain-mode { gap: var(--s-4); max-inline-size: 46rem; }
+
+  @container stage (max-width: 40rem) {
+    .rules__item { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); }
+  }
+}

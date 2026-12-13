@@ -431,8 +431,10 @@ class JourneyTests(Base):
         self.assertTrue(j["sweep_done"])
         self.assertEqual(j["counts"], {"strong": 1, "stretch": 1, "applyable_strong": 1, "total": 3})
         self.assertEqual((j["mode"], j["ready_to_apply"]), ("off", False))
-        zero = {"auto_submitted": 0, "filled_waiting": 0, "needs_you": 0, "alert_only": 0, "unconfirmed": 0, "total": 0}
-        self.assertEqual(j["apply"], {"started": False, "queued": 0, "done_today": 0, "cap": 5, "remaining": 5, "stats": zero})
+        zero = {"auto_submitted": 0, "filled_waiting": 0, "needs_you": 0, "alert_only": 0, "unconfirmed": 0, "total": 0,
+                "applying_now": 0, "waiting": 0}
+        self.assertEqual(j["apply"], {"started": False, "queued": 0, "done_today": 0, "cap": 5, "remaining": 5, "stats": zero,
+                                      "applying_now": 0, "waiting": 0, "parallel": 3})
         self.assertIsNone(j["progress"])
         engine.set_auto_mode(p, "review")
         self.apply.answers = ready_answers(self.tmp)
@@ -887,7 +889,8 @@ class WorkerOutcomeTests(Round3bBase):
         for i, st in [(2, "SUBMITTED"), (3, "FILLED"), (4, "NEEDS_HUMAN")]:
             self.store.set_application(self.add_job(i, f"Backend Engineer {i}"), st)
         self.assertEqual(engine.apply_stats(self.store), {"auto_submitted": 1, "filled_waiting": 1, "needs_you": 1,
-                                                          "alert_only": 0, "unconfirmed": 1, "total": 4})
+                                                          "alert_only": 0, "unconfirmed": 1, "total": 4,
+                                                          "applying_now": 0, "waiting": 0})
         self.assertEqual(engine.journey(self.store, Profile())["apply"]["stats"]["unconfirmed"], 1)
 
 
@@ -895,11 +898,12 @@ class PacingTests(Base):
     def test_defaults_save_and_validation(self):
         p = Profile(max_apply_per_day=10)
         engine.save_profile(p)
-        self.assertEqual(engine.get_pacing(self.store), {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60,
-                                                         "max_apply_per_day": 10})
+        auto = {"apply_workers": 3, "apply_headless": 1, "strict_captcha": 0}
+        self.assertEqual(engine.get_pacing(self.store), dict(auto, company_cooldown_days=7, apply_gap_min=20, apply_gap_max=60,
+                                                             max_apply_per_day=10))
         got = engine.save_pacing(self.store, p, company_cooldown_days="3", apply_gap_min=0, apply_gap_max="90",
-                                 max_apply_per_day=25)
-        self.assertEqual(got, {"company_cooldown_days": 3, "apply_gap_min": 0, "apply_gap_max": 90, "max_apply_per_day": 25})
+                                 max_apply_per_day=25)         # only the older keys: the Auto-mode settings keep their values
+        self.assertEqual(got, dict(auto, company_cooldown_days=3, apply_gap_min=0, apply_gap_max=90, max_apply_per_day=25))
         self.assertEqual((p.max_apply_per_day, engine.load_profile().max_apply_per_day), (25, 25))
         self.assertEqual(engine.get_pacing(self.store), got)
         for bad in ({"company_cooldown_days": 61}, {"apply_gap_max": 601}, {"apply_gap_min": 100}, {"max_apply_per_day": -1},

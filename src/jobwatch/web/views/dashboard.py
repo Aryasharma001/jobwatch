@@ -1,0 +1,223 @@
+"""Dashboard (/): briefing, needs-you strip, four stats with a sparkline, top fits, recent alerts, live status, applying state,
+the funnel, what jobwatch did by itself, add leads and the sites jobwatch cannot read. Pure: view-model in, Markup out.
+
+Hooks used (kit only): stat(count_key="needs_you") -> [data-count]; alert_feed -> ul[data-alert-feed]; sweep(variant="panel") ->
+a second [data-live] block (live.js updates every block); the top-fits wire is ol[data-keynav]; forms are form[data-enhance].
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional, Tuple
+
+from ..ui.components import (AlertItem, FunnelStep, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
+                             notice, page_head, post_form, section, sparkline, stat, stats, sweep, wire)
+from ..ui.context import Ctx
+from ..ui.html import Markup, el, join, tpl
+from ..ui.shell import document
+from .jobs import JobRow, leads_box, wire_job
+
+MODE_TEXT = {"off": "Auto-apply is off: you start each application yourself with Assisted apply.",
+             "review": "Auto-apply is in Review mode: jobwatch fills the form, you click Submit.",
+             "auto": "Auto-apply is in Auto mode: jobwatch submits only when every required answer is known."}
+# (key in apply_stats, label, what it means, where to look). No percentages: only counts jobwatch can back.
+DID_ROWS = (("auto_submitted", "submitted by jobwatch", "every required answer was known and a confirmation was seen",
+             "/applications?status=SUBMITTED"),
+            ("filled_waiting", "filled, waiting for your Submit click", "you read the form and click Submit",
+             "/applications?status=FILLED"),
+            ("needs_you", "need you", "an answer, a CAPTCHA or a code only you can give", "/needs-you"),
+            ("unconfirmed", "sent but not confirmed", "check the confirmation email or the employer's page",
+             "/applications?status=UNCONFIRMED"),
+            ("alert_only", "on sites jobwatch cannot fill", "you get the alert and the link, and you apply yourself",
+             "/jobs?verdict=alert"))
+
+
+@dataclass(frozen=True)
+class NeedItem:
+    job_id: int
+    title: str
+    company: str = ""
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class ApplyState:
+    mode: str = "off"                 # off | review | auto
+    applying_now: int = 0
+    waiting: int = 0
+    parallel: int = 0                 # unattended workers (Auto mode)
+    done_today: int = 0
+    cap: int = 0
+    current: str = ""                 # label of the job being applied right now
+    browser_missing: bool = False     # Playwright is not importable on this computer
+    no_browser: int = 0               # applications that stopped with NO_BROWSER
+
+
+@dataclass(frozen=True)
+class Portal:
+    site: str
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
+class DashboardVM:
+    now: float
+    unseen_strong: int = 0            # strong fits still in state "new": "since you last looked"
+    needs_you: int = 0
+    needs: Tuple[NeedItem, ...] = ()
+    new_strong_today: int = 0
+    submitted_week: int = 0
+    found_per_day: Tuple[int, ...] = ()           # oldest first, one value per day
+    funnel: Tuple[FunnelStep, ...] = ()
+    did: Optional[Tuple[Tuple[str, int], ...]] = None     # None: the engine has no apply_stats, the block is left out
+    top: Tuple[JobRow, ...] = ()
+    alerts: Tuple[AlertItem, ...] = ()
+    apply: ApplyState = ApplyState()
+    setup: str = ""                   # "Finish setup" sentence; "" once the first run is done
+    network_problem: str = ""
+    total_jobs: int = 0
+    sweep_running: bool = False
+    last_check: str = ""              # "14:41": when the newest watch or market check finished
+    portals: Tuple[Portal, ...] = ()
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return one if n == 1 else many
+
+
+def sentence(vm: DashboardVM) -> Markup:
+    """The briefing: one sentence from real numbers, honest when they are zero."""
+    n, m = vm.unseen_strong, vm.needs_you
+    fits = _plural(n, "new strong fit arrived", "new strong fits arrived")
+    things = _plural(m, "thing needs you", "things need you")
+    if not vm.total_jobs:
+        if vm.sweep_running:
+            return Markup("No jobs stored yet. The first sweep is reading the market now; matches appear here as they are found.")
+        return Markup("No jobs stored yet. Press Check now and jobwatch starts reading the job boards.")
+    if n and m:
+        return tpl("Since you last looked, {n} {fits} and {m} {things}.", n=fig(n), fits=fits, m=fig(m, True), things=things)
+    if n:
+        return tpl("Since you last looked, {n} {fits}. Nothing needs you right now.", n=fig(n), fits=fits)
+    if m:
+        return tpl("No new strong fits since you last looked, but {m} {things}.", m=fig(m, True), things=things)
+    return Markup("Nothing new since you last looked. jobwatch keeps checking and alerts you the moment a strong fit appears.")
+
+
+def _briefing(vm: DashboardVM) -> Markup:
+    acts = []
+    if vm.unseen_strong:
+        acts.append(link_button("/jobs?tier=strong", "Review new strong fits", "primary", icon_name="chevron-right"))
+    if vm.needs_you:
+        acts.append(link_button("/needs-you", "Open Needs you", "secondary" if acts else "primary", icon_name="hand"))
+    if not acts and vm.total_jobs:
+        acts.append(link_button("/jobs", "Browse your best fits", icon_name="jobs"))
+    note = "Last check finished at %s." % vm.last_check if vm.last_check else "No check has finished yet."
+    return briefing(sentence(vm), acts, note=note)
+
+
+def _setup(text: str) -> Markup:
+    if not text:
+        return Markup("")
+    return el("div", el("p", el("strong", "Finish setup."), " ", text, " See what is happening and what to do next.",
+                        class_="dash-setup__text"),
+              link_button("/start", "Continue setup", "primary", "sm", icon_name="chevron-right"),
+              class_="dash-setup", role="status")
+
+
+def _needs(vm: DashboardVM) -> Markup:
+    if not vm.needs_you:
+        return Markup("")
+    items = [el("li", el("a", n.title or "Untitled job", href="/needs-you", class_="needs-strip__title"),
+                el("span", n.company, class_="needs-strip__company") if n.company else None,
+                el("span", n.note, class_="needs-strip__note") if n.note else None, class_="needs-strip__item")
+             for n in vm.needs]
+    more = vm.needs_you - len(vm.needs)
+    return el("section",
+              el("h2", el("span", str(vm.needs_you), class_="needs-strip__count"), " ",
+                 _plural(vm.needs_you, "job needs you", "jobs need you"), class_="needs-strip__title-row", id="needs-strip-title"),
+              el("ul", items, class_="needs-strip__list") if items else None,
+              el("p", link_button("/needs-you", "Open Needs you" if more <= 0 else "Open Needs you (%d more)" % more, size="sm",
+                                  icon_name="chevron-right"), class_="needs-strip__go"),
+              class_="needs-strip", aria_labelledby="needs-strip-title")
+
+
+def _stats(vm: DashboardVM) -> Markup:
+    days = vm.found_per_day
+    spark = sparkline(list(days), "Jobs found per day, last %d days: %s" % (len(days), ", ".join(str(d) for d in days))) if days else None
+    a = vm.apply
+    return stats(
+        stat("New strong today", vm.new_strong_today, "the line: all jobs found per day, %d days" % len(days) if days else "first seen today",
+             "/jobs?tier=strong&since=1", spark),
+        stat("Applying now", a.applying_now, "%d waiting in the queue" % a.waiting, "/applications?status=QUEUED"),
+        stat("Submitted this week", vm.submitted_week, "last 7 days, including ones you marked", "/applications?status=SUBMITTED"),
+        stat("Needs you", vm.needs_you, "answers only you can give" if vm.needs_you else "nothing is waiting", "/needs-you",
+             count_key="needs_you", signal=vm.needs_you > 0))
+
+
+def _top(ctx: Ctx, vm: DashboardVM) -> Markup:
+    rows = [wire_job(ctx, j, vm.now, "/", with_apply=False) for j in vm.top]
+    body = (wire(ctx, rows, "/", label="Top fits", compact=True) if rows else
+            empty("No strong or stretch fits yet.", "They appear here as soon as a check finds one. Every stored job is under Jobs.",
+                  link_button("/jobs?tier=all", "See every software job")))
+    return section("Top fits", body, id="dash-top", eyebrow="Best first",
+                   actions=[link_button("/jobs", "All fits", "ghost", "sm", icon_name="chevron-right")] if rows else ())
+
+
+def _applying(vm: DashboardVM) -> Markup:
+    a = vm.apply
+    line = tpl("Applying now: {a}, waiting: {w}.", a=fig(a.applying_now), w=fig(a.waiting))
+    if a.mode == "auto" and a.parallel:
+        line = line + Markup(" ") + tpl("Up to {p} at a time.", p=fig(a.parallel))
+    today = tpl("Applied today: {d} of {c} (your daily cap).", d=fig(a.done_today), c=fig(a.cap))
+    parts = [el("p", MODE_TEXT.get(a.mode, MODE_TEXT["off"]), class_="dash-apply__mode"),
+             el("p", line, class_="dash-apply__line"), el("p", today, class_="dash-apply__line"),
+             el("p", "Now: ", a.current, class_="dash-apply__now") if a.current else None]
+    if a.browser_missing:
+        parts.append(notice(Markup("Filling forms needs Playwright, which is not installed on this computer. Run ")
+                            + el("code", "pip install playwright") + Markup("; jobwatch then drives your own Edge or Chrome "
+                                                                             "(if you have neither, also run ")
+                            + el("code", "python -m playwright install chromium") + Markup(")."), "warn"))
+    if a.no_browser:
+        parts.append(notice(tpl("{n} {what} because no browser was available. {link}.", n=str(a.no_browser),
+                                what=_plural(a.no_browser, "application stopped", "applications stopped"),
+                                link=el("a", "See them", href="/applications?status=NO_BROWSER")), "warn"))
+    return section("Applying", el("div", parts, class_="dash-apply"), id="dash-apply",
+                   actions=[link_button("/profile", "Change mode", "ghost", "sm")])
+
+
+def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
+    if did is None:
+        return Markup("")
+    got = dict(did)
+    rows = [el("li", el("a", el("strong", str(int(got.get(k, 0) or 0))), " ", label, href=href, class_="did__link"),
+               el("span", note, class_="did__note"), class_="did__row") for k, label, note, href in DID_ROWS]
+    return section("What jobwatch did by itself", el("ul", rows, class_="did"),
+                   el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
+                           "LinkedIn, Indeed, Naukri and Workday stay with you.", class_="note"), id="stats-card")
+
+
+def _portals(ps: Tuple[Portal, ...]) -> Markup:
+    if not ps:
+        return Markup("")
+    links = [el("li", external_link(p.url, "%s: %s" % (p.site, p.label), kind="ghost")) for p in ps]
+    return section("Sites jobwatch cannot read", el("ul", links, class_="portals"), id="dash-portals",
+                   lede="LinkedIn, Naukri, Indeed and similar sites do not allow automated reading, so jobwatch never touches them. "
+                        "These links open searches built from your profile in a new tab. You look, you apply.")
+
+
+def render(ctx: Ctx, vm: DashboardVM) -> Markup:
+    today = datetime.fromtimestamp(vm.now).strftime("%A %d %B")
+    check = post_form(ctx, "/settings/check-now", "Check now", "/", size="md", icon_name="refresh", palette="Check for new jobs now")
+    head = page_head("Dashboard", eyebrow=today, actions=[check])
+    net = notice(Markup("Network problem: ") + vm.network_problem, "warn") if vm.network_problem else None
+    alerts = section("Recent alerts", alert_feed(list(vm.alerts)), id="dash-alerts", eyebrow="Newest first")
+    pipeline = section("Pipeline", funnel(list(vm.funnel)), id="dash-funnel") if vm.funnel else None
+    grid = el("div",
+              el("div", _top(ctx, vm), alerts, class_="dash-main"),
+              el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), pipeline, _did(vm.did),
+                 class_="dash-side"),
+              class_="dash-grid")
+    foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
+    body = join([head, _setup(vm.setup), net, _briefing(vm), _needs(vm), _stats(vm), grid, foot])
+    return document(ctx, "Dashboard", body, active="/", heading=False)

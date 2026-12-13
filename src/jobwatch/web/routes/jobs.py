@@ -1,0 +1,177 @@
+"""Jobs area: GET /jobs (filters, pagination), GET /job/<id> (detail) and POST /job/<id>/<action>. HTTP in, HTTP out.
+
+Filter parsing, listing and the POST actions are copied from the legacy App handlers so query parameters, form fields, flashes and
+redirects behave exactly as before; only the rendering moved to views/jobs.py and views/job_detail.py.
+"""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timedelta
+from typing import Any, Callable, Dict, List, Mapping, Tuple
+
+from ... import engine
+from ...models import FAMILIES
+from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
+from ..routing import Req, Resp, redirect, safe_next
+from ..views import job_detail as detail_view
+from ..views import jobs as jobs_view
+
+PER_PAGE = 25
+TIER_SETS = {"fit": ["strong", "stretch"], "strong": ["strong"], "stretch": ["stretch"], "all": ["strong", "stretch", "other"]}
+VIEW_STATES = {"active": ["new", "seen", "saved", "applied_manually"], "saved": ["saved"], "applied": ["applied_manually"],
+               "dismissed": ["dismissed"], "all": None}
+VERDICTS = ("auto", "assist", "alert")
+JOB_ACTIONS = ("apply", "applied", "dismissed", "saved", "seen")
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def job_filters(req: Req) -> jobs_view.JobFilters:
+    """The legacy App._job_filters: every value validated or clipped, unknown values fall back to the defaults."""
+    tier, view, sort = req.q("tier", "fit"), req.q("view", "active"), req.q("sort", "score")
+    keys = webapp.domain_taxonomy()[0]
+    return jobs_view.JobFilters(
+        q=req.q("q").strip()[:100], tier=tier if tier in TIER_SETS else "fit", location=req.q("location").strip()[:60],
+        level=req.q("level").strip()[:20], family=req.q("family") if req.q("family") in FAMILIES else "",
+        company=req.q("company").strip()[:60], source=req.q("source").strip()[:40], remote="1" if req.q("remote") == "1" else "",
+        since=req.q("since") if req.q("since") in ("1", "3", "7", "30") else "",
+        domain=req.q("domain") if req.q("domain") in keys else "", view=view if view in VIEW_STATES else "active",
+        sort=sort if sort in ("score", "newest") else "score", verdict=req.q("verdict") if req.q("verdict") in VERDICTS else "")
+
+
+def store_filters(f: jobs_view.JobFilters, now: datetime) -> Dict[str, Any]:
+    since = (now - timedelta(days=int(f.since))).isoformat(timespec="seconds") if f.since else None
+    kw: Dict[str, Any] = dict(tiers=TIER_SETS[f.tier], states=VIEW_STATES[f.view], q=f.q or None, company=f.company or None,
+                              source=f.source or None, location=f.location or None, level=f.level or None,
+                              family=f.family or None, remote=True if f.remote else None, since=since)
+    if f.domain:
+        kw["domain"] = f.domain
+    return kw
+
+
+def list_jobs(store: Any, f: jobs_view.JobFilters, kw: Mapping[str, Any], page: int) -> Tuple[List[dict], int]:
+    """One page of rows and the total. A store without the verdict filter is filtered here (as the legacy handler did)."""
+    offset = (page - 1) * PER_PAGE
+    if not f.verdict:
+        return store.list_jobs(sort=f.sort, limit=PER_PAGE, offset=offset, **kw), store.count_jobs(**kw)
+    try:
+        return (store.list_jobs(sort=f.sort, limit=PER_PAGE, offset=offset, verdict=f.verdict, **kw),
+                store.count_jobs(verdict=f.verdict, **kw))
+    except TypeError:
+        rows = [r for r in store.list_jobs(sort=f.sort, limit=2000, **kw) if r.get("apply_verdict") == f.verdict]
+        return rows[offset:offset + PER_PAGE], len(rows)
+
+
+def applyable_check(app: Any) -> Callable[[str], bool]:
+    """app.applyable() without asking the source registry once per row."""
+    info = app.source_info()
+
+    def check(source: str) -> bool:
+        entry = info.get(source)
+        if entry is None:
+            return False
+        return bool(entry.get("applyable") if isinstance(entry, dict) else getattr(entry, "applyable", False))
+    return check
+
+
+def my_domains(labels: Mapping[str, str]) -> Dict[str, str]:
+    try:
+        keys = engine.load_profile().domains or []
+    except Exception:
+        keys = []
+    return {k: labels[k] for k in keys if k in labels}
+
+
+def _page_number(req: Req) -> int:
+    try:
+        return max(1, int(req.q("page", "1")))
+    except ValueError:
+        return 1
+
+
+def jobs_page(app: Any, req: Req) -> Resp:
+    f = job_filters(req)
+    page = _page_number(req)
+    kw = store_filters(f, datetime.now())
+    labels = webapp.domain_taxonomy()[1]
+    mine = my_domains(labels)
+    hidden = 0
+    if f.tier == "fit":
+        try:
+            hidden = int(app.store.count_jobs(**dict(kw, tiers=["other"])))
+        except Exception:
+            hidden = 0
+    check = applyable_check(app)
+    rows, total = list_jobs(app.store, f, kw, page)
+    vm = jobs_view.JobsPage(filters=f, jobs=tuple(jobs_view.job_row(r, mine, check(str(r.get("source") or ""))) for r in rows),
+                            total=int(total), page=page, per_page=PER_PAGE, now=time.time(), next_url=req.raw_target,
+                            sources=tuple(sorted(app.source_info())), domain_labels=tuple(labels.items()), hidden_other=hidden)
+    ctx = app._ctx(req.path)
+    return Resp(200, jobs_view.render(ctx, vm), headers=NO_STORE)
+
+
+def timeline(store: Any, job: Mapping[str, Any]) -> Tuple[detail_view.TimelineEntry, ...]:
+    """Every application row of the job, newest first (Store.application_history); falls back to the latest status that
+    get_job() reports when the history cannot be read."""
+    try:
+        rows = store.application_history(int(job["id"]))
+        return tuple(detail_view.TimelineEntry(str(r.get("time") or ""), str(r.get("status") or ""), str(r.get("note") or ""))
+                     for r in rows)
+    except Exception:
+        if job.get("app_status"):
+            return (detail_view.TimelineEntry(str(job.get("app_time") or ""), str(job["app_status"]), str(job.get("app_note") or "")),)
+        return ()
+
+
+def related(store: Any, job: Mapping[str, Any], mine: Mapping[str, str]) -> Tuple[jobs_view.JobRow, ...]:
+    if not job.get("company"):
+        return ()
+    try:
+        rows = store.list_jobs(company=str(job["company"]), tiers=["strong", "stretch", "other"], sort="score", limit=6)
+    except Exception:
+        return ()
+    return tuple(jobs_view.job_row(r, mine) for r in rows if r.get("id") != job.get("id"))[:5]
+
+
+def job_page(app: Any, req: Req, jid: str) -> Resp:
+    j = app.store.get_job(int(jid))
+    if not j:
+        return app.not_found()
+    mine = my_domains(webapp.domain_taxonomy()[1])
+    row = jobs_view.job_row(j, mine, app.applyable(str(j.get("source") or "")))
+    vm = detail_view.JobDetail(job=row, now=time.time(), description=str(j.get("description") or "").strip(),
+                               timeline=timeline(app.store, j), related=related(app.store, j, mine))
+    ctx = app._ctx(req.path)
+    return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
+
+
+def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
+    """The legacy App.job_action, unchanged in behaviour: state changes, mark applied, assisted apply; redirect to next."""
+    jid = int(jid_s)
+    nxt = safe_next(req.f("next", "/"))
+    j = app.store.get_job(jid)
+    if not j:
+        return app.not_found()
+    if action in ("seen", "saved", "dismissed"):
+        app.store.set_job_state(jid, action)
+        app.flash({"seen": "Restored.", "saved": "Saved.",
+                   "dismissed": "Dismissed. It is under Status: Dismissed if you change your mind."}[action])
+    elif action == "applied":
+        app.store.set_job_state(jid, "applied_manually")
+        app.store.set_application(jid, "SUBMITTED", "marked as applied by you")
+        app.flash("Marked as applied. It is in your Applications tracker.")
+    elif action == "apply":
+        if not app.applyable(j.get("source", "")):
+            app.flash("jobwatch cannot fill applications on this site. Use Open posting and apply there.", "warn")
+        elif engine.APPLY.submit(app.store, jid, auto_submit=False, origin="ui"):
+            app.flash("Starting the application. A browser window will open; watch the status at the top of the page.", "ok")
+        else:
+            app.flash("That application is already running or queued.", "info")
+    return redirect(nxt)
+
+
+ROUTES = [
+    ("GET", "/jobs", jobs_page),
+    ("GET", re.compile(r"/job/(\d+)"), job_page),
+    ("POST", re.compile(r"/job/(\d+)/(" + "|".join(JOB_ACTIONS) + ")"), job_action),
+]

@@ -1,0 +1,29 @@
+/* onboarding page: the profile wizard. Without JS every step shows in one long ruled form; forms.js turns it into one step at a
+   time, adds .wizard__count ("Step 2 of 4") and marks the form data-wizard-ready, which hides the section index. The shared
+   two-column .indexed layout lives in profile.css. */
+@layer pages {
+  .wizard { gap: var(--s-8); max-inline-size: 52rem; }
+
+  .wizard__count {
+    padding-block-end: var(--s-2);
+    border-block-end: 1px solid var(--rule);
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wizard__step { scroll-margin-block-start: var(--s-6); }
+
+  .wizard__step:focus { outline: none; }
+
+  .wizard__nav { border-block-start-color: var(--rule-strong); }
+
+  .onboarding:has(form[data-wizard-ready]) > .index { display: none; }
+
+  @container stage (min-width: 56rem) {
+    .onboarding:has(form[data-wizard-ready]) { grid-template-columns: minmax(0, 1fr); }
+  }
+}

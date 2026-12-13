@@ -1,0 +1,288 @@
+"""The App: shared state (store, scheduler, token), the render context builder, journey/status/stats helpers, the JSON/SSE API
+endpoints, static files and the dev gallery. Every page and form lives in routes/<area>.py (registered by routes.register through
+`App.add_routes()`) and renders through views/<area>.py.
+
+Privacy: answers and personal details are never logged; the resume path is only checked for existence.
+"""
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import threading
+import time
+from importlib import import_module
+from typing import Iterable, Optional
+
+from .. import engine, notify
+from .assets import Assets
+from .events import Hub
+from .routing import Req, Resp, Router, clean_path, json_resp
+from .ui.context import Ctx
+from .views import errors as errors_view
+
+
+def domain_taxonomy() -> tuple:
+    """(keys, {key: label}) from jobwatch.domains; empty when that module is not available."""
+    try:
+        from .. import domains
+        keys = tuple(domains.DOMAINS)
+        labels = dict(getattr(domains, "LABELS", None) or {})
+    except Exception:
+        return (), {}
+    return keys, {k: str(labels.get(k) or k.replace("_", " ").title()) for k in keys}
+
+
+def norm_question(q) -> dict:
+    g = (lambda k, d=None: q.get(k, d)) if isinstance(q, dict) else (lambda k, d=None: getattr(q, k, d))
+    opts = g("options") or []
+    return {"label": str(g("label") or g("name") or "(unnamed question)"), "kind": str(g("kind") or "text"),
+            "options": [str(o) for o in opts], "required": bool(g("required", True))}
+
+
+class App:
+    def __init__(self, store, scheduler=None):
+        self.store, self.scheduler = store, scheduler
+        self.token = secrets.token_urlsafe(24)
+        self.network = None            # (ok, message) from net.preflight
+        self.plan_cache: dict = {}
+        self.market_size = None
+        self._flash = None
+        self._flash_lock = threading.Lock()
+        self.started = time.time()
+        self.assets = Assets()
+        self.events = Hub(self.status, notify.alerts_since, notify.latest_id)
+        self.router = Router()
+        from . import routes as _area_routes
+        _area_routes.register(self)     # every page and form, one module per area
+        self._routes()
+
+    # ------------------------------------------------------------------------------------------ helpers
+    def flash(self, msg: str, kind: str = "info") -> None:
+        with self._flash_lock:
+            self._flash = (msg, kind)
+
+    def _ctx(self, path: str = "/") -> Ctx:
+        with self._flash_lock:
+            fl, self._flash = self._flash, None
+        st = self.status()
+        try:
+            last = notify.latest_id()
+        except Exception:
+            last = 0
+        c = Ctx(token=self.token, path=path, last_alert_id=last, status=st, asset=self.assets.url)
+        c.needs_count = (st.get("counts") or {}).get("needs_you", 0)
+        if fl:
+            c.flash, c.flash_kind = fl
+        return c
+
+    def stats(self) -> dict:
+        try:
+            return self.store.stats() or {}
+        except Exception:
+            return {}
+
+    def counts(self) -> dict:
+        s = self.stats()
+        by_tier = s.get("by_tier") or {}
+        by_app = s.get("applications_by_status") or {}
+        try:
+            done = self.store.applications_today()
+        except Exception:
+            done = 0
+        try:
+            cap = engine.load_profile().max_apply_per_day
+        except Exception:
+            cap = 0
+        nt = s.get("new_today_by_tier") or {}
+        return {"new_today": nt.get("strong", 0) + nt.get("stretch", 0), "strong_total": by_tier.get("strong", 0), "total": s.get("total", 0),
+                "needs_you": by_app.get("NEEDS_HUMAN", 0), "applied_today": done, "cap": cap}
+
+    def market_registry_size(self):
+        if self.market_size is None:
+            try:
+                self.market_size = len(engine.sources().market_companies())
+            except Exception:
+                self.market_size = None
+        return self.market_size
+
+    def journey(self, profile) -> dict:
+        """engine.journey, or a small local equivalent when the engine does not provide it."""
+        fn = getattr(engine, "journey", None)
+        if fn is not None:
+            try:
+                j = fn(self.store, profile)
+                if isinstance(j, dict):
+                    return j
+            except Exception:
+                pass
+        sc = (self.status().get("scheduler") or {})
+        running = sc.get("state") == "checking" and "market" in str(sc.get("what", ""))
+        done = bool(self.store.get_setting("first_sweep_done", False))
+        answers = self._answers()
+        rp = os.path.expanduser(clean_path(answers.get("resume_path")))
+        checklist = [{"key": k, "label": lbl, "ok": ok, "fix_url": "/profile#answers"} for k, lbl, ok in (
+            ("name", "Your first and last name", bool(answers.get("first_name") and answers.get("last_name"))),
+            ("email", "Your email address", "@" in str(answers.get("email") or "")),
+            ("phone", "Your phone number", bool(answers.get("phone"))),
+            ("resume", "Your resume file", bool(rp) and os.path.isfile(rp)))]
+        mode = engine.auto_mode(profile)
+        try:
+            strong = self.store.count_jobs(tiers=["strong"])
+            stretch = self.store.count_jobs(tiers=["stretch"])
+        except Exception:
+            strong = stretch = 0
+        c = self.counts()
+        return {"stage": "ready" if done else "sweep", "profile_done": engine.profile_exists(), "sweep_running": running,
+                "sweep_done": done, "progress": sc.get("progress") if running else None,
+                "counts": {"strong": strong, "stretch": stretch, "applyable_strong": 0, "total": c.get("total", 0)}, "mode": mode,
+                "domains": list(getattr(profile, "domains", None) or []), "checklist": checklist,
+                "ready_to_apply": mode != "off" and all(x["ok"] for x in checklist),
+                "apply": {"started": bool(self.store.get_setting("initial_apply_started", False)), "queued": 0,
+                          "done_today": c.get("applied_today", 0), "cap": c.get("cap", 0)}}
+
+    def apply_stats(self):
+        """engine.apply_stats(store), or None when the engine does not provide it (the card is then left out)."""
+        fn = getattr(engine, "apply_stats", None)
+        if fn is None:
+            return None
+        try:
+            r = fn(self.store)
+        except Exception:
+            return None
+        return r if isinstance(r, dict) else None
+
+    def source_info(self) -> dict:
+        try:
+            return engine.sources().list_sources() or {}
+        except Exception:
+            return {}
+
+    def applyable(self, source: str) -> bool:
+        info = self.source_info().get(source)
+        if info is None:
+            return False
+        return bool(info.get("applyable") if isinstance(info, dict) else getattr(info, "applyable", False))
+
+    def status(self) -> dict:
+        """The /api/status payload. Never raises: a failing scheduler or apply queue reports as idle (every page's shell uses it)."""
+        idle = {"running": False, "state": "idle", "server_time": time.time()}
+        try:
+            sched = (self.scheduler.status() if self.scheduler else None) or idle
+        except Exception:
+            sched = dict(idle, state="error")
+        sched.setdefault("server_time", time.time())
+        try:
+            ap = engine.APPLY.status()
+        except Exception:
+            ap = {}
+        return {"server_time": time.time(), "scheduler": sched, "applying": ap, "counts": self.counts(),
+                "network": {"ok": self.network[0], "message": self.network[1]} if self.network else None}
+
+    def os_alerts_on(self) -> bool:
+        try:
+            return bool(self.store.get_setting("os_alerts", True))
+        except Exception:
+            return True
+
+    # ------------------------------------------------------------------------------------------- routing
+    def _routes(self) -> None:
+        """The endpoints that are not a page area: JSON/SSE API, static files, favicon and the dev gallery."""
+        r = self.router
+        for path, fn in (("/api/status", lambda req: json_resp(self.status())), ("/api/alerts", self.api_alerts),
+                         ("/api/journey", self.api_journey), ("/api/events", self.api_events), ("/_design", self.design),
+                         ("/favicon.ico", lambda req: Resp(204))):
+            r.get(path, fn)
+        r.get(re.compile(r"/static/(.*)"), lambda req, name: self.static(req, name))
+        r.post("/api/check-path", self.api_check_path)
+
+    def add_routes(self, routes: Iterable[tuple]) -> None:
+        """Register (method, pattern, fn) from another module; `fn(app, req, *groups)`. The first registered match wins."""
+        for method, pattern, fn in routes:
+            self.router.add(method, pattern, (lambda f: lambda req, *g: f(self, req, *g))(fn))
+
+    def handle(self, req: Req) -> Resp:
+        return self.router.dispatch(req) or self.not_found()
+
+    def api_check_path(self, req: Req) -> Resp:
+        path = clean_path(req.f("path"))
+        return json_resp({"exists": bool(path) and os.path.isfile(os.path.expanduser(path)), "empty": not path})
+
+    def not_found(self) -> Resp:
+        return Resp(404, errors_view.error_page(self._ctx(), 404, errors_view.NOT_FOUND), headers={"Cache-Control": "no-store"})
+
+    def api_journey(self, req: Req) -> Resp:
+        return json_resp(self.journey(engine.load_profile()))
+
+    def _answers(self) -> dict:
+        try:
+            return engine.apply_api().load_answers() or {}
+        except Exception:
+            return {}
+
+    def _plan_for(self, job: dict, answers: dict):
+        cached = self.plan_cache.get(job["id"])
+        if cached and time.time() - cached[0] < 120:
+            return cached[1], cached[2]
+        try:
+            plan = engine.apply_api().build_plan(job, answers)
+            qs = [norm_question(q) for q in (getattr(plan, "missing", None) or [])]
+            res = (qs, None)
+        except Exception as e:
+            res = ([], f"{type(e).__name__}")
+        self.plan_cache[job["id"]] = (time.time(), res[0], res[1])
+        return res
+
+    def _engine_call(self, name: str, *args, **kw):
+        """Call an optional engine function; None when it is missing or raises (nothing sensitive is ever put in messages)."""
+        fn = getattr(engine, name, None)
+        if fn is None:
+            return None
+        try:
+            return fn(*args, **kw)
+        except Exception:
+            return None
+
+    def pacing(self) -> dict:
+        r = self._engine_call("get_pacing", self.store)
+        return r if isinstance(r, dict) else {}
+
+    def adzuna(self) -> dict:
+        r = self._engine_call("adzuna_status", self.store)
+        return r if isinstance(r, dict) else {}
+
+    def api_alerts(self, req: Req) -> Resp:
+        try:
+            after = int(req.q("after", "0"))
+        except ValueError:
+            after = 0
+        return json_resp({"alerts": notify.alerts_since(after), "latest": notify.latest_id()})
+
+    def static(self, req: Req, name: str) -> Resp:
+        r = self.assets.serve(name, req.headers)
+        return self.not_found() if r.status == 404 else r
+
+    def api_events(self, req: Req) -> Resp:
+        since = req.q("since") or req.header("Last-Event-ID")
+        try:
+            since_id: Optional[int] = int(since) if since else None
+        except ValueError:
+            since_id = None
+        client = self.events.open(since_id)
+        if client is None:
+            return Resp(503, "Too many live connections.", "text/plain; charset=utf-8", {"Retry-After": "5"})
+        return Resp(200, b"", "text/event-stream; charset=utf-8", {"Cache-Control": "no-store"},
+                    stream=lambda write: self.events.pump(client, write, getattr(req, "alive", None)),
+                    close=lambda: self.events.close(client))
+
+    def design(self, req: Req) -> Resp:
+        """Dev gallery of every component; only with JOBWATCH_DEV=1 (404 otherwise)."""
+        if os.environ.get("JOBWATCH_DEV") != "1":
+            return self.not_found()
+        try:
+            gallery = import_module(".ui.gallery", __package__).gallery
+        except ModuleNotFoundError as e:
+            if not (e.name or "").endswith("gallery"):
+                raise
+            return Resp(501, "The component gallery (jobwatch.web.ui.gallery) is not installed yet.", "text/plain; charset=utf-8")
+        return Resp(200, gallery(self._ctx(req.path)), headers={"Cache-Control": "no-store"})

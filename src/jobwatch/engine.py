@@ -1,4 +1,4 @@
-"""Orchestration: watch cycles, market sweeps, alerts and the (single) apply worker.
+"""Orchestration: watch cycles, market sweeps, alerts and auto-apply queueing (the apply queue itself is in applyqueue.py).
 
 Other packages (sources, matching, apply) are imported lazily through the three accessor functions below so this module
 loads even when they are missing and so tests can swap them for fakes.
@@ -8,8 +8,6 @@ from __future__ import annotations
 import inspect
 import json
 import os
-import queue
-import random
 import re
 import threading
 import time
@@ -35,7 +33,10 @@ VERDICTS = ("auto", "assist", "alert")       # apply.runner.preflight verdicts
 LEAD_DESC_BUDGET = 10     # description fetches per add_leads call
 MAX_IMPORT_NAMES = 200
 LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold jobs added from pasted leads (not baselined)
-PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60}
+# apply_workers: parallel unattended applications (Auto mode); apply_headless: those run in a headless browser;
+# strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
+PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "apply_workers": 3, "apply_headless": 1,
+                   "strict_captcha": 0}
 ADZUNA_KEYS = ("adzuna_app_id", "adzuna_app_key")
 
 
@@ -307,178 +308,8 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 
 
 # ----------------------------------------------------------------------------------------- apply worker
-class ApplyWorker:
-    """One apply at a time (there is one browser and one human). Jobs are queued; status is visible to the UI."""
-
-    def __init__(self):
-        self._q: "queue.Queue" = queue.Queue()
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._queued_ids: set = set()
-        self._auto_pending = 0
-        self.current: Optional[dict] = None
-        self.detail = ""
-        self._idle = threading.Event()
-        self._idle.set()
-        # Pacing between consecutive automatic applications: replaceable so tests never really wait.
-        self.sleep: Callable[[float], None] = time.sleep
-        self.rng = random.Random()
-        self._streak = False          # a run finished and the queue has not been idle since
-        self._last_end = 0.0
-
-    def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui") -> bool:
-        with self._lock:
-            if job_id in self._queued_ids or (self.current and self.current.get("job_id") == job_id):
-                return False
-            self._queued_ids.add(job_id)
-            if origin == "auto":
-                self._auto_pending += 1
-            self._idle.clear()
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._loop, name="jobwatch-apply", daemon=True)
-                self._thread.start()
-        try:
-            store.set_application(job_id, "QUEUED", "waiting to start")
-        except Exception:
-            pass
-        self._q.put((store, job_id, auto_submit, list(extra_rules or []), origin))
-        return True
-
-    def auto_pending(self) -> int:
-        with self._lock:
-            return self._auto_pending
-
-    def pending(self) -> int:
-        """Jobs queued or being applied right now."""
-        with self._lock:
-            return len(self._queued_ids)
-
-    def status(self) -> dict:
-        with self._lock:
-            cur = dict(self.current) if self.current else None
-            return {"current": cur, "detail": self.detail, "queued": len(self._queued_ids) - (1 if cur else 0)}
-
-    def wait_idle(self, timeout: float = 60.0) -> bool:
-        return self._idle.wait(timeout)
-
-    def _loop(self) -> None:
-        while True:
-            try:
-                item = self._q.get(timeout=5)
-            except queue.Empty:
-                with self._lock:
-                    if not self._queued_ids:
-                        self._thread = None
-                        return
-                continue
-            store, job_id, auto_submit, rules, origin = item
-            try:
-                if origin == "auto":
-                    self._pace(store)
-                self._do(store, job_id, auto_submit, rules)
-            except Exception as e:  # never die
-                try:
-                    store.set_application(job_id, "ERROR", f"{type(e).__name__}: {str(e)[:120]}")
-                    store.log_event("error", f"apply failed: {type(e).__name__}")
-                except Exception:
-                    pass
-            finally:
-                with self._lock:
-                    self._queued_ids.discard(job_id)
-                    if origin == "auto":
-                        self._auto_pending = max(0, self._auto_pending - 1)
-                    self.current, self.detail = None, ""
-                    self._last_end, self._streak = time.time(), True
-                    if not self._queued_ids:
-                        self._streak = False
-                        self._idle.set()
-
-    def _pace(self, store) -> None:
-        """Random gap in [apply_gap_min, apply_gap_max] seconds between back-to-back automatic applications."""
-        with self._lock:
-            streak, last = self._streak, self._last_end
-        if not streak:
-            return
-        try:
-            p = _pacing(store)
-            lo, hi = p["apply_gap_min"], p["apply_gap_max"]
-            wait = (self.rng.uniform(lo, hi) if hi > 0 else 0.0) - (time.time() - last)
-            if wait > 0:
-                with self._lock:
-                    self.detail = f"pausing {int(round(wait))} s between applications"
-                self.sleep(wait)
-        except Exception:
-            pass
-
-    def _do(self, store, job_id: int, auto_submit: bool, extra_rules) -> None:
-        job = store.get_job(job_id)
-        if not job:
-            return
-        label = f"{job.get('company', '')}: {job.get('title', '')}"
-        with self._lock:
-            self.current, self.detail = {"job_id": job_id, "label": label, "since": time.time()}, "reading the form"
-
-        def on_event(level, msg):
-            with self._lock:
-                self.detail = str(msg)[:160]
-            try:
-                store.log_event(level, str(msg)[:300])
-            except Exception:
-                pass
-
-        api = apply_api()
-        verdict, why = _preflight(api, job)
-        if verdict:
-            store.set_verdict(job_id, verdict, why)
-        if verdict == "alert":       # a site we cannot fill: never open a browser, send the user the link
-            store.set_application(job_id, "SKIPPED", why)
-            if job.get("tier") == "strong":
-                _apply_now_alert(dict(job, apply_reason=why))
-            return
-        answers = api.load_answers() or {}
-        if extra_rules:
-            answers = dict(answers)
-            answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
-        try:
-            plan = api.build_plan(job, answers)
-        except Exception as e:
-            store.set_application(job_id, "ERROR", f"could not read the form: {type(e).__name__}")
-            on_event("error", f"could not read the form for {label}: {type(e).__name__}")
-            return
-        verdict, why = _preflight(api, job, plan)
-        if verdict:
-            store.set_verdict(job_id, verdict, why)
-        missing = list(getattr(plan, "missing", None) or [])
-        if missing:
-            cats = ", ".join(sorted(_plan_categories(plan, missing)))
-            labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
-            store.set_application(job_id, "NEEDS_HUMAN", f"missing: {labels} [{cats}]")
-            _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {len(missing)} question(s) "
-                           f"need your answer before I can apply ({cats}).", True, "A job needs your answer.",
-                           link="/needs-you", job_id=job_id, kind="needs")
-            return
-        with self._lock:
-            self.detail = "filling the form in your browser"
-        status, note = api.run_apply(job, answers, auto_submit=auto_submit, on_event=on_event, headless=False)
-        store.set_application(job_id, status, note or "")
-        if status == "FILLED":
-            _notify.notify(f"Ready to submit: {job.get('company', '')}", f"{job.get('title', '')}: the form is filled. "
-                           "Check it in your browser and click Submit.", True, "Form is ready. Check and submit.",
-                           link=f"/job/{job_id}", job_id=job_id, kind="apply")
-        elif status == "SUBMITTED":
-            _notify.notify(f"Applied: {job.get('company', '')}", str(job.get("title", "")), False,
-                           link=f"/job/{job_id}", job_id=job_id, kind="apply")
-        elif status == "UNCONFIRMED":
-            _notify.notify(f"Check this application: {job.get('company', '')}", f"{job.get('title', '')}: the form was "
-                           "submitted but no confirmation was shown. Check the confirmation email or the employer's page.",
-                           False, link=f"/job/{job_id}", job_id=job_id, kind="apply")
-        elif status in ("NEEDS_HUMAN", "NO_BROWSER", "ERROR"):
-            _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {note or status}", True,
-                           "A job needs you.", link="/needs-you" if status == "NEEDS_HUMAN" else f"/job/{job_id}",
-                           job_id=job_id, kind="needs")
-
-
-APPLY = ApplyWorker()
+# The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
+from .applyqueue import APPLY, ASSIST, UNATTENDED, ApplyWorker  # noqa: E402,F401
 
 
 def _preflight(api, job, plan=None) -> tuple:
@@ -668,13 +499,17 @@ def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
 
 
 def _queue_auto(ctx: _Ctx) -> None:
-    """Send the cleared new strong jobs to the apply worker, best apply_rank first, within the daily cap."""
+    """Send the cleared new strong jobs to the apply queue (stage 1: after the waiting backlog), best apply_rank first, within
+    the daily cap. Serialised with kick_auto_apply so two queueing passes never both spend the same remaining cap."""
     rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_rank, reverse=True), []
-    for row in rows:
-        if _cap_left(ctx.store, ctx.profile) <= 0:
-            break
-        if APPLY.submit(ctx.store, row["id"], auto_submit=bool(ctx.profile.auto_submit), origin="auto"):
-            ctx.res.queued_apply += 1
+    if not rows:
+        return
+    with _kick_lock:
+        for row in rows:
+            if _cap_left(ctx.store, ctx.profile) <= 0:
+                break
+            if APPLY.submit(ctx.store, row["id"], auto_submit=bool(ctx.profile.auto_submit), origin="auto", stage=1):
+                ctx.res.queued_apply += 1
 
 
 def _alert_for(ctx: _Ctx, row: dict, auto: bool) -> None:
@@ -849,6 +684,9 @@ def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = N
         _fetch_many(companies, 4, should_stop, on_progress, ctx)
         if not (should_stop and should_stop()):
             _queue_auto(ctx)
+            if auto_mode(profile) == "auto":     # keep the backlog moving (e.g. after the daily cap reset at midnight)
+                r = kick_auto_apply(store, profile, reason="watch cycle", wait=None)
+                res.queued_apply += int(r.get("queued") or 0)
         if res.baselined and not (should_stop and should_stop()):
             refresh_domains(store, profile)     # new companies were stored: their domains may change the picture
     except Exception as e:
@@ -907,18 +745,18 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
 
 
 def _after_sweep(ctx: _Ctx, res: CycleResult) -> None:
-    """Un-stopped sweep: mark the first sweep done (when anything was fetched), refresh domains, and in Auto mode start the
-    initial applications once."""
+    """Un-stopped sweep: mark the first sweep done (when anything was fetched), refresh domains, and in Auto mode queue every
+    strong job that is waiting (kick_auto_apply; after every sweep, not only the first one)."""
     store, profile = ctx.store, ctx.profile
     if ctx.fetched_ok:
         store.set_setting("first_sweep_done", True)
-    want_start = (auto_mode(profile) == "auto" and bool(store.get_setting("first_sweep_done", False))
-                  and not store.get_setting("initial_apply_started", False) and _checklist_ok())
-    refresh_domains(store, profile, wait=want_start)
-    if want_start:
-        r = start_initial_apply(store, profile)
-        res.queued_apply += int(r.get("queued", 0))
-        ctx.emit("info", "auto mode: " + str(r.get("reason", "")))
+    auto = auto_mode(profile) == "auto"
+    refresh_domains(store, profile, wait=auto and _checklist_ok())     # rank the backlog with the fresh domain scores
+    if auto:
+        r = kick_auto_apply(store, profile, reason="market sweep", wait=None)
+        res.queued_apply += int(r.get("queued") or 0)
+        if r.get("queued") or not r.get("started"):
+            ctx.emit("info", "auto mode: " + str(r.get("reason", "")))
 
 
 # ------------------------------------------------------------------------------------- guided first run
@@ -1042,6 +880,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
     ready = _checklist_ok(items) and mode != "off"
     started = bool(setting("initial_apply_started", False))
     queued = APPLY.pending()
+    ap = APPLY.status()
     try:
         done_today = int(store.applications_today())
     except Exception:
@@ -1059,66 +898,119 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
             "progress": progress if running else None, "counts": counts, "mode": mode,
             "domains": list(profile.domains or []), "checklist": items, "ready_to_apply": ready,
             "apply": {"started": started, "queued": queued, "done_today": done_today, "cap": cap,
-                      "remaining": max(0, cap - done_today - queued), "stats": apply_stats(store)}}
+                      "remaining": max(0, cap - done_today - queued), "stats": apply_stats(store),
+                      "applying_now": int(ap["running"]), "waiting": int(ap["queued"]),
+                      "parallel": _pacing(store)["apply_workers"]}}
 
 
-_initial_lock = threading.Lock()
+KICK_WAIT_S = 2.0
+_kick_lock = threading.Lock()          # one queueing pass at a time (kick_auto_apply and _queue_auto share the daily cap)
+_initial_lock = _kick_lock
 
 
-def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None) -> dict:
-    """Queue the best strong, applyable, not-yet-applied, not-dismissed jobs (apply_rank order) up to the remaining daily cap
-    and `limit`, skipping alert-only sites, companies inside their cooldown and the same opening on another board. Review
-    mode fills and waits for the human; Auto mode may submit. -> {"queued": int, "reason": str}."""
+def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "", wait: Optional[float] = KICK_WAIT_S,
+                    limit: Optional[int] = None) -> dict:
+    """Start or top up applying: queue every eligible strong job that is already waiting as stage 0 (before jobs that later
+    sweeps find). Called after every market sweep and watch cycle in Auto mode, by the Start page button (start_initial_apply)
+    and by the web layer when the profile is saved. Safe to call repeatedly and concurrently (a lock; queued jobs get an
+    application row, so they are never queued twice).
+
+    Eligible: strong tier (stretch is never auto-applied; "new fitting jobs" means new STRONG fits), an applyable board, not
+    dismissed or applied by hand, no application row yet, not an alert-only verdict, outside the per-company cooldown, not the
+    same opening already applied to on another board, best apply_rank first, up to the remaining daily cap and `limit`.
+    Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); Review mode ->
+    the visible assist lane (fills, you submit); Off -> nothing.
+
+    `wait`: seconds the caller waits for the pass, which runs in a background thread so a web request never blocks on the
+    database (default 2 s); None runs it in the calling thread (sweeps and watch cycles are background work already).
+    -> {"queued": int, "reason": str (a plain sentence), "started": bool}. "started" is True when the queueing pass ran or is
+    still running in the background (then "queued" is 0 and the reason says so), False when it was refused up front (applying
+    off, checklist incomplete). Sets settings key "initial_apply_started" when it queued anything. Never raises."""
+    if profile is None:
+        try:
+            profile = load_profile() if profile_exists() else Profile()
+        except Exception:
+            profile = Profile()
     mode = auto_mode(profile)
     if mode == "off":
-        return {"queued": 0, "reason": "Applying is off. Choose Review or Auto in your profile first."}
-    items = setup_checklist()
-    missing = [i["label"] for i in items if not i["ok"]]
+        return {"queued": 0, "reason": "Applying is off. Choose Review or Auto in your profile first.", "started": False}
+    missing = [i["label"] for i in setup_checklist() if not i["ok"]]
     if missing:
-        return {"queued": 0, "reason": "Finish your checklist first: " + ", ".join(missing) + "."}
-    with _initial_lock:
+        return {"queued": 0, "reason": "Finish your checklist first: " + ", ".join(missing) + ".", "started": False}
+    if wait is None:
+        return _kick(store, profile, mode, limit, reason)
+    box: dict = {}
+    t = threading.Thread(target=lambda: box.update(_kick(store, profile, mode, limit, reason)), name="jobwatch-kick",
+                         daemon=True)
+    t.start()
+    t.join(max(0.0, float(wait)))
+    if box:
+        return dict(box)
+    return {"queued": 0, "reason": "Looking for waiting strong matches to apply to in the background.", "started": True}
+
+
+def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
+    def out(n: int, msg: str) -> dict:
+        return {"queued": n, "reason": msg, "started": True}
+
+    with _kick_lock:
         try:
             remaining = _remaining_today(store, profile)
-            n = remaining if limit is None else min(remaining, max(0, int(limit)))
             if remaining <= 0:
-                return {"queued": 0, "reason": f"Daily limit reached ({int(profile.max_apply_per_day)} per day)."}
+                return out(0, f"Daily limit reached ({int(profile.max_apply_per_day)} per day). Applying continues tomorrow.")
+            n = remaining if limit is None else min(remaining, max(0, int(limit)))
             if n <= 0:
-                return {"queued": 0, "reason": "Nothing to queue (limit is 0)."}
-            queued, pacer, api = 0, _Pacer(store), None
+                return out(0, "Nothing to queue (limit is 0).")
+            queued, skipped, pacer, api = 0, 0, _Pacer(store), None
             rows = store.apply_candidates(_applyable_sources())
             for row in rows:
                 if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
                     api = api or apply_api()
-                    v, why = _preflight(api, row)
+                    v, r = _preflight(api, row)
                     if v:
-                        store.set_verdict(row["id"], v, why)
-                        row["apply_verdict"], row["apply_reason"] = v, why
+                        store.set_verdict(row["id"], v, r)
+                        row["apply_verdict"], row["apply_reason"] = v, r
             for row in sorted(rows, key=apply_rank, reverse=True):
                 if queued >= n:
                     break
                 if pacer.why_not(row):
+                    skipped += 1
                     continue
-                if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto"):
+                if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", stage=0):
                     pacer.take(row)
                     queued += 1
             if not queued:
-                return {"queued": 0, "reason": "No new strong matches that can be applied to automatically yet."}
+                if skipped:
+                    return out(0, f"Nothing to queue right now: {skipped} strong match(es) wait for a company cooldown, were "
+                                  "already applied to on another board, or must be applied to on the site itself.")
+                return out(0, "No new strong matches that can be applied to automatically yet.")
             store.set_setting("initial_apply_started", True)
-            how = "applying and submitting when every answer is known" if mode == "auto" else \
-                "filling each form for you to check and submit"
-            return {"queued": queued, "reason": f"Queued {queued} job(s): {how}."}
+            how = ("applying in the background and submitting only when every answer is known (never on a CAPTCHA)"
+                   if mode == "auto" else "filling each form for you to check and submit")
+            try:
+                store.log_event("info", f"auto apply: queued {queued} waiting job(s)" + (f" ({why})" if why else ""))
+            except Exception:
+                pass
+            return out(queued, f"Queued {queued} job(s): {how}.")
         except Exception as e:
             try:
                 store.log_event("error", f"initial apply failed: {type(e).__name__}")
             except Exception:
                 pass
-            return {"queued": 0, "reason": f"Could not start applying: {type(e).__name__}."}
+            return out(0, f"Could not start applying: {type(e).__name__}.")
+
+
+def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None) -> dict:
+    """The Start page button: kick_auto_apply in the calling thread. -> {"queued": int, "reason": str}."""
+    r = kick_auto_apply(store, profile, reason="start button", wait=None, limit=limit)
+    return {"queued": r["queued"], "reason": r["reason"]}
 
 
 # ------------------------------------------------------------------------------------------- apply statistics
 def apply_stats(store) -> dict:
     """What jobwatch did by itself, from the latest application row per job plus the stored apply verdicts:
-    {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed, total}. Never raises."""
+    {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed, total} plus the live queue: applying_now (jobs being
+    applied right now, all lanes) and waiting (queued, not started); those two are not part of total. Never raises."""
     try:
         c = store.latest_status_counts()
     except Exception:
@@ -1130,16 +1022,26 @@ def apply_stats(store) -> dict:
     d = {"auto_submitted": int(c.get("SUBMITTED", 0)), "filled_waiting": int(c.get("FILLED", 0)),
          "needs_you": int(c.get("NEEDS_HUMAN", 0)), "alert_only": alert_only, "unconfirmed": int(c.get("UNCONFIRMED", 0))}
     d["total"] = sum(d.values())
+    try:
+        st = APPLY.status()
+        d["applying_now"], d["waiting"] = int(st["running"]), int(st["queued"])
+    except Exception:
+        d["applying_now"], d["waiting"] = 0, 0
     return d
 
 
 # ----------------------------------------------------------------------------------------------------- pacing
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
-                  "max_apply_per_day": (0, 100)}
+                  "max_apply_per_day": (0, 100), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1)}
+_PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
+_PACING_LABELS = {"company_cooldown_days": "Company cooldown (days)", "apply_gap_min": "Shortest gap (seconds)",
+                  "apply_gap_max": "Longest gap (seconds)", "max_apply_per_day": "Applications per day",
+                  "apply_workers": "Applications at the same time", "apply_headless": "Background browser (headless)",
+                  "strict_captcha": "Strict CAPTCHA rule"}
 
 
 def _pacing(store) -> dict:
-    """Cooldown and gap settings with defaults (bad stored values fall back to the default)."""
+    """Cooldown, gap and Auto-mode apply settings with defaults (bad stored values fall back to the default)."""
     out = {}
     for k, default in PACING_DEFAULTS.items():
         lo, hi = _PACING_LIMITS[k]
@@ -1154,7 +1056,9 @@ def _pacing(store) -> dict:
 
 
 def get_pacing(store, profile: Optional[Profile] = None) -> dict:
-    """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "max_apply_per_day"}."""
+    """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_workers" (1-6: unattended applications at the same
+    time in Auto mode), "apply_headless" (0/1: those run in a headless browser), "strict_captcha" (0/1: 1 = never auto-submit a
+    form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "max_apply_per_day"}."""
     d = _pacing(store)
     if profile is None:
         profile = load_profile() if profile_exists() else Profile()
@@ -1162,19 +1066,28 @@ def get_pacing(store, profile: Optional[Profile] = None) -> dict:
     return d
 
 
+def _switch(v):
+    if isinstance(v, bool):
+        return int(v)
+    t = str(v).strip().lower()
+    return {"on": 1, "true": 1, "yes": 1, "off": 0, "false": 0, "no": 0}.get(t, v)
+
+
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
-                max_apply_per_day=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..100 per day) and persist; None keeps a value. Raises ValueError with a
-    plain sentence (nothing is saved) when a value is invalid. Returns the new get_pacing() dict."""
+                max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None) -> dict:
+    """Validate (0..60 days, 0..600 s, min <= max, 0..100 per day, 1..6 workers, 0/1 switches) and persist; None (or blank)
+    keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
+    saved) when a value is invalid. Returns the new get_pacing() dict."""
     cur = get_pacing(store, profile)
     given = {"company_cooldown_days": company_cooldown_days, "apply_gap_min": apply_gap_min, "apply_gap_max": apply_gap_max,
-             "max_apply_per_day": max_apply_per_day}
-    labels = {"company_cooldown_days": "Company cooldown (days)", "apply_gap_min": "Shortest gap (seconds)",
-              "apply_gap_max": "Longest gap (seconds)", "max_apply_per_day": "Applications per day"}
+             "max_apply_per_day": max_apply_per_day, "apply_workers": apply_workers, "apply_headless": apply_headless,
+             "strict_captcha": strict_captcha}
     new = dict(cur)
     for k, v in given.items():
         if v is None or (isinstance(v, str) and not v.strip()):
             continue
+        if k in _PACING_SWITCHES:
+            v = _switch(v)
         lo, hi = _PACING_LIMITS[k]
         try:
             f = float(str(v).strip())
@@ -1182,9 +1095,13 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
                 raise ValueError
             n = int(f)
         except (TypeError, ValueError, OverflowError):
-            raise ValueError(f"{labels[k]} must be a whole number.") from None
+            if k in _PACING_SWITCHES:
+                raise ValueError(f"{_PACING_LABELS[k]} must be on (1) or off (0).") from None
+            raise ValueError(f"{_PACING_LABELS[k]} must be a whole number.") from None
         if not lo <= n <= hi:
-            raise ValueError(f"{labels[k]} must be between {lo} and {hi}.")
+            if k in _PACING_SWITCHES:
+                raise ValueError(f"{_PACING_LABELS[k]} must be on (1) or off (0).")
+            raise ValueError(f"{_PACING_LABELS[k]} must be between {lo} and {hi}.")
         new[k] = n
     if new["apply_gap_min"] > new["apply_gap_max"]:
         raise ValueError("The shortest gap cannot be longer than the longest gap.")
@@ -1199,7 +1116,8 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
             save_profile(disk)
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
-                                "{max_apply_per_day} per day".format(**new))
+                                "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "
+                                "strict CAPTCHA {strict_captcha}".format(**new))
     except Exception:
         pass
     return get_pacing(store, profile)

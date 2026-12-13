@@ -1,0 +1,160 @@
+/* Native dialogs: command palette, shortcut help, confirm. Entry via @starting-style, exit via allow-discrete. */
+@layer components {
+  .dialog {
+    inline-size: min(34rem, calc(100vw - 2 * var(--s-4)));
+    max-block-size: min(80vh, 44rem);
+    padding: 0;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-2);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    opacity: 0;
+    translate: 0 8px;
+    transition: opacity var(--dur-slow) var(--ease), translate var(--dur-slow) var(--ease),
+      overlay var(--dur-slow) allow-discrete, display var(--dur-slow) allow-discrete;
+
+    &[open] {
+      opacity: 1;
+      translate: 0 0;
+
+      @starting-style { opacity: 0; translate: 0 8px; }
+    }
+
+    &::backdrop {
+      background: oklch(20% .02 55 / 0);
+      transition: background-color var(--dur-slow) var(--ease), overlay var(--dur-slow) allow-discrete,
+        display var(--dur-slow) allow-discrete;
+    }
+
+    &[open]::backdrop {
+      background: oklch(20% .02 55 / .34);
+
+      @starting-style { background: oklch(20% .02 55 / 0); }
+    }
+  }
+
+  .dialog__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-4);
+    padding: var(--s-3) var(--s-3) var(--s-3) var(--s-5);
+    border-block-end: 1px solid var(--rule);
+  }
+
+  .dialog__title { font-size: var(--t-l); }
+
+  .dialog__close { display: contents; }
+
+  .dialog__text { margin-block-start: var(--s-3); color: var(--ink-2); max-width: 52ch; }
+
+  .dialog__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--s-2);
+    margin-block-start: var(--s-6);
+  }
+
+  .dialog__foot {
+    padding: var(--s-2) var(--s-4);
+    border-block-start: 1px solid var(--rule);
+    color: var(--ink-3);
+    font-size: var(--t-xs);
+
+    & kbd { font-size: 10.5px; }
+  }
+
+  .dialog--confirm {
+    inline-size: min(28rem, calc(100vw - 2 * var(--s-4)));
+
+    & form { padding: var(--s-5) var(--s-5) var(--s-4); }
+  }
+
+  .dialog--palette {
+    inline-size: min(38rem, calc(100vw - 2 * var(--s-4)));
+    margin-block-start: 12vh;
+  }
+
+  .palette { display: grid; }
+
+  .palette__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    padding-inline: var(--s-4);
+    border-block-end: 2px solid var(--rule);
+    color: var(--ink-3);
+
+    &:focus-within { border-block-end-color: var(--signal); color: var(--ink); }
+  }
+
+  .palette__input {
+    flex: 1;
+    min-inline-size: 0;
+    min-block-size: 3.25rem;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--t-m);
+
+    &:focus, &:focus-visible { outline: none; }
+  }
+
+  .palette__list {
+    max-block-size: 50vh;
+    overflow-y: auto;
+    padding: var(--s-2);
+    list-style: none;
+    overscroll-behavior: contain;
+
+    &:empty { display: none; }
+  }
+
+  .palette__item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-4);
+    min-block-size: var(--control-h);
+    padding: var(--s-1) var(--s-3);
+    border-radius: var(--r-1);
+    cursor: pointer;
+
+    &:hover { background: var(--wash); }
+
+    &[aria-selected="true"] { background: var(--ink); color: var(--paper); }
+    &[aria-selected="true"] .palette__hint { color: color-mix(in oklch, var(--paper) 72%, var(--ink)); }
+  }
+
+  .palette__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .palette__hint {
+    flex: none;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .palette__empty { padding: var(--s-4) var(--s-3); color: var(--ink-3); font-size: var(--t-s); }
+
+  .keys {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: var(--s-3) var(--s-6);
+    padding: var(--s-5);
+
+    & dt { text-align: end; white-space: nowrap; }
+    & dd { color: var(--ink-2); }
+  }
+
+  .keys__or { color: var(--ink-3); font-size: var(--t-xs); }
+
+  @media (forced-colors: active) {
+    .palette__item[aria-selected="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  }
+}

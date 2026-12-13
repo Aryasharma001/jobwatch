@@ -1,0 +1,81 @@
+/* companies page: layout and page-specific rules only; shared pieces live in components/. */
+@layer pages {
+  .co__text { max-width: var(--prose); margin-block-end: var(--s-4); color: var(--ink-2); }
+
+  .co__limit { color: var(--ink-3); font-size: var(--t-s); }
+
+  .co__token { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+  .co__form { display: grid; gap: var(--s-4); max-inline-size: 40rem; }
+
+  .co__panels {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: var(--s-7) var(--s-8);
+    align-items: start;
+  }
+
+  /* result pages: one ruled row per pasted line or company name */
+  .results { max-inline-size: 52rem; list-style: none; border-block-start: 1px solid var(--rule-strong); }
+
+  .result { display: grid; gap: var(--s-2); padding-block: var(--s-4); border-block-end: 1px solid var(--rule); }
+
+  .result__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); }
+
+  .result__name { overflow-wrap: anywhere; }
+
+  .result__msg { max-width: var(--prose); color: var(--ink-2); overflow-wrap: anywhere; }
+
+  .result__boards { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  .result__jobs {
+    display: grid;
+    gap: var(--s-2);
+    padding-inline-start: var(--s-4);
+    border-inline-start: 1px solid var(--rule-strong);
+    list-style: none;
+    font-size: var(--t-s);
+  }
+
+  .result__back { margin-block-start: var(--s-6); }
+
+  /* under 700px the watchlist table reflows to one labelled block per company */
+  @media (max-width: 699.98px) {
+    .co__list .ledger-wrap { max-block-size: none; overflow: visible; }
+
+    .co__list .ledger, .co__list .ledger tbody { display: block; }
+
+    .co__list .ledger thead {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .co__list .ledger tr { display: block; padding-block: var(--s-3); border-block-end: 1px solid var(--rule-strong); }
+
+    .co__list .ledger td,
+    .co__list .ledger td:first-child {
+      display: grid;
+      grid-template-columns: 5.5rem minmax(0, 1fr);
+      gap: var(--s-2);
+      padding: var(--s-1) var(--s-3);
+      border: 0;
+    }
+
+    .co__list .ledger td::before {
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+      font-size: var(--t-label);
+      letter-spacing: var(--track-label);
+      text-transform: uppercase;
+    }
+
+    .co__list .ledger td:nth-child(1)::before { content: "Company"; }
+    .co__list .ledger td:nth-child(2)::before { content: "Source"; }
+    .co__list .ledger td:nth-child(3)::before { content: "Board"; }
+    .co__list .ledger td:nth-child(4)::before { content: "Watching"; }
+    .co__list .ledger td:nth-child(5)::before { content: "Actions"; }
+  }
+}

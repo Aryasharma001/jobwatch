@@ -1,0 +1,94 @@
+/* start page: the first run as a ruled, numbered ledger of five steps, the setup checklist and the "what jobwatch did by
+   itself" split. Signal colour only for what needs the user (a missing checklist item, a blocked Start button). */
+@layer pages {
+  .journey { max-inline-size: 58rem; }
+
+  .journey__steps { list-style: none; border-block-start: 1px solid var(--rule-strong); }
+
+  .journey__step {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+    gap: var(--s-4);
+    padding-block: var(--s-5) var(--s-6);
+    border-block-end: 1px solid var(--rule);
+  }
+
+  .journey__num {
+    color: var(--ink-3);
+    font-family: var(--font-display);
+    font-size: var(--t-xl);
+    line-height: 1;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  .journey__step--done .journey__num { color: var(--fit-strong); }
+  .journey__step--current .journey__num { color: var(--ink); }
+  .journey__step--todo .journey__title { color: var(--ink-2); }
+
+  .journey__main { min-inline-size: 0; }
+
+  .journey__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s-2) var(--s-3);
+    margin-block-end: var(--s-3);
+  }
+
+  .journey__title { font-size: var(--t-l); }
+
+  .journey__body { display: grid; gap: var(--s-3); max-inline-size: 46rem; }
+
+  .journey__progress { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-s); font-variant-numeric: tabular-nums; }
+
+  .journey__sub { margin-block-start: var(--s-4); font-size: var(--t-m); }
+
+  .journey__why { color: var(--signal); font-size: var(--t-s); font-weight: 560; }
+
+  .journey__live { color: var(--ink-2); font-size: var(--t-s); }
+
+  .journey__mode { gap: var(--s-3); margin-block-start: var(--s-4); }
+
+  .checklist { list-style: none; border-block-start: 1px solid var(--rule); }
+
+  .checklist__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-3);
+    padding: var(--s-2);
+    border-block-end: 1px solid var(--rule);
+    font-size: var(--t-s);
+
+    &.is-attention { background: var(--signal-wash); }
+    & > .stamp { min-inline-size: 5.5rem; justify-content: center; }
+  }
+
+  .checklist__label { flex: 1 1 12rem; }
+  .checklist__fix { font-weight: 560; }
+
+  .split { list-style: none; margin-block-end: var(--s-4); border-block-start: 1px solid var(--rule); }
+
+  .split__row {
+    display: grid;
+    grid-template-columns: minmax(15rem, auto) minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--s-1) var(--s-5);
+    padding-block: var(--s-3);
+    border-block-end: 1px solid var(--rule);
+  }
+
+  .split__link {
+    text-decoration: none;
+
+    &:hover { text-decoration: underline; }
+    & strong { margin-inline-end: var(--s-1); font-family: var(--font-mono); font-size: var(--t-m); font-variant-numeric: tabular-nums; }
+  }
+
+  .split__note { color: var(--ink-3); font-size: var(--t-s); }
+
+  @container stage (max-width: 40rem) {
+    .journey__step { grid-template-columns: 2.25rem minmax(0, 1fr); gap: var(--s-3); }
+    .split__row { grid-template-columns: minmax(0, 1fr); }
+  }
+}

@@ -1,0 +1,135 @@
+/* Feedback: empty states, flash and notice, the alert feed, toasts (created by toast.js). */
+@layer components {
+  .empty {
+    display: grid;
+    justify-items: start;
+    gap: var(--s-2);
+    padding: var(--s-8) var(--s-1);
+    border-block: 1px dashed var(--rule-strong);
+  }
+
+  .empty__what { color: var(--ink); font-family: var(--font-display); font-size: var(--t-l); line-height: 1.25; }
+  .empty__todo { max-width: 54ch; color: var(--ink-2); }
+  .empty__action { margin-block-start: var(--s-3); }
+
+  .flash, .notice {
+    --edge: var(--ink-3);
+
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s-3);
+    margin-block-end: var(--s-6);
+    padding: var(--s-3) var(--s-4);
+    border: 1px solid var(--rule);
+    border-inline-start: 3px solid var(--edge);
+    border-radius: var(--r-1);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--t-s);
+
+    & > .icon { margin-block-start: 2px; color: var(--edge); }
+  }
+
+  .flash--info, .notice--info { --edge: var(--ink-3); }
+  .flash--ok, .notice--ok { --edge: var(--fit-strong); }
+  .flash--warn, .notice--warn { --edge: var(--signal); background: var(--signal-wash); }
+
+  .notice { background: transparent; margin-block-end: var(--s-4); }
+
+  .flash__text { max-width: var(--prose); }
+
+  .alerts { list-style: none; border-block-start: 1px solid var(--rule-strong); }
+
+  .alert {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+    column-gap: var(--s-3);
+    padding-block: var(--s-2);
+    border-block-end: 1px solid var(--rule);
+    font-size: var(--t-s);
+  }
+
+  .alert__when {
+    grid-row: span 2;
+    padding-block-start: 1px;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .alert__title { font-weight: 600; overflow-wrap: anywhere; }
+  .alert__msg { grid-column: 2; color: var(--ink-2); overflow-wrap: anywhere; }
+
+  .alert--soft .alert__when { color: var(--ink-3); }
+  .alert--loud .alert__when { color: var(--signal); font-weight: 600; }
+
+  .alert--empty { display: block; padding-block: var(--s-4); color: var(--ink-3); }
+
+  .toasts {
+    position: fixed;
+    inset-block-end: var(--s-5);
+    inset-inline-end: var(--s-5);
+    z-index: 60;
+    display: grid;
+    gap: var(--s-2);
+    inline-size: min(24rem, calc(100vw - 2 * var(--s-4)));
+    pointer-events: none;
+  }
+
+  .toast {
+    --edge: var(--ink-3);
+
+    position: relative;
+    display: grid;
+    gap: 2px;
+    padding: var(--s-3) calc(var(--target) + var(--s-2)) var(--s-3) var(--s-4);
+    border: 1px solid var(--rule-strong);
+    border-inline-start: 3px solid var(--edge);
+    border-radius: var(--r-2);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    font-size: var(--t-s);
+    pointer-events: auto;
+    cursor: pointer;
+    transition: opacity var(--dur-slow) var(--ease), translate var(--dur-slow) var(--ease);
+
+    @starting-style { opacity: 0; translate: 0 10px; }
+  }
+
+  .toast--soft, .toast--info { --edge: var(--ink-3); }
+  .toast--loud, .toast--warn { --edge: var(--signal); }
+  .toast--ok { --edge: var(--fit-strong); }
+  .toast--loud { background: var(--signal-wash); }
+
+  .toast__title { font-weight: 620; overflow-wrap: anywhere; }
+  .toast__msg { color: var(--ink-2); overflow-wrap: anywhere; }
+  .toast__link { justify-self: start; margin-block-start: var(--s-1); font-weight: 560; }
+
+  .toast__close {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-end: 4px;
+    display: grid;
+    place-items: center;
+    inline-size: var(--target);
+    block-size: var(--target);
+    border: 0;
+    border-radius: var(--r-1);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: 1.125rem;
+    line-height: 1;
+
+    &:hover { background: var(--wash); color: var(--ink); }
+  }
+
+  @media (max-width: 699.98px) {
+    .toasts { inset-block-end: calc(var(--bar-h) + var(--s-3)); inset-inline: var(--s-3); inline-size: auto; }
+  }
+
+  @media (forced-colors: active) {
+    .flash, .notice, .toast { border-inline-start-color: Highlight; }
+  }
+}

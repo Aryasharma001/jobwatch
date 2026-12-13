@@ -133,7 +133,9 @@ class SettingsTests(WebBase):
 
     def test_adzuna_key_is_password_field_stored_via_engine_and_never_echoed(self):
         _, _, body = self.get("/settings")
-        self.assertRegex(body, r'name="app_key" type="password"')
+        key = re.search(r'<input[^>]*\bname="app_key"[^>]*>', body).group(0)
+        self.assertIn('type="password"', key)
+        self.assertIn('value=""', key)
         self.assertIn("not set", body)
         s, h, rbody = self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})
         self.assertEqual(s, 303)
@@ -165,7 +167,8 @@ class SettingsTests(WebBase):
     def test_pacing_form_values_and_save(self):
         _, _, body = self.get("/settings")
         for k, v in self.pacing.items():
-            self.assertRegex(body, rf'name="{k}"[^>]*value="{v}"')
+            tag = re.search(rf'<input[^>]*\bname="{k}"[^>]*>', body).group(0)
+            self.assertIn(f'value="{v}"', tag, k)
         s, h, _ = self.post("/settings/pacing", {"company_cooldown_days": "3", "apply_gap_min": "30", "apply_gap_max": "90",
                                                  "max_apply_per_day": "5"})
         self.assertEqual((s, h["Location"]), (303, "/settings#pacing"))
@@ -242,7 +245,7 @@ class VerdictTests(WebBase):
         self._jobs()
         self._patch_store()
         _, _, body = self.get("/jobs?tier=all")
-        self.assertIn('class="vd vd-auto" title="why &lt;auto&gt;">Auto<', body)
+        self.assertIn('class="stamp stamp--ok" title="why &lt;auto&gt;">Auto<', body)     # verdict stamp with the reason
         self.assertIn(">Apply yourself<", body)
         self.assertIn('name="verdict"', body)
         _, _, body = self.get("/jobs?tier=all&verdict=alert")
@@ -284,8 +287,9 @@ class StatsCardTests(WebBase):
                 for k in ("auto_submitted", "filled_waiting", "needs_you", "unconfirmed", "alert_only"):
                     self.assertIn(f"<strong>{STATS[k]}</strong>", body, (path, k))
                 self.assertIn("stay with you", body)
-                self.assertNotIn("98", body)
-                self.assertNotIn("%", re.sub(r"%[0-9A-Fa-f]{2}", "", body.split('id="stats-card"')[1].split("</section>")[0]))
+                card = body.split('id="stats-card"')[1].split("</section>")[0]
+                self.assertNotIn("98", card)     # (scoped to the card: content-hashed asset URLs may contain any digits)
+                self.assertNotIn("%", re.sub(r"%[0-9A-Fa-f]{2}", "", card))
 
     def test_card_left_out_when_engine_lacks_it_or_fails(self):
         with patch_engine(apply_stats=None):

@@ -1,0 +1,155 @@
+/* The wire: [fit 96px | main | chips | age 64px | actions], hairlines, signal margin bar on new jobs. */
+@layer components {
+  .wire {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) auto 64px auto;
+    column-gap: var(--s-4);
+    list-style: none;
+    border-block-start: 1px solid var(--rule-strong);
+  }
+
+  /* rows share the list's columns through subgrid, so chips, age and actions line up down the whole wire */
+  .wire__row {
+    position: relative;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    min-block-size: 3.75rem;
+    padding: var(--s-3) var(--s-2) var(--s-3) var(--s-4);
+    border-block-end: 1px solid var(--rule);
+    transition: background-color var(--dur) var(--ease);
+
+    &:hover { background: var(--wash); }
+    &:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+    &[aria-current="true"] { background: var(--sunken); }
+
+    &[aria-current="true"]::after {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      inline-size: 2px;
+      background: var(--ink);
+    }
+  }
+
+  @supports not (grid-template-columns: subgrid) {
+    .wire__row { grid-template-columns: 96px minmax(0, 1fr) auto 64px auto; column-gap: var(--s-4); }
+    .wire--compact .wire__row { grid-template-columns: 96px minmax(0, 1fr) 64px auto; }
+  }
+
+  .wire__row--new::before {
+    content: "";
+    position: absolute;
+    inset-block: -1px;
+    inset-inline-start: 0;
+    inline-size: 3px;
+    background: var(--signal);
+  }
+
+  .wire__fit { grid-column: 1; }
+
+  .wire__main { grid-column: 2; min-width: 0; }
+
+  .wire__title {
+    display: block;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -.005em;
+    text-decoration-color: transparent;
+    overflow-wrap: anywhere;
+
+    &:hover { text-decoration-color: currentColor; }
+    &:visited { color: var(--ink-2); }
+  }
+
+  .wire__row--new .wire__title { font-weight: 680; }
+
+  .wire__row--muted .wire__title { color: var(--ink-3); }
+
+  .wire__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 .9em;
+    margin-block-start: 3px;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    line-height: 1.45;
+
+    & > span { overflow-wrap: anywhere; }
+    & > span + span::before { content: "/"; margin-inline-end: .9em; color: var(--rule-strong); }
+  }
+
+  .wire__company { color: var(--ink-2); }
+  .wire__loc, .wire__src { color: var(--ink-3); }
+
+  .wire__chips {
+    grid-column: 3;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    max-inline-size: 20rem;
+  }
+
+  .wire__age {
+    grid-column: 4;
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wire__actions {
+    grid-column: 5;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease);
+  }
+
+  .wire__row:hover .wire__actions,
+  .wire__row:focus-within .wire__actions,
+  .wire__row[aria-current="true"] .wire__actions { opacity: 1; }
+
+  @media (hover: none) {
+    .wire__actions { opacity: 1; }
+  }
+
+  .wire--compact { grid-template-columns: 96px minmax(0, 1fr) 64px auto; }
+  .wire--compact .wire__chips { display: none; }
+  .wire--compact .wire__age { grid-column: 3; }
+  .wire--compact .wire__actions { grid-column: 4; }
+
+  @container stage (max-width: 760px) {
+    .wire, .wire--compact { display: block; }
+
+    .wire__row, .wire--compact .wire__row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "fit age" "main main" "chips actions";
+      gap: var(--s-2) var(--s-4);
+    }
+
+    .wire__fit { grid-area: fit; }
+    .wire__main { grid-area: main; }
+    .wire__chips, .wire--compact .wire__chips {
+      grid-area: chips;
+      display: flex;
+      justify-content: flex-start;
+      max-inline-size: none;
+    }
+    .wire__age, .wire--compact .wire__age { grid-area: age; }
+    .wire__actions, .wire--compact .wire__actions { grid-area: actions; justify-self: end; opacity: 1; }
+  }
+
+  @media (forced-colors: active) {
+    .wire__row--new::before { background: Highlight; }
+    .wire__row[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
+}

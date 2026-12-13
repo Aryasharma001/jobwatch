@@ -165,6 +165,10 @@ path), **Settings/Logs** (interval, test alert, insecure toggle, recent events).
 Instahyre) appear as generated deep-link search buttons built from the profile. Bind to 127.0.0.1 only. Mutating routes use POST and a
 per-process CSRF token. The UI must always show what it is doing (checking / waiting with countdown / applying).
 
+**Web structure now:** `docs/UI_DESIGN.md` is the binding description of `web/` (server, routing, assets, events, `routes/`, `views/`,
+`ui/` kit, `static/`), its security headers and its quality gates. The legacy renderer `web/pages.py` (and `static/style.css`,
+`static/app.js`) is gone; HTML is built only through `web/ui/html.py` (escaping by construction) in `views/<area>.py`.
+
 ## Cross-module data flow
 `scheduler -> engine.run_watch_cycle -> sources.fetch_company -> matching.score -> Store.upsert_jobs -> (new jobs) -> notify -> [auto]
 apply.runner.run_apply -> Store.set_application`. The UI reads only from `Store` and calls `engine`/`apply` for actions.
@@ -415,3 +419,42 @@ by category (captcha, code, essay, unknown question, other) with the reason text
 (Auto / You click Submit / Apply yourself) with the reason as title text, `verdict` filter; Applications page shows UNCONFIRMED with
 "check the confirmation email or the employer's page"; a stats card ("what jobwatch did by itself") on Dashboard and /start using
 `apply_stats`, with the honest split and no inflated wording.
+
+## Auto mode: parallel unattended applying (engine + apply runner)
+Auto mode starts applying as soon as it is enabled (the web layer calls `kick_auto_apply` on profile save), after every market
+sweep and at the end of every watch cycle. Order: the strong fits already waiting first, then new strong fits found later.
+Only strong jobs are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
+when every required question is answered and filled, never on a CAPTCHA.
+```python
+# engine.py
+def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None = 2.0, limit: int | None = None) -> dict
+    # -> {"queued": int, "reason": str, "started": bool}. Off -> refused (started False); checklist incomplete -> refused with the
+    # missing items; Review -> queues to the visible assist lane (like start_initial_apply); Auto -> queues every eligible waiting
+    # strong job (apply_candidates, alert verdicts / company cooldown / cross-board duplicates skipped, daily cap) as stage 0 on
+    # the unattended lane. Runs in a background thread and waits at most `wait` s (None = inline); started True = the queueing
+    # pass ran or is still running. Lock-protected, idempotent, sets "initial_apply_started" when it queued anything.
+def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button: kick_auto_apply inline -> {"queued", "reason"}
+# settings (get_pacing / save_pacing keywords; older callers that only send the first four keep working)
+#   apply_workers 1..6 (default 3): unattended applications at the same time
+#   apply_headless 0/1 (default 1): unattended runs use a headless browser
+#   strict_captcha 0/1 (default 0): 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one;
+#                                   0 = an invisible/score-based CAPTCHA that never shows a challenge does not block, a visible one always does
+# journey()["apply"] adds "applying_now", "waiting", "parallel"; apply_stats() adds "applying_now", "waiting" (not in "total").
+
+# applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
+APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui", stage: int = 1) -> bool
+    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, priority (stage, -apply_rank, sequence);
+    # a stage 1 job starts only when no stage 0 job is queued or running. Everything else -> ASSIST lane: one visible browser,
+    # FIFO, waits for the human. Random gap apply_gap_min..max per thread between its consecutive automatic applications.
+APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane", "worker", "job_id", "label", "since", "detail"}],
+                   "lanes": {"unattended": {"running", "queued", "threads", "max_threads"}, "assist": {"running", "queued"}}}
+
+# apply/runner.py
+def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, unattended=False, strict_captcha=False)
+    # unattended: never waits for a human; per-run throwaway browser profile (deleted afterwards, also on errors; the shared
+    # persistent profile can only be open in one browser at a time); preflight "assist" -> NEEDS_HUMAN without opening a browser;
+    # CAPTCHA / human-verification page, emailed security code step (also after our Submit click: stop, no retry, no second
+    # click), or any unfilled field -> NEEDS_HUMAN at once. No mode ever clicks or solves a CAPTCHA widget.
+    # NEEDS_HUMAN notes: "missing: <what> [<category>]" (captcha | code | unfilled field | needs review | question categories).
+```
+The human finishes NEEDS_HUMAN jobs through the existing assist flow (job page / Needs you), which runs in the assist lane.

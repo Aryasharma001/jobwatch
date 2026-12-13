@@ -1,0 +1,85 @@
+/* welcome page: an editorial single column. Big serif headline, four numbered ledger steps, the optimal setup as a ruled
+   definition list, the plain limits. Layout and page-specific rules only; shared pieces live in components/. */
+@layer pages {
+  .welcome { max-inline-size: 52rem; }
+
+  .welcome .page-head__title { max-inline-size: 18ch; font-size: clamp(2.25rem, 1.5rem + 3vw, 3.75rem); }
+
+  .welcome__fine {
+    max-inline-size: var(--prose);
+    margin-block: calc(-1 * var(--s-5)) var(--s-9);
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    letter-spacing: .02em;
+  }
+
+  .welcome__steps { list-style: none; border-block-start: 1px solid var(--rule); }
+
+  .welcome__step {
+    display: grid;
+    grid-template-columns: 4.5rem minmax(0, 1fr);
+    gap: var(--s-5);
+    padding-block: var(--s-5);
+    border-block-end: 1px solid var(--rule);
+  }
+
+  .welcome__num {
+    color: var(--ink-3);
+    font-family: var(--font-display);
+    font-size: var(--t-xl);
+    line-height: 1;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  .welcome__step-title { margin-block-end: var(--s-2); font-size: var(--t-l); }
+
+  .welcome__step-body p { max-inline-size: var(--prose); color: var(--ink-2); }
+
+  .welcome__tips {
+    display: grid;
+    grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr);
+    border-block-start: 1px solid var(--rule);
+
+    & dt, & dd { padding-block: var(--s-3); border-block-end: 1px solid var(--rule); }
+    & dt { padding-inline-end: var(--s-5); font-weight: 620; }
+    & dd { max-inline-size: var(--prose); color: var(--ink-2); }
+  }
+
+  .welcome__limits {
+    max-inline-size: 46rem;
+    list-style: none;
+    border-block-start: 1px solid var(--rule);
+
+    & li {
+      position: relative;
+      padding: var(--s-3) 0 var(--s-3) var(--s-6);
+      border-block-end: 1px solid var(--rule);
+      color: var(--ink-2);
+    }
+
+    & li::before {
+      content: "";
+      position: absolute;
+      inset-block-start: 1.45em;
+      inset-inline-start: 0;
+      inline-size: var(--s-4);
+      block-size: 1px;
+      background: var(--ink-3);
+    }
+  }
+
+  .welcome__end {
+    margin-block-start: var(--s-9);
+    padding-block-start: var(--s-5);
+    border-block-start: 3px double var(--rule-strong);
+    font-family: var(--font-display);
+    font-size: var(--t-m);
+  }
+
+  @container stage (max-width: 40rem) {
+    .welcome__step { grid-template-columns: 2.75rem minmax(0, 1fr); gap: var(--s-3); }
+    .welcome__tips { grid-template-columns: minmax(0, 1fr); }
+    .welcome__tips dt { padding-block-end: 0; border-block-end: 0; }
+  }
+}

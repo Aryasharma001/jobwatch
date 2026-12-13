@@ -1,0 +1,30 @@
+/* Minimal modern reset: predictable boxes, no default margins, media that never overflows, forms that inherit type. */
+@layer reset {
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    tab-size: 4;
+  }
+
+  body, h1, h2, h3, h4, h5, h6, p, figure, blockquote, dl, dd, ol, ul, pre, fieldset { margin: 0; }
+
+  ol, ul { padding: 0; }
+
+  img, svg, video, canvas { display: block; max-width: 100%; }
+
+  svg { overflow: visible; }
+
+  input, button, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+
+  button { cursor: pointer; }
+
+  textarea { resize: vertical; }
+
+  table { border-collapse: collapse; }
+
+  dialog { padding: 0; }
+
+  [popover] { margin: 0; }
+}

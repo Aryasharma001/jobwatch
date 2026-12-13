@@ -1,0 +1,175 @@
+"""Profile and answers (/profile): ruled sections with the index, every legacy field, the domain tools (add / remove / re-detect /
+mode), the remembered answers, escaping, and the POST flows (save, tri-state answers, Auto kick, domain actions)."""
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from jobwatch import engine
+from jobwatch.web import app as webapp
+from jobwatch.web.routes import profile as routes
+from jobwatch.web.ui.context import Ctx
+from jobwatch.web.views import profile as view
+from jobwatch.web.views._profile_fields import ANSWER_BOOL, ANSWER_TEXT, AnswersForm, ProfileForm, domains_form
+
+from tests.web.helpers import HOSTILE, WebBase
+from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
+from tests.web.ui.lint import assert_clean_page, assert_no_injection, hostile
+
+LABELS = {"fintech": "Fintech", "health": "Health", "gaming": "Gaming"}
+PROFILE_FIELDS = ("current_title", "yoe", "past_employers", "families", "locations", "allow_remote", "allow_intern", "exclude_words",
+                  "auto_mode", "max_apply_per_day", "ans_present", "ans_resume_path", "ans_cover_letter_path", "ans_consent")
+
+
+class ProfileScenarios(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pages = scenario_pages(["/profile"])
+
+    def test_every_scenario_renders_clean(self):
+        for (sc, _p), (status, _h, body) in self.pages.items():
+            with self.subTest(scenario=sc):
+                self.assertEqual(status, 200)
+                assert_ledger_page(self, body, sc)
+
+    def test_sections_index_and_fields(self):
+        body = self.pages[("full", "/profile")][2]
+        for anchor in ("about", "looking", "applying", "answers", "background", "rules"):
+            self.assertIn('href="#%s"' % anchor, body)
+            self.assertIn('id="%s"' % anchor, body)
+        self.assertRegex(body, r'<nav class="index" data-spy')
+        names = list(PROFILE_FIELDS) + ["ans_" + k for k, _l, _p in ANSWER_TEXT] + ["ans_" + k for k, _l in ANSWER_BOOL]
+        form = body.split('action="/profile"', 1)[1].split("</form>", 1)[0]
+        for name in names:
+            self.assertIn('name="%s"' % name, form, name)
+        self.assertIn("file found", body)
+        self.assertRegex(body, r'<option value="yes" selected>Yes</option>')       # authorized_to_work from the bank
+        self.assertIn("Fintech", body)
+        self.assertIn("Re-detect", body)
+
+    def test_domain_forms_are_enhanced_posts(self):
+        body = self.pages[("full", "/profile")][2]
+        forms = re.findall(r'<form method="post" action="/profile/domains"[^>]*>', body)
+        self.assertGreaterEqual(len(forms), 4)                       # 2 chips + add + re-detect + mode
+        self.assertTrue(all("data-enhance" in f for f in forms), forms)
+        for action in ("remove", "add", "redetect", "mode"):
+            self.assertIn('name="action" value="%s"' % action, body)
+
+
+class ProfileView(unittest.TestCase):
+    def test_hostile_everything(self):
+        bad = hostile("p")
+        vm = view.ProfileVM(
+            form=ProfileForm(current_title=bad, past_employers=bad, locations=bad, exclude_words=bad, families=(bad,)),
+            answers=AnswersForm(text={k: bad for k, _l, _p in ANSWER_TEXT}, resume_path=bad, cover_letter_path=bad),
+            domains=domains_form(["fintech"], {"fintech": bad, "health": bad}, "focus", False),
+            rules=view.rules_from([{"match": bad, "answer": bad}, {"match": "notice", "answer": "__skip__"},
+                                   {"match": "relocate", "answer": True}, "junk"]),
+            rules_total=4)
+        html = view.render(Ctx(token="t", flash=bad), vm)
+        assert_clean_page(html)
+        assert_no_injection(html)
+        self.assertIn("Remembered answers (4)", html)
+        self.assertIn("(skip)", html)
+        self.assertRegex(html, r'name="domain_mode" value="focus" checked')
+        self.assertNotRegex(html, r'name="domains_auto" value="1" checked')
+
+    def test_no_rules_is_an_honest_empty_state_and_no_taxonomy_hides_background(self):
+        html = view.render(Ctx(), view.ProfileVM(form=ProfileForm(), answers=AnswersForm()))
+        self.assertIn("No remembered answers yet.", html)
+        self.assertNotIn("Your background", html)
+        self.assertNotIn('href="#background"', html)
+
+    def test_rules_are_capped(self):
+        rules = view.rules_from([{"match": str(i), "answer": "a"} for i in range(80)])
+        self.assertEqual(len(rules), view.MAX_RULES)
+        html = view.render(Ctx(), view.ProfileVM(form=ProfileForm(), answers=AnswersForm(), rules=rules, rules_total=80))
+        self.assertIn("Showing the first 50 of 80.", html)
+
+    def test_resume_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "resume.pdf")
+            with open(f, "wb") as fh:
+                fh.write(b"%PDF-1.4")
+            self.assertEqual(routes.resume_state('"%s"' % f), "ok")           # quotes from "copy as path" are stripped
+            self.assertEqual(routes.resume_state(d), "missing")                # a directory is not a resume
+        self.assertEqual(routes.resume_state("  "), "empty")
+        self.assertEqual(routes.resume_state("/definitely/not/here.pdf"), "missing")
+
+
+class ProfileFlow(WebBase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(webapp, "domain_taxonomy", lambda: (tuple(LABELS), dict(LABELS)))
+        p.start()
+        self.addCleanup(p.stop)
+        r = mock.patch.object(engine, "rescore_async")
+        self.rescore = r.start()
+        self.addCleanup(r.stop)
+
+    def test_page_lints_with_hostile_profile_data(self):
+        self.apply.answers.update(first_name=HOSTILE, rules=[{"match": HOSTILE, "answer": HOSTILE}])
+        self.post("/profile", {"yoe": "4", "families": ["backend"], "locations": HOSTILE, "past_employers": HOSTILE,
+                               "current_title": HOSTILE})
+        body = self.get("/profile")[2]
+        assert_ledger_page(self, body)
+        self.assertNotIn(HOSTILE, body)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
+
+    def test_save_round_trip(self):
+        s, h, _ = self.post("/profile", {"yoe": "5.5", "families": ["backend", "data"], "locations": "Pune, Remote",
+                                         "allow_intern": "1", "exclude_words": "Sales, PHP", "auto_mode": "review",
+                                         "max_apply_per_day": "7", "ans_present": "1", "ans_city": "Pune",
+                                         "ans_authorized_to_work": "yes", "ans_needs_sponsorship": "no", "ans_adult": ""})
+        self.assertEqual((s, h["Location"]), (303, "/profile"))
+        p = engine.load_profile()
+        self.assertEqual((p.yoe, p.families, p.locations, p.allow_remote, p.allow_intern, p.exclude_words, p.max_apply_per_day),
+                         (5.5, ["backend", "data"], ["Pune", "Remote"], False, True, ["sales", "php"], 7))
+        a = self.apply.answers
+        self.assertEqual((a["city"], a["authorized_to_work"], a["needs_sponsorship"], a["adult"], a["consent"]),
+                         ("Pune", True, False, None, False))
+        self.assertEqual(self.page_flash(), "Saved.")
+        body = self.get("/profile")[2]
+        self.assertRegex(body, r'name="auto_mode" value="review" checked')
+        self.assertRegex(body, r'<input type="checkbox" name="allow_intern" value="1" checked>')
+
+    def test_review_mode_does_not_kick_but_auto_does(self):
+        with mock.patch.object(engine, "kick_auto_apply", create=True, return_value={"queued": 1, "reason": "Queued 1 job(s).",
+                                                                                      "started": True}) as kick:
+            self.post("/profile", {"yoe": "3", "auto_mode": "review"})
+            self.assertEqual(kick.call_count, 0)
+            self.post("/profile", {"yoe": "3", "auto_mode": "auto"})
+            self.assertEqual(kick.call_count, 1)
+        self.assertEqual(self.page_flash(), "Saved. Queued 1 job(s).")
+        with mock.patch.object(engine, "kick_auto_apply", create=True, side_effect=RuntimeError("secret")):
+            self.post("/profile", {"yoe": "3", "auto_mode": "auto"})
+        self.assertEqual(self.page_flash(), "Saved.")
+
+    def test_domain_actions_from_the_profile_page(self):
+        nxt = "/profile#background"
+        s, h, _ = self.post("/profile/domains", {"action": "add", "domain": "gaming", "next": nxt})
+        self.assertEqual((s, h["Location"]), (303, nxt))
+        self.assertIn("Added Gaming", self.page_flash())
+        body = self.get("/profile")[2]
+        self.assertIn("Remove Gaming", body)
+        self.assertNotIn('<option value="gaming">', body)
+        self.post("/profile/domains", {"action": "remove", "domain": "gaming", "next": nxt})
+        self.assertEqual(engine.load_profile().domains, [])
+        self.post("/profile/domains", {"action": "mode", "domain_mode": "off", "auto_present": "1", "domains_auto": "1", "next": nxt})
+        p = engine.load_profile()
+        self.assertEqual((p.domain_mode, p.domains_auto), ("off", True))
+        with mock.patch.object(engine, "refresh_domains", None, create=True):
+            self.post("/profile/domains", {"action": "redetect", "next": nxt})
+        self.assertIn("not available", self.page_flash())
+        self.assertEqual(self.post("/profile/domains", {"action": "explode"})[0], 404)
+
+    def test_requires_csrf(self):
+        for path in ("/profile", "/profile/domains"):
+            self.assertEqual(self.post(path, {"yoe": "3", "action": "mode"}, token=False)[0], 403, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

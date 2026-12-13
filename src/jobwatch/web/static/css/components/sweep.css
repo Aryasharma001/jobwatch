@@ -1,0 +1,135 @@
+/* Sweep status block: a pulsing signal dot while working, quiet otherwise. States are sweep--<state> classes. */
+@layer components {
+  .sweep {
+    --dot: var(--ink-3);
+
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--t-xs);
+  }
+
+  .sweep--waiting { --dot: var(--fit-strong); }
+  .sweep--checking, .sweep--applying, .sweep--error { --dot: var(--signal); }
+
+  .sweep__line { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+
+  .sweep__dot {
+    position: relative;
+    flex: none;
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 999px;
+    background: var(--dot);
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      border: 1px solid var(--dot);
+      opacity: 0;
+    }
+  }
+
+  .sweep--paused .sweep__dot { background: transparent; border: 1.5px solid var(--dot); }
+
+  .sweep--checking .sweep__dot::after,
+  .sweep--applying .sweep__dot::after { animation: sweep-pulse 1.6s var(--ease) infinite; }
+
+  @keyframes sweep-pulse {
+    0% { opacity: .9; scale: 1; }
+    100% { opacity: 0; scale: 2.6; }
+  }
+
+  .sweep__text {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    letter-spacing: .01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sweep__count {
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+  }
+
+  .sweep__detail { min-width: 0; color: var(--ink-3); line-height: 1.4; overflow-wrap: anywhere; }
+
+  .sweep--rail {
+    & .sweep__count { display: none; }
+    & .sweep__detail { padding-inline-start: calc(8px + var(--s-2)); }
+  }
+
+  .sweep--panel {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--s-6);
+    row-gap: var(--s-1);
+    padding-block: var(--s-5);
+    border-block: 1px solid var(--rule);
+    font-size: var(--t-s);
+
+    & > * { grid-column: 1; }
+    & .sweep__count {
+      grid-column: 2;
+      grid-row: 1 / span 4;
+      align-self: center;
+      font-size: clamp(2rem, 1.5rem + 2vw, 3rem);
+      font-weight: 450;
+      line-height: 1;
+    }
+    & .sweep__dot { inline-size: 10px; block-size: 10px; }
+  }
+
+  .sweep__eyebrow {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .sweep__big { font-family: var(--font-display); font-size: var(--t-l); font-weight: 560; line-height: 1.2; color: var(--ink); }
+
+  .sweep__last { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  /* icon-only rail: dot and countdown, stacked */
+  @media (max-width: 999.98px) and (min-width: 700px) {
+    .sweep--rail {
+      justify-items: center;
+      text-align: center;
+
+      & .sweep__line { justify-content: center; }
+      & .sweep__text, & .sweep__detail {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      & .sweep__count { display: block; font-size: 10.5px; }
+    }
+  }
+
+  /* bottom bar: one line, dot and short text */
+  @media (max-width: 699.98px) {
+    .sweep--rail {
+      flex: 1;
+
+      & .sweep__detail { display: none; }
+    }
+  }
+
+  @media (forced-colors: active) {
+    .sweep__dot { forced-color-adjust: none; background: CanvasText; }
+    .sweep--paused .sweep__dot { background: Canvas; border-color: CanvasText; }
+  }
+}

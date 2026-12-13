@@ -15,7 +15,7 @@ from unittest import mock
 
 from jobwatch import engine, paths
 from jobwatch.models import Profile
-from jobwatch.web import server
+from jobwatch.web import app as webapp
 
 from tests.web.helpers import HOSTILE, Base, WebBase
 
@@ -43,7 +43,7 @@ class Fakes:
     """Patches the domains taxonomy and engine hooks for one test."""
 
     def fake_domains(self, keys=KEYS, labels=LABELS):
-        p = mock.patch.object(server, "domain_taxonomy", lambda: (tuple(keys), dict(labels)))
+        p = mock.patch.object(webapp, "domain_taxonomy", lambda: (tuple(keys), dict(labels)))
         p.start()
         self.addCleanup(p.stop)
 
@@ -72,17 +72,19 @@ class WelcomeTests(Fakes, WebBase):
         self.assertIn("Create my profile", body)
         self.assertIn('href="/onboarding"', body)
         self.assertNotIn("Open dashboard", body)
-        for text in ("Create your profile", "First market sweep", "Review your matches", "Apply: assisted or Auto", "Use it optimally",
-                     "What it will never do", "CAPTCHA", "LinkedIn", "Keep this window open", "Click the page once for sound",
-                     "truststore", "Review before Auto"):
+        for text in ("Create your profile", "First market sweep", "Review the ranked list", "Auto applies for you", "Use it optimally",
+                     "Optimal setup", "What it will never do", "What it cannot do", "CAPTCHA", "LinkedIn", "never scraped",
+                     "Keep this window open", "Click the page once for sound", "truststore", "Review before Auto",
+                     "Set a daily cap", "Choose how many at once"):
             self.assertIn(text, body)
         self.assertIn("How it works", body)
         self.assertEqual(body.count("<h1"), 1)
 
     def test_welcome_with_profile_offers_dashboard(self):
         body = self.get("/welcome")[2]
-        self.assertIn("Create my profile", body)
-        self.assertIn('<a class="btn" href="/">Open dashboard</a>', body)
+        self.assertRegex(body, r'<a href="/" class="btn btn--primary">.*?Open dashboard</span></a>')   # the one primary CTA
+        self.assertNotIn("Create my profile", body)
+        self.assertIn('href="/profile"', body)
 
     def test_welcome_numbers_come_from_real_data_only(self):
         self.src.market = []
@@ -161,7 +163,10 @@ class StartPageTests(Fakes, WebBase):
     def test_sweep_running_shows_progress_bar_and_polls(self):
         self.fake_journey(jr(stage="sweep", sweep_running=True, sweep_done=False, progress=[30, 120], counts={}))
         body = self.get("/start")[2]
-        self.assertIn('<progress id="sweep-bar" value="30" max="120"', body)
+        bar = re.search(r"<progress[^>]*\bdata-sweep-bar\b[^>]*>", body).group(0)
+        self.assertIn('value="30" max="120"', bar)
+        self.assertRegex(body, r'data-journey data-poll="1"')
+        self.assertRegex(body, r"<p[^>]*data-sweep-text[^>]*>30 of 120 companies checked<")
         self.assertIn("30 of 120 companies checked", body)
         self.assertIn('data-poll="1"', body)
         self.assertIn("<noscript>", body)
@@ -177,8 +182,8 @@ class StartPageTests(Fakes, WebBase):
         self.fake_journey(jr(mode="off", ready_to_apply=False))
         body = self.get("/start")[2]
         self.assertNotIn("data-poll", body)
-        self.assertIn("<strong>12</strong> strong fits", body)
-        self.assertIn("<strong>300</strong> software jobs", body)
+        self.assertRegex(body, r"<strong[^>]*>12</strong> strong fits")
+        self.assertRegex(body, r"<strong[^>]*>300</strong> software jobs")
         self.assertIn("Review matches", body)
         self.assertIn("Auto-apply is <strong>off</strong>", body)
         self.assertNotIn('action="/start/apply"', body)
@@ -195,7 +200,7 @@ class StartPageTests(Fakes, WebBase):
         self.fake_journey(jr(mode="review", ready_to_apply=False, checklist=checklist(resume=False, phone=False)))
         body = self.get("/start")[2]
         self.assertNotIn('action="/start/apply"', body)
-        self.assertRegex(body, r"<button class=\"btn primary\" disabled>")
+        self.assertRegex(body, r'<button class="btn btn--primary"[^>]*\sdisabled>')
         self.assertEqual(body.count('href="/profile#answers">Fix this'), 2)
         self.assertIn("Your resume file", body)
 
@@ -240,7 +245,10 @@ class StartPageTests(Fakes, WebBase):
         self.fake_journey(jr())
         for path in ("/start", "/welcome", "/profile", "/jobs"):
             body = self.get(path)[2]
-            self.assertEqual(re.findall(r"<script[^>]*>", body), ['<script src="/static/app.js">'], path)
+            tags = re.findall(r"<script[^>]*>", body)
+            self.assertEqual(len(tags), 2, path)                                    # the Ledger shell: theme-boot + one module
+            self.assertEqual(tags[0], '<script src="/static/js/theme-boot.js">', path)
+            self.assertRegex(tags[1], r'^<script type="module" src="/static/js/main\.js\?v=[0-9a-f]+">$', path)
             self.assertIsNone(re.search(r"\son[a-z]+\s*=", body), path)
 
     def test_works_when_engine_has_no_journey_function(self):
@@ -399,7 +407,7 @@ class JobsDomainTests(Fakes, WebBase):
     def test_filter_select_lists_labels_and_value_is_passed_to_store(self):
         calls = self.spy()
         body = self.get("/jobs?domain=health")[2]
-        self.assertIn('<select name="domain">', body)
+        self.assertRegex(body, r'<select [^>]*name="domain"')
         self.assertIn('<option value="health" selected>Health</option>', body)
         self.assertEqual(calls[-1]["domain"], "health")
 
@@ -417,17 +425,17 @@ class JobsDomainTests(Fakes, WebBase):
             rows.append(self.store.get_job(jid))
         self.spy(rows[:25])
         self.store.count_jobs = lambda **kw: 30
-        self.assertIn("domain=health", self.get("/jobs?domain=health")[2])
+        self.assertRegex(self.get("/jobs?domain=health")[2], r'href="/jobs\?[^"]*domain=health[^"]*page=2"')   # the pager link
 
     def test_badge_only_for_profile_domains(self):
         jid = self.add_job(1, "Backend Engineer")
         row = dict(self.store.get_job(jid), domains=["fintech", "health"])
         self.spy([row])
         body = self.get("/jobs")[2]
-        self.assertIn('<span class="chip dom" title="Matches your background">Fintech</span>', body)
-        self.assertNotIn(">Health</span>", body.split("<article")[1])
+        self.assertIn('<span class="chip chip--match" title="Matches your background">Fintech</span>', body)
+        self.assertNotIn(">Health</span>", body.split('<ol class="wire')[1])
         row["domains"] = ["health"]
-        self.assertNotIn("chip dom", self.get("/jobs")[2])
+        self.assertNotIn("chip--match", self.get("/jobs")[2])
         row["domains"] = None
         self.assertEqual(self.get("/jobs")[0], 200)
 

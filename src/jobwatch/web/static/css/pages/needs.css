@@ -1,0 +1,73 @@
+/* needs page: layout and page-specific rules only; shared pieces live in components/. */
+@layer pages {
+  .needs__count {
+    color: var(--signal);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .needs__list { display: grid; border-block-start: 1px solid var(--rule); }
+
+  .needs__mode { margin-block-start: var(--s-7); }
+
+  .need {
+    display: grid;
+    gap: var(--s-3);
+    padding: var(--s-5) var(--s-4) var(--s-5) var(--s-5);
+    border-block-end: 1px solid var(--rule);
+    border-inline-start: 3px solid var(--signal);
+  }
+
+  .need__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-2) var(--s-5); }
+
+  .need__id { display: grid; gap: 2px; min-width: 0; }
+
+  .need__title { font-size: var(--t-m); overflow-wrap: anywhere; }
+
+  .need__meta {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .need__note { max-width: var(--prose); color: var(--ink-2); overflow-wrap: anywhere; }
+
+  .need__tag {
+    color: var(--signal);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+
+  .need__kinds { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  .need__reason { max-width: var(--prose); color: var(--ink-3); font-size: var(--t-s); overflow-wrap: anywhere; }
+
+  .need__form { display: grid; gap: var(--s-4); max-inline-size: 44rem; }
+
+  .need__q {
+    display: grid;
+    gap: var(--s-2);
+    padding-block-start: var(--s-3);
+    border-block-start: 1px dashed var(--rule-strong);
+
+    &:first-of-type { border-block-start: 0; padding-block-start: 0; }
+  }
+
+  .need__opts { display: flex; flex-wrap: wrap; column-gap: var(--s-5); }
+
+  .need__text { max-width: var(--prose); color: var(--ink-2); }
+
+  .need__submit { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+  .need__tools { padding-block-start: var(--s-1); }
+
+  @media (max-width: 699.98px) {
+    .need { padding-inline-end: 0; }
+  }
+}

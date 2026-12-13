@@ -1,0 +1,42 @@
+/* Fit meter: ten 3px ticks, 2px apart, 14px tall; tier colour; score in mono. */
+@layer components {
+  .fit {
+    --fit: var(--fit-other);
+
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--fit);
+    line-height: 1;
+  }
+
+  .fit--strong { --fit: var(--fit-strong); }
+  .fit--stretch { --fit: var(--fit-stretch); }
+  .fit--other { --fit: var(--fit-other); }
+
+  .fit__ticks {
+    display: inline-flex;
+    gap: 2px;
+    block-size: 14px;
+
+    & > span { inline-size: 3px; block-size: 100%; background: var(--rule); }
+    & > .on { background: var(--fit); }
+  }
+
+  .fit__score {
+    min-inline-size: 3ch;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-weight: 500;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fit--other .fit__score { color: var(--ink-2); }
+
+  @media (forced-colors: active) {
+    .fit__ticks > span { forced-color-adjust: none; background: GrayText; }
+    .fit__ticks > .on { background: CanvasText; }
+  }
+}

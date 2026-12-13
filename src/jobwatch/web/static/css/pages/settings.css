@@ -1,0 +1,36 @@
+/* settings page: grouped ruled sections beside the in-page index (.indexed, see profile.css). */
+@layer pages {
+  .settings__form { gap: var(--s-5); max-inline-size: 52rem; }
+
+  .settings__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+    gap: var(--s-5) var(--s-6);
+  }
+
+  .settings__sub { margin-block: var(--s-6) var(--s-2); font-size: var(--t-m); }
+
+  .settings__form .settings__sub { margin-block: var(--s-2) 0; }
+
+  .settings__net {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    margin-block-start: var(--s-4);
+    color: var(--ink-2);
+    font-size: var(--t-s);
+  }
+
+  .settings__prose { max-inline-size: var(--prose); margin-block-end: var(--s-3); }
+
+  .settings__warning {
+    max-inline-size: var(--prose);
+    margin-block-end: var(--s-4);
+    padding: var(--s-3) var(--s-4);
+    border-inline-start: 3px solid var(--signal);
+    background: var(--signal-wash);
+    font-size: var(--t-s);
+    font-weight: 560;
+  }
+}

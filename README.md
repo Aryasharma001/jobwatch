@@ -4,7 +4,7 @@ A local app that finds every software job on public job boards, scores each one 
 
 ## Setup
 
-Needs Python 3.9+. Nothing to install.
+Needs Python 3.9+. Nothing to install, no build step.
 
 ```
 python run.py          # Windows: py run.py
@@ -45,10 +45,14 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched.
 - Settings has optional Adzuna keys and pacing (pauses between applications, one application per company per cooldown).
 
-## Tests
+## Development
 
 ```
-PYTHONPATH=src python -m unittest discover -s tests -t .
+PYTHONPATH=src python -m unittest discover -s tests -t .   # the whole suite (set JOBWATCH_HOME to a temp dir to keep ~/.jobwatch untouched)
+node --test tests/web/js                                   # client JS helpers (needs Node; the unittest suite skips them without it)
+python scripts/ui_preview.py --scenario full               # the UI on dummy data: full | empty | fresh; no sweeps, no network
+python scripts/ui_shots.py --out DIR                       # screenshots of every page, light and dark (needs Chrome)
 ```
 
-Module details are in `docs/CONTRACTS.md`.
+Headless Chrome enforces a minimum window width of about 500px, so use `--widths 500` for the phone layout.
+The UI design and web structure are described in `docs/UI_DESIGN.md`; module details are in `docs/CONTRACTS.md`.

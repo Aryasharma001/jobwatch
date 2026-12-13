@@ -1,0 +1,101 @@
+/* Base: paper and ink, the type system, links, focus, selection. */
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-ui);
+    font-size: 100%;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    accent-color: var(--ink);
+    scrollbar-color: var(--rule-strong) transparent;
+  }
+
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    font-size: var(--t-body);
+    font-kerning: normal;
+    font-variant-ligatures: common-ligatures;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    font-weight: 560;
+    line-height: 1.15;
+    letter-spacing: -.01em;
+    text-wrap: balance;
+    color: var(--ink);
+    font-variant-numeric: lining-nums;
+  }
+
+  h1 { font-size: var(--t-display); font-weight: 500; line-height: 1.04; letter-spacing: -.018em; }
+  h2 { font-size: var(--t-l); }
+  h3 { font-size: var(--t-m); }
+  h4 { font-size: var(--t-body); }
+
+  p, li, dd, figcaption { text-wrap: pretty; }
+
+  a {
+    color: inherit;
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: .2em;
+    text-decoration-color: color-mix(in oklch, currentColor 55%, transparent);
+    transition: text-decoration-color var(--dur) var(--ease), text-decoration-thickness var(--dur) var(--ease);
+
+    &:hover { text-decoration-thickness: 2px; text-decoration-color: currentColor; }
+  }
+
+  :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+  ::selection { background: color-mix(in oklch, var(--signal) 22%, var(--paper)); color: var(--ink); }
+
+  strong, b { font-weight: 620; }
+
+  small { font-size: var(--t-s); }
+
+  code, kbd, samp, pre { font-family: var(--font-mono); font-size: .875em; }
+
+  code { padding: .05em .3em; background: var(--sunken); border-radius: var(--r-1); }
+
+  kbd {
+    display: inline-block;
+    min-width: 1.75em;
+    padding: .1em .45em;
+    border: 1px solid var(--rule-strong);
+    border-block-end-width: 2px;
+    border-radius: var(--r-1);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--t-xs);
+    line-height: 1.4;
+    text-align: center;
+  }
+
+  pre {
+    padding: var(--s-4);
+    background: var(--sunken);
+    border-radius: var(--r-1);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+  }
+
+  hr { border: 0; border-block-start: 1px solid var(--rule); margin-block: var(--s-6); }
+
+  table, output, meter, progress, time { font-variant-numeric: tabular-nums; }
+
+  abbr[title] { text-decoration: underline dotted; text-underline-offset: .2em; cursor: help; }
+
+  ::placeholder { color: var(--ink-3); opacity: 1; }
+}
+
+/* Cross-document view transitions: a quiet cross-fade between pages. Not cascaded, so outside the layers. */
+@view-transition { navigation: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  @view-transition { navigation: none; }
+}

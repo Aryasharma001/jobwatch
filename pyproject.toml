@@ -20,4 +20,4 @@ jobwatch = "jobwatch.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jobwatch = ["web/static/*", "sources/data/*.json", "data/*.json"]
+jobwatch = ["web/static/*", "web/static/**/*", "sources/data/*.json", "data/*.json"]   # static/: css/, js/, icons.svg

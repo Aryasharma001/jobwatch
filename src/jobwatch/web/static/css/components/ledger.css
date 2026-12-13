@@ -1,0 +1,67 @@
+/* Ledger table: sticky header on --sunken, hairline rows, tabular numerals, right-aligned numbers, row hover wash. */
+@layer components {
+  /* The page scrolls vertically (no inner height cap); the wrapper only scrolls sideways when the table is wider than the column. */
+  .ledger-wrap {
+    overflow-x: auto;
+    border-block: 1px solid var(--rule-strong);
+    overscroll-behavior-inline: contain;
+
+    &:focus-visible { outline-offset: 0; }
+  }
+
+  .ledger {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--t-s);
+    font-variant-numeric: tabular-nums;
+
+    & caption:not(.visually-hidden) {
+      padding: var(--s-2) var(--s-3);
+      caption-side: top;
+      color: var(--ink-3);
+      font-size: var(--t-xs);
+      text-align: start;
+    }
+
+    & th {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      padding: var(--s-2) var(--s-3);
+      background: var(--sunken);
+      border-block-end: 1px solid var(--rule-strong);
+      color: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: var(--t-label);
+      font-weight: 500;
+      letter-spacing: var(--track-label);
+      text-align: start;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    & td {
+      padding: var(--s-3);
+      border-block-end: 1px solid var(--rule);
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+
+    & tbody tr { transition: background-color var(--dur) var(--ease); }
+    & tbody tr:hover { background: var(--wash); }
+    & tbody tr:last-child td { border-block-end: 0; }
+
+    & .num { text-align: end; font-family: var(--font-mono); font-size: var(--t-xs); white-space: nowrap; }
+    & .mono { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); white-space: nowrap; }
+
+    & tr.is-attention { background: var(--signal-wash); }
+    & td:first-child, & th:first-child { border-inline-start: 3px solid transparent; }
+    & tr.is-attention td:first-child { border-inline-start-color: var(--signal); }
+    & tr.is-muted { color: var(--ink-3); }
+  }
+
+  @media (forced-colors: active) {
+    .ledger tr.is-attention td:first-child { border-inline-start-color: Highlight; }
+  }
+}

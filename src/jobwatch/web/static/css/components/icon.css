@@ -1,0 +1,12 @@
+/* Icons from the sprite: 16px, stroke drawn in the symbols, colour from currentColor. */
+@layer components {
+  .icon {
+    display: inline-block;
+    flex: none;
+    inline-size: 1rem;
+    block-size: 1rem;
+    vertical-align: -.18em;
+    color: inherit;
+    pointer-events: none;
+  }
+}

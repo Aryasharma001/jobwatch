@@ -12,7 +12,7 @@ from tests.web.helpers import HOSTILE, Q, WebBase, mk_job
 
 ESC = "&lt;script&gt;alert(1)&lt;/script&gt;"
 PAGES = ["/", "/jobs", "/jobs?tier=all", "/needs-you", "/applications", "/companies", "/profile", "/settings", "/onboarding",
-         "/api/status", "/api/alerts", "/applications.csv", "/static/app.js", "/static/style.css", "/welcome", "/start", "/api/journey"]
+         "/api/status", "/api/alerts", "/applications.csv", "/static/app.css", "/static/js/main.js", "/welcome", "/start", "/api/journey"]
 
 
 class _Strict(HTMLParser):
@@ -56,12 +56,14 @@ class PageTests(WebBase):
         status, headers, body = self.get("/")
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(headers["X-Frame-Options"], "DENY")
-        self.assertEqual(script_srcs(body), ["/static/app.js"])
+        srcs = script_srcs(body)                       # the Ledger shell: theme-boot + one module, nothing else
+        self.assertEqual((len(srcs), srcs[0], srcs[1].split("?")[0]), (2, "/static/js/theme-boot.js", "/static/js/main.js"))
 
     def test_dashboard_shows_state_counts_and_portals(self):
         engine.save_profile(Profile(families=["backend", "ml"], locations=["Pune"]))
         _, _, body = self.get("/")
-        self.assertIn("hero-state", body)
+        self.assertIn("data-live-big", body)           # the live status panel (was the legacy "hero-state")
+        self.assertIn('data-count="needs_you"', body)
         self.assertIn("linkedin.com/jobs/search", body)
         self.assertIn("naukri.com", body)
         self.assertIn("indeed.com", body)
@@ -91,7 +93,8 @@ class PageTests(WebBase):
             self.assertEqual(status, 200, path)
             self.assertNotIn(HOSTILE, body, path)
             self.assertNotIn("<img src=x", body, path)
-            self.assertEqual(script_srcs(body), ["/static/app.js"], path)
+            srcs = script_srcs(body)                                        # the Ledger shell: theme-boot + one module
+            self.assertEqual((len(srcs), srcs[0], srcs[1].split("?")[0]), (2, "/static/js/theme-boot.js", "/static/js/main.js"), path)
         self.assertIn(ESC, self.get(f"/job/{jid2}")[2])
         self.assertIn(ESC, self.get("/settings")[2])
         self.assertIn(ESC, self.get("/companies")[2])
@@ -167,7 +170,7 @@ class PageTests(WebBase):
         for p in ["/static/../models.py", "/static/..%2fmodels.py", "/static/%2e%2e/models.py", "/static/..\\models.py",
                   "/static/.hidden", "/static/nope.js", "/static/"]:
             self.assertEqual(self.raw(p)[0], 404, p)
-        self.assertEqual(self.get("/static/app.js")[0], 200)
+        self.assertEqual(self.get("/static/js/main.js")[0], 200)
 
     # ------------------------------------------------------------------------------------------------ jobs
     def seed(self):
@@ -245,19 +248,28 @@ class PageTests(WebBase):
         _, _, p3 = self.get("/jobs?sort=newest&page=3")
         self.assertIn("page 1 of 3", p1)
         self.assertIn("page=2", p1)
-        self.assertEqual(p1.count('<article class="job'), 25)
-        self.assertEqual(p3.count('<article class="job'), 10)
-        self.assertNotIn("More &rarr;", p3)
+        self.assertEqual(p1.count('class="wire__row'), 25)
+        self.assertEqual(p3.count('class="wire__row'), 10)
+        self.assertIn("page 3 of 3", p3)
+        self.assertNotIn("Next page", p3)
+        self.assertIn("Next page", p1)
 
     def test_job_buttons_assisted_apply_only_for_applyable_sources(self):
         self.seed()
         _, _, body = self.get("/jobs?tier=all")
-        card = lambda title: body[body.index(title):body.index("</article>", body.index(title))]
-        self.assertIn("Assisted apply", card("Backend Engineer</a>"))     # greenhouse
-        self.assertNotIn("Assisted apply", card("Platform Engineer</a>"))  # lever = alert only
+        row = lambda title: body[body.index(title):body.index("</li>", body.index(title))]    # one wire row
+        strong, stretch = self.ids["strong"], self.ids["stretch"]
+        self.assertIn(f'action="/job/{strong}/apply"', row("Backend Engineer</a>"))       # greenhouse
+        self.assertNotIn(f'action="/job/{stretch}/apply"', row("Platform Engineer</a>"))  # lever = alert only
+        for label in ("Open posting", "Save", "Dismiss"):
+            self.assertIn(label, row("Platform Engineer</a>"))
+        self.assertIn('rel="noopener noreferrer"', row("Backend Engineer</a>"))
+        greenhouse, lever = self.get(f"/job/{strong}")[2], self.get(f"/job/{stretch}")[2]   # the detail has every action
+        self.assertIn("Assisted apply", greenhouse)
+        self.assertIn(f'action="/job/{strong}/apply"', greenhouse)
+        self.assertNotIn(f'action="/job/{stretch}/apply"', lever)
         for label in ("Open posting", "Mark applied", "Save", "Dismiss"):
-            self.assertIn(label, card("Platform Engineer</a>"))
-        self.assertIn('rel="noopener noreferrer"', card("Backend Engineer</a>"))
+            self.assertIn(label, lever)
 
     def test_job_actions_change_state_and_views(self):
         self.seed()
@@ -323,11 +335,11 @@ class PageTests(WebBase):
         self.assertTrue(re.search(re.escape("notice period?"), "notice period?", re.I))
 
     def test_needs_you_empty_state_and_dismissed_jobs_hidden(self):
-        self.assertIn("Nothing is waiting for you", self.get("/needs-you")[2])
+        self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_application(jid, "NEEDS_HUMAN", "x")
         self.store.set_job_state(jid, "dismissed")
-        self.assertIn("Nothing is waiting for you", self.get("/needs-you")[2])
+        self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
 
     def test_needs_you_reports_unreadable_form(self):
         jid = self.add_job(1, "Backend Engineer")
@@ -344,7 +356,7 @@ class PageTests(WebBase):
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_application(jid, "NEEDS_HUMAN", "x")
         _, _, body = self.get("/jobs")
-        self.assertRegex(body, r'id="needs-badge">1<')
+        self.assertRegex(body, r'<span class="count" data-needs-count>1</span>')    # the rail badge live.js keeps fresh
 
     # ------------------------------------------------------------------------------------- applications
     def test_applications_tracker_and_csv(self):

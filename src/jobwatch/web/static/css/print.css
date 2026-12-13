@@ -1,0 +1,25 @@
+/* Print: ink on white, no chrome, links spelled out, tables unclipped. */
+@layer utilities {
+  @media print {
+    :root { color-scheme: light; }
+
+    html, body { background: #fff; color: #000; }
+
+    .skip, .rail, .toasts, .sound-bar, dialog, .wire__actions, .page-head__actions, .section__actions,
+    .briefing__actions, .empty__action, .form-actions, .inline-form, .chip__x { display: none; }
+
+    .app { display: block; }
+
+    .main { max-width: none; padding: 0; }
+
+    a[href^="http"]::after { content: " (" attr(href) ")"; color: #444; font-size: .8em; overflow-wrap: anywhere; }
+
+    .wire__row, .ledger tr, .stat, .alert, .funnel { break-inside: avoid; }
+
+    .ledger-wrap { max-block-size: none; overflow: visible; }
+    .ledger th { position: static; }
+
+    .section { break-before: auto; break-inside: avoid-page; }
+    h1, h2, h3 { break-after: avoid; }
+  }
+}

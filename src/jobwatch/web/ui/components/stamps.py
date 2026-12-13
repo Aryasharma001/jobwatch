@@ -1,0 +1,85 @@
+"""Stamps (rectangular mono small-caps chips) for tier, verdict, application status and job state, plus count badges.
+
+Variants: .stamp--strong | stretch | other | signal | ok | muted. Hooks: count_badge(hook="needs") emits [data-needs-count].
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from ..html import Markup, classes, el
+
+STAMP_VARIANTS = ("strong", "stretch", "other", "signal", "ok", "muted")
+
+TIER_LABELS = {"strong": "Strong fit", "stretch": "Stretch", "other": "Other SDE job", "excluded": "Not engineering"}
+TIER_VARIANT = {"strong": "strong", "stretch": "stretch", "other": "other", "excluded": "muted"}
+
+VERDICT_LABELS = {"auto": "Auto", "assist": "You click Submit", "alert": "Apply yourself"}
+VERDICT_VARIANT = {"auto": "ok", "assist": "", "alert": "signal"}
+VERDICT_NOTES = {"auto": "jobwatch can fill and submit this form when every required answer is known.",
+                 "assist": "jobwatch fills the form in your browser; you read it and click Submit.",
+                 "alert": "jobwatch cannot fill this site. You get the alert and the link, and you apply yourself."}
+
+STATUS_LABELS = {"QUEUED": "Queued", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, waiting for you to submit",
+                 "SUBMITTED": "Submitted", "UNCONFIRMED": "Not confirmed", "ERROR": "Error", "NO_BROWSER": "No browser",
+                 "SKIPPED": "Skipped"}
+STATUS_VARIANT = {"QUEUED": "muted", "NEEDS_HUMAN": "signal", "FILLED": "signal", "SUBMITTED": "ok", "UNCONFIRMED": "stretch",
+                  "ERROR": "signal", "NO_BROWSER": "stretch", "SKIPPED": "muted"}
+
+STATE_LABELS = {"new": "New", "seen": "Seen", "saved": "Saved", "applied_manually": "Applied", "dismissed": "Dismissed"}
+STATE_VARIANT = {"new": "signal", "seen": "muted", "saved": "", "applied_manually": "ok", "dismissed": "muted"}
+
+
+def stamp(text: str, variant: str = "", title: str = "", extra_class: str = "") -> Markup:
+    """<span class="stamp stamp--variant">TEXT</span>. Empty text renders nothing."""
+    if not text:
+        return Markup("")
+    if variant and variant not in STAMP_VARIANTS:
+        raise ValueError("unknown stamp variant: %r" % variant)
+    return el("span", text, class_=classes("stamp", variant and "stamp--" + variant, extra_class), title=title or None)
+
+
+def tier_stamp(tier: str, score: Optional[float] = None) -> Markup:
+    """Tier label, with the score appended for scored tiers ("Strong fit 87")."""
+    label = TIER_LABELS.get(tier, tier or "")
+    if isinstance(score, (int, float)) and not isinstance(score, bool) and tier in ("strong", "stretch", "other"):
+        label = "%s %d" % (label, int(score))
+    return stamp(label, TIER_VARIANT.get(tier, "muted"))
+
+
+def verdict_stamp(verdict: str, reason: str = "") -> Markup:
+    """How applying works for this job (auto / assist / alert). Unknown verdicts render nothing."""
+    if verdict not in VERDICT_LABELS:
+        return Markup("")
+    return stamp(VERDICT_LABELS[verdict], VERDICT_VARIANT[verdict], title=reason)
+
+
+def verdict_note(verdict: str, reason: str = "") -> Markup:
+    """Block form for the job detail: stamp, what it means, and the stored reason."""
+    if verdict not in VERDICT_LABELS:
+        return Markup("")
+    reason_line = el("p", reason, class_="verdict__reason") if reason else None
+    return el("div", verdict_stamp(verdict), el("p", VERDICT_NOTES[verdict], class_="verdict__text"), reason_line,
+              class_=classes("verdict", "verdict--" + verdict))
+
+
+def status_stamp(status: str) -> Markup:
+    """Application status. UNCONFIRMED never reads as submitted."""
+    if not status:
+        return Markup("")
+    return stamp(STATUS_LABELS.get(status, status), STATUS_VARIANT.get(status, "muted"))
+
+
+def state_stamp(state: str) -> Markup:
+    """Job state the user set (saved, applied, dismissed). New/seen are shown by the wire margin bar instead."""
+    if state not in ("saved", "applied_manually", "dismissed"):
+        return Markup("")
+    return stamp(STATE_LABELS[state], STATE_VARIANT[state])
+
+
+def count_badge(n: int, hook: str = "") -> Markup:
+    """Small signal count. hook="needs" adds data-needs-count (JS keeps it fresh); hidden when 0."""
+    try:
+        value = max(0, int(n))
+    except (TypeError, ValueError):
+        value = 0
+    return el("span", str(value), class_="count", data_needs_count=hook == "needs" or None, hidden=value == 0)

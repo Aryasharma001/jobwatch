@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -472,6 +472,13 @@ class Store:
             out.append(d)
         return out
 
+    def application_history(self, job_id: int, limit: int = 50) -> List[Dict[str, Any]]:
+        """Every application row of one job, newest first: {status, note, screenshot, time}. Empty for an unknown job."""
+        with self._lock:
+            rows = self._conn.execute("SELECT status, note, screenshot, time FROM applications WHERE job_id=? ORDER BY id DESC "
+                                      "LIMIT ?", (int(job_id), max(0, int(limit)))).fetchall()
+        return [dict(r) for r in rows]
+
     def applications_today(self) -> int:
         """Jobs filled, submitted or submitted-unconfirmed today (local date): what the daily auto-apply cap counts."""
         today = datetime.now().strftime("%Y-%m-%d")
@@ -524,6 +531,17 @@ class Store:
             rows = self._conn.execute("SELECT id, time, level, message FROM events ORDER BY id DESC LIMIT ?",
                                       (max(0, int(n)),)).fetchall()
         return [dict(r) for r in rows]
+
+    def jobs_found_per_day(self, days: int = 14, today: Optional[date] = None) -> List[int]:
+        """Jobs first seen on each of the last `days` local days (today included), oldest first. Excluded jobs are not counted."""
+        days = max(0, int(days))
+        end = today or date.today()
+        start = end - timedelta(days=max(days - 1, 0))
+        with self._lock:
+            rows = self._conn.execute("SELECT substr(first_seen, 1, 10) d, COUNT(*) n FROM jobs WHERE first_seen >= ? "
+                                      "AND tier != 'excluded' GROUP BY d", (start.isoformat(),)).fetchall()
+        by_day = {str(r["d"]): int(r["n"]) for r in rows}
+        return [by_day.get((start + timedelta(days=i)).isoformat(), 0) for i in range(days)]
 
     def stats(self) -> Dict[str, Any]:
         today = datetime.now().strftime("%Y-%m-%d")

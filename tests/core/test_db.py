@@ -514,6 +514,35 @@ class TestSettingsEventsStats(StoreCase):
         self.assertEqual(st["last_cycle"], {"at": "now", "new": 2})
         self.assertEqual(st["by_state"], {"new": 3})
 
+    def test_jobs_found_per_day(self):
+        self.assertEqual(self.s.jobs_found_per_day(5), [0, 0, 0, 0, 0])
+        ids = self.add([mk(i) for i in range(1, 7)], [fit(), fit("stretch"), fit("other"), fit("excluded", 0), fit(), fit()])
+        today = datetime.now().date()
+        for jid, ago in ((ids[1], 2), (ids[4], 4), (ids[5], 30)):     # 30 days ago is outside the window
+            when = datetime.combine(today - timedelta(days=ago), datetime.min.time()).replace(hour=23, minute=59)
+            self.s._conn.execute("UPDATE jobs SET first_seen=? WHERE id=?", (when.isoformat(timespec="seconds"), jid))
+        days = self.s.jobs_found_per_day(5)
+        self.assertEqual(days, [1, 0, 1, 0, 2])                         # oldest first; today: strong + other, excluded not counted
+        self.assertEqual(self.s.jobs_found_per_day(5, today=today - timedelta(days=2)), [0, 0, 1, 0, 1])
+        self.assertEqual(self.s.jobs_found_per_day(0), [])
+        self.assertEqual(len(self.s.jobs_found_per_day(14)), 14)
+
+    def test_application_history_newest_first(self):
+        a, b = self.add([mk(1), mk(2)])
+        self.assertEqual(self.s.application_history(a), [])
+        self.assertEqual(self.s.application_history(99999), [])
+        self.s.set_application(a, "QUEUED", "queued")
+        self.s.set_application(b, "SUBMITTED", "other job")
+        self.s.set_application(a, "NEEDS_HUMAN", "missing: Notice period")
+        self.s.set_application(a, "SUBMITTED", "done", screenshot="shot.png")
+        rows = self.s.application_history(a)
+        self.assertEqual([(r["status"], r["note"]) for r in rows],
+                         [("SUBMITTED", "done"), ("NEEDS_HUMAN", "missing: Notice period"), ("QUEUED", "queued")])
+        self.assertEqual(set(rows[0]), {"status", "note", "screenshot", "time"})
+        self.assertEqual(rows[0]["screenshot"], "shot.png")
+        self.assertTrue(rows[0]["time"])
+        self.assertEqual([r["status"] for r in self.s.application_history(a, limit=1)], ["SUBMITTED"])
+
 
 class TestConcurrency(StoreCase):
     def test_threads_share_the_store(self):

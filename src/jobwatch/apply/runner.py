@@ -10,6 +10,16 @@ Safety rules (enforced here, covered by tests):
   that actually shows (visible widget/iframe, "verify you are human") stops the run and waits for the human (up to 15 minutes).
   Nothing is ever solved or bypassed. Emailed security-code steps are handled the same way.
 * auto_submit=False fills the form, alerts the human, and waits for them to click Submit (success is detected, not assumed).
+* unattended=True (Auto mode's background workers, several at once) NEVER waits for a human and uses a throwaway browser profile
+  per run (the shared persistent profile can only be open in one browser at a time; the temp directory is always deleted).
+  Preflight "assist" after planning (visible CAPTCHA checkbox, Workable, ...) -> NEEDS_HUMAN without opening a browser; a CAPTCHA /
+  human-verification page, an emailed security-code step (also after our own Submit click: we stop, never retry and never click
+  again) or any field that could not be filled -> NEEDS_HUMAN at once. Submit is clicked only when the verdict is "auto",
+  plan.missing is empty and nothing failed to fill. The NEEDS_HUMAN note is `missing: <what> [<category>]`.
+* strict_captcha=True: a form that embeds ANY CAPTCHA (plan.captcha non-empty, also invisible/score-based ones) is never
+  submitted by us; it is treated like "assist" (unattended: NEEDS_HUMAN, category captcha). With the default False an invisible
+  CAPTCHA that never shows a challenge does not block; a visible challenge always does.
+* No mode ever clicks, solves or otherwise touches a CAPTCHA widget.
 * After our own Submit click, SUBMITTED is only returned when `verify_submitted` recognises a confirmation page; when the form went
   away without one the result is UNCONFIRMED (never claimed as success); when the form is still showing it is NEEDS_HUMAN.
 
@@ -20,6 +30,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -417,9 +429,10 @@ def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit
 
 
 def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "", source: str = "",
-                     start_text_hit: bool = False) -> str:
+                     start_text_hit: bool = False, stop_on_gate: bool = False) -> str:
     """Poll until the application is confirmed ("success"), the window is closed ("closed") or time runs out ("timeout").
-    A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window."""
+    A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window; with stop_on_gate
+    (unattended runs) it returns "challenge" / "code" at once instead."""
     end, warned = time.monotonic() + seconds, False
     while time.monotonic() < end:
         text = _body(page)
@@ -428,6 +441,8 @@ def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None],
         if _succeeded(page, text, start_url, source, start_text_hit):
             return "success"
         g = _gate(page, text)
+        if g and stop_on_gate:
+            return g
         if g and not warned:
             warned = True
             end = max(end, time.monotonic() + HUMAN_WAIT_S)
@@ -464,15 +479,17 @@ def _load_playwright():
     return sync_playwright
 
 
-def launch_browser(pw, headless: bool):
-    """Persistent profile in the jobwatch home (logins/cookies survive). Order: Edge, Chrome, bundled Chromium."""
+def launch_browser(pw, headless: bool, profile_dir: Optional[str] = None):
+    """Persistent profile in the jobwatch home (logins/cookies survive), or `profile_dir` (a throwaway directory for unattended
+    runs: the shared profile can only be open in one browser at a time). Order: Edge, Chrome, bundled Chromium."""
     last: Optional[BaseException] = None
+    user_dir = str(profile_dir) if profile_dir else str(paths.browser_profile_dir())
     for channel in ("msedge", "chrome", None):
         kw: Dict[str, Any] = {"headless": headless, "viewport": None, "args": ["--start-maximized"]}
         if channel:
             kw["channel"] = channel
         try:
-            return pw.chromium.launch_persistent_context(str(paths.browser_profile_dir()), **kw)
+            return pw.chromium.launch_persistent_context(user_dir, **kw)
         except Exception as e:
             last = e
     raise RuntimeError(f"could not start Edge/Chrome/Chromium ({str(last)[:160]}). Close any other jobwatch browser window, install "
@@ -666,9 +683,11 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
 
 
 def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
-              on_event: Callable[[str, str], None] = lambda level, msg: None, headless: bool = False) -> Tuple[str, str]:
+              on_event: Callable[[str, str], None] = lambda level, msg: None, headless: bool = False,
+              unattended: bool = False, strict_captcha: bool = False) -> Tuple[str, str]:
     """Plan the application, fill it in the user's browser, and (only when everything is answered) optionally submit.
-    Returns (APP_STATUS, note). Never raises."""
+    unattended: nobody is watching (Auto mode's background workers): never wait for a human, throwaway browser profile.
+    strict_captcha: never submit a form that embeds any CAPTCHA, even an invisible one. Returns (APP_STATUS, note). Never raises."""
     verdict, why = preflight(job)
     if verdict == "alert":
         on_event("info", why)
@@ -684,6 +703,13 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
         on_event("alert", f"{len(plan.missing)} required question(s) need your answer: {labels}")
         return "NEEDS_HUMAN", f"missing: {labels} [{cats}]"
     verdict, why = preflight(job, plan)
+    captcha = str(getattr(plan, "captcha", "") or "")
+    if strict_captcha and captcha and verdict == "auto":
+        verdict, why = "assist", f"the form embeds a CAPTCHA ({captcha}) and the strict CAPTCHA setting is on: you check and submit"
+    if unattended and verdict == "assist":         # a person is needed anyway: do not open a browser nobody is watching
+        cat = "captcha" if captcha.endswith("-checkbox") or "captcha" in why.lower() else "needs review"
+        on_event("warn", f"left for you: {why}")
+        return "NEEDS_HUMAN", f"missing: {why} [{cat}]"
     if verdict == "assist" and auto_submit:
         on_event("info", f"will fill but not submit: {why}")
     sync_playwright = _load_playwright()
@@ -692,21 +718,38 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
         return "NO_BROWSER", PLAYWRIGHT_HINT
     try:
         return _run_in_browser(job, plan, sync_playwright, auto_submit and verdict == "auto", on_event, headless,
-                               answers=answers, assist_reason=why if verdict == "assist" else "")
+                               answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended)
     except Exception as e:
         on_event("error", f"{type(e).__name__}: {e}")
         return "ERROR", f"{type(e).__name__}: {str(e)[:200]}"
 
 
+CAPTCHA_PAGE_NOTE = "missing: a CAPTCHA / human verification page is showing (only a person may solve it) [captcha]"
+
+
 def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool,
-                    answers: Optional[Dict[str, Any]] = None, assist_reason: str = "") -> Tuple[str, str]:
+                    answers: Optional[Dict[str, Any]] = None, assist_reason: str = "",
+                    unattended: bool = False) -> Tuple[str, str]:
+    """One browser session. unattended: a fresh throwaway profile directory (always removed) and no waiting for a human."""
+    profile_dir = tempfile.mkdtemp(prefix="jobwatch-run-") if unattended else None
+    try:
+        return _browse(job, plan, sync_playwright, auto_submit, on_event, headless, answers, assist_reason, unattended,
+                       profile_dir)
+    finally:
+        if profile_dir:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool, answers, assist_reason: str,
+            unattended: bool, profile_dir: Optional[str]) -> Tuple[str, str]:
     shot = screenshot_path(job)
     url = apply_url(job)
     source = job_ref(job)["source"]
     why = f" ({assist_reason})" if assist_reason else ""
+    no_wait = headless or unattended          # nobody can act in this window: never wait for a human
     with sync_playwright() as pw:
         try:
-            ctx = launch_browser(pw, headless)
+            ctx = launch_browser(pw, headless, profile_dir)
         except RuntimeError as e:
             on_event("warn", str(e))
             return "NO_BROWSER", str(e)
@@ -725,6 +768,9 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
             if ALREADY_RE.search(text):
                 return "SKIPPED", "the form says you already applied"
             if _gate(page, text) == "challenge":
+                if unattended:
+                    on_event("warn", "a CAPTCHA / human-verification page is showing: left for you, nothing was filled")
+                    return "NEEDS_HUMAN", CAPTCHA_PAGE_NOTE
                 if headless:
                     return "NEEDS_HUMAN", "a CAPTCHA page is showing and the browser is headless; run again with a visible window"
                 if not _wait_gate_clear(page, on_event):
@@ -742,6 +788,9 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
 
             if failed:
                 msg = "unfilled: " + "; ".join(failed)
+                if unattended:
+                    on_event("warn", f"{len(failed)} field(s) could not be filled: left for you, not submitted ({msg})")
+                    return "NEEDS_HUMAN", f"missing: {'; '.join(failed)} [unfilled field]"
                 on_event("alert", f"{len(failed)} field(s) need you. Fix them in the browser window and click Submit. ({msg})")
                 if headless:
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
@@ -749,25 +798,40 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
+                if unattended and _gate(page, _body(page) or "") == "challenge":    # appeared while filling
+                    on_event("warn", "a CAPTCHA challenge showed on the form: left for you, not submitted")
+                    return "NEEDS_HUMAN", CAPTCHA_PAGE_NOTE
                 btn = _submit_button(page)
                 if btn is None:
                     return "NEEDS_HUMAN", f"no Submit button found; screenshot: {shot}"
                 on_event("info", "every required field is answered and filled; clicking Submit")
                 btn.click()
-                outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit)
+                outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
+                                           stop_on_gate=unattended)
                 if outcome == "success":
                     return "SUBMITTED", "auto-submitted"
                 try:
                     page.screenshot(path=shot, full_page=True)
                 except Exception:
                     pass
+                if outcome == "challenge":           # unattended: stop, never retry, never touch the widget
+                    on_event("warn", "a CAPTCHA challenge showed after Submit: left for you")
+                    return "NEEDS_HUMAN", ("missing: a CAPTCHA challenge showed after Submit; open the posting and finish the "
+                                           "application yourself [captcha]")
+                if outcome == "code":
+                    on_event("warn", "an emailed security code step showed after Submit: left for you")
+                    return "NEEDS_HUMAN", ("missing: an emailed security code step showed after Submit; open the posting and "
+                                           "finish the application yourself [code]")
                 if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "")):
                     return "NEEDS_HUMAN", f"submit not confirmed: the form (or a code / CAPTCHA step) is still showing; check the browser/screenshot: {shot}"
                 on_event("alert", "Submitted, but no confirmation page was detected. Check your email and the screenshot.")
                 return "UNCONFIRMED", f"submitted but no confirmation page was detected; screenshot: {shot}"
 
-            on_event("alert", f"READY: the form is filled. Review it in the browser window and click Submit.{why}")
-            if headless:
+            if unattended:
+                on_event("info", f"the form is filled but not submitted{why}")
+            else:
+                on_event("alert", f"READY: the form is filled. Review it in the browser window and click Submit.{why}")
+            if no_wait:
                 return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
             outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit)
             if outcome == "success":
@@ -778,4 +842,3 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                 ctx.close()
             except Exception:
                 pass
-

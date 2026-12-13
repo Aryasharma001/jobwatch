@@ -1,0 +1,72 @@
+/* Stamps: rectangular, 1px border, mono small caps. Count badges. */
+@layer components {
+  .stamp {
+    --stamp: var(--ink-2);
+
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-block-size: 20px;
+    padding: 1px 6px 0;
+    border: 1px solid color-mix(in oklch, var(--stamp) 50%, transparent);
+    border-radius: var(--r-1);
+    color: var(--stamp);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    vertical-align: .1em;
+  }
+
+  .stamp--strong, .stamp--ok { --stamp: var(--fit-strong); }
+  .stamp--stretch { --stamp: var(--fit-stretch); }
+  .stamp--other { --stamp: var(--ink-3); }
+  .stamp--muted { --stamp: var(--ink-3); border-color: var(--rule); }
+
+  .stamp--signal {
+    --stamp: var(--signal);
+    background: var(--signal-wash);
+    border-color: color-mix(in oklch, var(--signal) 55%, transparent);
+  }
+
+  .count {
+    display: inline-block;
+    min-inline-size: 1.5rem;
+    margin-inline-start: auto;
+    padding: 1px 5px;
+    border-radius: var(--r-1);
+    background: var(--signal);
+    color: var(--paper);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    font-weight: 650;
+    line-height: 1.45;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .verdict {
+    display: grid;
+    justify-items: start;
+    gap: var(--s-1);
+    padding: var(--s-3) var(--s-4);
+    border-inline-start: 3px solid var(--rule-strong);
+    background: var(--surface);
+  }
+
+  .verdict--assist { border-inline-start-color: var(--ink-2); }
+  .verdict--auto { border-inline-start-color: var(--fit-strong); }
+  .verdict--alert { border-inline-start-color: var(--signal); background: var(--signal-wash); }
+
+  .verdict__text { color: var(--ink-2); font-size: var(--t-s); }
+  .verdict__reason { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  @media (forced-colors: active) {
+    .stamp { border-color: CanvasText; }
+    .count { border: 1px solid CanvasText; }
+  }
+}

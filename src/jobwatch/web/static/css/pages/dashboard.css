@@ -1,0 +1,107 @@
+/* Dashboard (/): setup banner, needs-you strip, the two-column ledger of fits, alerts, status and applying. Shared pieces
+   (briefing, stats, funnel, wire, sweep panel) are styled in components/; only placement and page-only blocks live here. */
+@layer pages {
+  .dash-setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3) var(--s-5);
+    margin-block-end: var(--s-6);
+    padding: var(--s-3) var(--s-4);
+    border: 1px solid var(--rule);
+    border-inline-start: 3px solid var(--ink);
+    border-radius: var(--r-1);
+    background: var(--surface);
+  }
+
+  .dash-setup__text { max-width: var(--prose); font-size: var(--t-s); }
+
+  /* ------------------------------------------------------------------------------------- needs-you strip */
+  .needs-strip {
+    display: grid;
+    grid-template-columns: minmax(10rem, auto) minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--s-2) var(--s-6);
+    margin-block-start: var(--s-6);
+    padding: var(--s-4) var(--s-5);
+    border-inline-start: 3px solid var(--signal);
+    background: var(--signal-wash);
+  }
+
+  .needs-strip__title-row { display: flex; align-items: baseline; gap: var(--s-2); font-size: var(--t-m); }
+
+  .needs-strip__count { color: var(--signal); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  .needs-strip__list { display: grid; gap: var(--s-2); min-width: 0; list-style: none; }
+
+  .needs-strip__item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .9em; min-width: 0; font-size: var(--t-s); }
+
+  .needs-strip__title { font-weight: 600; overflow-wrap: anywhere; }
+
+  .needs-strip__company { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+  .needs-strip__note { flex-basis: 100%; color: var(--ink-2); overflow-wrap: anywhere; }
+
+  .needs-strip__go { align-self: center; }
+
+  .briefing + .stats, .needs-strip + .stats { margin-block-start: var(--s-6); }
+
+  /* ------------------------------------------------------------------------------------------ two columns */
+  .dash-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    align-items: start;
+    gap: var(--s-8);
+    margin-block-start: var(--s-9);
+  }
+
+  .dash-main, .dash-side, .dash-status { min-width: 0; }
+
+  .dash-main > .section + .section, .dash-side > * + * { margin-block-start: var(--s-8); }
+
+  .dash-status > .sweep--panel { padding-block-start: var(--s-4); border-block-start-color: var(--rule-strong); }
+
+  .dash-apply { display: grid; gap: var(--s-2); font-size: var(--t-s); }
+
+  .dash-apply .notice { margin: var(--s-2) 0 0; }
+
+  .dash-apply__mode { color: var(--ink); }
+
+  .dash-apply__line { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+  .dash-apply__now { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
+
+  /* ------------------------------------------------------------------------------ what jobwatch did itself */
+  .did { list-style: none; border-block-start: 1px solid var(--rule); }
+
+  .did__row { display: grid; gap: 2px; padding-block: var(--s-2); border-block-end: 1px solid var(--rule); }
+
+  .did__link {
+    color: var(--ink);
+    font-size: var(--t-s);
+    text-decoration-color: transparent;
+
+    &:hover { text-decoration-color: currentColor; }
+    & strong { display: inline-block; min-inline-size: 3ch; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  }
+
+  .did__note { padding-inline-start: calc(3ch + .25em); color: var(--ink-3); font-size: var(--t-xs); }
+
+  /* -------------------------------------------------------------------------------------------------- foot */
+  .dash-foot { display: grid; gap: var(--s-8); margin-block-start: var(--s-9); }
+
+  .dash-foot > .section { margin-block-start: 0; }
+
+  .portals { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); list-style: none; }
+
+  @container stage (max-width: 980px) {
+    .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .dash-side { margin-block-start: var(--s-8); }
+  }
+
+  @container stage (max-width: 760px) {
+    .needs-strip { grid-template-columns: minmax(0, 1fr); padding-inline: var(--s-4); }
+    .needs-strip__go { align-self: start; }
+  }
+}

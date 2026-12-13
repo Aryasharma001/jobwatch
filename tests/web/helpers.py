@@ -220,5 +220,5 @@ class WebBase(Base):
     def page_flash(self):
         """Fetch the dashboard-agnostic flash line (it is shown once on the next HTML page)."""
         s, _, body = self.get("/settings")
-        m = re.search(r'<div class="flash [a-z]+" role="status">(.*?)</div>', body)
+        m = re.search(r'<div class="flash flash--[a-z]+" role="status">.*?<p class="flash__text">(.*?)</p>', body, re.S)
         return m.group(1) if m else ""

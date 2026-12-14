@@ -399,7 +399,9 @@ class WrongFillGuardTests(HomeTestCase):
 
     def test_residence_question_is_not_the_onsite_question(self):
         q = Q("This is a hybrid role, do you currently reside in Costa Rica?", "select", options=YN)
-        self.assertIsNone(resolve(q, self.a))
+        self.assertIsNone(resolve(q, self.answers(country="", city="")))             # willing_onsite never answers it
+        f = resolve(q, self.a)
+        self.assertEqual((f.option, f.how), ("No", "profile: location"))              # the profile lives in India
         self.assertEqual(resolve(Q("Are you able to work in a hybrid arrangement?", "select", options=YN), self.a).option, "Yes")
 
     def test_accommodation_questions_are_never_answered(self):

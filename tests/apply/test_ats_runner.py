@@ -89,7 +89,7 @@ class LeverRunTests(RunnerBase):
         self.assertEqual(self.page.submits, 1)
 
     def test_location_without_a_matching_suggestion_needs_the_human(self):
-        self.prep(city="Atlantis")
+        self.prep(city="Atlantis", willing_to_relocate=True)
         status, note = self.run_it(auto_submit=True)
         self.assertEqual(status, "NEEDS_HUMAN")
         self.assertIn("Current location", note)

@@ -11,6 +11,7 @@
   const CLOSE_WAIT_MS = 600;
   const DIAL = /\+\d{1,4}(?!\d)/;
   const AMBIGUOUS_PLACE = "More than one place matches your city: add your state or region to your answers.";
+  const AMBIGUOUS_REGION = "More than one place matches your city and region.";
   const OPTION_SEL = '[role="option"], .dropdown-location';
   const FALSE_WORDS = /^(?:false|no|0|off|unchecked|uncheck)$/i;
 
@@ -152,14 +153,14 @@
     return hits;
   }
 
-  // Several suggestions for one city: keep those whose first part is the profile city and that name the profile country.
+  // Several suggestions for one city: keep those whose first part is the profile city and that name the profile country;
+  // if several are still left and the profile has a region, keep those that also name the region (its name or its code).
   function inPlace(indexes, texts, context) {
     const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const city = key(context.city);
-    return indexes.filter((i) => {
-      const parts = String(texts[i]).split(",");
-      return key(parts[0]) === city && parts.slice(1).some((p) => samePlace(p, context.country));
-    });
+    const names = (i, place) => String(texts[i]).split(",").slice(1).some((p) => samePlace(p, place));
+    const here = indexes.filter((i) => key(String(texts[i]).split(",")[0]) === city && names(i, context.country));
+    return here.length > 1 && context.region ? here.filter((i) => names(i, context.region)) : here;
   }
 
   function pickIndexes(text, texts, loose, context = null) {
@@ -223,7 +224,10 @@
       indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
     }
     if (!indexes.length) return "No option matched.";
-    if (indexes.length > 1) return loose && context?.city && context?.country ? AMBIGUOUS_PLACE : "More than one option matched.";
+    if (indexes.length > 1) {
+      if (!loose || !context?.city || !context?.country) return "More than one option matched.";
+      return context.region ? AMBIGUOUS_REGION : AMBIGUOUS_PLACE;
+    }
     const target = options[indexes[0]];
     const chosen = collapse(target.textContent);
     env.dispatch(target, "mousedown");

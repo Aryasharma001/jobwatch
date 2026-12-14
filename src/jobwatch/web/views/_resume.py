@@ -16,6 +16,7 @@ ANCHOR = "resume-suggestions"
 HREF = "/settings#" + ANCHOR
 RESUME_PATH_HREF = "/profile#resume_path"
 HIGH = 0.85                       # the engine's own fill threshold, so "High" means what it uses without asking
+LOW = 0.5                         # under this the resume barely supports the value (a place found only in a job entry)
 AUTO_NOTE = ("High-confidence answers from your resume are used automatically for required questions; the ones below need "
              "your OK first.")
 NEVER_NOTE = "Questions about work authorisation, visas, demographics and essays are never answered from your resume."
@@ -39,12 +40,13 @@ class ResumeVM:
 
 
 def confidence_word(c: float) -> str:
-    return "High" if c >= HIGH else "Medium"
+    return "High" if c >= HIGH else "Medium" if c >= LOW else "Low"
 
 
 def _item(s: Suggestion, i: int, prefix: str) -> Markup:
     word = confidence_word(s.confidence)
-    conf = el("span", el("span", "Confidence ", class_="visually-hidden"), stamp(word, "ok" if word == "High" else "stretch"),
+    tone = {"High": "ok", "Medium": "stretch"}.get(word, "signal")
+    conf = el("span", el("span", "Confidence ", class_="visually-hidden"), stamp(word, tone),
               " ", el("span", "%.2f" % s.confidence, class_="sugg__num"), class_="sugg__conf")
     body = el("span", el("span", s.label or s.key, class_="sugg__label"),
               el("span", s.preview, class_="sugg__value") if s.preview else None,

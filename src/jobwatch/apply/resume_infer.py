@@ -204,7 +204,9 @@ def _docx_text(data: bytes) -> str:
         if len(infos) > _MAX_ZIP_ENTRIES:
             return ""
         names = [i.filename for i in infos]
-        parts = ["word/document.xml"] + sorted(n for n in names if re.fullmatch(r"word/header\d*\.xml", n))
+        # Page headers come first and footers last, as on the page: a contact block often lives in the header.
+        parts = (sorted(n for n in names if re.fullmatch(r"word/header\d*\.xml", n)) + ["word/document.xml"] +
+                 sorted(n for n in names if re.fullmatch(r"word/footer\d*\.xml", n)))
         budget = _MAX_PART
         lines: List[str] = []
         links: List[str] = []
@@ -651,6 +653,8 @@ class ResumeFacts:
     phones: List[Fact] = field(default_factory=list)
     links: Dict[str, Fact] = field(default_factory=dict)
     city: Optional[Fact] = None
+    region: Optional[Fact] = None
+    postal_code: Optional[Fact] = None
     country: Optional[Fact] = None
     years_experience: Optional[Fact] = None
     roles: List[Role] = field(default_factory=list)
@@ -794,7 +798,83 @@ _COUNTRIES: Dict[str, str] = {
 }
 _PLACE_RX = re.compile(r"(?<![\w-])(" + "|".join(re.escape(k) for k in sorted({**_CITIES, **_COUNTRIES}, key=len, reverse=True)) +
                        r")(?![\w-])", re.I)
-_LOCATION_LABEL = re.compile(r"^\s*(?:location|address|based in|city|current location|residence)\s*[:\-–]", re.I)
+
+# State and province codes: USPS, Canada Post, Australian states and territories, ISO 3166-2:IN. Mirrored in
+# extension/src/shared/options.js.
+_US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado", "CT": "Connecticut",
+    "DE": "Delaware", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana",
+    "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts",
+    "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota",
+    "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
+_CA_PROVINCES = {
+    "AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick", "NL": "Newfoundland and Labrador",
+    "NS": "Nova Scotia", "NT": "Northwest Territories", "NU": "Nunavut", "ON": "Ontario", "PE": "Prince Edward Island",
+    "QC": "Quebec", "SK": "Saskatchewan", "YT": "Yukon",
+}
+_AU_STATES = {
+    "NSW": "New South Wales", "VIC": "Victoria", "QLD": "Queensland", "SA": "South Australia", "WA": "Western Australia",
+    "TAS": "Tasmania", "ACT": "Australian Capital Territory", "NT": "Northern Territory",
+}
+# TG, the earlier ISO code for Telangana, is kept: it clashes with no other table.
+_IN_STATES = {
+    "AN": "Andaman and Nicobar Islands", "AP": "Andhra Pradesh", "AR": "Arunachal Pradesh", "AS": "Assam", "BR": "Bihar",
+    "CH": "Chandigarh", "CG": "Chhattisgarh", "DH": "Dadra and Nagar Haveli and Daman and Diu", "DL": "Delhi", "GA": "Goa",
+    "GJ": "Gujarat", "HR": "Haryana", "HP": "Himachal Pradesh", "JK": "Jammu and Kashmir", "JH": "Jharkhand", "KA": "Karnataka",
+    "KL": "Kerala", "LA": "Ladakh", "LD": "Lakshadweep", "MP": "Madhya Pradesh", "MH": "Maharashtra", "MN": "Manipur",
+    "ML": "Meghalaya", "MZ": "Mizoram", "NL": "Nagaland", "OD": "Odisha", "PB": "Punjab", "PY": "Puducherry", "RJ": "Rajasthan",
+    "SK": "Sikkim", "TN": "Tamil Nadu", "TS": "Telangana", "TG": "Telangana", "TR": "Tripura", "UP": "Uttar Pradesh",
+    "UK": "Uttarakhand", "WB": "West Bengal",
+}
+_REGION_EXTRA_NAMES = {"orissa": ("India", "Odisha"), "pondicherry": ("India", "Puducherry"), "uttaranchal": ("India", "Uttarakhand"),
+                       "newfoundland": ("Canada", "Newfoundland and Labrador")}
+_PRIMARY_REGIONS = ("United States", "Canada")
+_REGION_ALSO_COUNTRY = {"georgia", "punjab"}       # a state elsewhere too: the country is never read from these names alone
+
+
+def _fold(s: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(c)).strip()
+
+
+_REGION_CODES: Dict[str, List[Tuple[str, str]]] = {}
+_REGION_NAMES: Dict[str, List[Tuple[str, str]]] = {}
+for _country, _table in (("United States", _US_STATES), ("Canada", _CA_PROVINCES), ("Australia", _AU_STATES), ("India", _IN_STATES)):
+    for _code, _name in _table.items():
+        _REGION_CODES.setdefault(_code, []).append((_country, _name))
+        if (_country, _name) not in _REGION_NAMES.setdefault(_fold(_name), []):
+            _REGION_NAMES[_fold(_name)].append((_country, _name))
+for _k, _v in _REGION_EXTRA_NAMES.items():
+    _REGION_NAMES.setdefault(_k, []).append(_v)
+del _country, _table, _code, _name, _k, _v
+
+_COUNTRY_CODES = {"US": "United States", "U.S.": "United States", "GB": "United Kingdom", "AU": "Australia"}
+_TRAILING_CODES = {"CA": "Canada", "IN": "India"}  # also state codes: a country only after a city and a state
+_POSTAL_RX = [(country, re.compile(r"(?:(.*?\S)\s+)?(" + rx + ")")) for country, rx in (
+    ("Canada", r"[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z] ?\d[ABCEGHJ-NPRSTV-Z]\d"),
+    ("United Kingdom", r"[A-PR-UWYZ][A-HK-Y]?\d[A-Z\d]? ?\d[ABD-HJLNP-UW-Z]{2}"),
+    ("", r"\d{5}(?:-\d{4})?"),          # a US ZIP code, but also the shape of many other countries' codes
+    ("", r"\d{3} ?\d{3}"),              # an Indian PIN code, but also Singapore's and others'
+)]
+_AU_POSTAL = re.compile(r"(?:(.*\S)\s+)?(" + "|".join(_AU_STATES) + r")\s+(\d{4})")
+_LOC_LABEL = re.compile(r"^(?:(?:current|present|home|residential|mailing)\s+)?(?:location|address|city|residence)\s*[:\-–—]\s*|"
+                        r"(?:^|\s)(?:(?:currently|presently)\s+)?(?:based|located|living|residing|lives|resides)\s+(?:in|at)\s+|"
+                        r"(?:^|\s)(?:currently|presently)\s+in\s+", re.I)
+_LOC_STOP = re.compile(r"\s+(?:with|and|for|since|who|where|while|working|building|seeking|looking)\b|[;!?]|(?<!\bSt)(?<!\bMt)(?<!\bFt)\.\s")
+_NOT_CURRENT = re.compile(r"relocat|open to|willing|prefer|target|desired|seeking|looking for|citizen|nationality|visa|authori[sz]|"
+                          r"permit|sponsor|passport|born|birth|hometown|native|permanent|origin|\blanguages?\b|travel|interests?\b|"
+                          r"hobbies", re.I)
+_OTHER_LABEL = re.compile(r"^[^\W\d_][\w ./&-]{0,30}:")
+_NOT_CITY = re.compile(r"(?i)\b(?:corp(?:oration)?|inc|llc|ltd|limited|labs?|technolog(?:y|ies)|solutions|systems|group|company|pvt|"
+                       r"gmbh|software|services|consulting|bank|road|street|avenue|lane|drive|apt|apartment|flat|suite|floor|block|"
+                       r"sector|building|tower|resume|curriculum|vitae|email|phone|mobile|page)\b")
+_CITY_SHAPE = re.compile(r"[^\W\d_][^\W\d_'’.-]*(?:[ '’.-]+[^\W\d_][^\W\d_'’.-]*){0,3}")
+_CONTACT_HEADING = re.compile(r"^\W*(?:contact|personal)\b", re.I)
+_ENTRY_SECTIONS = ("experience", "education", "projects")
+_LOC_FIELDS = ("city", "region", "postal_code", "country")
 
 
 def _snip(line: str, m: Optional["re.Match[str]"] = None) -> str:
@@ -913,7 +993,7 @@ def extract_facts(text: str, *, now: Any = None) -> ResumeFacts:
     header_idx = [i for i in range(min(first_heading, 12)) if lines[i]]
 
     _contacts(facts, lines, header_idx)
-    _location(facts, lines, header_idx)
+    _location(facts, lines, secs, header_idx)
     if header_idx:
         cand = lines[header_idx[0]]
         if (re.fullmatch(r"[^\W\d_][^\W\d_.'-]*(?:[ .'-]+[^\W\d_][^\W\d_.'-]*){1,3}\.?", cand) and len(cand) <= 50
@@ -974,30 +1054,213 @@ def _contacts(facts: ResumeFacts, lines: List[str], header_idx: List[int]) -> No
         facts.links["website"] = Fact(url, ev, 0.9 if labelled or len({w[0] for w in websites}) == 1 else 0.6)
 
 
-def _location(facts: ResumeFacts, lines: List[str], header_idx: List[int]) -> None:
-    labelled = [i for i, ln in enumerate(lines[:60]) if _LOCATION_LABEL.match(ln)]
-    for idxs, conf in ((labelled, 0.9), (header_idx, 0.8)):
-        cities, countries = [], []
-        for i in idxs:
-            bare = _URL_RE.sub(" ", _EMAIL_RE.sub(" ", lines[i]))
-            for m in _PLACE_RX.finditer(bare):
-                k, raw = m.group(1).lower(), m.group(1)
-                if not raw[0].isupper() or (len(raw) <= 3 and not raw.isupper()):
-                    continue
-                if k in _CITIES:
-                    cities.append((raw.title() if raw.isupper() else raw, _CITIES[k], _snip(lines[i], m)))
-                else:
-                    countries.append((_COUNTRIES[k], _snip(lines[i], m)))
-        distinct = {c[1] for c in cities}
-        if not cities and not countries:
+_SKILL_WORDS = {_fold(a) for loose, strict in SKILLS.values() for a in loose + strict} | set(SKILLS)
+_LOC_CONF = {1: 0.8, 2: 0.75, 3: 0.7, 4: 0.4}    # never at the fill threshold: a resume location is only ever a suggestion
+
+
+def _country_token(p: str) -> str:
+    name = _COUNTRIES.get(_fold(p)) or _COUNTRIES.get(_fold(p) + ".")
+    if name and (len(p.rstrip(".")) > 3 or p.isupper()):
+        return name
+    return _COUNTRY_CODES.get(p, "")
+
+
+def _region_token(p: str) -> bool:
+    return p in _REGION_CODES or _fold(p) in _REGION_NAMES
+
+
+def _city_name(p: str, labelled: bool) -> Tuple[str, bool]:
+    """(city, in the city table) or ("", False) when the text does not look like a town name."""
+    if _fold(p) in _CITIES:
+        return p, True
+    words = p.split()
+    if len(words) >= 3:
+        for n in (3, 2, 1):
+            tail = " ".join(words[-n:])
+            if n < len(words) and _fold(tail) in _CITIES:   # a name run into the town on one PDF line
+                return tail, True
+        if not labelled:
+            return "", False
+    if (not _CITY_SHAPE.fullmatch(p) or not p[0].isupper() or not 3 <= len(p) <= 40 or _NOT_CITY.search(p) or _TITLE_RE.search(p)
+            or _INSTITUTION_RE.search(p) or _fold(p) in _COUNTRIES or _fold(p) in _SKILL_WORDS):
+        return "", False
+    return p, False
+
+
+def _resolve_region(raw: str, kind: str, strong: str, hints: Sequence[str]) -> Tuple[str, str, bool]:
+    """(region, country it names or "", verified): a code or name from the tables, narrowed by the country evidence."""
+    if kind == "text":
+        return raw, "", False
+    cands = list(_REGION_CODES.get(raw, []) if kind == "code" else _REGION_NAMES.get(_fold(raw), []))
+    if strong:
+        cands = [c for c in cands if c[0] == strong]
+        if not cands:
+            return "", "", False
+    else:
+        for h in hints:
+            near = [c for c in cands if c[0] == h]
+            if h and near:
+                cands = near
+                break
+    if len(cands) > 1:
+        top = [c for c in cands if c[0] in _PRIMARY_REGIONS]
+        cands = top if len(top) == 1 else cands
+    if len(cands) != 1:
+        return raw, "", False
+    country, name = cands[0]
+    if kind == "name" and _fold(raw) in _REGION_ALSO_COUNTRY and not strong:
+        return name, "", True
+    return name, country, True
+
+
+def _parse_place(seg: str, labelled: bool = False, name_line: bool = False) -> Optional[Dict[str, Any]]:
+    """City, region, postal code and country read right to left from one place ("Seattle, WA 98101", "Pune 411001, India")."""
+    s = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", seg)
+    s = re.sub(r"\s+[-–—]\s+|(?<=[^\W\d_])\s*[-–—]\s*(?=\d)", ", ", s)
+    parts = [p.strip(" ;:") for p in s.split(",")]
+    parts = [p for p in parts if p and not re.fullmatch(r"(?i)remote|hybrid|on-?site|in-?office|\.+", p)]
+    if not parts or len(parts) > 6:
+        return None
+    city = region = postal = explicit = postal_country = postal_hint = kind = ""
+    work = parts
+    while work:
+        p = work[-1]
+        rest: Optional[str] = None
+        country = "" if explicit else (_country_token(p) or
+                                       (_TRAILING_CODES.get(p, "") if len(work) >= 3 and _region_token(work[-2]) else ""))
+        au = None if postal or region else _AU_POSTAL.fullmatch(p)
+        pm = None if postal else next(((pc, m) for pc, rx in _POSTAL_RX if (m := rx.fullmatch(p))), None)
+        code = None if region else re.fullmatch(r"(?:(.*?\S)\s+)?([A-Z]{2,3})", p)
+        if country:
+            explicit, rest = country, ""
+            if len(work) == 1 and _fold(p) in _CITIES:
+                city = p
+        elif au:
+            rest, region, kind, postal, postal_hint = au.group(1) or "", au.group(2), "code", au.group(3), "Australia"
+        elif pm:
+            postal_country, m = pm
+            rest, postal = m.group(1) or "", m.group(2)
+            digits = re.sub(r"\D", "", postal)
+            postal_hint = postal_country or ("United States" if len(digits) in (5, 9) else "India" if len(digits) == 6 else "")
+        elif code and code.group(2) in _REGION_CODES:
+            rest, region, kind = code.group(1) or "", code.group(2), "code"
+        elif not region and _fold(p) in _REGION_NAMES and (len(work) > 1 or _fold(p) not in _CITIES):
+            rest, region, kind = "", p, "name"
+        elif not region and len(work) >= 2 and _fold(p) not in _CITIES and (
+                re.fullmatch(r"[A-Z]{2,3}", p) or (explicit and len(work) == 2 and _city_name(p, False)[0])):
+            rest, region, kind = "", p, "text"
+        if rest is None:
+            break
+        if rest:
+            work[-1] = rest
+        else:
+            work.pop()
+    known = False
+    if work and not city:
+        part = work[-1]
+        lead = None if postal else re.fullmatch(r"(\d{4,6})\s+(.+)", part)
+        if lead:
+            postal, part = lead.group(1), lead.group(2)
+        city, known = _city_name(part, labelled)
+        if city.isupper() and len(city) > 3:
+            city = city.title()
+    elif city:
+        known = True
+    city_country = _CITIES.get(_fold(city), "") if known else ""
+    region, region_country, verified = _resolve_region(region, kind, explicit or postal_country, (postal_hint, city_country)) \
+        if region else ("", "", False)
+    if kind == "code" and not (city or explicit or postal):
+        return None
+    if name_line and not (known or explicit or postal):
+        return None
+    if not (explicit or verified or known or (postal_country and city) or (labelled and city)):
+        return None
+    if not (city or region or explicit):
+        return None
+    country = explicit or postal_country or region_country or city_country
+    return {"city": city, "region": region, "postal_code": postal.upper(), "country": country,
+            "penalty": {"city": 0.0, "postal_code": 0.0, "region": 0.0 if verified else 0.1,
+                        "country": 0.0 if explicit or postal_country else 0.05}}
+
+
+def _loc_segments(line: str) -> List[str]:
+    bare = _URL_RE.sub(" | ", _EMAIL_RE.sub(" | ", _RANGE_RE.sub(" | ", line)))
+    bare = _PHONE_RE.sub(lambda m: " | " if 10 <= len(re.sub(r"\D", "", m.group(1))) <= 15 else m.group(0), bare)
+    return [s for s in (x.strip() for x in re.split(r"\s*[|•·●▪◦♦◆\u2600-\u27bf\U0001f300-\U0001faff]\s*|\t+|\s{3,}", bare)) if s]
+
+
+def _place_key(field_name: str, v: str) -> str:
+    return re.sub(r"\s+", "", v.upper()) if field_name == "postal_code" else _fold(v)
+
+
+def _merge_places(cands: List[Tuple[Dict[str, Any], str]]) -> Optional[Dict[str, Tuple[str, str, float]]]:
+    """field -> (value, evidence, penalty); None when two places disagree on any part."""
+    out: Dict[str, Tuple[str, str, float]] = {}
+    for f in _LOC_FIELDS:
+        for place, ev in cands:
+            v = place[f]
+            if not v:
+                continue
+            if f in out and _place_key(f, out[f][0]) != _place_key(f, v):
+                return None
+            if f not in out or place["penalty"][f] < out[f][2]:
+                out[f] = (v, ev, place["penalty"][f])
+    return out
+
+
+def _location(facts: ResumeFacts, lines: List[str], secs: List[str], header_idx: List[int]) -> None:
+    """The candidate's own location: a labelled line (1), the header block (2), a contact line, contact section or the last
+    lines (3). A place inside an experience or education entry (4) is used only when it is the only place in the resume."""
+    header = set(header_idx)
+    first = header_idx[0] if header_idx else -1
+    contact: set = set()
+    in_contact = False
+    for i, ln in enumerate(lines):
+        if secs[i] == "heading":
+            in_contact = bool(_CONTACT_HEADING.match(ln))
+        elif in_contact:
+            contact.add(i)
+    tail = set([i for i, ln in enumerate(lines) if ln][-3:])
+    tiers: Dict[int, List[Tuple[Dict[str, Any], str]]] = {1: [], 2: [], 3: [], 4: []}
+    for i, ln in enumerate(lines):
+        if not ln or secs[i] == "heading":
             continue
-        if len({c[0].lower() for c in cities}) == 1:
-            facts.city = Fact(cities[0][0], cities[0][2], conf)
-        if countries and len({c[0] for c in countries}) == 1:
-            facts.country = Fact(countries[0][0], countries[0][1], conf)
-        elif len(distinct) == 1 and not countries:
-            facts.country = Fact(cities[0][1], cities[0][2], round(conf - 0.05, 2))
+        dated = bool(_RANGE_RE.search(ln))
+        entry = secs[i] in _ENTRY_SECTIONS or dated or bool(_INSTITUTION_RE.search(ln)) or \
+            bool(_TITLE_RE.search(ln) and re.search(r"\s(?:at|@)\s", ln))
+        contacty = not dated and bool(_EMAIL_RE.search(ln) or _LINKEDIN_RE.search(ln) or _GITHUB_RE.search(ln) or any(
+            10 <= len(re.sub(r"\D", "", m.group(1))) <= 15 for m in _PHONE_RE.finditer(_EMAIL_RE.sub(" ", ln))))
+        segs = _loc_segments(ln)
+        for n, seg in enumerate(segs):
+            label = None if entry else _LOC_LABEL.search(seg)
+            text = _LOC_STOP.split(seg[label.end():], 1)[0] if label else seg
+            if _NOT_CURRENT.search(text) or (not label and _OTHER_LABEL.match(text)):
+                continue
+            if label:
+                tier = 1
+            elif entry and not contacty:
+                tier = 4
+            elif i in header:
+                tier = 2
+            elif contacty or i in contact or (i in tail and len(segs) == 1):
+                tier = 3
+            else:
+                continue
+            place = _parse_place(text, labelled=bool(label), name_line=i == first and n == 0 and not label)
+            if place:
+                tiers[tier].append((place, _snip(ln)))
+    best = next((t for t in (1, 2, 3, 4) if tiers[t]), None)
+    if best is None:
         return
+    merged = _merge_places(tiers[best])
+    if not merged:
+        return
+    conf = _LOC_CONF[best]
+    others = [p for t in (1, 2, 3) if t > best for p, _ in tiers[t]]
+    if any(p[f] and f in merged and _place_key(f, p[f]) != _place_key(f, merged[f][0]) for p in others for f in ("city", "country")):
+        conf = min(conf, 0.6)      # another part of the resume names a different place
+    for f, (value, ev, penalty) in merged.items():
+        setattr(facts, f, Fact(value, ev, round(conf - penalty, 2)))
 
 
 def _roles(facts: ResumeFacts, lines: List[str], secs: List[str], now_idx: int, has_exp: bool) -> None:
@@ -1193,8 +1456,8 @@ class Suggestion:
     needs_confirmation: bool = True
 
 
-SUGGESTABLE_KEYS = ("linkedin", "github", "website", "yoe", "graduation_year", "university", "degree", "city", "country",
-                    "current_company", "current_title")
+SUGGESTABLE_KEYS = ("linkedin", "github", "website", "yoe", "graduation_year", "university", "degree", "city", "region",
+                    "postal_code", "country", "current_company", "current_title")
 NEVER_INFERRED = ("needs_sponsorship", "authorized_to_work", "notice_days", "expected_ctc", "current_ctc", "willing_to_relocate",
                   "willing_onsite", "consent", "adult", "worked_here_before", "how_heard", "resume_path", "cover_letter_path")
 _EXCLUDED_LABEL_RE = re.compile(r"sponsor|visa|authori[sz]|right to work|eligib|work permit|citizen|clearance|notice|"
@@ -1208,6 +1471,18 @@ _ESSAYISH = r"(?:why|describe|tell us|explain|share|example|projects?|elaborate|
 
 def _empty(v: Any) -> bool:
     return v is None or (isinstance(v, str) and not v.strip())
+
+
+def _same_place(key: str, typed: str, value: str) -> bool:
+    a, b = typed.strip(), value.strip()
+    if _place_key(key, a) == _place_key(key, b):
+        return True
+    if key == "country":
+        return (_country_token(a) or a) == b
+    if key == "region":
+        names = {_fold(n) for _, n in _REGION_CODES.get(a.upper(), []) + _REGION_NAMES.get(_fold(a), [])}
+        return _fold(b) in names
+    return False
 
 
 def _yoe_value(years: float) -> Any:
@@ -1273,9 +1548,9 @@ def suggest_answers(facts: ResumeFacts, answers: Dict[str, Any], questions: Opti
         if edu.institution:
             add("university", edu.institution, edu.confidence, edu.evidence)
         add("degree", f"{edu.degree} in {edu.field}" if edu.field else edu.degree, edu.confidence, edu.evidence)
-    for k in ("city", "country"):
-        f = getattr(facts, k)
-        if f:
+    place = {k: getattr(facts, k) for k in _LOC_FIELDS if getattr(facts, k)}
+    if not any(not _empty(answers.get(k)) and not _same_place(k, str(answers.get(k)), f.value) for k, f in place.items()):
+        for k, f in place.items():      # a resume place that disagrees with one the user typed suggests none of its parts
             add(k, f.value, f.confidence, f.evidence)
     role, rconf = _current_role(facts)
     if role is not None:

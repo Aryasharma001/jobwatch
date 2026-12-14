@@ -1,5 +1,5 @@
 """Resume suggestions across pages: the Settings section (no resume, nothing to confirm, a list with every box unticked,
-High/Medium plus the number, only the engine's preview and an 80-character evidence snippet), POST /settings/resume/accept
+High/Medium/Low plus the number, only the engine's preview and an 80-character evidence snippet), POST /settings/resume/accept
 (CSRF, only offered keys reach the engine, flash and redirect), the Review suggestions link on Needs you, the description
 check tally on the dashboard, the per-application time limit in Pacing and the preview states."""
 from __future__ import annotations
@@ -76,6 +76,13 @@ class ResumeView(unittest.TestCase):
         self.assertIn("Accept selected", html)
         self.assertIn("need your OK", _resume.AUTO_NOTE)
         self.assertEqual((_resume.confidence_word(0.85), _resume.confidence_word(0.849)), ("High", "Medium"))
+
+    def test_low_confidence_is_marked(self):
+        items = (_resume.Suggestion("city", "City", "Austin", 0.4, "Software Engineer, Acme Corp, Austin, TX"),)
+        html = self.render(_resume.ResumeVM(True, True, items))
+        assert_clean_fragment(html)
+        self.assertRegex(html, r'stamp--signal">Low</span> <span class="sugg__num">0\.40</span>')
+        self.assertEqual((_resume.confidence_word(0.5), _resume.confidence_word(0.49)), ("Medium", "Low"))
 
     def test_hostile_strings_are_escaped(self):
         bad = hostile("r")

@@ -352,6 +352,36 @@ test("embedded frame: a failed location choice is typed after the menu opened, t
   assert.equal(comboDisplay(doc.getElementById("gender")), "Decline To Self Identify");
 });
 
+function townForm(towns) {
+  const doc = parseHTML(`<!doctype html><html><body><form>${SHELL("candidate-location", "Location (City)")}<button type="submit">Submit application</button></form></body></html>`);
+  const dom = makeDom(doc);
+  searchSelect(doc, "candidate-location", towns);
+  return { doc, dom, entry: scanFields(doc, dom).lookup.get("id:candidate-location") };
+}
+
+async function pickTown(towns, context) {
+  const { doc, dom, entry } = townForm(towns);
+  const res = await fillCombobox(entry, "Springfield", makeEnv(doc), dom, context);
+  return [res.status, res.status === "filled" ? comboDisplay(doc.getElementById("candidate-location")) : res.reason];
+}
+
+test("location tie-break: the profile region picks one of several same-name towns, by its name or its state code", async () => {
+  assert.deepEqual(await pickTown(TOWNS, { ...PLACE, region: "IL" }), ["filled", "Springfield, Illinois, United States"]);
+  assert.deepEqual(await pickTown(TOWNS, { ...PLACE, region: "Missouri" }), ["filled", "Springfield, Missouri, United States"]);
+  const coded = ["Springfield, IL, USA", "Springfield, MO, USA", "Springfield, ON, Canada"];
+  assert.deepEqual(await pickTown(coded, { ...PLACE, region: "Illinois" }), ["filled", "Springfield, IL, USA"]);
+  assert.deepEqual(await pickTown(coded, { city: "Springfield", country: "Canada", region: "Ontario" }), ["filled", "Springfield, ON, Canada"]);
+});
+
+test("location tie-break: never first-wins, with or without a region", async () => {
+  assert.deepEqual(await pickTown(TOWNS, PLACE), ["unconfirmed", AMBIGUOUS_PLACE]);
+  const counties = ["Springfield, Clark County, Illinois, United States", "Springfield, Sangamon County, Illinois, United States"];
+  assert.deepEqual(await pickTown(counties, { ...PLACE, region: "IL" }), ["unconfirmed", "More than one place matches your city and region."]);
+  assert.deepEqual(await pickTown(TOWNS, { ...PLACE, region: "Ohio" }), ["unconfirmed", "No option matched."]);
+  assert.deepEqual(await pickTown(["Springfield, Ontario, Canada", "Springfield, USA"], { ...PLACE, region: "Illinois" }),
+    ["filled", "Springfield, USA"], "the region only breaks a tie the country leaves");
+});
+
 test("embedded frame: a menu that will not close is pressed twice, reported, and never read as another control's options", async () => {
   const { doc, dom, env, location, entry } = embeddedForm({ escapeCloses: false });
   const loc = await fillCombobox(entry("id:candidate-location"), "Springfield", env, dom, PLACE);

@@ -1058,7 +1058,8 @@ def setup_checklist(answers: Optional[dict] = None) -> List[dict]:
 
 _SUGGESTION_LABELS = {"linkedin": "LinkedIn profile", "github": "GitHub profile", "website": "Website", "yoe": "Years of experience",
                       "graduation_year": "Graduation year", "university": "University", "degree": "Degree", "city": "City",
-                      "country": "Country", "current_company": "Current company", "current_title": "Current job title"}
+                      "region": "State or region", "postal_code": "Postal code", "country": "Country",
+                      "current_company": "Current company", "current_title": "Current job title"}
 PREVIEW_CHARS = 60
 
 

@@ -237,6 +237,20 @@ class ResumeSuggestionTests(Base):
         self.assertNotIn("university", [i["key"] for i in engine.resume_suggestions(self.store)["items"]])
         self.assertIn("Nothing was saved", engine.accept_resume_suggestions(self.store, []))
 
+    def test_location_parts_are_offered_with_their_labels(self):
+        path = os.path.join(self.tmp, "place.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("Test User\nSeattle, WA 98101 | test@example.com\n\nExperience\nSoftware Engineer, Acme Corp\nJan 2022 - Present\n")
+        self.apply.answers = {"rules": [], "resume_path": path, "region": "", "postal_code": ""}
+        items = {i["key"]: i for i in engine.resume_suggestions(self.store)["items"]}
+        self.assertEqual((items["region"]["label"], items["region"]["value_preview"]), ("State or region", "Washington"))
+        self.assertEqual((items["postal_code"]["label"], items["postal_code"]["value_preview"]), ("Postal code", "98101"))
+        self.assertEqual((items["city"]["label"], items["country"]["value_preview"]), ("City", "United States"))
+        flash = engine.accept_resume_suggestions(self.store, ["region", "postal_code"])
+        self.assertEqual((self.apply.answers["region"], self.apply.answers["postal_code"]), ("Washington", "98101"))
+        self.assertIn("State or region, Postal code", flash)
+        self.assertEqual(self.apply.answers.get("city"), None)
+
     def test_no_resume_and_failures_never_raise(self):
         self.apply.answers = {"rules": []}
         self.assertEqual(engine.resume_suggestions(self.store), {"has_resume": False, "items": []})

@@ -123,7 +123,7 @@ def default_answers() -> dict       # all keys with empty/safe defaults, incl. r
 def read_form(job: Job | dict) -> list[Question]        # greenhouse: jobs/{id}?questions=true ; ashby: non-user-graphql ApiJobPosting
 # apply/resolver.py
 def build_plan(job, answers: dict) -> Plan   # Plan(fills=[Fill], missing=[Question], questions=[Question]); read-only network
-def resolve(question, answers) -> Fill | None
+def resolve(question, answers, company: str = "") -> Fill | None   # company: the hiring company (build_plan passes job.company)
 # apply/runner.py
 def run_apply(job, answers, *, auto_submit: bool, on_event=lambda level, msg: None, headless: bool=False) -> tuple[str, str]
     # returns (APP_STATUS, note). Never submits when plan.missing. Uses Playwright with the user's Edge/Chrome (channel msedge ->
@@ -508,6 +508,17 @@ def accept_resume_suggestions(store, keys: list) -> str   # applies only those k
                                               # returns a flash sentence without values; unknown keys noted; never raises
 # db.py: Store.unusual_pending(limit=None) -> list[dict], Store.count_unusual_pending() -> int
 ```
+The resume location (`ResumeFacts.city`, `region`, `postal_code`, `country`; answers keys `city`, `region`, `postal_code`,
+`country`, labelled "City", "State or region", "Postal code", "Country") is the candidate's own: a labelled line ("Location:",
+"Address:", "Current location:", "Based in", "Currently in"; confidence 0.8), else the header block before the first heading
+(0.75), else a contact line, a Contact or Personal details section or the last lines (0.7). A place inside an experience,
+education or project entry (a dated line, a title "at" a company, a school) is used only when it is the only place in the resume,
+at 0.4 (shown as "Low"). Two different places at the chosen level give nothing; a different place elsewhere lowers it to 0.6. A
+state code becomes the state's name from the USPS, Canada Post, Australian and ISO 3166-2:IN tables, narrowed by the stated
+country, the postal code and the city table (US and Canadian codes win a tie). The country comes only from the text, a verified
+state, a Canadian or UK postcode, or the city table (inferred: 0.05 lower), never from a phone prefix or an employer. Every
+location suggestion stays under the fill threshold, so it waits for the user's OK; when the resume place disagrees with a city,
+region, postal code or country the user typed, none of its parts is suggested.
 
 ## Extension API (web/routes/ext.py + ext/)
 `/api/ext/*` is JSON only, bearer token (`ext.pairing`: one-time code -> token, pinned `chrome-extension://` Origin), no
@@ -525,17 +536,20 @@ A `POST plan` field is `{ref, label, kind, type, required, options: [{value, tex
 present `data-automation-id` / `data-qa` / `data-testid` / `data-test` / `data-field`, at most 80 characters). Only
 `autocomplete` and `automation` reach the resolver, as `Question.hints`: a hint answers a field the label rules do not recognise
 (HTML Standard autofill names name, given-name, family-name, email, tel, tel-national, organization, organization-title,
-address-level2, country, country-name, url, and the Lever `data-qa` ids name-input, email-input, phone-input, org-input;
+address-level1, address-level2, postal-code, country, country-name, url, and the Lever `data-qa` ids name-input, email-input, phone-input, org-input;
 billing/shipping and private tokens are ignored), and a hint that disagrees with the label or the other hint means
 no answer. Saved rules, demographic, consent, legal and pay rules always come first; hints are never part of a learned rule.
 The extension sends at most 300 options per field, each option `text` cut to 120 characters (a combobox option keeps its full
 text as `value`), and halves the longest lists until the field list is under 200 KB; a field whose list was cut carries the
 optional key `truncated: true` (absent otherwise), meaning the wanted answer may be missing from `options`.
 A `POST plan` fill is `{ref, action, value, option_value, source, confidence}`. A text fill answered with the profile city also
-carries the optional key `context: {city, country}` (both from the profile; absent unless both are set). The extension uses it
-only when a location type-ahead offers several suggestions for that city: it keeps those whose first comma part is the city and
-whose other parts name the country (the name groups of `extension/src/shared/options.js` apply, so "United States" matches
-"USA"); more than one left means no pick.
+carries the optional key `context: {city, country, region?}` (from the profile; absent unless city and country are set; `region`,
+the profile state or region, only when set). The extension uses it only when a location type-ahead offers several suggestions
+for that city: it keeps those whose first comma part is the city and whose other parts name the country (the name groups of
+`extension/src/shared/options.js` apply, so "United States" matches "USA"); when several are still left and `region` is set, it
+keeps those whose other parts name the region, by name or by its state code (USPS, Canada Post, Australian and ISO 3166-2:IN
+codes, so "IL" matches "Illinois"). More than one left means no pick: "More than one place matches your city: add your state or
+region to your answers." without a region, "More than one place matches your city and region." with one. Never the first one.
 
 ## Failure reasons and fill coverage (ext/reasons.py)
 Every apply attempt that ends is counted so the user can see which fixes would raise the share jobwatch completes on its own.
@@ -568,3 +582,51 @@ UI: Needs you (`views/needs.py`, `why_section`, id `needs-why`, CSS `pages/needs
 30 days: attempts tried and finished without the user, average required-field and all-field coverage, top reasons with counts,
 the per-site split (tried, finished, most common reason) and the most frequent unrecognised questions, with an empty state.
 `reasons.summarize(rows)` builds the aggregate; the route passes it as `NeedsVM.why`.
+
+## Optional answers and the rules that use them (apply/answers.py, apply/places.py, apply/resolver.py)
+Answers keys (strings in `answers.json`, empty = "ask me", never guessed; `default_answers()` adds them, so an older file gains
+them on load; edited on Profile > Answers below the yes/no answers, saved by `routes/profile.clean_more`, which drops what does
+not fit and names it in the flash "Not saved (not recognised): ..."):
+
+| key | label | stored as |
+|---|---|---|
+| `region` | State, province or region | text, at most 120 characters; autocomplete `address-level1` |
+| `postal_code` | ZIP or postal code | `[A-Za-z0-9][A-Za-z0-9 -]{1,11}`; autocomplete `postal-code` |
+| `work_authorised_in` | Countries where you may legally work | comma list of country names (`places.country_name`); unknown names dropped |
+| `needs_sponsorship_in` | Countries where you would need visa sponsorship | same as above |
+| `available_from` | Earliest start date | `YYYY-MM-DD` |
+| `expected_pay_other` | Expected pay in other currencies | lines `CODE amount` (ISO 4217, yearly), at most 10, one per code |
+| `field_of_study` | Field of study | text |
+| `graduation_month` | Graduation month | `1`..`12` |
+| `languages` | Languages you can work in | comma list (business fluent or better), at most 30 items of 80 characters |
+| `former_employers` | Companies you have worked for | comma list, current and past, same limits |
+
+`preferred_work_mode` is a list of `remote`, `hybrid`, `onsite` (checkboxes; saved only from the full answers form).
+`places.py` (pure data): countries and country groups (`countries_in`, `country_key`, `country_name`, `country_list`), US, Canadian,
+Indian and Australian regions (`region_id`), a city table with coordinates (`city_id`, `distance_km`), `mentions(text)` (the places
+a label names; `None` when a capitalised name after "in", "near", "of"... is not a known place, or a ", XX" code does not fit the
+city), and currencies (`HOME_CURRENCY`, `currencies_in`, `pay_lines`).
+Resolver rules (every guard before them is unchanged; any conflict or ambiguity means no answer):
+- Location yes/no ("based in X", "reside in X", "within N miles of X", "the X area", "work from our X office"): answered from
+  `country`, `region`, `city` only when the profile country is set and the label names exactly one known place. Within N: Yes at
+  0.8 N or less, No beyond 1.25 N + 20 km. "In X" for a city: Yes only for the same city, No only beyond 100 km or another country.
+  An office in a named place also needs the on-site answer, and the user being there or willing to relocate. Location option lists
+  ("I live locally / willing to relocate / ...") pick the matching situation; a country or city list without the user's own
+  picks "Other".
+- On-site and hybrid: `willing_onsite` and `preferred_work_mode` must agree; fully on-site needs `onsite` among the modes.
+- Work authorisation: a named country is answered from `work_authorised_in` / `needs_sponsorship_in` (a country in both: may work
+  now, needs sponsorship later; in neither: no answer). The profile country, or a question naming none, uses the yes/no answers,
+  which must agree with the lists. Several named countries must all agree.
+- Former employers: "worked for X" is Yes when X is in `former_employers`, `current_company` or the resume's roles (confidence
+  0.8 or more); No only when `former_employers` is set or every resume role names its employer; a name that only overlaps ("Acme"
+  vs "Acme Labs") gives no answer. "Current employee" uses `current_company` and current resume roles. For the hiring company it
+  must agree with `worked_here_before`. Questions about affiliates, subsidiaries, relatives, government or referrals stay human.
+- How heard: the saved source, else the hiring company's own careers-site option for "company website" (an option naming another
+  body is not it), else "Other" when no option is about that source; a follow-up "if you selected Other" box stays human.
+- Pay: only in a currency the user gave (the profile country's currency for `expected_ctc` / `current_ctc`, `expected_pay_other`
+  for others, expected pay only); a bare "$" or two currencies give no answer. Availability bands map to `notice_days`; a start
+  date field uses `available_from` (never a past date).
+- Education: degree options by kind, then by level (an MBA never maps to a Master of Science); `field_of_study`; graduation
+  month and year as the label's format (`MM/YYYY`); "School" means university. GPA stays human.
+- Languages: a language multiselect picks the listed languages; "do you speak X (at business level)" is Yes for a listed language
+  and No only when the question asks for business or professional fluency. A level question stays human.

@@ -13,7 +13,7 @@ from jobwatch.web import app as webapp
 from jobwatch.web.routes import profile as routes
 from jobwatch.web.ui.context import Ctx
 from jobwatch.web.views import profile as view
-from jobwatch.web.views._profile_fields import ANSWER_BOOL, ANSWER_TEXT, AnswersForm, ProfileForm, domains_form
+from jobwatch.web.views._profile_fields import ANSWER_BOOL, ANSWER_MORE, ANSWER_TEXT, AnswersForm, ProfileForm, domains_form
 
 from tests.web.helpers import HOSTILE, WebBase
 from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
@@ -41,7 +41,8 @@ class ProfileScenarios(unittest.TestCase):
             self.assertIn('href="#%s"' % anchor, body)
             self.assertIn('id="%s"' % anchor, body)
         self.assertRegex(body, r'<nav class="index" data-spy')
-        names = list(PROFILE_FIELDS) + ["ans_" + k for k, _l, _p in ANSWER_TEXT] + ["ans_" + k for k, _l in ANSWER_BOOL]
+        names = list(PROFILE_FIELDS) + ["ans_" + k for k, _l, _p in ANSWER_TEXT] + ["ans_" + k for k, _l in ANSWER_BOOL] + \
+            ["ans_" + k for k, _l, _p, _h in ANSWER_MORE] + ["ans_preferred_work_mode"]
         form = body.split('action="/profile"', 1)[1].split("</form>", 1)[0]
         for name in names:
             self.assertIn('name="%s"' % name, form, name)
@@ -135,6 +136,36 @@ class ProfileFlow(WebBase):
         body = self.get("/profile")[2]
         self.assertRegex(body, r'name="auto_mode" value="review" checked')
         self.assertRegex(body, r'<input type="checkbox" name="allow_intern" value="1" checked>')
+
+    def test_optional_answers_round_trip(self):
+        self.apply.answers.update(first_name="Test", city="Seattle", country="United States")    # saved before these keys existed
+        body = self.get("/profile")[2]
+        self.assertIn('name="ans_region"', body)
+        self.assertRegex(body, r'name="ans_region"[^>]*autocomplete="address-level1"|autocomplete="address-level1"[^>]*name="ans_region"')
+        self.assertRegex(body, r'name="ans_postal_code"[^>]*autocomplete="postal-code"|autocomplete="postal-code"[^>]*name="ans_postal_code"')
+        self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_authorized_to_work": "", "ans_region": " Washington ",
+                               "ans_postal_code": "98101", "ans_work_authorised_in": "USA, canada, Narnia",
+                               "ans_needs_sponsorship_in": "UK; United Kingdom", "ans_available_from": "2031-02-30",
+                               "ans_expected_pay_other": "usd 150,000\nEUR 120000\nXYZ 5", "ans_field_of_study": "Computer Science",
+                               "ans_graduation_month": "6", "ans_languages": "English, Spanish, English",
+                               "ans_former_employers": "Acme Corp, Example Bank", "ans_preferred_work_mode": ["hybrid", "moon", "remote"]})
+        a = self.apply.answers
+        self.assertEqual((a["region"], a["postal_code"], a["work_authorised_in"], a["needs_sponsorship_in"], a["available_from"]),
+                         ("Washington", "98101", "United States, Canada", "United Kingdom", ""))
+        self.assertEqual((a["expected_pay_other"], a["field_of_study"], a["graduation_month"], a["languages"], a["former_employers"]),
+                         ("USD 150000\nEUR 120000", "Computer Science", "6", "English, Spanish", "Acme Corp, Example Bank"))
+        self.assertEqual(a["preferred_work_mode"], ["remote", "hybrid"])
+        flash = self.page_flash()
+        for dropped in ("Narnia", "2031-02-30", "XYZ 5"):
+            self.assertIn(dropped, flash)
+        body = self.get("/profile")[2]
+        self.assertIn('value="United States, Canada"', body)
+        self.assertRegex(body, r'<option value="6" selected>June</option>')
+        self.assertRegex(body, r'name="ans_preferred_work_mode" value="hybrid" checked')
+        self.assertNotRegex(body, r'name="ans_preferred_work_mode" value="onsite" checked')
+        self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_available_from": "2031-01-15", "ans_postal_code": "<b>"})
+        self.assertEqual((self.apply.answers["available_from"], self.apply.answers["postal_code"]), ("2031-01-15", ""))
+        self.assertEqual(self.apply.answers["preferred_work_mode"], ["remote", "hybrid"])          # short form leaves it alone
 
     def test_review_mode_does_not_kick_but_auto_does(self):
         with mock.patch.object(engine, "kick_auto_apply", create=True, return_value={"queued": 1, "reason": "Queued 1 job(s).",

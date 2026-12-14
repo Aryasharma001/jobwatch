@@ -37,9 +37,35 @@ ANSWER_BOOL: Sequence[Tuple[str, str]] = (
     ("willing_onsite", "Willing to work from the office or hybrid?"),
     ("worked_here_before", "Answer Yes to 'have you worked here before?' questions"),
     ("adult", "Over 18?"))
+# Optional answers some forms ask for: (key, label, placeholder, hint). Empty means "ask me", never a guess.
+ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
+    ("region", "State, province or region (optional)", "e.g. Washington", ""),
+    ("postal_code", "ZIP or postal code (optional)", "", ""),
+    ("work_authorised_in", "Countries where you may legally work (optional)", "e.g. United States, Canada",
+     "Comma separated. Questions about these countries are answered Yes; any country not in either list is left for you."),
+    ("needs_sponsorship_in", "Countries where you would need visa sponsorship (optional)", "e.g. United Kingdom",
+     "Comma separated. A country in both lists means you may work there now but will need sponsorship later."),
+    ("available_from", "Earliest start date (optional)", "",
+     "Used only when a form asks for a date. A date that has passed is never used."),
+    ("expected_pay_other", "Expected pay in other currencies (optional)", "USD 150000\nEUR 120000",
+     "One currency code and yearly amount per line, used only when a form asks in that currency. Expected CTC above is in "
+     "your own country's currency."),
+    ("field_of_study", "Field of study (optional)", "e.g. Computer Science", ""),
+    ("graduation_month", "Graduation month (optional)", "", ""),
+    ("languages", "Languages you can work in (optional)", "e.g. English, Hindi",
+     "Comma separated, business fluent or better. Asked whether you work in another language at business level, jobwatch "
+     "answers No; leave it empty to answer language questions yourself."),
+    ("former_employers", "Companies you have worked for (optional)", "e.g. Acme Corp, Example Bank",
+     "Comma separated, current and past. \"Have you worked at X before?\" is answered Yes for these and No for any other "
+     "company. The employers on your resume count too; questions about affiliates or relatives are left for you."))
+MORE_KINDS = {"available_from": "date", "expected_pay_other": "textarea", "graduation_month": "select"}
+MONTH_CHOICES = (("", "not answered (ask me)"),) + tuple(
+    (str(i), m) for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September",
+                                       "October", "November", "December"), 1))
+WORK_MODES = (Choice("remote", "Remote"), Choice("hybrid", "Hybrid"), Choice("onsite", "On-site"))
 ESSENTIAL_KEYS = ("first_name", "last_name", "email", "phone", "city", "country", "notice_days", "expected_ctc")
 AUTOCOMPLETE = {"first_name": "given-name", "last_name": "family-name", "email": "email", "phone": "tel", "city": "address-level2",
-                "country": "country-name"}
+                "country": "country-name", "region": "address-level1", "postal_code": "postal-code"}
 BOOL_CHOICES = (("", "not answered (ask me)"), ("yes", "Yes"), ("no", "No"))
 
 MODES = ("off", "review", "auto")
@@ -89,6 +115,7 @@ class AnswersForm:
     resume_state: str = "empty"                                    # ok | missing | empty (checked by the route)
     cover_letter_path: str = ""
     consent: bool = False
+    work_modes: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,9 +147,12 @@ def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
     for key, _label in ANSWER_BOOL:
         v = a.get(key)
         bools[key] = "yes" if v is True else "no" if v is False else ""
-    return AnswersForm(text={k: str(a.get(k) or "") for k, _l, _p in ANSWER_TEXT}, bools=bools,
+    modes = a.get("preferred_work_mode")
+    keys = [k for k, _l, _p in ANSWER_TEXT] + [k for k, _l, _p, _h in ANSWER_MORE]
+    return AnswersForm(text={k: str(a.get(k) or "") for k in keys}, bools=bools,
                        resume_path=str(a.get("resume_path") or ""), resume_state=resume_state,
-                       cover_letter_path=str(a.get("cover_letter_path") or ""), consent=bool(a.get("consent")))
+                       cover_letter_path=str(a.get("cover_letter_path") or ""), consent=bool(a.get("consent")),
+                       work_modes=tuple(m for m in (modes if isinstance(modes, list) else []) if isinstance(m, str)))
 
 
 def domains_form(domains: Sequence[str], labels: Mapping[str, str], mode: str = "prefer", auto: bool = True,
@@ -195,6 +225,18 @@ def answers_fields(vm: AnswersForm, essentials_only: bool = False, id: Optional[
             items.append(field("ans_" + key, label, vm.bools.get(key, ""), kind="select", choices=BOOL_CHOICES))
         items.append(el("div", check("ans_consent", 'Tick privacy, consent and "my information is accurate" boxes for me '
                                                     "(only if you accept them)", vm.consent), class_="field--wide"))
+        items.append(el("p", "Optional details some forms ask for. Anything left empty is asked on Needs you, never guessed.",
+                        class_="note field--wide"))
+        for key, label, ph, hint in ANSWER_MORE:
+            kind = MORE_KINDS.get(key, "text")
+            extra = {} if kind in ("select", "date") else {"maxlength": "600" if kind == "textarea" else "300"}
+            items.append(field("ans_" + key, label, vm.text.get(key, ""), kind=kind, placeholder=ph, hint=hint,
+                               choices=MONTH_CHOICES if kind == "select" else None, rows=3, wide=bool(hint) or kind == "textarea",
+                               autocomplete=AUTOCOMPLETE.get(key), **extra))
+        items.append(el("div", choices("Ways of working you accept (optional)", "ans_preferred_work_mode", WORK_MODES,
+                                       current=vm.work_modes, kind="checkbox",
+                                       hint="Checked with your on-site answer above when a form asks about remote, hybrid or "
+                                            "on-site work."), class_="field--wide"))
         items.append(el("p", "Gender, race, disability and similar questions are never answered for you except by choosing "
                              '"decline to self-identify".', class_="note field--wide"))
     return fieldset(legend, *items, lede=lede or "Stored only on this computer, in your jobwatch folder.", id=id)

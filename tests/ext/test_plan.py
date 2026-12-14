@@ -89,8 +89,11 @@ class Mapping(PlanBase):
         self.assertEqual([r for r, f in fills.items() if "context" in f], ["location-input"])
         self.assertEqual(by_ref(self.plan("greenhouse")["fills"])["candidate-location"]["context"],
                          {"city": "Bengaluru", "country": "India"})
+        self.apply.answers["region"] = " Karnataka "
+        self.assertEqual(by_ref(self.plan("lever")["fills"])["location-input"]["context"],
+                         {"city": "Bengaluru", "country": "India", "region": "Karnataka"})
         self.apply.answers["country"] = ""
-        self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])
+        self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])   # a region alone is not enough
 
     def test_recruitee_radio_option_values_and_text(self):
         fills = by_ref(self.plan("recruitee")["fills"])

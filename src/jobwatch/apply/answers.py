@@ -28,7 +28,9 @@ def option_key(options: Any) -> List[str]:
 
 _STRING_KEYS = ("first_name", "last_name", "email", "phone", "linkedin", "github", "website", "resume_path", "cover_letter_path",
                 "city", "country", "current_company", "current_title", "notice_days", "current_ctc", "expected_ctc",
-                "how_heard", "university", "graduation_year", "degree")
+                "how_heard", "university", "graduation_year", "degree",
+                "region", "postal_code", "work_authorised_in", "needs_sponsorship_in", "available_from", "expected_pay_other",
+                "field_of_study", "graduation_month", "languages", "former_employers")
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult")
 
 
@@ -37,6 +39,7 @@ def default_answers() -> Dict[str, Any]:
     a["yoe"] = None
     for k in _BOOL_KEYS:
         a[k] = None
+    a["preferred_work_mode"] = []   # any of "remote", "hybrid", "onsite"; empty = not answered
     a["consent"] = False   # only ever ticks privacy/consent/"information is accurate" boxes when the user turned this on
     a["rules"] = []
     a["pending_rules"] = []   # answers learned from the user's own typing in a form, waiting for the user's approval

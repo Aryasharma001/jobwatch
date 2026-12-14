@@ -12,13 +12,16 @@ Principles
 """
 from __future__ import annotations
 
+import datetime
 import os
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from . import places
 from .answers import SKIP, option_key
 from .forms import Question, read_form
+from .places import countries_in as _countries_in
 from .synonyms import crosses, pick_synonym
 
 # --------------------------------------------------------------------------------------------------------------- dataclasses
@@ -228,7 +231,8 @@ _DETAIL_RE = re.compile(r"\b(explain|details?|describe|elaborate|specify|please 
                         r"full name|name of)\b", re.I)
 _RESIDENCE_RE = re.compile(r"\b(reside|resides|resident|residing|live|living|located|based)\b", re.I)
 _REQUIRE_VISA_RE = re.compile(r"\b(require|requires|need|needs)\b[^?]*\b(visa|work permit|permit|right to work|work authori[sz]ation)\b", re.I)
-_AUTHORISED_RE = re.compile(r"authori[sz]ed|eligible|legally (able|entitled|permitted)", re.I)
+_AUTHORISED_RE = re.compile(r"authori[sz]ed|eligible|legally (able|entitled|permitted)|(have|has) the right to work|"
+                            r"(entitled|permitted|allowed) to work", re.I)
 _GERUND_EXP_RE = re.compile(r"experience\s+(?:do you have\s+|you have\s+|you've had\s+)?\w+ing\b", re.I)
 _EMPLOYER_RE = re.compile(r"\b(employer|employers|company|companies|position|title|role|employment history|describe)\b", re.I)
 _FOREIGN_PAY_RE = re.compile(r"[$€£]|\b(usd|eur|gbp|cad|aud|sgd|dollars?|euros?|pounds?)\b", re.I)
@@ -236,26 +240,37 @@ _PAY_PART_RE = re.compile(r"\b(variable|bonus|equity|stock|esop|incentive|fixed|
 _FORMAT_RE = re.compile(r"\b(mm|dd|yyyy)\b|\d{1,2}/\d{1,2}", re.I)
 _ORIGIN_RE = re.compile(r"citizen|nationality|birth|\bborn\b|origin|passport|\btax\b", re.I)
 _REGION_RE = re.compile(r"\bstate\b|province|region|\bzip\b|postal", re.I)
-
-_COUNTRIES = {
-    "us": r"united states|u\.s\.a?\.?|usa|america", "uk": r"united kingdom|great britain|britain|england|\buk\b|u\.k\.",
-    "india": r"india", "canada": r"canada", "germany": r"germany", "france": r"france", "spain": r"spain", "italy": r"italy",
-    "netherlands": r"netherlands|holland", "ireland": r"ireland", "poland": r"poland", "portugal": r"portugal", "sweden": r"sweden",
-    "switzerland": r"switzerland", "australia": r"australia", "new zealand": r"new zealand", "singapore": r"singapore",
-    "japan": r"japan", "korea": r"korea", "china": r"china", "hong kong": r"hong kong", "israel": r"israel",
-    "uae": r"united arab emirates|\buae\b|dubai", "saudi arabia": r"saudi", "brazil": r"brazil", "mexico": r"mexico",
-    "argentina": r"argentina", "colombia": r"colombia", "costa rica": r"costa rica", "chile": r"chile", "philippines": r"philippines",
-    "indonesia": r"indonesia", "malaysia": r"malaysia", "vietnam": r"vietnam", "thailand": r"thailand", "taiwan": r"taiwan",
-    "turkey": r"turkey|t\u00fcrkiye", "romania": r"romania", "ukraine": r"ukraine", "egypt": r"egypt", "nigeria": r"nigeria",
-    "south africa": r"south africa", "kenya": r"kenya", "pakistan": r"pakistan", "bangladesh": r"bangladesh", "sri lanka": r"sri lanka",
-    "eu": r"european union|\beu\b|\bemea\b|\beea\b",
-}
-_COUNTRY_RXS = [(k, re.compile(r"\b(?:" + v + r")(?!\w)", re.I)) for k, v in _COUNTRIES.items()]
-
-
-def _countries_in(text: str) -> set:
-    return {k for k, rx in _COUNTRY_RXS if rx.search(text)}
-
+_LOC_RES_RE = re.compile(r"\b(reside|resides|resident|residing|live|living|located|based|present in)\b", re.I)
+_OFFICE_BASED_RE = re.compile(r"\b(office|home|remote|site|hybrid|field)[- ]based\b", re.I)
+_LOC_NEAR_RE = re.compile(r"commut\w*|\bwithin\s+(\d+)\s*(miles?|mi|km|kilomet\w*)\b|\barea\b|\bregion\b|\bvicinity\b|\bnear(by)?\b|"
+                          r"\bclose to\b|\bgreater\b|\bmetro\w*", re.I)
+_OFFICE_RE = re.compile(r"\boffices?\b|on-?site|in[- ]person|hybrid|\bdays? (a|per|each|every) week|times (a|per|each) week|"
+                        r"in[- ]office", re.I)
+_FULL_ONSITE_RE = re.compile(r"full[- ]time (on-?site|in[- ]office|in the office|in[- ]person)|fully (on-?site|in[- ]office|in[- ]person)|"
+                             r"\b(5|five) days (a|per|each|every) week|on-?site (role|position|job)|100 ?% (on-?site|in[- ]office)", re.I)
+_ASKS_YOU_RE = re.compile(r"\b(do|are|can|could|will|would|is|have) you\b", re.I)
+_WH_RE = re.compile(r"^\s*(where|which|what|in what|in which|from where|how)\b", re.I)
+_OTHER_RE = re.compile(r"^\s*(other|others|elsewhere|something else|none of the above)\b|\bother\s*\)?\s*$|\bnot listed\b", re.I)
+_EMPLOYER_OTHER_RE = re.compile(r"affiliat|subsidiar|\bbrands?\b|parent company|group compan|owned by|government|procure|auditor|"
+                                r"relationship|\bknow\b|referr|\brelated\b|reseller|\bwithin the (last|past)\b|\bin the (last|past) \d", re.I)
+_CO_NAME = r"[A-Z0-9][\w&'\u2019.-]*(?:\s+(?:[A-Z0-9][\w&'\u2019.-]*|&|of|and))*"
+_CO_RXS = (re.compile(r"\b(?:by|at|for|with|of)\s+(" + _CO_NAME + ")"),
+           re.compile(r"(?i:\b(?:current|previous|former|past))\s+(" + _CO_NAME + r")\s+(?i:employee|contractor|intern|team member)"))
+_CO_SUFFIX_RE = re.compile(r"\s+(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|plc|gmbh|ag|sa|pvt|private|pte|llp|lp|"
+                           r"bv|nv|oy|ab|srl|spa|kk)$")
+_HIRING_CO_RE = re.compile(r"\b(us|here|our (company|organi[sz]ation|team)|this (company|organi[sz]ation)|the company)\b", re.I)
+_LANGS = ("english spanish french german portuguese italian dutch mandarin cantonese chinese japanese korean hindi arabic russian "
+          "turkish polish swedish norwegian danish finnish hebrew greek czech hungarian romanian ukrainian vietnamese thai indonesian "
+          "malay tagalog filipino bengali tamil telugu marathi kannada malayalam gujarati punjabi urdu persian farsi").split()
+_SITE_VALUE_RE = re.compile(r"\b(company|official|corporate|employer|careers?)\b.*\b(web ?site|site|page|portal)\b|^careers?$", re.I)
+_SITE_OPTION_RE = re.compile(r"\bcareers?\b|\bweb ?site\b|\bjob site\b|\b(company|corporate|official) site\b", re.I)
+_NOT_SITE_RE = re.compile(r"\b(boards?|social|agenc\w*|recruit\w*|media|blog|advert\w*|referr\w*|events?|fairs?|expo|other|external|"
+                          r"third|google|linkedin|indeed|glassdoor|universit\w*|campus|school|alumni|news|search|day)\b", re.I)
+_SOURCE_STOP = {"company", "website", "web", "site", "page", "the", "our", "your", "job", "jobs", "from", "via", "other", "career",
+                "careers", "official", "corporate", "employer", "portal"}
+_SITE_WORDS = {"company", "our", "the", "official", "corporate", "direct", "directly", "to", "at", "on", "via", "website", "web", "site",
+               "career", "careers", "page", "portal", "job", "jobs", "s", "com", "www"}
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 
 _NONE_OPTION_RE = re.compile(r"^\s*(none of the above|none|not applicable|n/?a|no[,.]? none)\b", re.I)
 
@@ -266,33 +281,48 @@ _STD: List[Tuple[str, str]] = [
      r"work experience", "yoe"),
     (r"preferred (first )?name", "first_name"), (r"first name|given name|forename", "first_name"),
     (r"last name|surname|family name", "last_name"), (r"^(full |legal |your )?name$|^full name|^legal name", "full_name"),
-    (r"e-?mail", "email"), (r"\bphone\b|mobile|contact number|telephone", "phone"),
+    (r"e-?mail|이메일", "email"), (r"\bphone\b|mobile|contact number|telephone|전화", "phone"),
     (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|personal (web)?site|website|\bblog\b", "website"),
     (r"resume|\bcv\b|curriculum vitae", "__resume"), (r"cover letter", "__cover"),
+    (r"sponsor|petition\b.*\bimmigration|immigration (status|support|sponsorship|petition)|employment[- ]based immigration",
+     "needs_sponsorship"),
+    (r"authori[sz]ed to work|legally (authori[sz]ed|eligible|able)|right to work|eligible to work|work authori[sz]ation|work permit|"
+     r"(entitled|permitted|allowed) to work", "authorized_to_work"),
+    (r"graduat\w* month|month of graduation", "graduation_month"),
     (r"graduat\w* (year|date)|year of graduation|passing year|year of passing|when (did|will) you graduate", "graduation_year"),
-    (r"universit|college|institut(e|ion)\b|alma mater", "university"),
+    (r"universit|college|institut(e|ion)\b|alma mater|^school( name)?$", "university"),
     (r"^(your )?(highest )?degree\b|highest (level of )?(education|degree|qualification)|level of education|education level|"
      r"^(your )?(highest )?qualification\b", "degree"),
+    (r"(field|area|course|subject) of study|^(your )?((college|university|academic) )?major\b|\bmajor (field|subject|department|area)|"
+     r"what (is|was) your major|academic discipline|^discipline$|^speciali[sz]ation$", "field_of_study"),
     (r"current (company|employer)|present (company|employer)", "current_company"),
     (r"current (job )?(title|role|position|designation)", "current_title"),
     (r"(expected|desired|target|expecting).*(ctc|salary|compensation|pay\b)|salary expectation|compensation expectation|"
-     r"expectation.*(ctc|salary)|ctc expectation|(salary|compensation|pay) (requirements?|expectations?)", "expected_ctc"),
+     r"expectation.*(ctc|salary)|ctc expectation|(salary|compensation|pay) (requirements?|expectations?)|"
+     r"(salary|compensation|pay) (bracket|range|band)\b.*\b(consider\w*|looking|seek\w*|target\w*)", "expected_ctc"),
     (r"(current|present|last drawn|existing).*(ctc|salary|compensation|pay\b)|\bctc\b|annual (salary|compensation)", "current_ctc"),
+    (r"\b(earliest|desired|expected|possible|preferred|proposed|anticipated|potential) (start|starting|joining) date|"
+     r"\bdate\b[^?]*\bavailab\w*|\bavailab\w*\b[^?]*\bdate\b", "available_from"),
     (r"notice period|period of notice|notice (time|duration)|serving (your )?notice|how (soon|early|quickly).*(join|start)|"
-     r"available to (join|start)|joining time|when can you (join|start)", "notice_days"),
-    (r"sponsor", "needs_sponsorship"),
-    (r"authori[sz]ed to work|legally (authori[sz]ed|eligible|able)|right to work|eligible to work|work authori[sz]ation|work permit",
-     "authorized_to_work"),
+     r"available to (join|start)|availability to (join|start)|joining time|when can you (join|start)", "notice_days"),
     (r"relocat", "willing_to_relocate"),
-    (r"on-?site|in[- ]office|from (our|the) .*office|hybrid|in-person|days a week|days per week", "willing_onsite"),
+    (r"on-?site|in[- ]office|from (our|the) .*office|hybrid|in-person|days (a|per|each|every) week|times (a|per|each) week|"
+     r"days in (the|our) office", "willing_onsite"),
     (r"(worked|employed|work) (for|at|with) .*(before|previously|currently)|previously (worked|employed)|"
      r"(currently|presently) (an )?employ\w* (by|at|with)|former (employee|contractor)|(current|former) (employee|contractor)|"
-     r"ever (worked|been employed)", "worked_here_before"),
-    (r"how did you (hear|find|learn)|where did you (hear|find|learn|see)|referral source|source of (application|referral)",
-     "how_heard"),
+     r"ever (worked|been employed)|employed by .*\b(before|previously|in the past)|previously been employed|"
+     r"previous (\S+ ){0,3}(employee|contractor)|ever been an? (employee|contractor)|current (\S+ ){1,3}employee\b",
+     "worked_here_before"),
+    (r"how did you (first )?(hear|find|learn|come across|get to know|come to know)|how you (heard|found|learned|learnt)|"
+     r"where did you (first )?(hear|find|learn|see)|referral source|source of (application|referral)", "how_heard"),
+    (r"\blanguages?\b|\bfluen\w*|\bspeak\b|\bbilingual\b", "languages"),
+    (r"\bzip\b|zip ?code|postal ?code|post ?code|\bpin ?code\b|\bpincode\b", "postal_code"),
+    (r"\b(state|province)\b[^?]*\b(reside|residence|live|living|located|based)\b|"
+     r"\b(reside|live|living|located|based)\b[^?]*\b(state|province)\b|^(u\.?s\.? )?state$|^state ?/ ?(province|region)$|"
+     r"^state or province$|^province$|^region$", "region"),
     (r"\bcity\b|current location|where are you (currently )?(based|located)|^location|location \(|"
-     r"where do you (currently )?live\b|place of residence", "city"),
-    (r"\bcountry\b", "country"),
+     r"where do you (currently )?live\b|place of residence|^위치|도시", "city"),
+    (r"\bcountry\b|국가", "country"),
     (r"\bconsent\b|\bagree\b|\backnowledg|\bcertify\b|privacy|terms (and|&) conditions|terms of (use|service)|\baccurate\b|\btruthful\b|"
      r"gdpr|data (processing|protection)|i have read|i understand|i hereby|\bconfirm\b.*\b(true|correct|complete)\b|"
      r"true and (correct|complete|your own)", "consent"),
@@ -300,9 +330,51 @@ _STD: List[Tuple[str, str]] = [
 _STD_RX = [(re.compile(rx, re.I), k) for rx, k in _STD]
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult", "consent")
 _UNITS = {"notice_days": "days", "yoe": "years", "graduation_year": None}
-_DEGREE_LEVELS = [(r"\b(b\.?\s?tech|b\.?\s?e\b|b\.?\s?sc|bca|b\.?\s?s\b|bachelor\w*|undergrad\w*)", "bachelor"),
-                  (r"\b(m\.?\s?tech|m\.?\s?e\b|m\.?\s?sc|mca|m\.?\s?s\b|mba|master\w*|postgrad\w*)", "master"),
-                  (r"\b(ph\.?\s?d|doctorate|doctoral)", "doctor"), (r"\b(diploma)", "diploma"), (r"\bassociate", "associate")]
+# Degree names that mean the same qualification: (level, kind, pattern). A kind of None is the level in general ("Bachelor's").
+_DEGREES = [("bachelor", "tech", r"\bb\.?\s?tech\b|\bb\.\s?e\b\.?|(?-i:\bBE\b)|\bb\.?\s?eng\b|bachelor\w* (of|in) (technology|engineering)"),
+            ("bachelor", "science", r"\bb\.?\s?sc\b\.?|\bb\.\s?s\b\.?|(?-i:\bBS\b)|bachelor\w* (of|in) science"),
+            ("bachelor", "arts", r"\bb\.\s?a\b\.?|(?-i:\bBA\b)|bachelor\w* (of|in) arts"),
+            ("bachelor", "bca", r"\bbca\b|bachelor\w* (of|in) computer applications"),
+            ("bachelor", "commerce", r"\bb\.?\s?com\b|bachelor\w* (of|in) commerce"),
+            ("master", "tech", r"\bm\.?\s?tech\b|\bm\.\s?e\b\.?|(?-i:\bME\b)|\bm\.?\s?eng\b|master\w* (of|in) (technology|engineering)"),
+            ("master", "science", r"\bm\.?\s?sc\b\.?|\bm\.\s?s\b\.?|(?-i:\bMS\b)|master\w* (of|in) science"),
+            ("master", "arts", r"\bm\.\s?a\b\.?|(?-i:\bMA\b)|master\w* (of|in) arts"),
+            ("master", "mba", r"\bmba\b|master\w* (of|in) business administration"),
+            ("master", "mca", r"\bmca\b|master\w* (of|in) computer applications"),
+            ("doctor", "phd", r"\bph\.?\s?d\b\.?|doctor\w* (of|in) philosophy"),
+            ("bachelor", None, r"\bbachelor\w*|\bundergrad\w*"), ("master", None, r"\bmaster\w*|\bpost ?grad\w*"),
+            ("doctor", None, r"\bdoctor\w*|\bdoctoral\b"), ("associate", None, r"\bassociate\w*"), ("diploma", None, r"\bdiploma\b")]
+_DEGREE_RXS = [(level, kind, re.compile(rx, re.I)) for level, kind, rx in _DEGREES]
+
+
+def _degree_kinds(text: str) -> Tuple[Optional[str], set]:
+    """'B.Tech Computer Science' -> ('bachelor', {'tech'}); "Bachelor's degree" -> ('bachelor', set()); two levels -> (None, ...)."""
+    levels, kinds = set(), set()
+    for level, kind, rx in _DEGREE_RXS:
+        if rx.search(text):
+            levels.add(level)
+            if kind:
+                kinds.add(kind)
+    return (levels.pop() if len(levels) == 1 else None), kinds
+
+
+def _pick_degree(raw: Any, options: Sequence[str]) -> Optional[str]:
+    """The option naming the user's degree, else the one naming its level in general; a different degree of the same level
+    ("Master of Science" for an MBA) is never chosen."""
+    level, kinds = _degree_kinds(str(raw))
+    if level is None or len(kinds) > 1:
+        return None
+    for want_specific in (True, False):
+        hits = []
+        for o in options:
+            ol, ok = _degree_kinds(o)
+            if ol == level and ((kinds and kinds <= ok) if want_specific else not ok):
+                hits.append(o)
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None
+    return None
 
 
 def _norm_label(label: str) -> str:
@@ -341,10 +413,7 @@ def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: st
         else:
             o = pick_option(raw, opts, unit)
         if o is None and key == "degree":
-            for rx, level in _DEGREE_LEVELS:
-                if re.search(rx, str(raw), re.I):
-                    o = pick_option(level, opts)
-                    break
+            o = _pick_degree(raw, opts)
         return _fill(q, o, how, option=o) if o is not None else None
     if kind in ("bool", "checkbox"):
         b = _bool_of(raw)
@@ -400,8 +469,9 @@ def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: S
     return None
 
 
-def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
-    """Question (+ answers bank) -> Fill, or None when no confident answer exists. Never guesses."""
+def resolve(question: Any, answers: Dict[str, Any], company: str = "") -> Optional[Fill]:
+    """Question (+ answers bank) -> Fill, or None when no confident answer exists. Never guesses.
+    company: the hiring company, when known (answers "have you worked for us before?" from the employers the user listed)."""
     q = _as_question(question)
     label = _norm_label(q.label)
     kind, opts = q.kind, q.options
@@ -454,24 +524,26 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
     decided, hinted = _hint_rule(q, label, key, answers)
     if decided:
         return hinted
+    decided, placed = _location_rule(q, label, answers)
+    if decided:
+        return placed
     if key is None:
         return None
+    auth: Tuple[Optional[bool], Optional[bool]] = (None, None)
     if key in ("authorized_to_work", "needs_sponsorship"):
-        named = _countries_in(label)
-        if named and named != _countries_in(str(answers.get("country") or "")):
-            return None          # authorisation is per country; the profile answers for its own country only
+        auth = _auth_facts(label, answers)
         if kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
             return None          # a notice about the right to work is an acknowledgement, not the yes/no question
         if _REQUIRE_VISA_RE.search(label):
             if _AUTHORISED_RE.search(label):
-                return _combined_work_auth(q, label, answers)
+                return _combined_work_auth(q, label, auth)
             key = "needs_sponsorship"
     if key == "authorized_to_work" and re.search(r"sponsor", label):
-        return _combined_work_auth(q, label, answers)
+        return _combined_work_auth(q, label, auth)
     if key == "needs_sponsorship" and _AUTHORISED_RE.search(label):
-        return _combined_work_auth(q, label, answers)
-    if key == "worked_here_before" and _NOT_ME_RE.search(label):
-        return None              # "employed by a partner / do relatives work here": not about you and this company
+        return _combined_work_auth(q, label, auth)
+    if key == "worked_here_before" and (_NOT_ME_RE.search(label) or _EMPLOYER_OTHER_RE.search(label)):
+        return None              # "employed by a partner / affiliate, do relatives work here": not about you and this company
     if key == "__resume":
         return _file_fill(q, answers.get("resume_path"), "resume file") if kind == "file" else None
     if key == "__cover":
@@ -484,12 +556,18 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
     if key in _BOOL_KEYS:
         if kind in ("text", "textarea") and key != "consent" and (_DETAIL_RE.search(label) or not _QUESTION_FORM_RE.match(label)):
             return None          # a yes/no answer does not belong in a details or name box
-        if key == "willing_onsite" and _RESIDENCE_RE.search(label):
-            return None          # "do you reside in X" is not "can you work on site"
+        if key == "willing_onsite":
+            if _RESIDENCE_RE.search(_OFFICE_BASED_RE.sub(" ", label)):
+                return None      # "do you reside in X" is not "can you work on site"
+            return _bool_answer(q, _onsite_value(label, answers), "profile: willing_onsite", key)
         if key == "consent":
             if not answers.get("consent") or kind == "text" or kind == "textarea" or _SUBSTANTIVE_CONSENT_RE.search(label):
                 return None
             return _choose(q, True, "consent: you allowed ticking consent boxes", key="consent")
+        if key in ("authorized_to_work", "needs_sponsorship"):
+            return _bool_answer(q, auth[0] if key == "authorized_to_work" else auth[1], f"profile: {key}", key)
+        if key == "worked_here_before":
+            return _bool_answer(q, _employment_value(q, label, answers, company), "profile: employers you listed", key)
         return _bool_answer(q, answers.get(key), f"profile: {key}", key)
     if key == "yoe":
         if not has_yoe or kind in ("bool", "checkbox") or _SPECIFIC_EXP_RE.search(label) or _GERUND_EXP_RE.search(label) \
@@ -497,14 +575,18 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
             return None
         raw = _fmt_num(yoe)
         return _choose(q, raw, f"profile: yoe {raw}", unit="years", key=key)
-    raw = answers.get(key)
-    if raw is None or raw == "" or kind in ("bool", "checkbox"):
+    if key == "languages":
+        return _languages_answer(q, label, answers)
+    if kind in ("bool", "checkbox"):
         return None
-    if key in ("expected_ctc", "current_ctc") and _FOREIGN_PAY_RE.search(q.label):
-        return None              # the profile amount is in the user's own currency
-    if key == "current_ctc" and _PAY_PART_RE.search(label):
-        return None              # a part of the pay (variable, bonus, equity) is not the whole package
+    if key in ("expected_ctc", "current_ctc"):
+        return _pay_answer(q, label, key, answers)
+    if key in ("region", "city") and re.search(r"\bcity\b", label) and re.search(r"\b(state|province|region)\b", label):
+        return _city_and_region(q, label, answers)
+    raw = answers.get(key)
     if key == "graduation_year" and _FORMAT_RE.search(q.label):
+        return _graduation_date(q, answers)
+    if raw is None or raw == "":
         return None
     if key in ("city", "country") and (_ORIGIN_RE.search(label) or (key == "city" and _REGION_RE.search(label))):
         return None
@@ -517,15 +599,23 @@ def resolve(question: Any, answers: Dict[str, Any]) -> Optional[Fill]:
         return _choose(q, raw, "profile: notice period", unit="days", key=key)
     if key == "how_heard":
         if kind in ("select", "multiselect"):
-            f = _choose(q, raw, "profile: how you heard", key=key)
-            if f:
-                return f
-            other = next((o for o in opts if _norm_text(o) == "other"), None)
-            return _fill(q, [other] if kind == "multiselect" else other, "profile: how you heard (Other)", option=other,
-                         options=[other] if kind == "multiselect" else None) if other else None
-        return _choose(q, raw, "profile: how you heard", key=key)
+            return _source_answer(q, str(raw), company)
+        return None if _DETAIL_RE.search(label) else _choose(q, raw, "profile: how you heard", key=key)
+    if key == "available_from":
+        return _start_date(q, raw)
+    if key == "graduation_month":
+        return _month_answer(q, raw)
+    if key == "field_of_study" and re.search(r"\bc?gpa\b|grade|percentage|score|marks", label):
+        return None
+    if key == "postal_code" and (kind != "text" or re.search(r"\b(city|state|address|country)\b", label)):
+        return None
+    if key == "region" and kind == "select":
+        ck = places.country_key(str(answers.get("country") or ""))
+        rid = places.region_id(raw, ck)
+        o = pick_option(places.REGIONS[rid].name, opts) if rid else None
+        return _fill(q, o, "profile: region", option=o) if o else _choose(q, raw, "profile: region", key=key)
     if key in ("city", "country") and kind in ("select", "multiselect"):
-        return _choose(q, raw, f"profile: {key}", key=key)
+        return _choose(q, raw, f"profile: {key}", key=key) or (_place_option(q, key, answers) if kind == "select" else None)
     return _choose(q, raw, f"profile: {key}", unit=_UNITS.get(key), key=key)
 
 
@@ -538,21 +628,477 @@ def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
     return _choose(q, b, how, key=key)
 
 
-def _combined_work_auth(q: Question, label: str, answers: Dict[str, Any]) -> Optional[Fill]:
+def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Optional[bool]]) -> Optional[Fill]:
     """'Authorized to work here without requiring sponsorship?' -> yes only when authorized and no sponsorship is needed.
     Any other mix of the two questions in one label is ambiguous, so it is left for the human."""
     if not re.search(r"without|not (?:\w+ )?(?:require|need)|no (?:visa )?sponsor", label):
         return None
-    auth, spons = _bool_of(answers.get("authorized_to_work")), _bool_of(answers.get("needs_sponsorship"))
-    if auth is None or spons is None:
+    authorised, spons = auth
+    if authorised is None or spons is None:
         return None
-    return _choose(q, auth and not spons, "profile: authorized and sponsorship", key="authorized_to_work")
+    return _choose(q, authorised and not spons, "profile: authorized and sponsorship", key="authorized_to_work")
+
+
+def _agree(a: Optional[bool], b: Optional[bool]) -> Optional[bool]:
+    return b if a is None else a if b is None or a == b else None
+
+
+def _the_one(values: Sequence[Optional[bool]]) -> Optional[bool]:
+    return values[0] if values and all(v == values[0] for v in values) else None
+
+
+def _auth_facts(label: str, answers: Dict[str, Any]) -> Tuple[Optional[bool], Optional[bool]]:
+    """(authorised to work, needs sponsorship) for the country the question names. The lists the user typed answer per country;
+    the profile's yes/no answers cover the profile country (or a question naming none). Disagreement, or a country the user said
+    nothing about, gives None."""
+    named = _countries_in(label)
+    home = _countries_in(str(answers.get("country") or ""))
+    allowed = set(places.country_list(answers.get("work_authorised_in")))
+    sponsor = set(places.country_list(answers.get("needs_sponsorship_in")))
+    ba, bs = _bool_of(answers.get("authorized_to_work")), _bool_of(answers.get("needs_sponsorship"))
+    auths, sponss = [], []
+    for c in sorted(named or home or {""}):
+        la = True if c in allowed else False if c in sponsor else None
+        ls = True if c in sponsor else False if c in allowed else None
+        if not named or c in home:
+            la, ls = _agree(la, ba), _agree(ls, bs)
+            if (c in allowed or c in sponsor) and ((ba is not None and la is None) or (bs is not None and ls is None)):
+                la = ls = None
+        auths.append(la)
+        sponss.append(ls)
+    return _the_one(auths), _the_one(sponss)
+
+
+# ----------------------------------------------------------------------------------------------------------- location rules
+def _question_part(label: str) -> str:
+    """The sentence that asks ("Our office is in X. Do you live in Y?" -> the second), whitespace folded."""
+    parts = [p for p in re.split(r"(?<=[.?!])\s+|\n+", label) if p.strip()]
+    asks = [p for p in parts if "?" in p]
+    return " ".join((asks[-1] if asks else label).split())
+
+
+def _home(answers: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[places.City]]:
+    """(country key, region id, listed city) of the profile; nothing without a recognised profile country."""
+    ck = places.country_key(str(answers.get("country") or ""))
+    if ck is None:
+        return None, None, None
+    rid = places.region_id(answers.get("region"), ck)
+    cid = places.city_id(answers.get("city"), ck)
+    city = places.CITIES.get(cid) if cid else None
+    if city is not None and rid is not None and city.region not in (None, rid):
+        city = None              # the profile's state disagrees with the listed city of that name
+    return ck, rid or (city.region if city else None), city
+
+
+def _here_one(p: places.Place, home: Tuple[Optional[str], Optional[str], Optional[places.City]], near: bool,
+              km: Optional[float]) -> Optional[bool]:
+    ck, rid, city = home
+    if ck is None or p.id in places.GROUPS_OF_COUNTRIES:
+        return None
+    if p.kind == "country":
+        return p.id == ck
+    if p.kind == "region":
+        r = places.REGIONS[p.id]
+        if r.country != ck:
+            return False
+        if rid is None:
+            return None
+        return True if rid == p.id else None if near else False
+    if p.kind == "area":
+        if ck != "us" or (rid is not None and rid != "us-ca"):
+            return False
+        if city is None:
+            return None
+        if city.id in places.BAY_AREA:
+            return True
+        return False if places.distance_km(city, places.CITIES["san francisco"]) > 250 else None
+    c = places.CITIES[p.id]
+    if c.country != ck:
+        return False
+    if city is None:
+        return None
+    if city.id == c.id:
+        return True
+    d = places.distance_km(city, c)
+    if km:
+        return True if d <= 0.8 * km else False if d > 1.25 * km + 20 else None
+    if near:
+        return True if d <= 30 else False if d > 150 else None
+    return False if d > 100 else None
+
+
+def _location_rule(q: Question, label: str, answers: Dict[str, Any]) -> Tuple[bool, Optional[Fill]]:
+    """Yes/no questions about where the user lives ("Are you based in X?", "within 50 miles of X?", "live in the X area?") and
+    office questions naming a place, answered from the profile city, region and country: (decided, fill). A place this module
+    does not know, several places, or a profile without a country leave the question for the human."""
+    text = _question_part(q.label)
+    low = text.lower()
+    res = _LOC_RES_RE.search(_OFFICE_BASED_RE.sub(" ", low))
+    office = _OFFICE_RE.search(low)
+    if not (res or office) or _TRUTH_RE.search(label) or _ORIGIN_RE.search(label) or re.search(r"relocat", low) and not res:
+        return False, None
+    asks = _ASKS_YOU_RE.search(low) is not None and not _WH_RE.match(low)
+    situations = [_situation(o) for o in q.options] if q.kind == "select" else []
+    yes_no = q.kind in ("bool", "checkbox", "text") and asks and ("?" in text or q.kind != "checkbox") or \
+        (q.kind == "select" and asks and pick_bool_option(True, q.options) is not None and pick_bool_option(False, q.options) is not None)
+    situated = q.kind == "select" and situations and "?" not in situations and any(s in ("local", "move", "stay") for s in situations)
+    if not (yes_no or situated) or (q.kind == "text" and _DETAIL_RE.search(label)):
+        return False, None
+    found = places.mentions(text)
+    if found is None or len(found) > 1:
+        return True, None
+    if not found:
+        return (True, None) if res else (False, None)
+    near = _LOC_NEAR_RE.search(low)
+    km = float(near.group(1)) * (1.609 if near.group(2).lower().startswith("mi") else 1.0) if near and near.group(1) else None
+    home = _home(answers)
+    if not res:
+        on = _onsite_value(low, answers)
+        here = _the_one([_here_one(p, home, True, None) for p in found[0]])
+        moves = _bool_of(answers.get("willing_to_relocate"))
+        ans = False if on is False else True if on and (here or (moves and home[0] is not None)) else None
+    else:
+        ans = _the_one([_here_one(p, home, near is not None, km) for p in found[0]])
+        after = low[res.end():]
+        if ans and re.search(r"\band\b", after) and _OFFICE_RE.search(after):
+            ans = _onsite_value(after, answers)
+        elif re.search(r"\bor\b[^?]*relocat", after):
+            ans = True if ans else _bool_of(answers.get("willing_to_relocate")) if ans is False else None
+        elif re.search(r"relocat", low):
+            ans = None
+    if ans is None:
+        return True, None
+    how = "profile: location"
+    if situated and not yes_no:
+        return True, _situation_fill(q, situations, ans, answers, how)
+    if q.kind == "select" and any(s not in ("local", "no") for s in situations):
+        return True, _situation_fill(q, situations, ans, answers, how)
+    return True, _choose(q, ans, how)
+
+
+_OPT_STAY_RE = re.compile(r"not (willing|able|open|looking|planning) to relocate|prefer not to relocate|(cannot|can't|can not|unable to|won't|"
+                          r"will not|don't want to|do not want to) relocate|different city|not relocat", re.I)
+_OPT_LOCAL_RE = re.compile(r"^\s*yes\b|\b(currently|already) (in|based|living|located|live|reside)\b|\blive locally\b|\bi live in\b|"
+                           r"\bi(?: am|'m|’m) (based|located) in\b", re.I)
+
+
+def _situation(option: str) -> str:
+    """One location option as local | move | stay | commute | remote | no | ?."""
+    if _OPT_STAY_RE.search(option):
+        return "stay"
+    if re.search(r"commut", option, re.I):
+        return "commute"
+    if re.search(r"relocat", option, re.I):
+        return "move"
+    if re.search(r"\bremote\b", option, re.I):
+        return "remote"
+    if _OPT_LOCAL_RE.search(option):
+        return "local"
+    if re.fullmatch(r"\s*no\s*[.!]?\s*", option, re.I):
+        return "no"
+    return "?"
+
+
+def _situation_fill(q: Question, situations: Sequence[str], here: bool, answers: Dict[str, Any], how: str) -> Optional[Fill]:
+    moves = _bool_of(answers.get("willing_to_relocate"))
+    if here:
+        wanted = ["local"]
+    elif moves is True:
+        wanted = ["move"]
+    elif moves is False:
+        wanted = ["stay", "no"]
+    else:
+        wanted = [] if any(s in ("move", "stay") for s in situations) else ["no"]
+    for w in wanted:
+        hits = [o for o, s in zip(q.options, situations) if s == w]
+        if len(hits) == 1:
+            return _fill(q, hits[0], how, option=hits[0])
+        if hits:
+            return None
+    return None
+
+
+def _work_modes(answers: Dict[str, Any]) -> set:
+    raw = answers.get("preferred_work_mode")
+    items = raw if isinstance(raw, (list, tuple)) else re.split(r"[,;]", str(raw or ""))
+    return {re.sub(r"[^a-z]", "", str(m).lower()) for m in items} & {"remote", "hybrid", "onsite"}
+
+
+def _onsite_value(text: str, answers: Dict[str, Any]) -> Optional[bool]:
+    """Can the user work from the office as asked: from willing_onsite and the ways of working they accept (they must agree)."""
+    said = answers.get("willing_onsite")
+    v1 = None if said in (None, "") else _bool_of(said)
+    modes = _work_modes(answers)
+    v2 = None
+    if modes:
+        v2 = "onsite" in modes if _FULL_ONSITE_RE.search(text) else bool(modes & {"hybrid", "onsite"})
+    return _agree(v1, v2) if v1 is not None and v2 is not None else v1 if v1 is not None else v2
+
+
+def _place_option(q: Question, key: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """A list of countries (or of listed cities) without the profile's own: its "Other" option; the profile's own under another
+    name ("Bangalore" for "Bengaluru") is chosen."""
+    ck = places.country_key(str(answers.get("country") or ""))
+    if ck is None:
+        return None
+    other = [o for o in q.options if _OTHER_RE.search(o)]
+    rest = [o for o in q.options if o not in other]
+    if not rest:
+        return None
+    okeys = [places.country_key(o) for o in rest]
+    if all(okeys):
+        hits = [o for o, k in zip(rest, okeys) if k == ck]
+        if len(hits) == 1:
+            return _fill(q, hits[0], "profile: country", option=hits[0])
+        return _fill(q, other[0], "profile: country (Other)", option=other[0]) if not hits and len(other) == 1 else None
+    cids = [places.city_id(o) for o in rest]
+    if key != "city" or not all(cids):
+        return None
+    mine = places.city_id(answers.get("city"), ck)
+    hits = [o for o, c in zip(rest, cids) if c == mine] if mine else []
+    if len(hits) == 1:
+        return _fill(q, hits[0], "profile: city", option=hits[0])
+    far = all(places.CITIES[c].country != ck for c in cids)
+    if not hits and len(other) == 1 and (mine or far) and str(answers.get("city") or "").strip():
+        return _fill(q, other[0], "profile: city (Other)", option=other[0])
+    return None
+
+
+def _city_and_region(q: Question, label: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """'City and state' -> "Seattle, WA" (the state code when the label's example uses one)."""
+    city, region = str(answers.get("city") or "").strip(), str(answers.get("region") or "").strip()
+    if q.kind != "text" or not city or not region or re.search(r"\b(zip|postal|address|country)\b", label) or _ORIGIN_RE.search(label):
+        return None
+    rid = places.region_id(region, places.country_key(str(answers.get("country") or "")))
+    if rid:
+        r = places.REGIONS[rid]
+        region = r.code if r.country in ("us", "canada", "australia") and re.search(r",\s*[A-Z]{2}\b", q.label) else r.name
+    return _fill(q, f"{city}, {region}", "profile: city and region")
+
+
+# ------------------------------------------------------------------------------------------------------ employers, languages
+def _co(name: Any) -> str:
+    s = re.sub(r"^the\s+", "", places.fold(str(name or "").replace("&", " and ")))
+    while _CO_SUFFIX_RE.search(s):
+        s = _CO_SUFFIX_RE.sub("", s)
+    return s.strip()
+
+
+def _companies_named(label: str) -> List[str]:
+    out: List[str] = []
+    for rx in _CO_RXS:
+        for m in rx.finditer(label):
+            name = _co(re.sub(r"(?:\s+(?:&|of|and))+$", "", m.group(1)).replace("’s", "").replace("'s", ""))
+            if name and name not in ("us", "our", "this", "any", "a", "an") and name not in out:
+                out.append(name)
+    return out
+
+
+def _resume_employers(answers: Dict[str, Any]) -> Tuple[List[Tuple[str, bool]], bool]:
+    """([(employer, current)] from the resume, whether every role there has a clearly read employer)."""
+    from . import resume_infer   # here, not at the top: resume_infer imports this module
+    facts = resume_infer.facts_for_answers(answers)
+    roles = list(getattr(facts, "roles", None) or [])
+    good = [(_co(r.company), r.end is None) for r in roles if r.company and r.confidence >= 0.8]
+    return good, bool(roles) and len(good) == len(roles)
+
+
+def _employment_value(q: Question, label: str, answers: Dict[str, Any], company: str) -> Optional[bool]:
+    """Has the user worked for the company the question names (or the hiring company for "worked here / for us")? Yes only for a
+    company in the employers the user listed (or the resume's); No only when that list is not empty and the company is not in it.
+    The yes/no profile answer for "worked here before" still answers a question that names no company, and must agree."""
+    said = answers.get("worked_here_before")
+    wb = None if said in (None, "") else _bool_of(said)
+    names = [n.replace(" ", "") for n in _companies_named(q.label)]
+    hiring = _co(company).replace(" ", "")
+    if not names and hiring and _HIRING_CO_RE.search(label):
+        names = [hiring]
+    if not names:
+        return wb
+    if len(names) != 1:
+        return None
+    target = names[0]
+    now = re.search(r"\b(current|currently|presently)\b", label) and not re.search(
+        r"\b(previous|previously|former|formerly|ever|past|before)\b", label)
+    resume, complete = _resume_employers(answers)
+    resume = [(c.replace(" ", ""), cur) for c, cur in resume]
+    listed = [_co(x).replace(" ", "") for x in re.split(r"[,;\n]", str(answers.get("former_employers") or "")) if _co(x)]
+    current = [_co(answers.get("current_company")).replace(" ", "")] if _co(answers.get("current_company")) else []
+    if now:
+        pool = current + [c for c, cur in resume if cur]
+        known = bool(current) or (complete and any(cur for _c, cur in resume))
+    else:
+        pool = listed + current + [c for c, _cur in resume]
+        known = bool(listed) or complete
+    if target in pool:
+        v: Optional[bool] = True
+    elif any(target.startswith(p) or p.startswith(target) for p in pool):
+        return None              # "Acme" listed, "Acme Labs" asked: maybe the same company, maybe not
+    else:
+        v = False if known else None
+    if not hiring or target == hiring:
+        return _agree(v, wb) if v is not None and wb is not None else v if v is not None else wb
+    return v
+
+
+def _languages_answer(q: Question, label: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """Languages the user listed (business fluent or better): which of the offered languages, or "do you speak X"."""
+    if re.search(r"programming|coding|scripting|query|markup|framework|tech stack", label):
+        return None
+    mine = [x.strip() for x in re.split(r"[,;\n]", str(answers.get("languages") or "")) if x.strip()]
+    words = {w for x in mine for w in places.fold(x).split()}
+    if not mine:
+        return None
+    how = "profile: languages"
+    if q.kind == "multiselect":
+        chosen: List[str] = []
+        for lang in mine:
+            o = pick_option(lang, q.options) if places.fold(lang) != "chinese" else None
+            if o is not None and o not in chosen:
+                chosen.append(o)
+        return _fill(q, chosen, how, option=chosen[0], options=chosen) if chosen else None
+    named = [lang for lang in _LANGS if re.search(r"\b" + lang + r"\b", label)]
+    yes_no = q.kind in ("bool", "checkbox") or (q.kind == "select" and any(re.match(r"\s*(yes|no)\b", o, re.I) for o in q.options)) \
+        or (q.kind == "text" and _QUESTION_FORM_RE.match(label) is not None)
+    if yes_no:
+        if len(named) != 1 or re.search(r"native|mother tongue|first language|basic|conversational|beginner|intermediate|"
+                                         r"\blevel of\b|(what|which) level|\brate\b", label) or (q.kind == "text" and _DETAIL_RE.search(label)):
+            return None
+        lang = named[0]
+        if lang in words:
+            return _choose(q, True, how)
+        if lang == "chinese" and words & {"mandarin", "cantonese"} or lang in ("mandarin", "cantonese") and "chinese" in words:
+            return None
+        if re.search(r"business|professional|fluent|fluently|fluency|proficien\w*|working", label):
+            return _choose(q, False, how)
+        return None
+    if q.kind == "text" and re.search(r"\blanguages\b", label) and not _DETAIL_RE.search(label):
+        return _fill(q, ", ".join(mine), how)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------- pay, sources, dates, months
+def _pay_answer(q: Question, label: str, key: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """Pay only in a currency the user gave: the profile amount for the profile country's currency, the "other currencies" lines
+    for the rest. A bare "$" (which dollar?) or two currencies leave it for the human."""
+    if key == "current_ctc" and _PAY_PART_RE.search(label):
+        return None              # a part of the pay (variable, bonus, equity) is not the whole package
+    codes, bare = places.currencies_in(q.label + " \n " + " \n ".join(q.options))
+    raw: Any = answers.get(key)
+    how = f"profile: {key}"
+    if codes or bare:
+        home = places.HOME_CURRENCY.get(places.country_key(str(answers.get("country") or "")) or "")
+        if bare or len(codes) != 1:
+            return None
+        code = next(iter(codes))
+        if code != home:
+            if key != "expected_ctc":
+                return None
+            raw, how = places.pay_lines(answers.get("expected_pay_other"))[0].get(code), f"profile: expected pay in {code}"
+    elif _FOREIGN_PAY_RE.search(q.label):
+        return None
+    if raw is None or raw == "":
+        return None
+    return _choose(q, raw, how, key=key)
+
+
+def _own_site(option: str, company: str) -> bool:
+    """A careers-site option that names nobody but the hiring company ("Acme Careers Page", "Career Site"), not another body's."""
+    if not _SITE_OPTION_RE.search(option) or _NOT_SITE_RE.search(option):
+        return False
+    words = places.fold(option.replace("\u2019s", "").replace("'s", "")).split()
+    squashed = _co(company).replace(" ", "")
+    runs = [(i, j) for i in range(len(words)) for j in range(i + 1, len(words) + 1) if squashed and "".join(words[i:j]) == squashed]
+    gone = {k for i, j in runs for k in range(i, j)}
+    return all(w in _SITE_WORDS for k, w in enumerate(words) if k not in gone)
+
+
+def _source_answer(q: Question, raw: str, company: str = "") -> Optional[Fill]:
+    """How the user heard: their saved source, the company's own careers site for "company website", else "Other" when no option
+    is about that source at all."""
+    multi = q.kind == "multiselect"
+    f = _choose(q, raw, "profile: how you heard", key="how_heard")
+    if f:
+        return f
+    related: List[str] = []
+    if _SITE_VALUE_RE.search(raw):
+        related = [o for o in q.options if _SITE_OPTION_RE.search(o) and not _NOT_SITE_RE.search(o)]
+        own = [o for o in related if _own_site(o, company)]
+        if company:
+            related = own
+        if len(own) == 1 and len(related) == 1:
+            o = own[0]
+            return _fill(q, [o] if multi else o, "profile: how you heard (company site)", option=o, options=[o] if multi else None)
+    words = {w for w in places.fold(raw).split() if len(w) >= 3 and w not in _SOURCE_STOP}
+    if related or any(words & set(places.fold(o).split()) for o in q.options):
+        return None              # an option names this source, just not clearly enough
+    other = [o for o in q.options if _OTHER_RE.search(o)]
+    if len(other) != 1:
+        return None
+    return _fill(q, [other[0]] if multi else other[0], "profile: how you heard (Other)", option=other[0],
+                 options=[other[0]] if multi else None)
+
+
+def _date_text(q: Question, y: int, m: int, d: Optional[int]) -> Optional[str]:
+    """A date in the label's own format ("MM/YYYY", "DD-MM-YYYY"); ISO without one; None for a format this cannot write."""
+    fmt = re.search(r"\b(mm|dd|yyyy|yy)\b(\s*[/.-]\s*\b(mm|dd|yyyy|yy)\b){1,2}", q.label, re.I)
+    if not fmt:
+        if _FORMAT_RE.search(q.label):
+            return None
+        return f"{y:04d}-{m:02d}-{d:02d}" if d else f"{y:04d}-{m:02d}"
+    sep = re.search(r"[/.-]", fmt.group(0)).group(0)
+    parts = []
+    for tok in re.findall(r"mm|dd|yyyy|yy", fmt.group(0), re.I):
+        tok = tok.lower()
+        if tok == "dd" and d is None:
+            return None
+        parts.append({"mm": f"{m:02d}", "dd": f"{d or 0:02d}", "yyyy": f"{y:04d}", "yy": f"{y % 100:02d}"}[tok])
+    return sep.join(parts)
+
+
+def _month_of(raw: Any) -> Optional[int]:
+    s = str(raw or "").strip().lower()
+    if s.isdigit() and 1 <= int(s) <= 12:
+        return int(s)
+    return next((i + 1 for i, name in enumerate(_MONTHS) if len(s) >= 3 and name.startswith(s)), None)
+
+
+def _graduation_date(q: Question, answers: Dict[str, Any]) -> Optional[Fill]:
+    y, m = _to_float(answers.get("graduation_year")), _month_of(answers.get("graduation_month"))
+    if q.kind != "text" or y is None or m is None:
+        return None
+    text = _date_text(q, int(y), m, None)
+    return _fill(q, text, "profile: graduation month and year") if text else None
+
+
+def _month_answer(q: Question, raw: Any) -> Optional[Fill]:
+    m = _month_of(raw)
+    if m is None:
+        return None
+    name = _MONTHS[m - 1].capitalize()
+    if q.kind == "select":
+        o = pick_option(name, q.options) or pick_option(str(m), q.options) or pick_option(f"{m:02d}", q.options)
+        return _fill(q, o, "profile: graduation month", option=o) if o else None
+    return _fill(q, name, "profile: graduation month") if q.kind == "text" else None
+
+
+def _start_date(q: Question, raw: Any) -> Optional[Fill]:
+    """The earliest start date the user gave, in the label's format; never a date already past."""
+    try:
+        d = datetime.date.fromisoformat(str(raw).strip())
+    except ValueError:
+        return None
+    if q.kind != "text" or d < datetime.date.today():
+        return None
+    text = _date_text(q, d.year, d.month, d.day)
+    return _fill(q, text, "profile: earliest start date") if text else None
 
 
 # HTML Standard autofill field names (form-control-infrastructure.html#autofill) whose meaning is a profile key.
 _AUTOFILL_KEYS = {"name": "full_name", "given-name": "first_name", "family-name": "last_name", "email": "email", "tel": "phone",
                   "tel-national": "phone", "organization": "current_company", "organization-title": "current_title",
-                  "address-level2": "city", "country": "country", "country-name": "country", "url": "website"}
+                  "address-level2": "city", "address-level1": "region", "postal-code": "postal_code", "country": "country",
+                  "country-name": "country", "url": "website"}
 _AUTOFILL_CONTACT = ("email", "tel", "tel-national")
 # data-qa ids on the public Lever apply page (tests/apply/fixtures/html/lever_form.html).
 _AUTOMATION_KEYS = {"name-input": "full_name", "email-input": "email", "phone-input": "phone", "org-input": "current_company"}
@@ -598,11 +1144,12 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
     form = questions if questions is not None else read_form(job)
     qs = list(form)
     plan = Plan(questions=qs, captcha=str((getattr(form, "meta", None) or {}).get("captcha", "")))
+    company = str((job.get("company") if isinstance(job, dict) else getattr(job, "company", "")) or "")
     facts: List[Any] = []
     for q in qs:
         if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
             continue   # hidden fields the Location picker fills in by itself
-        f = resolve(q, answers)
+        f = resolve(q, answers, company)
         if f is None and q.required and not _profile_has(q, answers):
             from . import resume_infer   # here, not at the top: resume_infer imports this module
             if not facts:

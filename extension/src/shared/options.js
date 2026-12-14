@@ -109,12 +109,32 @@
     return found && found.indexes.length === 1 ? { index: found.indexes[0], tier: found.tier } : null;
   }
 
+  // State, province and territory codes ("code:Name;..."): USPS for the United States, Canada Post, Australia, ISO 3166-2:IN for India.
+  // Mirrored in src/jobwatch/apply/resume_infer.py.
+  const REGIONS = [
+    "AL:Alabama;AK:Alaska;AZ:Arizona;AR:Arkansas;CA:California;CO:Colorado;CT:Connecticut;DE:Delaware;FL:Florida;GA:Georgia;HI:Hawaii;ID:Idaho;IL:Illinois;IN:Indiana;IA:Iowa;KS:Kansas;KY:Kentucky;LA:Louisiana;ME:Maine;MD:Maryland;MA:Massachusetts;MI:Michigan;MN:Minnesota;MS:Mississippi;MO:Missouri;MT:Montana;NE:Nebraska;NV:Nevada;NH:New Hampshire;NJ:New Jersey;NM:New Mexico;NY:New York;NC:North Carolina;ND:North Dakota;OH:Ohio;OK:Oklahoma;OR:Oregon;PA:Pennsylvania;RI:Rhode Island;SC:South Carolina;SD:South Dakota;TN:Tennessee;TX:Texas;UT:Utah;VT:Vermont;VA:Virginia;WA:Washington;WV:West Virginia;WI:Wisconsin;WY:Wyoming;DC:District of Columbia",
+    "AB:Alberta;BC:British Columbia;MB:Manitoba;NB:New Brunswick;NL:Newfoundland and Labrador;NS:Nova Scotia;NT:Northwest Territories;NU:Nunavut;ON:Ontario;PE:Prince Edward Island;QC:Quebec;SK:Saskatchewan;YT:Yukon",
+    "NSW:New South Wales;VIC:Victoria;QLD:Queensland;SA:South Australia;WA:Western Australia;TAS:Tasmania;ACT:Australian Capital Territory;NT:Northern Territory",
+    "AN:Andaman and Nicobar Islands;AP:Andhra Pradesh;AR:Arunachal Pradesh;AS:Assam;BR:Bihar;CH:Chandigarh;CG:Chhattisgarh;DH:Dadra and Nagar Haveli and Daman and Diu;DL:Delhi;GA:Goa;GJ:Gujarat;HR:Haryana;HP:Himachal Pradesh;JK:Jammu and Kashmir;JH:Jharkhand;KA:Karnataka;KL:Kerala;LA:Ladakh;LD:Lakshadweep;MP:Madhya Pradesh;MH:Maharashtra;MN:Manipur;ML:Meghalaya;MZ:Mizoram;NL:Nagaland;OD:Odisha;PB:Punjab;PY:Puducherry;RJ:Rajasthan;SK:Sikkim;TN:Tamil Nadu;TS:Telangana;TG:Telangana;TR:Tripura;UP:Uttar Pradesh;UK:Uttarakhand;WB:West Bengal",
+  ];
+  const REGION = new Map();
+  for (const table of REGIONS) {
+    for (const pair of table.split(";")) {
+      const [code, name] = pair.split(":");
+      for (const k of [plain(code), plain(name)]) REGION.set(k, [...(REGION.get(k) ?? []), plain(name)]);
+    }
+  }
+  const regionNames = (text) => REGION.get(plain(text)) ?? [];
+
+  // Same place: equal text, one country name group, or a state code and its name ("IL" and "Illinois").
   function samePlace(a, b) {
     const x = plain(a);
     if (!x) return false;
     if (x === plain(b)) return true;
     const g = groupOf(a);
-    return g !== undefined && g === groupOf(b);
+    if (g !== undefined && g === groupOf(b)) return true;
+    const other = regionNames(b);
+    return regionNames(a).some((n) => other.includes(n));
   }
 
   ns.options = Object.freeze({ matchCandidates, matchOption, samePlace });

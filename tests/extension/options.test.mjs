@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ns } from "./_ns.mjs";
 
-const { matchCandidates, matchOption } = ns.options;
+const { matchCandidates, matchOption, samePlace } = ns.options;
 
 test("options: exact fold wins first, even when a looser tier would also fit", () => {
   assert.deepEqual(matchOption("india", ["British Indian Ocean Territory", "India"]), { index: 1, tier: 1 });
@@ -85,4 +85,14 @@ test("options: decline wording maps only within the decline family", () => {
   assert.equal(matchOption("Prefer not to say", ["I do not want to receive text messages", "Yes"]), null);
   assert.equal(matchOption("Other", ["Other (prefer not to say)", "Something else"]), null);
   assert.equal(matchOption("United States", ["Decline to state", "United States of America"]).index, 1);
+});
+
+test("options: samePlace matches a state, province or territory to its code and keeps country groups", () => {
+  for (const [a, b] of [["IL", "Illinois"], [" Ontario", "ON"], ["WA", "Washington"], ["WA", "Western Australia"], ["KA", "Karnataka"],
+    ["Québec", "QC"], ["NSW", "New South Wales"], ["United States", "USA"], ["Springfield", "springfield"]]) {
+    assert.equal(samePlace(a, b), true, `${a} / ${b}`);
+  }
+  for (const [a, b] of [["Illinois", "Indiana"], ["IN", "India"], ["CA", "Canada"], ["Washington", "Western Australia"], ["", "IL"], ["IL", ""]]) {
+    assert.equal(samePlace(a, b), false, `${a} / ${b}`);
+  }
 });

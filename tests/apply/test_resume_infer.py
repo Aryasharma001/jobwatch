@@ -56,7 +56,7 @@ def _para(text: str) -> str:
     return f"<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>"
 
 
-def make_docx(body: str, rels: str = "", header: str = "") -> bytes:
+def make_docx(body: str, rels: str = "", header: str = "", footer: str = "") -> bytes:
     doc = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}">'
            f"<w:body>{body}</w:body></w:document>")
     buf = io.BytesIO()
@@ -68,6 +68,8 @@ def make_docx(body: str, rels: str = "", header: str = "") -> bytes:
                    f"{rels}</Relationships>")
         if header:
             z.writestr("word/header1.xml", f'<w:hdr xmlns:w="{W_NS}">{header}</w:hdr>')
+        if footer:
+            z.writestr("word/footer1.xml", f'<w:ftr xmlns:w="{W_NS}">{footer}</w:ftr>')
     return buf.getvalue()
 
 
@@ -335,6 +337,135 @@ class FactsTests(Base):
         self.assertEqual((f.roles, f.skills, f.years_experience), ([], {}, None))
 
 
+# ------------------------------------------------------------------------------------------------------------------ location
+def place(f):
+    return tuple(getattr(f, k).value if getattr(f, k) else None for k in ("city", "region", "postal_code", "country"))
+
+
+class LocationTests(Base):
+    def test_us_header_with_state_code_and_zip_beats_the_employer_town(self):
+        f = self.facts("Test User\nSeattle, WA 98101 | test@example.com | +1 206 555 0100\n\nEXPERIENCE\n"
+                       "Senior Engineer, Acme Corp, Austin, TX   Jan 2020 - Present\n- Built services.\n")
+        self.assertEqual(place(f), ("Seattle", "Washington", "98101", "United States"))
+        self.assertEqual((f.city.confidence, f.region.confidence, f.country.confidence), (0.75, 0.75, 0.7))   # country inferred
+        self.assertIn("Seattle, WA 98101", f.city.evidence)
+        for k in ("city", "region", "postal_code", "country"):
+            self.assertLess(getattr(f, k).confidence, ri.FILL_CONFIDENCE, k)
+        f = self.facts("Test User\nSeattle, WA | test@example.com\n\nEXPERIENCE\nAcme Corp\nLocation: Austin, TX\n"
+                       "Software Engineer\nDenver, CO\n")
+        self.assertEqual((place(f), f.city.confidence), (("Seattle", "Washington", None, "United States"), 0.75))
+        f = self.facts("Test User\nSeattle, WA | test@example.com\nSoftware Engineer, Acme Corp, Austin, TX   Jan 2020 - Present\n")
+        self.assertEqual((place(f), f.city.confidence), (("Seattle", "Washington", None, "United States"), 0.75))  # no headings
+
+    def test_city_state_country_and_separators(self):
+        f = self.facts("Test User\ntest@example.com\nSpringfield, Illinois, United States\n")
+        self.assertEqual(place(f), ("Springfield", "Illinois", None, "United States"))
+        self.assertEqual(f.country.confidence, 0.75)                  # stated outright, so not lowered as an inference
+        f = self.facts("Test User • Austin, TX • test@example.com\n")
+        self.assertEqual(place(f), ("Austin", "Texas", None, "United States"))
+        f = self.facts("Test User\n📍 Denver, CO 80202 ✉ test@example.com\n")
+        self.assertEqual(place(f), ("Denver", "Colorado", "80202", "United States"))
+
+    def test_indian_address_with_pin(self):
+        f = self.facts("Test User\nFlat 3, Example Residency, Koramangala, Bengaluru 560034, Karnataka, India\n+91 98765 43210\n")
+        self.assertEqual(place(f), ("Bengaluru", "Karnataka", "560034", "India"))
+        f = self.facts("Test User\nPune, MH - 411 001 | test@example.com\n")
+        self.assertEqual(place(f), ("Pune", "Maharashtra", "411 001", "India"))
+        self.assertEqual(self.facts("Test User\nHyderabad, TS 500081\n").region.value, "Telangana")
+
+    def test_uk_postcode_names_the_country_and_a_street_line_is_skipped(self):
+        f = self.facts("Test User\n221B Example Street\nLondon NW1 6XE\ntest@example.com\n")
+        self.assertEqual(place(f), ("London", None, "NW1 6XE", "United Kingdom"))
+        self.assertEqual(f.country.confidence, 0.75)                  # the postcode format is unambiguous
+
+    def test_canadian_province_and_postal_code(self):
+        f = self.facts("Test User\nToronto, ON M5V 2T6 | test@example.com\n")
+        self.assertEqual(place(f), ("Toronto", "Ontario", "M5V 2T6", "Canada"))
+        f = self.facts("Test User\nLondon, ON\n")
+        self.assertEqual(place(f), ("London", "Ontario", None, "Canada"))       # the province beats the city table
+
+    def test_abbreviations_are_normalised_only_when_verified(self):
+        self.assertEqual(place(self.facts("Test User\nPerth WA 6000\n")), ("Perth", "Western Australia", "6000", "Australia"))
+        self.assertEqual(place(self.facts("Test User\nToronto, ON, CA\n")), ("Toronto", "Ontario", None, "Canada"))
+        self.assertEqual(place(self.facts("Test User\nBerlin, DE, Germany\n")), ("Berlin", None, None, "Germany"))
+        f = self.facts("Test User\nMunich, Bavaria, Germany\n")
+        self.assertEqual(place(f), ("Munich", "Bavaria", None, "Germany"))
+        self.assertEqual(f.region.confidence, 0.65)                   # kept as written, not from a table
+        f = self.facts("Test User\nAtlanta, Georgia\n")
+        self.assertEqual(place(f), ("Atlanta", "Georgia", None, None))          # also a country: never read as one
+
+    def test_labelled_lines_and_phrases(self):
+        f = self.facts("Test User\nSoftware Engineer\n\nSUMMARY\nBackend engineer based in Pune, India with 6 years of experience.\n")
+        self.assertEqual(place(f), ("Pune", None, None, "India"))
+        self.assertEqual(f.city.confidence, 0.8)
+        f = self.facts("Test User\nPermanent address: Jaipur, Rajasthan\nCurrent address: 12 Example Road, Pune, Maharashtra\n")
+        self.assertEqual(place(f), ("Pune", "Maharashtra", None, "India"))
+        f = self.facts("Test User\nOpen to relocation to Berlin | Currently in Kochi, Kerala\n")
+        self.assertEqual(place(f), ("Kochi", "Kerala", None, "India"))
+        f = self.facts("Test User\nLocation: Springfield\n")
+        self.assertEqual(place(f), ("Springfield", None, None, None))
+
+    def test_conflicting_places(self):
+        self.assertEqual(place(self.facts("Test User\nPune, India | Seattle, WA\n")), (None, None, None, None))
+        self.assertEqual(place(self.facts("Test User\nSpringfield, IL\ntest@example.com | Springfield, MO\n")),
+                         (None, None, None, None))
+        f = self.facts("Test User\nSeattle, WA | test@example.com\n\nSUMMARY\nCurrent location: Pune, India\n")
+        self.assertEqual(place(f), ("Pune", None, None, "India"))
+        self.assertEqual((f.city.confidence, f.country.confidence), (0.6, 0.6))  # flagged: the header says otherwise
+
+    def test_no_location_anywhere(self):
+        text = ("Test User, MA\n+44 20 7946 0000 | test@example.com\n\nSKILLS\nPython, Go, MS\n\n"
+                "EXPERIENCE\nEngineer, Acme Corp   2019 - 2021\n")
+        f = self.facts(text)
+        self.assertEqual(place(f), (None, None, None, None))           # never from a phone prefix, a name or a skill list
+        keys = {s.key for s in ri.suggest_answers(f, default_answers())}
+        self.assertFalse(keys & {"city", "region", "postal_code", "country"})
+
+    def test_a_place_only_in_an_entry_is_a_low_confidence_suggestion(self):
+        f = self.facts("Test User\ntest@example.com\n\nEXPERIENCE\nSoftware Engineer, Acme Corp, Austin, TX   Jan 2020 - Present\n")
+        self.assertEqual(place(f), ("Austin", "Texas", None, "United States"))
+        self.assertEqual((f.city.confidence, f.country.confidence), (0.4, 0.35))
+        sug = {s.key: s for s in ri.suggest_answers(f, default_answers())}
+        self.assertTrue(sug["city"].needs_confirmation)
+        self.assertEqual(sug["city"].confidence, 0.4)
+        f = self.facts("Test User\nSenior Engineer at Acme Corp, Austin, TX\n")
+        self.assertEqual(f.city.confidence, 0.4)                       # a title at a company is an entry, even in the header
+        two = self.facts("Test User\ntest@example.com\n\nEXPERIENCE\nEngineer, Acme Corp, Austin, TX   2019 - 2021\n"
+                         "Engineer, Acme Corp, Denver, CO   2016 - 2019\n\nEDUCATION\nB.Tech, Acme University, Pune 2012 - 2016\n")
+        self.assertEqual(place(two), (None, None, None, None))
+
+    def test_footer_and_contact_section(self):
+        f = self.facts("Test User\n\nEXPERIENCE\nEngineer, Acme Corp, Austin, TX   2019 - Present\n\nSKILLS\nPython\n\n"
+                       "Denver, CO 80202\n")
+        self.assertEqual(place(f), ("Denver", "Colorado", "80202", "United States"))
+        self.assertEqual(f.city.confidence, 0.7)
+        f = self.facts("Test User\n\nEXPERIENCE\nEngineer, Acme Corp, Austin, TX   2019 - Present\n\nCONTACT\nDenver, CO\n"
+                       "test@example.com\n")
+        self.assertEqual(place(f)[:2], ("Denver", "Colorado"))
+
+    def test_docx_header_and_footer_are_read_in_page_order(self):
+        body = (_para("Test User") + _para("EXPERIENCE") + _para("Engineer, Acme Corp, Austin, TX   Jan 2020 - Present") +
+                _para("SKILLS") + _para("Python, Docker"))
+        t = ri.read_resume_text(self.write("h.docx", make_docx(body, header=_para("Test User | Denver, CO 80202 | test@example.com"))))
+        self.assertTrue(t.startswith("Test User | Denver, CO 80202"), t)
+        self.assertEqual(place(self.facts(t)), ("Denver", "Colorado", "80202", "United States"))
+        t = ri.read_resume_text(self.write("f.docx", make_docx(body, footer=_para("Denver, CO 80202 · test@example.com"))))
+        self.assertTrue(t.endswith("Denver, CO 80202 · test@example.com"), t)
+        f = self.facts(t)
+        self.assertEqual((place(f), f.city.confidence), (("Denver", "Colorado", "80202", "United States"), 0.7))
+
+    def test_pdf_lines_including_a_name_run_into_the_town(self):
+        lines = ["Test User", "Seattle, WA 98101 test@example.com", "", "EXPERIENCE",
+                 "Engineer, Acme Corp, Austin, TX   Jan 2020 - Present"]
+        t = ri.read_resume_text(self.write("cv.pdf", make_pdf(pdf_lines(lines), compress=True)))
+        self.assertEqual(place(self.facts(t)), ("Seattle", "Washington", "98101", "United States"))
+        content = (b"BT /F1 11 Tf 72 760 Td (Test User) Tj 200 0 Td (Seattle, WA) Tj ET\n"
+                   b"BT /F1 11 Tf 72 740 Td (Backend engineer and plenty of ordinary resume words) Tj ET")
+        t = ri.read_resume_text(self.write("one.pdf", make_pdf(content)))
+        self.assertEqual(t.splitlines()[0], "Test User Seattle, WA")
+        self.assertEqual(place(self.facts(t)), ("Seattle", "Washington", None, "United States"))
+
+
 # --------------------------------------------------------------------------------------------------------------- suggestions
 class SuggestTests(Base):
     def test_suggestions_for_empty_keys(self):
@@ -358,6 +489,26 @@ class SuggestTests(Base):
         self.assertTrue(sug["rule:go"].needs_confirmation)
         self.assertNotIn("rule:docker", sug)                       # no years stated or derivable
         self.assertNotIn("rule:javascript", sug)                   # 3 months: under a year is never rounded up
+
+    def test_location_parts_wait_for_confirmation_and_respect_typed_values(self):
+        loc = {"city", "region", "postal_code", "country"}
+        f = self.facts("Test User\nSeattle, WA 98101 | test@example.com\n")
+        a = dict(default_answers(), region="", postal_code="")
+        self.assertTrue({"region", "postal_code"} <= set(ri.SUGGESTABLE_KEYS))
+        sug = {s.key: s for s in ri.suggest_answers(f, a)}
+        self.assertEqual({k: sug[k].value for k in loc},
+                         {"city": "Seattle", "region": "Washington", "postal_code": "98101", "country": "United States"})
+        self.assertTrue(all(sug[k].needs_confirmation and sug[k].source == "resume" for k in loc))
+        merged = ri.apply_suggestions(a, list(sug.values()), ["region", "postal_code"])
+        self.assertEqual((merged["region"], merged["postal_code"], merged["city"], merged["country"]), ("Washington", "98101", "", ""))
+        agree = {s.key for s in ri.suggest_answers(f, dict(a, city="seattle", region="WA"))}
+        self.assertEqual(agree & loc, {"postal_code", "country"})
+        self.assertEqual({s.key for s in ri.suggest_answers(f, dict(a, country="USA"))} & loc, {"city", "region", "postal_code"})
+        typed = dict(a, city="Portland")
+        self.assertFalse({s.key for s in ri.suggest_answers(f, typed)} & loc)
+        pending = ri.suggest_answers(f, typed)
+        self.assertEqual(ri.apply_suggestions(typed, pending, [s.key for s in pending])["city"], "Portland")
+        self.assertFalse({s.key for s in ri.suggest_answers(f, dict(a, region="Oregon"))} & loc)
 
     def test_never_overwrites_user_values(self):
         a = default_answers()

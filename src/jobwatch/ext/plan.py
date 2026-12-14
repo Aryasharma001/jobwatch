@@ -148,9 +148,10 @@ def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any]) 
         out.update(action="check" if on else "skip", value=on, option_value=fd["options"][0][0] if fd["options"] else "")
     else:
         out["value"] = "" if fill.value is None else str(fill.value)
-        place = {k: _s(answers.get(k), 200).strip() for k in ("city", "country")}
-        if kind == "text" and _CITY_HOW_RE.match(fill.how) and all(place.values()):
-            out["context"] = place   # a suggestion list offering several towns of this name is narrowed to the profile country
+        place = {k: _s(answers.get(k), 200).strip() for k in ("city", "country", "region")}
+        if kind == "text" and _CITY_HOW_RE.match(fill.how) and place["city"] and place["country"]:
+            # a suggestion list offering several towns of this name is narrowed to the profile country, then its region
+            out["context"] = {k: v for k, v in place.items() if v}
     return out
 
 

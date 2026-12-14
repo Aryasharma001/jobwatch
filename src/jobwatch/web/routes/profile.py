@@ -5,15 +5,18 @@ Privacy: answers and personal details are never logged; the resume path is only 
 """
 from __future__ import annotations
 
+import datetime
 import os
-from typing import Any
+import re
+from typing import Any, List, Tuple
 
 from ... import engine
+from ...apply import places
 from ...models import MAX_APPLY_PER_DAY
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import profile as profile_view
-from ..views._profile_fields import ANSWER_BOOL, ANSWER_TEXT, answers_form, domains_form, profile_form
+from ..views._profile_fields import ANSWER_BOOL, ANSWER_MORE, ANSWER_TEXT, WORK_MODES, answers_form, domains_form, profile_form
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -27,6 +30,36 @@ def resume_state(path: Any) -> str:
         return "ok" if os.path.isfile(os.path.expanduser(p)) else "missing"
     except (OSError, ValueError):
         return "missing"
+
+
+def clean_more(key: str, raw: str) -> Tuple[str, List[str]]:
+    """One optional answer as typed -> (value to store, what was dropped). Country lists are stored under their usual names, pay
+    lines as "CODE amount", the start date as YYYY-MM-DD; anything that does not fit is dropped, never guessed."""
+    raw = raw.strip()
+    if key in ("work_authorised_in", "needs_sponsorship_in"):
+        names, bad = [], []
+        for part in split_list(raw)[:30]:
+            k = places.country_key(part)
+            if k is None:
+                bad.append(part[:40])
+            elif places.country_name(k) not in names:
+                names.append(places.country_name(k))
+        return ", ".join(names), bad
+    if key == "expected_pay_other":
+        good, bad = places.pay_lines(raw[:600])
+        return "\n".join(f"{c} {a}" for c, a in list(good.items())[:10]), [b[:40] for b in bad]
+    if key == "available_from":
+        try:
+            return (datetime.date.fromisoformat(raw).isoformat() if raw else ""), []
+        except ValueError:
+            return "", [raw[:40]]
+    if key == "postal_code":
+        return (raw, []) if not raw or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{1,11}", raw) else ("", [raw[:40]])
+    if key == "graduation_month":
+        return (raw, []) if raw in [str(i) for i in range(1, 13)] else ("", [raw[:40]] if raw else [])
+    if key in ("languages", "former_employers"):
+        return ", ".join(x[:80] for x in split_list(raw)[:30]), []
+    return raw[:120], []
 
 
 def profile_get(app: Any, req: Req) -> Resp:
@@ -105,11 +138,20 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
                 warn = " Your resume file was not found at that path, so applications cannot upload it yet."
         if "ans_cover_letter_path" in req.form:
             a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
+        dropped: List[str] = []
+        for key, _l, _p, _h in ANSWER_MORE:
+            if "ans_" + key in req.form:
+                a[key], bad = clean_more(key, req.f("ans_" + key))
+                dropped += bad
+        if dropped:
+            warn += " Not saved (not recognised): " + "; ".join(dropped[:5]) + "."
         if "ans_authorized_to_work" in req.form:   # full form (not the short onboarding one)
             for key, _l in ANSWER_BOOL:
                 v = req.f("ans_" + key)
                 a[key] = True if v == "yes" else False if v == "no" else None
             a["consent"] = bool(req.f("ans_consent"))
+            picked = req.fl("ans_preferred_work_mode")
+            a["preferred_work_mode"] = [c.value for c in WORK_MODES if c.value in picked]
         a["yoe"] = yoe
         a["current_title"] = profile.current_title
         api.save_answers(a)

@@ -27,6 +27,8 @@ def assert_classes_styled(test: unittest.TestCase, html: str) -> None:
 
 def table_job_ids(html: str) -> list:
     """Job ids linked from the ledger body, in order."""
+    if 'class="ledger-wrap"' not in html:
+        return []
     region = html.split('class="ledger-wrap"', 1)[1].split("</table>", 1)[0]
     return [int(i) for i in re.findall(r'<td><a href="/job/(\d+)"', region)]
 
@@ -47,7 +49,8 @@ class ApplicationsPreviewTest(unittest.TestCase):
             self.assertEqual(s, 200, path)
             assert_clean_page(body)
             self.assertNotIn(" style=", body)
-            expect = [r["job_id"] for r in self.p.store.list_applications(status=status or None)]
+            expect = [r["job_id"] for r in self.p.store.list_applications(status=status or None)
+                      if status or r["status"] != "NOT_INTERESTED"]
             self.assertEqual(table_job_ids(body), expect, path)
 
     def test_chip_counts_are_the_real_counts_and_one_chip_is_current(self):
@@ -57,7 +60,7 @@ class ApplicationsPreviewTest(unittest.TestCase):
                            r'<span class="chip__count">(\d+)</span>', body)
         self.assertEqual(len(chips), len(STATUS_LABELS) + 1)
         self.assertEqual([c[0] for c in chips if c[1]], ["/applications?status=SUBMITTED"])
-        self.assertEqual(int(chips[0][3]), sum(by.values()))
+        self.assertEqual(int(chips[0][3]), sum(n for s, n in by.items() if s != "NOT_INTERESTED"))
         for href, _cur, _label, n in chips[1:]:
             self.assertEqual(int(n), by.get(href.split("=")[1], 0), href)
 

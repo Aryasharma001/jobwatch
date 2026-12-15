@@ -7,16 +7,20 @@ Forms: POST /job/<id>/extension and /job/<id>/extension/cancel (field next), POS
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Mapping, Optional
 
-from ..ui.components import button, meta_list, post_form, section, stamp
+from ..ui.components import button, meta_list, notice, post_form, section, stamp
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 
 WAITING = "Waiting for the extension"
-DISCLOSURE = ("The extension only acts on jobs you send it from here. On those pages it reads the application form's fields, "
-              "fills them with your answers from this app, and sends the form's questions and the outcome back here. On a search "
-              "results page it reads the result links only when you press its Send this results page button. It talks only to "
-              "jobwatch on this computer, never to another server.")
+DISCLOSURE = ("The extension acts on jobs you send it from here and, while routing is on, on the jobs jobwatch applies to by itself. "
+              "On those pages it reads the application form's fields, fills them with your answers from this app, and sends the "
+              "form's questions and the outcome back here. On a search results page it reads the result links only when you press "
+              "its Send this results page button. It talks only to jobwatch on this computer, never to another server.")
+ROUTING_TEXT = ("While routing is on, jobs jobwatch applies to by itself go to the extension when it is paired and has been heard "
+                "from in the last 5 minutes. When it has not, they use this computer's own browser, or wait in Needs you when "
+                "there is none. A site still needs your click on Allow in the extension the first time.")
 BROWSERS = "It works in Chrome and Edge only."
 
 
@@ -34,6 +38,8 @@ class ExtensionVM:
     paired_at: str = ""
     code: str = ""                # only on the first page after minting
     code_until: str = ""          # "14:15"
+    health: str = ""              # engine.ext_health text: "Extension last seen 4 min ago"
+    routing: bool = True          # automatic jobs go to the extension while it is paired and heard from
 
 
 def _when(iso: str) -> str:
@@ -57,10 +63,28 @@ def send_control(ctx: Ctx, job_id: int, st: ExtState, next_url: str) -> Markup:
     return el("div", post_form(ctx, base, "Send to extension", next_url, icon_name="play"), class_="ext-send")
 
 
+def health_banner(health: Optional[Mapping[str, Any]]) -> Optional[Markup]:
+    """The one sentence about the extension on Applications, Needs you and the dashboard; None when there is nothing to say."""
+    if not health or not health.get("banner") or not health.get("text"):
+        return None
+    kind = "info" if health.get("state") == "filling" else "warn"
+    return notice(join([str(health["text"]), ". ", el("a", "Browser extension settings", href="/settings#extension")]), kind)
+
+
+def _routing_control(ctx: Ctx, on: bool) -> Markup:
+    return el("div", el("p", ROUTING_TEXT, class_="settings__prose"),
+              post_form(ctx, "/settings/extension/routing", "Turn routing off" if on else "Turn routing on", "/settings#extension",
+                        size="md", icon_name="x" if on else "play", fields={"enabled": "0" if on else "1"}))
+
+
 def settings_section(ctx: Ctx, vm: ExtensionVM) -> Markup:
     if vm.paired:
-        state = meta_list([("Status", stamp("Paired", "ok")), ("Since", el("span", _when(vm.paired_at) or "unknown", class_="mono")),
-                           ("Extension", el("span", vm.origin or "unknown", class_="mono ext-origin"))])
+        rows = [("Status", stamp("Paired", "ok")), ("Since", el("span", _when(vm.paired_at) or "unknown", class_="mono")),
+                ("Extension", el("span", vm.origin or "unknown", class_="mono ext-origin"))]
+        if vm.health:
+            rows.append(("Connection", el("span", vm.health)))
+        rows.append(("Routing", stamp("On", "ok") if vm.routing else stamp("Off", "muted")))
+        state = meta_list(rows)
         acts = el("div", post_form(ctx, "/settings/extension/pair", "Pair again", "/settings", size="md", icon_name="refresh",
                                    enhance=False),
                   post_form(ctx, "/settings/extension/revoke", "Revoke", "/settings", kind="danger", size="md", icon_name="x",
@@ -79,8 +103,8 @@ def settings_section(ctx: Ctx, vm: ExtensionVM) -> Markup:
         code = el("div", el("p", "Pairing code", class_="ext-code__label", id="ext-code-label"),
                   el("p", vm.code, class_="ext-code__value", aria_labelledby="ext-code-label"), steps,
                   class_="ext-code", role="status")
-    return section("Browser extension", state, code, acts,
+    return section("Browser extension", state, code, acts, _routing_control(ctx, vm.routing) if vm.paired else None,
                    el("p", DISCLOSURE, class_="settings__prose"), el("p", BROWSERS, class_="note"),
                    id="extension", eyebrow="Optional",
-                   lede="The extension fills application forms in your own browser for jobs you send it, and can hand a search "
-                        "results page to jobwatch with one click.")
+                   lede="The extension fills application forms in your own browser, for jobs you send it and for the ones jobwatch "
+                        "routes to it, and can hand a search results page to jobwatch with one click.")

@@ -37,6 +37,7 @@
   .notice { background: transparent; margin-block-end: var(--s-4); }
 
   .flash__text { max-width: var(--prose); }
+  .flash__undo { margin-inline-start: auto; }
 
   .alerts { list-style: none; border-block-start: 1px solid var(--rule-strong); }
 
@@ -106,6 +107,8 @@
   .toast__title { font-weight: 620; overflow-wrap: anywhere; }
   .toast__msg { color: var(--ink-2); overflow-wrap: anywhere; }
   .toast__link { justify-self: start; margin-block-start: var(--s-1); font-weight: 560; }
+  .toast__undo { display: inline-flex; justify-self: start; margin: var(--s-1) 0 0; }
+  .toast__undo-btn { --btn-bd: var(--rule-strong); }
 
   .toast__close {
     position: absolute;

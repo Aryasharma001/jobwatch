@@ -26,7 +26,7 @@ FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "F
                  "mobile": "Mobile", "security": "Security", "qa": "QA / SDET", "embedded": "Embedded / systems",
                  "generic": "Generalist software engineer"}
 TIER_CHIPS = (("fit", "Best fits"), ("strong", "Strong (70+)"), ("stretch", "Stretch (40-69)"), ("all", "All software jobs"))
-VIEW_CHIPS = (("active", "Active"), ("saved", "Saved"), ("applied", "Applied"), ("dismissed", "Dismissed"), ("all", "Everything"))
+VIEW_CHIPS = (("active", "Active"), ("saved", "Saved"), ("applied", "Applied"), ("dismissed", "Not interested"), ("all", "Everything"))
 SORT_CHIPS = (("score", "Best fit first"), ("newest", "Newest first"))
 SINCE_OPTS = (("", "any time"), ("1", "last 24 hours"), ("3", "last 3 days"), ("7", "last week"), ("30", "last month"))
 REMOTE_OPTS = (("", "remote or not"), ("1", "remote only"))
@@ -153,7 +153,7 @@ def fact_chips(j: JobRow, families: bool = False) -> Tuple[Markup, ...]:
 
 def apply_form(ctx: Ctx, j: JobRow, next_url: str, row: bool = False) -> Markup:
     """Assisted apply (POST /job/<id>/apply) for boards jobwatch can fill; nothing otherwise."""
-    if not j.applyable or (row and (j.app_status in APPLIED_STATUSES or j.state in ("dismissed", "applied_manually"))):
+    if not j.applyable or j.state == "dismissed" or (row and (j.app_status in APPLIED_STATUSES or j.state == "applied_manually")):
         return Markup("")
     return post_form(ctx, "/job/%d/apply" % j.id, "Apply" if row else "Assisted apply", next_url,
                      kind="ghost" if row else "secondary", icon_name="bolt", extra_class="wire__apply" if row else "")

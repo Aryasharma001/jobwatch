@@ -13,7 +13,8 @@ from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from ... import engine
 from ...ext import queue as ext_queue
-from ...models import FAMILIES
+from ...db import norm_company
+from ...models import FAMILIES, NOT_INTERESTED_REASONS
 from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import job_detail as detail_view
@@ -157,24 +158,90 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
     j = app.store.get_job(jid)
     if not j:
         return app.not_found()
-    if action in ("seen", "saved", "dismissed"):
+    if action == "dismissed":
+        return not_interested(app, req, jid_s)
+    if action in ("seen", "saved"):
+        was_dismissed = j.get("state") == "dismissed"
+        if was_dismissed:
+            app.store.restore_job(jid)
         app.store.set_job_state(jid, action)
-        app.flash({"seen": "Restored.", "saved": "Saved.",
-                   "dismissed": "Dismissed. It is under Status: Dismissed if you change your mind."}[action])
-        if action == "dismissed":
-            engine.APPLY.request_refill(app.store)      # a dismissed job may have been holding a place in Needs you
+        app.flash({"seen": "Restored.", "saved": "Saved."}[action])
+        if was_dismissed:
+            engine.APPLY.request_refill(app.store)
     elif action == "applied":
         app.store.set_job_state(jid, "applied_manually")
         app.store.set_application(jid, "SUBMITTED", "marked as applied by you")
         app.flash("Marked as applied. It is in your Applications tracker.")
         engine.APPLY.request_refill(app.store)
     elif action == "apply":
-        if not app.applyable(j.get("source", "")):
+        if j.get("state") == "dismissed":
+            app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
+        elif not app.applyable(j.get("source", "")):
             app.flash("jobwatch cannot fill applications on this site. Use Open posting and apply there.", "warn")
         elif engine.APPLY.submit(app.store, jid, auto_submit=False, origin="ui"):
             app.flash("Starting the application. A browser window will open; watch the status at the top of the page.", "ok")
         else:
             app.flash("That application is already running or queued.", "info")
+    return redirect(nxt)
+
+
+def _withdraw(app: Any, ids: List[int]) -> None:
+    """Take jobs out of every queue they may sit in: the extension's list, both apply lanes (a running one is stopped before
+    its Submit click), then ask for a refill so the next best fit starts."""
+    for i in ids:
+        try:
+            ext_queue.remove(app.store, i)
+        except Exception:
+            pass
+        engine.APPLY.cancel(i)
+    engine.APPLY.request_refill(app.store)
+
+
+def not_interested(app: Any, req: Req, jid_s: str) -> Resp:
+    """POST /job/<id>/not-interested (also the legacy /dismissed): reason (optional, one of models.NOT_INTERESTED_REASONS) and
+    company=1 (also stop applying to that company by itself, and drop its other waiting applications). The flash carries an Undo."""
+    jid = int(jid_s)
+    nxt = safe_next(req.f("next", "/"))
+    job = app.store.get_job(jid)
+    if not job:
+        return app.not_found()
+    reason = req.f("reason") if req.f("reason") in dict(NOT_INTERESTED_REASONS) else ""
+    company = str(job.get("company") or "")
+    others: List[int] = []
+    added = False
+    if req.f("company") == "1" and norm_company(company):
+        res = app.store.reject_company(jid, reason)
+        others, added, changed = list(res["others"]), bool(res["added"]), bool(res["changed"])
+    else:
+        changed = app.store.reject_job(jid, reason)
+    _withdraw(app, [jid] + others)
+    title = str(job.get("title") or "the job")
+    if not changed and not added:
+        app.flash("You already marked this job not interested.", "info")
+        return redirect(nxt)
+    fields = [("next", nxt)] + ([("unsuppress", norm_company(company))] if added else [])
+    if added:
+        more = (" and %d other waiting application%s cancelled" % (len(others), "" if len(others) == 1 else "s")) if others else ""
+        msg = "Not interested in %s%s. jobwatch will not apply there by itself." % (company, more)
+    else:
+        msg = "Not interested: %s. It is under Status: Not interested if you change your mind." % title
+    app.flash(msg, "ok", undo=("/job/%d/not-interested/undo" % jid, tuple(fields)))
+    return redirect(nxt)
+
+
+def undo_not_interested(app: Any, req: Req, jid_s: str) -> Resp:
+    """POST /job/<id>/not-interested/undo: only this job comes back (state, and its application row). unsuppress=<company> lifts
+    the suppression the undone click added."""
+    jid = int(jid_s)
+    nxt = safe_next(req.f("next", "/"))
+    if not app.store.get_job(jid):
+        return app.not_found()
+    restored = app.store.restore_job(jid)
+    back = req.f("unsuppress")
+    if back:
+        app.store.unsuppress_company(back)
+    app.flash("Restored." if restored else "That job was not marked not interested.", "ok" if restored else "info")
+    engine.APPLY.request_refill(app.store)
     return redirect(nxt)
 
 
@@ -185,7 +252,9 @@ def send_to_extension(app: Any, req: Req, jid_s: str) -> Resp:
     job = app.store.get_job(jid)
     if not job:
         return app.not_found()
-    if not _shared.ext_status(app.store).get("paired"):
+    if job.get("state") == "dismissed":
+        app.flash("You marked this job not interested. Restore it first if you want to send it to the extension.", "warn")
+    elif not _shared.ext_status(app.store).get("paired"):
         app.flash("Pair the browser extension in Settings first.", "warn")
     elif ext_queue.add(app.store, jid):
         app.flash("Sent. Waiting for the extension: open its popup in Chrome or Edge.", "ok")
@@ -212,6 +281,8 @@ ROUTES = [
     ("GET", "/jobs", jobs_page),
     ("POST", re.compile(r"/job/(\d+)/extension"), send_to_extension),
     ("POST", re.compile(r"/job/(\d+)/extension/cancel"), cancel_extension),
+    ("POST", re.compile(r"/job/(\d+)/not-interested"), not_interested),
+    ("POST", re.compile(r"/job/(\d+)/not-interested/undo"), undo_not_interested),
     ("GET", re.compile(r"/job/(\d+)"), job_page),
     ("POST", re.compile(r"/job/(\d+)/(" + "|".join(JOB_ACTIONS) + ")"), job_action),
 ]

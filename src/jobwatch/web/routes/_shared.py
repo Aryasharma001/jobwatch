@@ -9,7 +9,9 @@ from typing import Any, Dict, Mapping, Optional, Set, Tuple
 
 from ... import engine
 from ...applyqueue import AUTO_QUEUE_CAP, NEEDS_QUEUE_CAP
+from ...db import norm_company
 from ...discovery import ATS_DOMAINS, DEFAULT_ATS
+from ...ext import health as ext_health
 from ...ext import pairing
 from ...ext import queue as ext_queue
 from ...sources._common import off_limits_site
@@ -72,11 +74,18 @@ def ext_state(job: Mapping[str, Any], paired: bool, queued: Set[int]) -> _ext.Ex
     return _ext.ExtState(paired=paired, queued=int(job.get("id") or 0) in queued, blocked=blocked)
 
 
+def ext_banner(store: Any) -> Optional[Dict[str, Any]]:
+    """engine.ext_health when the pages should show it as a banner, else None."""
+    h = engine.ext_health(store)
+    return h if h.get("banner") else None
+
+
 def extension_vm(store: Any, code: Optional[Tuple[str, str]] = None) -> _ext.ExtensionVM:
     st = ext_status(store)
     shown, until = code if code else ("", "")
     return _ext.ExtensionVM(paired=bool(st.get("paired")), origin=str(st.get("origin") or ""),
-                            paired_at=str(st.get("paired_at") or ""), code=shown, code_until=until)
+                            paired_at=str(st.get("paired_at") or ""), code=shown, code_until=until,
+                            health=engine.ext_health(store)["text"], routing=ext_health.routing_on(store))
 
 
 def mint_pair_code(store: Any) -> Tuple[str, str]:
@@ -183,3 +192,30 @@ def unusual_counts(store: Any) -> Tuple[int, int]:
     if not isinstance(st, dict):
         return 0, 0
     return _int(st.get("pending")), _int(st.get("fetched_last_sweep"))
+
+
+# ------------------------------------------------------------------------------------------ suppressed companies
+def _spelled(store: Any, norms: Set[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    try:
+        for name in store.company_names():
+            n = norm_company(name)
+            if n in norms:
+                out.setdefault(n, name)
+    except Exception:
+        pass
+    return out
+
+
+def suppressed_vm(store: Any) -> Tuple[Tuple[str, str], ...]:
+    """(normalised name, name as the job boards spell it) of every company jobwatch never applies to by itself."""
+    try:
+        names = list(store.suppressed_companies())
+    except Exception:
+        return ()
+    spelled = _spelled(store, set(names)) if names else {}
+    return tuple((n, spelled.get(n, n)) for n in names)
+
+
+def suppressed_label(store: Any, norm: str) -> str:
+    return _spelled(store, {norm_company(norm)}).get(norm_company(norm), norm)

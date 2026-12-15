@@ -11,7 +11,7 @@ import re
 from typing import Any, List, Tuple
 
 from ... import engine
-from ...apply import places
+from ...apply import pay, places, workauth
 from ...models import AUTO_MIN_SCORE_LIMITS, MAX_APPLY_PER_DAY
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
@@ -34,7 +34,8 @@ def resume_state(path: Any) -> str:
 
 def clean_more(key: str, raw: str) -> Tuple[str, List[str]]:
     """One optional answer as typed -> (value to store, what was dropped). Country lists are stored under their usual names, pay
-    lines as "CODE amount", the start date as YYYY-MM-DD; anything that does not fit is dropped, never guessed."""
+    lines as "CODE amount", work status as "Country: status", the start date as YYYY-MM-DD; anything that does not fit is dropped,
+    never guessed."""
     raw = raw.strip()
     if key in ("work_authorised_in", "needs_sponsorship_in"):
         names, bad = [], []
@@ -45,9 +46,12 @@ def clean_more(key: str, raw: str) -> Tuple[str, List[str]]:
             elif places.country_name(k) not in names:
                 names.append(places.country_name(k))
         return ", ".join(names), bad
-    if key == "expected_pay_other":
+    if key in ("expected_pay_other", "min_pay"):
         good, bad = places.pay_lines(raw[:600])
         return "\n".join(f"{c} {a}" for c, a in list(good.items())[:10]), [b[:40] for b in bad]
+    if key == "work_status":
+        good, bad = workauth.parse_lines(raw[:1200])
+        return workauth.format_lines(good), [b[:40] for b in bad]
     if key == "available_from":
         try:
             return (datetime.date.fromisoformat(raw).isoformat() if raw else ""), []
@@ -60,6 +64,21 @@ def clean_more(key: str, raw: str) -> Tuple[str, List[str]]:
     if key in ("languages", "former_employers"):
         return ", ".join(x[:80] for x in split_list(raw)[:30]), []
     return raw[:120], []
+
+
+def _low_pay_warning(a: Any) -> str:
+    """Names the currencies whose expected pay is under the minimum pay: pay questions in them are left for the user."""
+    home = places.HOME_CURRENCY.get(places.country_key(str(a.get("country") or "")) or "")
+    expected = dict(places.pay_lines(a.get("expected_pay_other"))[0])
+    if home and home not in expected and str(a.get("expected_ctc") or "").strip():
+        expected[home] = str(a.get("expected_ctc"))
+    low = []
+    for code, minimum in places.pay_lines(a.get("min_pay"))[0].items():
+        number = pay.parse_number(expected.get(code), code) if code in expected else None
+        if number is not None and number < float(minimum):
+            low.append(code)
+    return (" Your expected pay is under your minimum pay in " + ", ".join(low) + ", so pay questions in " +
+            ("that currency" if len(low) == 1 else "those currencies") + " are left for you.") if low else ""
 
 
 def profile_get(app: Any, req: Req) -> Resp:
@@ -147,6 +166,7 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
                 dropped += bad
         if dropped:
             warn += " Not saved (not recognised): " + "; ".join(dropped[:5]) + "."
+        warn += _low_pay_warning(a)
         if "ans_authorized_to_work" in req.form:   # full form (not the short onboarding one)
             for key, _l in ANSWER_BOOL:
                 v = req.f("ans_" + key)

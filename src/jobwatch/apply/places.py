@@ -353,6 +353,7 @@ HOME_CURRENCY: Dict[str, str] = dict({k: "EUR" for k in _EURO}, us="USD", india=
                                      colombia="COP", chile="CLP", egypt="EGP", nigeria="NGN", kenya="KES", pakistan="PKR",
                                      bangladesh="BDT", taiwan="TWD", ukraine="UAH")
 CURRENCIES = frozenset(HOME_CURRENCY.values())
+DOLLAR_CURRENCIES = frozenset({"USD", "CAD", "AUD", "NZD", "SGD", "HKD"})
 _CODE_RX = re.compile(r"(?<![A-Za-z])(" + "|".join(sorted(CURRENCIES)) + r")(?![A-Za-z])")
 _SIGNS = ((re.compile(r"US\s?\$"), "USD"), (re.compile(r"\b(?:C|CA|CAN)\s?\$"), "CAD"), (re.compile(r"\b(?:A|AU)\s?\$"), "AUD"),
           (re.compile(r"\bS\s?\$"), "SGD"), (re.compile(r"\bNZ\s?\$"), "NZD"), (re.compile("€|\\beuros?\\b", re.I), "EUR"),

@@ -1105,3 +1105,180 @@ class TestQueueQueries(StoreCase):
         self.assertEqual([r["id"] for r in self.s.alert_jobs()], [a, e])
         self.assertEqual(self.s.latest_applications()[0]["status"], "SKIPPED")          # alert_jobs wrote nothing
         self.assertEqual(len(self.s.latest_applications()), 1)
+
+
+class TestNotInterested(StoreCase):
+    def counts(self):
+        return self.s.latest_status_counts()
+
+    def history(self, job_id):
+        return [h["status"] for h in self.s.application_history(job_id)]
+
+    def test_reject_appends_row_and_leaves_counts(self):
+        a, b, c = self.add([mk(1), mk(2), mk(3)])
+        self.s.set_application(a, "NEEDS_HUMAN", "missing: Salary [question]")
+        self.s.set_application(b, "QUEUED", "waiting to start")
+        self.s.set_job_state(c, "saved")
+        self.assertEqual(self.counts(), {"NEEDS_HUMAN": 1, "QUEUED": 1})
+        self.assertTrue(self.s.reject_job(a, "wrong_role"))
+        self.assertTrue(self.s.reject_job(c))
+        job = self.s.get_job(a)
+        self.assertEqual((job["state"], job["app_status"]), ("dismissed", "NOT_INTERESTED"))
+        self.assertIn("wrong role", job["app_note"])
+        self.assertEqual(self.history(a), ["NOT_INTERESTED", "NEEDS_HUMAN"])
+        self.assertEqual(self.counts(), {"NOT_INTERESTED": 1, "QUEUED": 1})            # it left Needs you
+        self.assertEqual((self.s.get_job(c)["state"], self.history(c)), ("dismissed", []))   # no row, none made up
+        self.assertFalse(self.s.reject_job(a))                                          # again: nothing changes
+        self.assertEqual(self.history(a), ["NOT_INTERESTED", "NEEDS_HUMAN"])
+        self.assertFalse(self.s.reject_job(999))
+        row = self.s._conn.execute("SELECT dismiss_reason, dismissed_from FROM jobs WHERE id=?", (a,)).fetchone()
+        self.assertEqual((row[0], row[1]), ("wrong_role", "new"))
+        self.assertEqual(self.s._conn.execute("SELECT dismissed_from FROM jobs WHERE id=?", (c,)).fetchone()[0], "saved")
+
+    def test_unknown_reason_is_stored_as_none_and_final_rows_are_never_replaced(self):
+        a, b, c = self.add([mk(1), mk(2), mk(3)])
+        for jid, status in ((a, "SUBMITTED"), (b, "UNCONFIRMED")):
+            self.s.set_application(jid, status, "x")
+            self.s.reject_job(jid, "<b>")
+            self.assertEqual(self.history(jid), [status])
+        self.s.reject_job(c, "<b>")
+        self.assertEqual(self.s._conn.execute("SELECT dismiss_reason FROM jobs WHERE id=?", (c,)).fetchone()[0], "")
+        self.assertEqual(self.counts(), {"SUBMITTED": 1, "UNCONFIRMED": 1})
+
+    def test_restore_roundtrip(self):
+        a, b, c = self.add([mk(1), mk(2), mk(3)])
+        self.s.set_job_state(a, "saved")
+        self.s.set_application(a, "NEEDS_HUMAN", "missing: Salary [question]")
+        self.s.set_application(a, "ERROR", "could not read the form")
+        self.s.reject_job(a, "other")
+        self.assertTrue(self.s.restore_job(a))
+        job = self.s.get_job(a)
+        self.assertEqual((job["state"], job["app_status"], job["app_note"]), ("saved", "ERROR", "could not read the form"))
+        self.assertEqual(self.history(a), ["ERROR", "NOT_INTERESTED", "ERROR", "NEEDS_HUMAN"])
+        self.assertEqual(self.s._conn.execute("SELECT dismiss_reason, dismissed_from FROM jobs WHERE id=?", (a,)).fetchone()[:], ("", ""))
+        self.assertFalse(self.s.restore_job(a))                                         # not dismissed any more
+        self.s.reject_job(b)                                                            # never had a row
+        self.assertTrue(self.s.restore_job(b))
+        self.assertEqual((self.s.get_job(b)["state"], self.history(b)), ("new", []))
+        self.s.set_job_state(c, "dismissed")                                            # dismissed the old way: no saved state
+        self.assertTrue(self.s.restore_job(c))
+        self.assertEqual(self.s.get_job(c)["state"], "seen")
+        self.assertFalse(self.s.restore_job(999))
+
+    def test_restore_after_a_real_submit_adds_nothing(self):
+        a, = self.add([mk(1)])
+        self.s.set_application(a, "QUEUED", "waiting to start")
+        self.s.reject_job(a)
+        self.s.set_application(a, "SUBMITTED", "auto-submitted")        # the worker had already clicked Submit
+        self.assertEqual(self.history(a), ["SUBMITTED", "NOT_INTERESTED", "QUEUED"])
+        self.s.restore_job(a)
+        self.assertEqual(self.history(a), ["SUBMITTED", "NOT_INTERESTED", "QUEUED"])
+
+    def test_set_application_ignored_when_dismissed(self):
+        a, = self.add([mk(1)])
+        self.s.set_application(a, "QUEUED", "waiting to start")
+        self.s.reject_job(a)
+        for late in ("QUEUED", "NEEDS_HUMAN", "FILLED", "ERROR", "NO_BROWSER", "SKIPPED"):
+            self.s.set_application(a, late, "late write from a worker")
+        self.assertEqual(self.history(a), ["NOT_INTERESTED", "QUEUED"])
+        self.assertEqual(self.s.get_job(a)["app_status"], "NOT_INTERESTED")
+        self.s.set_application(a, "UNCONFIRMED", "submitted, then stopped")                # a real outcome is still recorded
+        self.assertEqual(self.history(a)[0], "UNCONFIRMED")
+        with self.assertRaises(ValueError):
+            self.s.set_application(a, "BOGUS")
+        with self.assertRaises(ValueError):
+            self.s.set_application(999, "QUEUED")
+
+    def test_not_interested_is_an_application_status_and_an_event_in_the_csv(self):
+        self.assertIn("NOT_INTERESTED", APP_STATUSES)
+        a, = self.add([mk(1)])
+        self.s.set_application(a, "NEEDS_HUMAN", "missing: Salary [question]")
+        self.s.reject_job(a, "wrong_location")
+        with open(self.s.export_tracker_csv(), encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+        self.assertEqual([r[6] for r in rows[1:]], ["NEEDS_HUMAN", "NOT_INTERESTED"])
+
+    def test_cooldown_and_candidates_forget_a_rejected_job(self):
+        a, b = self.add([mk(1), mk(2, company="Globex")])
+        self.s.set_application(a, "QUEUED", "waiting to start")
+        since = "2000-01-01T00:00:00"
+        self.assertEqual(self.s.recent_application_companies(since), {"acme corp"})
+        self.s.reject_job(a)
+        self.assertEqual(self.s.recent_application_companies(since), set())
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [b])
+
+    def test_a_dismissed_job_is_an_applied_identity(self):
+        a, b = self.add([mk(1), mk(2, company="Globex")])
+        self.assertEqual(self.s.applied_job_identities(), [])
+        self.s.reject_job(a)
+        self.assertEqual([r["id"] for r in self.s.applied_job_identities()], [a])
+
+    def test_reject_company_is_one_call_and_only_takes_waiting_rows(self):
+        a, b, c, d, e, f = self.add([mk(i, company=co) for i, co in
+                                     enumerate(["Acme Corp", "ACME corp.", "Acme Corp", "Acme Corp", "Acme Corp", "Globex"], 1)])
+        self.s.set_application(b, "NEEDS_HUMAN", "missing: Salary [question]")
+        self.s.set_application(c, "QUEUED", "waiting to start")
+        self.s.set_application(d, "SUBMITTED", "auto-submitted")
+        self.s.set_application(e, "ERROR", "could not read the form")
+        self.s.set_application(f, "NEEDS_HUMAN", "missing: Salary [question]")
+        res = self.s.reject_company(a, "company")
+        self.assertEqual((res["changed"], res["added"], res["company"]), (True, True, "Acme Corp"))
+        self.assertEqual(sorted(res["others"]), [b, c])
+        self.assertEqual(self.s.suppressed_companies(), ["acme corp"])
+        self.assertEqual([self.s.get_job(i)["state"] for i in (a, b, c, d, e, f)],
+                         ["dismissed", "dismissed", "dismissed", "new", "new", "new"])
+        self.assertEqual(self.counts(), {"NOT_INTERESTED": 2, "SUBMITTED": 1, "ERROR": 1, "NEEDS_HUMAN": 1})
+        again = self.s.reject_company(d, "")
+        self.assertEqual((again["changed"], again["added"], again["others"]), (True, False, []))
+        self.assertEqual(self.s.reject_company(999)["company"], "")
+
+    def test_suppressed_list_is_normalised_deduplicated_and_removable(self):
+        self.assertTrue(self.s.suppress_company("  Acme   Corp. "))
+        self.assertFalse(self.s.suppress_company("ACME corp"))
+        self.assertFalse(self.s.suppress_company("!!!"))
+        self.assertEqual(self.s.suppressed_companies(), ["acme corp"])
+        self.assertEqual(dbmod.norm_company("Acme, Corp (US)"), "acme corp us")
+        self.assertFalse(self.s.unsuppress_company("Globex"))
+        self.assertTrue(self.s.unsuppress_company("Acme Corp"))
+        self.assertEqual(self.s.suppressed_companies(), [])
+
+    def test_migration_v5_to_v6_backfills(self):
+        import sqlite3
+        path = Path(self._tmp.name) / "v5" / "jobwatch.db"
+        s = Store(path)
+        ids = [i for i in s.upsert_jobs([mk(n) for n in range(1, 8)], [fit() for _ in range(7)])]
+        queued, needs, done, error, alive, bare, hand = ids
+        s.set_application(queued, "QUEUED", "waiting to start")
+        s.set_application(needs, "NEEDS_HUMAN", "missing: Salary [question]")
+        s.set_application(done, "SUBMITTED", "auto-submitted")
+        s.set_application(error, "ERROR", "could not read the form")
+        s.set_application(alive, "QUEUED", "waiting to start")
+        s.set_application(hand, "NEEDS_HUMAN", "missing: Salary [question]")
+        s.close()
+        c = sqlite3.connect(str(path))
+        c.execute("ALTER TABLE jobs DROP COLUMN dismiss_reason")
+        c.execute("ALTER TABLE jobs DROP COLUMN dismissed_from")
+        c.execute("UPDATE jobs SET state='dismissed' WHERE id IN (?,?,?,?,?)", (queued, needs, done, error, bare))
+        c.execute("UPDATE jobs SET state='applied_manually' WHERE id=?", (hand,))
+        c.execute("PRAGMA user_version=5")
+        c.commit()
+        c.close()
+        for _ in range(3):                                                              # idempotent
+            s = Store(path)
+            try:
+                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 6)
+                cols = {r["name"] for r in s._conn.execute("PRAGMA table_info(jobs)")}
+                self.assertTrue({"dismiss_reason", "dismissed_from"} <= cols)
+                hist = {i: [h["status"] for h in s.application_history(i)] for i in ids}
+                self.assertEqual(hist[queued], ["NOT_INTERESTED", "QUEUED"])
+                self.assertEqual(hist[needs], ["NOT_INTERESTED", "NEEDS_HUMAN"])
+                self.assertEqual(hist[done], ["SUBMITTED"])                              # final: left alone
+                self.assertEqual(hist[error], ["ERROR"])
+                self.assertEqual(hist[alive], ["QUEUED"])                                # not dismissed
+                self.assertEqual(hist[bare], [])
+                self.assertEqual(hist[hand], ["NEEDS_HUMAN"])                            # applied by hand, not dismissed
+                self.assertEqual(s.get_job(queued)["app_status"], "NOT_INTERESTED")
+                self.assertEqual(s.get_job(queued)["state"], "dismissed")
+                self.assertEqual({r["job_id"] for r in s.latest_applications() if r["status"] == "NOT_INTERESTED"}, {queued, needs})
+            finally:
+                s.close()

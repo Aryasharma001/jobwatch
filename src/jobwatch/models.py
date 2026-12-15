@@ -7,7 +7,12 @@ from typing import List, Optional
 # Fit tiers produced by matching.score(): strong > stretch > other. "excluded" = not a software/engineering role.
 TIERS = ("strong", "stretch", "other", "excluded")
 # Application lifecycle statuses stored in the DB (applications table).
-APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED", "ERROR", "NO_BROWSER", "SKIPPED")
+APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED", "ERROR", "NO_BROWSER", "SKIPPED", "NOT_INTERESTED")
+# Application statuses that end a job's story: a not-interested click never replaces them, and a dismissed job may still get them.
+FINAL_APP_STATUSES = ("SUBMITTED", "UNCONFIRMED", "NOT_INTERESTED")
+# Why a job was marked not interested (jobs.dismiss_reason): (key, label).
+NOT_INTERESTED_REASONS = (("wrong_role", "Wrong role"), ("wrong_location", "Wrong location"), ("wrong_seniority", "Wrong seniority"),
+                          ("company", "Not this company"), ("other", "Other"))
 # What the user did with a job in the UI.
 JOB_STATES = ("new", "seen", "saved", "applied_manually", "dismissed")
 FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "mobile", "security", "qa", "embedded", "generic")

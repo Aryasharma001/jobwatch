@@ -11,16 +11,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..ui import shell
 from urllib.parse import urlencode
 
 from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
-                             ledger, link_button, notice, page_head, post_form, section, tally, tier_stamp)
+                             ledger, link_button, notice, page_head, post_form, reject_menu, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
-from ._ext import ExtState, send_control
+from ._ext import ExtState, health_banner, send_control
 from ._resume import HREF as RESUME_HREF
 
 NEEDS_CATEGORIES = (
@@ -142,6 +142,7 @@ class NeedsVM:
     alerts: Tuple[AlertJob, ...] = ()
     status_line: str = ""       # why the queue is not moving (engine.queue_blockers), "" when nothing holds it
     next_url: str = "/needs-you"
+    ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -238,7 +239,7 @@ def _item(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
     review = (link_button(RESUME_HREF, "Review suggestions", "primary", "sm", icon_name="check")
               if asks_resume_ok(it.note, it.reason) else None)
     tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, next_url),
-               post_form(ctx, "/job/%d/dismissed" % it.job_id, "Dismiss this job", next_url=next_url, kind="ghost"),
+               reject_menu(ctx, it.job_id, it.title, it.company, next_url),
                class_="actions need__tools")
     return el("article", head, _why(it), _form(ctx, it, cat), tools, class_="need", id="need-%d" % it.job_id,
               aria_label="%s at %s" % (it.title, it.company) if it.company else it.title)
@@ -367,7 +368,7 @@ def _alert_row(ctx: Ctx, a: AlertJob, next_url: str) -> Markup:
               tier_stamp(a.tier, a.score), class_="need__head")
     tools = el("div", external_link(a.link, "Open and apply", kind="primary"),
                post_form(ctx, "/job/%d/applied" % a.job_id, "I applied", next_url=next_url),
-               post_form(ctx, "/job/%d/dismissed" % a.job_id, "Dismiss this job", next_url=next_url, kind="ghost"),
+               reject_menu(ctx, a.job_id, a.title, a.company, next_url),
                class_="actions need__tools")
     return el("article", head, el("p", a.reason, class_="need__reason") if a.reason else None, tools, class_="need",
               id="alert-%d" % a.job_id, aria_label="%s at %s" % (a.title, a.company) if a.company else a.title)
@@ -378,7 +379,7 @@ def alerts_section(ctx: Ctx, vm: NeedsVM) -> Optional[Markup]:
     if not vm.alerts:
         return None
     lede = ("Strong fits on sites jobwatch cannot fill: open the posting and apply there yourself. They are not part of the "
-            "queues above. Dismiss one, or press I applied after you did, and it leaves this list.")
+            "queues above. Mark one not interested, or press I applied after you did, and it leaves this list.")
     return section("Apply yourself", el("div", [_alert_row(ctx, a, vm.next_url) for a in vm.alerts], class_="needs__list"),
                    id="needs-apply-yourself", lede=lede, actions=[el("span", "%d to apply" % len(vm.alerts), class_="needs__count")])
 
@@ -388,7 +389,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues, vm.status_line), learned,
+        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), queues(ctx, vm.queues, vm.status_line), learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does."), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -396,7 +397,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
-                           queues(ctx, vm.queues, vm.status_line), learned,
+                           health_banner(vm.ext_health), queues(ctx, vm.queues, vm.status_line), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:
         rows = groups[key]

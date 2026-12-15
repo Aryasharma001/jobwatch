@@ -539,6 +539,8 @@ def _fill_all(page, fills: List[Fill], on_event, strict: bool = False) -> List[s
                 note = fill_one(page, f)
                 if note:
                     on_event("info", f"filled '{f.label[:50]}' ({note})")
+                if f.how.startswith("profile: your "):
+                    on_event("info", f"answered '{f.label[:50]}' from {f.how[len('profile: '):]}")
                 if f.kind == "file":
                     page.wait_for_timeout(UPLOAD_SETTLE_MS)
                 err = ""

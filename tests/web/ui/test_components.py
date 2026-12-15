@@ -76,6 +76,8 @@ def all_hostile_renders():
     yield "sweep_apply", c.sweep({"applying": {"current": {"label": H("label")}, "detail": H("detail"), "queued": 2}})
     yield "wire", c.wire(x, [hostile_job(1), hostile_job(2, state="saved", is_new=False)], "/jobs?" + H("next"),
                          label=H("label"), selected_id=2, preview=True)
+    yield "reject_menu", c.reject_menu(x, 4, H("title"), H("company"), "/jobs?" + H("next"))
+    yield "restore_button", c.restore_button(x, 4, H("title"), H("company"), "/jobs?" + H("next"))
 
 
 class HostileDataTest(unittest.TestCase):
@@ -144,6 +146,54 @@ class StampTest(unittest.TestCase):
         self.assertIn(">0<", c.count_badge("x"))
 
 
+class RejectTest(unittest.TestCase):
+    def test_wire_button_is_one_click_icon_only_with_a_unique_name(self):
+        a = c.reject_button(Ctx(token="t"), 5, "Backend Engineer", "Acme Corp", "/jobs")
+        b = c.reject_button(Ctx(token="t"), 6, "Backend Engineer", "Globex", "/jobs")
+        self.assertIn('action="/job/5/not-interested"', a)
+        self.assertIn("btn--icon", a)
+        self.assertIn('<span class="visually-hidden">Not interested: Backend Engineer, Acme Corp</span>', a)
+        self.assertIn('title="Not interested: Backend Engineer, Acme Corp"', a)
+        self.assertNotEqual(a, b)
+        self.assertIn('data-key-action="dismiss"', a)
+        for part in ("company", "data-confirm", "<details", 'name="reason"'):
+            self.assertNotIn(part, a, "an icon-only row never carries the company or reason options")
+        self.assertIn("Not interested: this job", c.reject_name("", ""))
+
+    def test_wire_row_has_no_company_button_and_a_restore_for_a_dismissed_row(self):
+        row = c.wire_row(Ctx(token="t"), c.WireJob(id=3, title="Backend Engineer", company="Acme Corp", state="new"), "/jobs")
+        self.assertIn("Not interested: Backend Engineer, Acme Corp", row)
+        self.assertNotIn("data-confirm", row)
+        gone = c.wire_row(Ctx(token="t"), c.WireJob(id=3, title="Backend Engineer", company="Acme Corp", state="dismissed"), "/jobs")
+        self.assertIn('action="/job/3/not-interested/undo"', gone)
+        self.assertIn("Restore: Backend Engineer, Acme Corp", gone)
+        self.assertIn("Not interested</span>", gone)                                  # the state stamp
+
+    def test_menu_has_every_reason_a_no_reason_button_and_a_separate_company_form_that_confirms(self):
+        out = c.reject_menu(Ctx(token="t"), 9, "Backend Engineer", "Acme Corp", "/applications?status=QUEUED")
+        self.assertTrue(out.startswith('<details class="reject">'))
+        self.assertIn(": Backend Engineer, Acme Corp</span></summary>", out)
+        for key in ("wrong_role", "wrong_location", "wrong_seniority", "company", "other"):
+            self.assertIn('name="reason" value="%s"' % key, out)
+        self.assertIn("No reason", out)
+        forms = re.findall(r"<form .*?</form>", out, re.S)
+        self.assertEqual(len(forms), 2)
+        self.assertNotIn("data-confirm", forms[0])
+        self.assertNotIn('name="company"', forms[0])
+        self.assertIn('name="company" value="1"', forms[1])
+        self.assertIn("Not interested in Acme Corp", forms[1])
+        self.assertIn('data-confirm="Stop applying to Acme Corp', forms[1])
+        for f in forms:
+            self.assertIn('action="/job/9/not-interested"', f)
+            self.assertIn('name="next" value="/applications?status=QUEUED"', f)
+            self.assertIn('name="csrf" value="t"', f)
+
+    def test_menu_without_a_company_offers_no_company_button(self):
+        out = c.reject_menu(Ctx(token="t"), 9, "Backend Engineer", "", "/jobs")
+        self.assertEqual(len(re.findall(r"<form ", out)), 1)
+        self.assertNotIn("data-confirm", out)
+
+
 class ButtonFormTest(unittest.TestCase):
     def test_post_form_carries_csrf_next_and_hooks(self):
         out = c.post_form(Ctx(token="tok"), "/job/7/dismissed", "Dismiss", "/jobs", key_action="dismiss", confirm="Sure?")
@@ -202,7 +252,8 @@ class WireTest(unittest.TestCase):
         self.assertEqual(out.count('aria-current="true"'), 1)
         self.assertIn('data-key-action="save"', out)
         self.assertIn('data-key-action="dismiss"', out)
-        self.assertIn('action="/job/6/seen"', out)          # restore a dismissed job
+        self.assertIn('action="/job/6/not-interested/undo"', out)          # restore a job you turned down
+        self.assertIn('action="/job/5/not-interested"', out)
         self.assertIn('data-seen-url="/job/5/seen"', out)
         self.assertNotIn('data-seen-url="/job/6/seen"', out)
         self.assertIn("wire__row--new", out)

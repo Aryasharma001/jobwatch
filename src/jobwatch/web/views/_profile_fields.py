@@ -45,11 +45,19 @@ ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
      "Comma separated. Questions about these countries are answered Yes; any country not in either list is left for you."),
     ("needs_sponsorship_in", "Countries where you would need visa sponsorship (optional)", "e.g. United Kingdom",
      "Comma separated. A country in both lists means you may work there now but will need sponsorship later."),
+    ("work_status", "Your work status, country by country (optional)", "Canada: permanent resident\nUnited Kingdom: work visa",
+     "One country per line as \"Country: status\". Statuses: citizen, permanent resident, work visa, student visa with work "
+     "rights, no right to work yet. jobwatch answers \"authorised to work\", \"need sponsorship\" and status choices from this, "
+     "only where a form's wording fits it exactly; a work visa holder counts as needing sponsorship only if the country is also in "
+     "the sponsorship list above. Visa types such as H-1B or TN are always left for you."),
     ("available_from", "Earliest start date (optional)", "",
      "Used only when a form asks for a date. A date that has passed is never used."),
     ("expected_pay_other", "Expected pay in other currencies (optional)", "USD 150000\nEUR 120000",
      "One currency code and yearly amount per line, used only when a form asks in that currency. Expected CTC above is in "
-     "your own country's currency."),
+     "your own country's currency. Asked for a pay range, jobwatch picks the one range that holds your number."),
+    ("min_pay", "Lowest yearly pay you accept (optional)", "INR 1800000\nUSD 100000",
+     "One currency code and yearly amount per line, the same way. jobwatch never answers a pay question below this, and a "
+     "posting whose pay range tops out under it is left for you on Needs you, never answered with the posting's maximum."),
     ("field_of_study", "Field of study (optional)", "e.g. Computer Science", ""),
     ("graduation_month", "Graduation month (optional)", "", ""),
     ("languages", "Languages you can work in (optional)", "e.g. English, Hindi",
@@ -58,7 +66,8 @@ ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
     ("former_employers", "Companies you have worked for (optional)", "e.g. Acme Corp, Example Bank",
      "Comma separated, current and past. \"Have you worked at X before?\" is answered Yes for these and No for any other "
      "company. The employers on your resume count too; questions about affiliates or relatives are left for you."))
-MORE_KINDS = {"available_from": "date", "expected_pay_other": "textarea", "graduation_month": "select"}
+MORE_KINDS = {"available_from": "date", "expected_pay_other": "textarea", "min_pay": "textarea", "work_status": "textarea",
+              "graduation_month": "select"}
 MONTH_CHOICES = (("", "not answered (ask me)"),) + tuple(
     (str(i), m) for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September",
                                        "October", "November", "December"), 1))

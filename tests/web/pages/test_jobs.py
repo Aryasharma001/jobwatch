@@ -216,7 +216,7 @@ class JobActions(WebBase):
     def test_actions_redirect_to_next_and_flash(self):
         jid = self.add_job(1, "Backend Engineer")
         for action, state, flash in (("saved", "saved", "Saved."), ("seen", "seen", "Restored."),
-                                     ("dismissed", "dismissed", "Dismissed. It is under Status: Dismissed")):
+                                     ("dismissed", "dismissed", "Not interested: Backend Engineer. It is under Status: Not interested")):
             s, h, _ = self.post(f"/job/{jid}/{action}", {"next": "/jobs?tier=all&page=2"})
             self.assertEqual((s, h["Location"]), (303, "/jobs?tier=all&page=2"), action)
             self.assertEqual(self.store.get_job(jid)["state"], state)

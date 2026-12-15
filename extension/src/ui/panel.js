@@ -1,5 +1,6 @@
 import "../shared/messages.js";
 import { describe, jobLine } from "./view.js";
+import { bindAllow, renderAllow } from "./allow.js";
 
 const { MSG } = globalThis.JobwatchHelper.messages;
 
@@ -10,8 +11,12 @@ function setList(el, items, empty) {
   el.replaceChildren(...rows.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
 }
 
+let current = null;
+
 async function refresh() {
   const status = await chrome.runtime.sendMessage({ type: MSG.STATUS });
+  current = status;
+  renderAllow({ allow: $("allow"), allowAll: $("allow-all"), note: $("allow-all-note") }, status);
   const view = describe(status);
   $("headline").textContent = view.headline;
   $("headline").className = `headline ${view.tone}`;
@@ -22,6 +27,11 @@ async function refresh() {
   setList($("unconfirmed"), detail.unconfirmed ?? [], "None");
   setList($("missing"), detail.missing ?? [], "None");
 }
+
+bindAllow({
+  allow: $("allow"), allowAll: $("allow-all"), getStatus: () => current, permissions: chrome.permissions,
+  onGranted: () => chrome.runtime.sendMessage({ type: MSG.PERMISSION_GRANTED }).then(refresh),
+});
 
 chrome.storage.session.onChanged.addListener(() => {
   refresh();

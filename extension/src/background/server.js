@@ -1,5 +1,7 @@
 export const SERVER = "http://127.0.0.1:8765";
 export const MAX_WAIT_S = 20;
+export const PHASES = Object.freeze(["idle", "permission", "running", "paused"]);
+const HOST = /^(?=.{1,253}$)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 const DEFAULT_TIMEOUT_MS = 10000;
 const DEFAULT_RETRY_MS = 30000;
 const MAX_RETRY_MS = 10 * 60 * 1000;
@@ -24,6 +26,16 @@ export function retryAfterMs(header, nowMs) {
   if (/^\d+(?:\.\d+)?$/.test(raw)) ms = Number(raw) * 1000;
   else if (raw && !Number.isNaN(Date.parse(raw))) ms = Date.parse(raw) - nowMs;
   return Math.min(MAX_RETRY_MS, Math.max(1000, ms));
+}
+
+// What the helper is doing, as the query string of the 30 s ping: the app shows it and knows the helper is alive. Nothing else is sent.
+export function pingQuery(info) {
+  if (!PHASES.includes(info?.phase)) return "";
+  const q = new URLSearchParams({ phase: info.phase });
+  const host = String(info.host ?? "").toLowerCase();
+  if (HOST.test(host)) q.set("host", host);
+  if (Number.isSafeInteger(info.job) && info.job > 0) q.set("job", String(info.job));
+  return `?${q}`;
 }
 
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -102,7 +114,7 @@ export function createServer({ fetch: doFetch, storage, now = Date.now, base = S
       await storage.local.set({ token: json.token, pairing: info });
       return info;
     },
-    ping: () => call("GET", "/api/ext/ping"),
+    ping: (info) => call("GET", `/api/ext/ping${pingQuery(info)}`),
     async next(wait = MAX_WAIT_S) {
       const w = clampWait(wait);
       const json = await call("GET", `/api/ext/next?wait=${w}`, { timeoutMs: (w + 5) * 1000 });

@@ -101,9 +101,9 @@ class NeedsPreviewTest(unittest.TestCase):
         self.assertIn("Save answers and apply now", self.body)
         self.assertIn("Reopen and apply", self.body)
 
-    def test_each_item_can_be_dismissed_and_the_posting_opened(self):
+    def test_each_item_can_be_marked_not_interested_and_the_posting_opened(self):
         for j in self.waiting:
-            self.assertIn('action="/job/%d/dismissed"' % j["id"], self.body)
+            self.assertIn('action="/job/%d/not-interested"' % j["id"], self.body)
         self.assertIn('rel="noopener noreferrer"', self.body)
         self.assertIn("Open posting", self.body)
 

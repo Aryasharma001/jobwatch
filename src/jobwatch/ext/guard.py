@@ -12,14 +12,15 @@ import time
 from collections import deque
 from typing import Any, Callable, Deque, Dict, Optional, Tuple
 
-from . import pairing
+from . import health, pairing
 
 RATE_LIMIT = 120
 RATE_WINDOW_S = 60.0
 FAIL_LIMIT = 5
 FAIL_WINDOW_S = 60.0
 LOCKOUT_S = 60.0
-LEASE_S = 600.0
+LEASE_S = 120.0        # four 30 s heartbeats: the extension renews the lease of the job it works on with every ping
+BEAT_WRITE_S = 30.0    # the last-heard-from time reaches the settings at most this often (a changed phase is written at once)
 MAX_CLIENTS = 1024
 
 _create_lock = threading.Lock()
@@ -37,6 +38,34 @@ class State:
         self.leases: Dict[int, float] = {}
         self.stages: Dict[int, str] = {}
         self.observed: Dict[int, Any] = {}
+        self.seen = 0.0
+        self._beat: Optional[Dict[str, Any]] = None
+        self._beat_written = 0.0
+
+    def heartbeat(self, store: Any, beat: Optional[Dict[str, Any]] = None) -> None:
+        """The extension just made an authenticated request: remember when (`ext_seen_at`) and, for a ping that says it, what it is
+        doing (`ext_beat`). Settings are written when the beat changed or BEAT_WRITE_S passed since the last write."""
+        now = self.clock()
+        with self.lock:
+            self.seen = now
+            changed = beat is not None and beat != self._beat
+            if not changed and now - self._beat_written < BEAT_WRITE_S:
+                return
+            if beat is not None:
+                self._beat = dict(beat)
+            self._beat_written = now
+            write = dict(self._beat) if self._beat is not None else None
+        try:
+            store.set_setting(health.SEEN_KEY, now)
+            if write is not None:
+                store.set_setting(health.BEAT_KEY, write)
+        except Exception:
+            pass
+
+    def renew(self, job_id: int) -> None:
+        """Extend the lease of a job the extension says it is working on (a restart of jobwatch forgot the lease)."""
+        with self.lock:
+            self.leases[job_id] = self.clock() + LEASE_S
 
     def admit(self, client: str) -> Optional[int]:
         """None when the request may proceed, else the Retry-After seconds (locked out or over the rate)."""

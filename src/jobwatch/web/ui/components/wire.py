@@ -3,7 +3,7 @@ new/unseen jobs, aria-current="true" on the selected row.
 
 Hooks: ol.wire[data-keynav]; each row li[data-keynav-item][data-href] (tabindex -1 so JS can focus it); the title link
 carries data-preview="#job-detail" when preview=True (master-detail); row actions are form[data-enhance][data-key-action=
-"save|dismiss"]; the posting link is a[data-open] (plus data-seen-url for still-new jobs).
+"save|dismiss"] (dismiss = Not interested, or Restore on a row you turned down); the posting link is a[data-open] (plus data-seen-url for still-new jobs).
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from ..context import Ctx
 from ..html import Markup, classes, el, join
 from .buttons import external_link, post_form
 from .fit import fit_meter
+from .reject import reject_button, restore_button
 from .stamps import state_stamp, status_stamp, verdict_stamp
 
 
@@ -43,9 +44,8 @@ def _actions(ctx: Ctx, j: WireJob, next_url: str) -> Markup:
     save = post_form(ctx, "/job/%d/%s" % (j.id, "seen" if saved else "saved"), "Unsave" if saved else "Save", next_url,
                      kind="ghost", icon_name="bookmark", icon_only=True, key_action="save",
                      extra_class="is-on" if saved else "")
-    dismiss = post_form(ctx, "/job/%d/%s" % (j.id, "seen" if dismissed else "dismissed"), "Restore" if dismissed else "Dismiss",
-                        next_url, kind="ghost", icon_name="refresh" if dismissed else "dismiss", icon_only=True,
-                        key_action="dismiss")
+    dismiss = (restore_button(ctx, j.id, j.title, j.company, next_url, icon_only=True) if dismissed
+               else reject_button(ctx, j.id, j.title, j.company, next_url))
     seen = "/job/%d/seen" % j.id if j.is_new else ""
     return join([external_link(j.url, "Open posting", kind="ghost", icon_only=True, seen_url=seen), save, dismiss])
 

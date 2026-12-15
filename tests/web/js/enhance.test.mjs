@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sameOrigin, isPlainLeftClick, flashKind, extractRegions, buildGetUrl, describeFocus } from "../../../src/jobwatch/web/static/js/modules/enhance.js";
+import { sameOrigin, isPlainLeftClick, flashKind, extractRegions, extractUndo, nextItemIndex, buildGetUrl, describeFocus } from "../../../src/jobwatch/web/static/js/modules/enhance.js";
 
 // Minimal DOMParser-result stub: querySelector over a flat map of selector -> node.
 const node = (props = {}) => ({ textContent: "", classList: { contains: () => false }, querySelector: () => null, ...props });
@@ -37,7 +37,7 @@ test("extractRegions: main, flash text and kind, title", () => {
   const parts = extractRegions(stubDoc({ '[data-region="main"]': main, title: node({ textContent: " Jobs - jobwatch " }) }));
   assert.equal(parts.main, main);
   assert.equal(parts.flashNode, flash);
-  assert.deepEqual(parts.flash, { text: "Saved.", kind: "ok" });
+  assert.deepEqual(parts.flash, { text: "Saved.", kind: "ok", undo: null });
   assert.equal(parts.title, "Jobs - jobwatch");
 });
 
@@ -70,4 +70,41 @@ test("describeFocus keeps what identifies a control", () => {
   assert.deepEqual(describeFocus({ id: "q", getAttribute: () => "", form }), { id: "q", name: "", action: "/settings" });
   assert.deepEqual(describeFocus({ id: "", getAttribute: (n) => (n === "name" ? "domain" : ""), form }), { id: "", name: "domain", action: "/settings" });
   assert.equal(describeFocus(null), null);
+});
+
+const attrs = (map) => ({ getAttribute: (n) => (n in map ? map[n] : null) });
+
+test("extractRegions keeps the message apart from the Undo button and hands over the undo form", () => {
+  const form = {
+    ...attrs({ action: "/job/7/not-interested/undo" }),
+    querySelectorAll: () => [attrs({ name: "csrf", value: "tok" }), attrs({ name: "next", value: "/jobs?view=active" }), attrs({ name: "", value: "x" })],
+  };
+  const text = node({ textContent: " Not interested: Backend Engineer. " });
+  const flash = node({
+    textContent: "Not interested: Backend Engineer. Undo",
+    classList: { contains: (c) => c === "ok" },
+    querySelector: (sel) => (sel === ".flash__text" ? text : sel === ".flash__undo form" ? form : null),
+  });
+  const main = node({ querySelector: (sel) => (sel === ".flash" ? flash : null) });
+  const parts = extractRegions(stubDoc({ '[data-region="main"]': main }));
+  assert.deepEqual(parts.flash, {
+    text: "Not interested: Backend Engineer.",
+    kind: "ok",
+    undo: { action: "/job/7/not-interested/undo", fields: [["csrf", "tok"], ["next", "/jobs?view=active"]] },
+  });
+});
+
+test("extractUndo is null without a form or an action", () => {
+  assert.equal(extractUndo(null), null);
+  assert.equal(extractUndo(node()), null);
+  assert.equal(extractUndo(node({ querySelector: () => attrs({}) })), null);
+});
+
+test("nextItemIndex: focus goes to the row now at the removed row's place, else the last one", () => {
+  const rows = ["/job/1", "/job/3", "/job/4"];
+  assert.equal(nextItemIndex(rows, "/job/2", 1), 1);
+  assert.equal(nextItemIndex(rows, "/job/9", 7), 2);
+  assert.equal(nextItemIndex(rows, "/job/9", -1), 0);
+  assert.equal(nextItemIndex(rows, "/job/3", 1), -1);
+  assert.equal(nextItemIndex([], "/job/2", 1), -1);
 });

@@ -86,6 +86,37 @@
 
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 
+  /* Not interested: a details whose summary is a button; the panel holds the reasons and the separate company button. */
+  .reject { position: relative; display: inline-block; }
+
+  .reject > summary {
+    list-style: none;
+
+    &::-webkit-details-marker { display: none; }
+  }
+
+  .reject[open] > summary { --btn-bg: var(--wash); --btn-fg: var(--ink); }
+
+  .reject__panel {
+    position: absolute;
+    inset-block-start: calc(100% + 4px);
+    inset-inline-start: 0;
+    z-index: 20;
+    display: grid;
+    gap: var(--s-2);
+    inline-size: max-content;
+    max-inline-size: min(22rem, 86vw);
+    padding: var(--s-3);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-2);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+
+  .reject__lead { color: var(--ink-3); font-size: var(--t-xs); }
+  .reject__reasons { flex-wrap: wrap; gap: var(--s-1); }
+  .reject__company { white-space: normal; text-align: start; }
+
   @media (forced-colors: active) {
     .btn { border-color: ButtonText; }
     .btn--primary { background: ButtonText; color: ButtonFace; }

@@ -18,9 +18,10 @@ from typing import Any, Dict, List, Optional, Set
 from . import dedupe as _dedupe
 from . import paths, posting_time
 from .matching import TIER_RANK, location_variants
-from .models import APP_STATUSES, JOB_STATES, TIERS, Company, Fit, Job
+from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+SUPPRESSED_KEY = "suppressed_companies"
 
 _TABLES = [
     """CREATE TABLE IF NOT EXISTS companies(
@@ -58,7 +59,9 @@ _ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'")
                                ("jobs", "apply_verdict", "TEXT NOT NULL DEFAULT ''"),    # v3: apply preflight auto|assist|alert
                                ("jobs", "apply_reason", "TEXT NOT NULL DEFAULT ''"),     # v3: why (plain sentence)
                                ("jobs", "posted_ts", "TEXT NOT NULL DEFAULT ''"),        # v4: posting time, UTC text or ''
-                               ("jobs", "posted_conf", "TEXT NOT NULL DEFAULT ''")]      # v4: posting_time confidence
+                               ("jobs", "posted_conf", "TEXT NOT NULL DEFAULT ''"),      # v4: posting_time confidence
+                               ("jobs", "dismiss_reason", "TEXT NOT NULL DEFAULT ''"),   # v6: why the job was marked not interested
+                               ("jobs", "dismissed_from", "TEXT NOT NULL DEFAULT ''")]   # v6: the state to restore it to
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -99,6 +102,11 @@ def _as_list(v: Any) -> Optional[List[str]]:
 
 def _like(s: str) -> str:
     return "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def norm_company(name: Any) -> str:
+    """A company name as compared for suppression: lower case, letters and digits only, one space between words."""
+    return " ".join(re.findall(r"[a-z0-9]+", str(name or "").lower()))
 
 
 def _utc_text(dt: datetime) -> str:
@@ -157,6 +165,7 @@ class Store:
         c = self._conn
         c.execute("BEGIN IMMEDIATE")
         try:
+            before = int(c.execute("PRAGMA user_version").fetchone()[0])
             for ddl in _TABLES:
                 c.execute(ddl)
             for table, col, definition in _ADDED_COLUMNS:
@@ -168,12 +177,26 @@ class Store:
                           [_posted_cols(r["posted"], r["first_seen"]) + (r["id"],) for r in rows])
             for ddl in _INDEXES:
                 c.execute(ddl)
+            if before < 6:
+                self._backfill_not_interested(c)
             c.execute("DELETE FROM settings WHERE key IN (%s)" % ",".join("?" * len(RETIRED_SETTINGS)), RETIRED_SETTINGS)
             c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             c.execute("COMMIT")
         except BaseException:
             c.execute("ROLLBACK")
             raise
+
+    @staticmethod
+    def _backfill_not_interested(c: sqlite3.Connection) -> None:
+        """v6: a job dismissed while its latest row was QUEUED or NEEDS_HUMAN gets a NOT_INTERESTED row, so it leaves every queue."""
+        now = _now()
+        rows = c.execute("SELECT a.job_id FROM applications a JOIN jobs j ON j.id = a.job_id WHERE j.state = 'dismissed' "
+                         "AND a.status IN ('QUEUED','NEEDS_HUMAN') "
+                         "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)").fetchall()
+        for r in rows:
+            c.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
+                      (r["job_id"], "NOT_INTERESTED", "marked not interested", "", now))
+            c.execute("UPDATE jobs SET app_status='NOT_INTERESTED', app_note='marked not interested' WHERE id=?", (r["job_id"],))
 
     def _tx(self):
         return _Tx(self)
@@ -349,6 +372,136 @@ class Store:
             raise ValueError(f"state must be one of {JOB_STATES}, got {state!r}")
         with self._tx() as db:
             db.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+
+    def job_state(self, job_id: int) -> str:
+        """The user's state of one job ("" for an unknown id): a single indexed read, cheap enough to poll."""
+        with self._lock:
+            r = self._conn.execute("SELECT state FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+        return str(r["state"]) if r else ""
+
+    def _reject_locked(self, db: sqlite3.Connection, job_id: int, reason: str) -> Optional[bool]:
+        """Mark one job not interested inside an open transaction. None for an unknown job, else whether its state changed."""
+        job = db.execute("SELECT state, dismiss_reason FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if job is None:
+            return None
+        changed = job["state"] != "dismissed"
+        if changed:
+            db.execute("UPDATE jobs SET state='dismissed', dismissed_from=?, dismiss_reason=? WHERE id=?",
+                       (job["state"], reason, job_id))
+        elif reason and not job["dismiss_reason"]:
+            db.execute("UPDATE jobs SET dismiss_reason=? WHERE id=?", (reason, job_id))
+        last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        if last is not None and last["status"] not in FINAL_APP_STATUSES:
+            note = "marked not interested" + (": " + dict(NOT_INTERESTED_REASONS)[reason].lower() if reason else "")
+            db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
+                       (job_id, "NOT_INTERESTED", note, "", _now()))
+            db.execute("UPDATE jobs SET app_status='NOT_INTERESTED', app_note=? WHERE id=?", (note, job_id))
+        return changed
+
+    def reject_job(self, job_id: int, reason: str = "") -> bool:
+        """The user is not interested in this job: one transaction saves the state to come back to and the reason (one of
+        models.NOT_INTERESTED_REASONS, else ""), sets the state to dismissed and, when the job has an application row that is not
+        final (submitted, not confirmed, not interested), appends a NOT_INTERESTED row so it leaves every queue. True when the state
+        changed (False for a job that was dismissed already, and for an unknown id)."""
+        reason = reason if reason in dict(NOT_INTERESTED_REASONS) else ""
+        with self._tx() as db:
+            changed = self._reject_locked(db, int(job_id), reason)
+        if changed is not None:
+            self._export_quietly()
+        return bool(changed)
+
+    def restore_job(self, job_id: int) -> bool:
+        """Undo reject_job: the job gets its previous state back and, when the latest row is the NOT_INTERESTED one, its previous
+        application row again. A job dismissed the old way (no saved state) comes back as seen. False when it was not dismissed."""
+        with self._tx() as db:
+            job = db.execute("SELECT state, dismissed_from FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+            if job is None or job["state"] != "dismissed":
+                return False
+            back = job["dismissed_from"] if job["dismissed_from"] in JOB_STATES and job["dismissed_from"] != "dismissed" else "seen"
+            db.execute("UPDATE jobs SET state=?, dismissed_from='', dismiss_reason='' WHERE id=?", (back, int(job_id)))
+            last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
+            if last is not None and last["status"] == "NOT_INTERESTED":
+                prev = db.execute("SELECT status, note, screenshot FROM applications WHERE job_id=? AND status != 'NOT_INTERESTED' "
+                                  "ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
+                if prev is not None:
+                    db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
+                               (int(job_id), prev["status"], prev["note"], prev["screenshot"], _now()))
+                    db.execute("UPDATE jobs SET app_status=?, app_note=? WHERE id=?", (prev["status"], prev["note"], int(job_id)))
+                else:
+                    db.execute("UPDATE jobs SET app_status='', app_note='' WHERE id=?", (int(job_id),))
+        self._export_quietly()
+        return True
+
+    def suppressed_companies(self) -> List[str]:
+        """Normalised names of the companies jobwatch never applies to by itself (setting `suppressed_companies`)."""
+        v = self.get_setting(SUPPRESSED_KEY, [])
+        return [str(n) for n in v if str(n)] if isinstance(v, list) else []
+
+    def suppress_company(self, name: str) -> bool:
+        """Add a company to the suppressed list. True when it was not on it yet."""
+        norm = norm_company(name)
+        with self._tx() as db:
+            return self._suppress_locked(db, norm)
+
+    def unsuppress_company(self, name: str) -> bool:
+        """Remove a company from the suppressed list (any spelling of its name). True when it was on it."""
+        norm = norm_company(name)
+        with self._tx() as db:
+            have = self._suppressed_locked(db)
+            if norm not in have:
+                return False
+            db.execute("INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (SUPPRESSED_KEY, json.dumps([n for n in have if n != norm])))
+            return True
+
+    @staticmethod
+    def _suppressed_locked(db: sqlite3.Connection) -> List[str]:
+        r = db.execute("SELECT value FROM settings WHERE key=?", (SUPPRESSED_KEY,)).fetchone()
+        try:
+            v = json.loads(r["value"]) if r else []
+        except ValueError:
+            v = []
+        return [str(n) for n in v if str(n)] if isinstance(v, list) else []
+
+    def _suppress_locked(self, db: sqlite3.Connection, norm: str) -> bool:
+        have = self._suppressed_locked(db)
+        if not norm or norm in have:
+            return False
+        db.execute("INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   (SUPPRESSED_KEY, json.dumps(have + [norm])))
+        return True
+
+    def reject_company(self, job_id: int, reason: str = "") -> Dict[str, Any]:
+        """Not interested in this job's whole company, in one transaction: the job is rejected (reject_job), the company joins the
+        suppressed list and every OTHER job of that company whose latest row is QUEUED or NEEDS_HUMAN is rejected too.
+        -> {"changed": the job's state changed, "added": the company was not suppressed before, "company": the stored name,
+        "others": ids of the other jobs rejected}."""
+        reason = reason if reason in dict(NOT_INTERESTED_REASONS) else ""
+        out: Dict[str, Any] = {"changed": False, "added": False, "company": "", "others": []}
+        with self._tx() as db:
+            row = db.execute("SELECT company FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+            if row is None:
+                return out
+            out["company"] = row["company"]
+            out["changed"] = bool(self._reject_locked(db, int(job_id), reason))
+            norm = norm_company(row["company"])
+            out["added"] = self._suppress_locked(db, norm)
+            if norm:
+                waiting = db.execute("SELECT j.id, j.company FROM applications a JOIN jobs j ON j.id = a.job_id "
+                                     "WHERE a.status IN ('QUEUED','NEEDS_HUMAN') AND j.state != 'dismissed' AND j.id != ? "
+                                     "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)",
+                                     (int(job_id),)).fetchall()
+                for w in waiting:
+                    if norm_company(w["company"]) == norm and self._reject_locked(db, int(w["id"]), "company"):
+                        out["others"].append(int(w["id"]))
+        self._export_quietly()
+        return out
+
+    def _export_quietly(self) -> None:
+        try:
+            self.export_tracker_csv()
+        except OSError:
+            pass
 
     def update_description(self, job_id: int, text: str, fit: Optional[Fit] = None) -> None:
         """Store a fetched description. When `fit` is given it replaces the stored fit (an explicit re-score)."""
@@ -526,11 +679,11 @@ class Store:
         return {r[0] for r in rows if r[0]}
 
     def applied_job_identities(self) -> List[Dict[str, Any]]:
-        """(id, company, title, location) of jobs that already have an application row or that the user applied to by hand:
-        used to recognise the same opening posted on another board."""
+        """(id, company, title, location) of jobs that already have an application row, that the user applied to by hand or that
+        the user is not interested in: used to recognise the same opening posted on another board."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, company, title, location FROM jobs WHERE state = 'applied_manually' OR "
+                "SELECT id, company, title, location FROM jobs WHERE state IN ('applied_manually', 'dismissed') OR "
                 "EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)").fetchall()
         return [dict(r) for r in rows]
 
@@ -603,8 +756,11 @@ class Store:
         if status not in APP_STATUSES:
             raise ValueError(f"status must be one of {APP_STATUSES}, got {status!r}")
         with self._tx() as db:
-            if db.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone() is None:
+            job = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if job is None:
                 raise ValueError(f"unknown job id {job_id}")
+            if job["state"] == "dismissed" and status not in FINAL_APP_STATUSES:
+                return          # not interested: a worker that was still on the job cannot bring it back into a queue
             db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
                        (job_id, status, (note or "")[:2000], screenshot or "", _now()))
             db.execute("UPDATE jobs SET app_status=?, app_note=? WHERE id=?", (status, (note or "")[:2000], job_id))

@@ -100,7 +100,7 @@ class Next(NextBase):
         queue.add(self.store, self.add_job(1, "Backend Engineer"))
         self.assertIs(self.ext("GET", "/api/ext/next")[2]["job"]["resume"], False)
 
-    def test_lease_hands_each_job_out_once_per_ten_minutes(self):
+    def test_lease_hands_each_job_out_once_per_lease(self):
         a, b = self.add_job(1, "Backend Engineer"), self.add_job(2, "Platform Engineer")
         queue.add(self.store, a)
         queue.add(self.store, b)

@@ -107,7 +107,7 @@ def needs_page(app: Any, req: Req) -> Resp:
     vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
                       all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=_shared.queue_status_line(app.store),
-                      next_url=req.raw_target)
+                      next_url=req.raw_target, ext_health=_shared.ext_banner(app.store))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 
@@ -162,7 +162,9 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
         else:
             ephemeral.append(rule)
     app.plan_cache.clear()
-    if engine.APPLY.submit(app.store, jid_n, auto_submit=False, extra_rules=ephemeral, origin="ui"):
+    if j.get("state") == "dismissed":
+        app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
+    elif engine.APPLY.submit(app.store, jid_n, auto_submit=False, extra_rules=ephemeral, origin="ui"):
         app.flash("Thanks. Trying the application again now; watch the status at the top.", "ok")
     else:
         app.flash("That application is already running.", "info")

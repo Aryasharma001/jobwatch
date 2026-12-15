@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Tuple
 
+from .components.buttons import post_form
 from .components.feedback import flash
 from .components.icons import icon
 from .components.layout import page_head
@@ -35,7 +36,7 @@ ALIASES = {"/job": "/jobs", "/leads": "/jobs", "/start": "/", "/onboarding": "/p
 
 SHORTCUTS = (
     (("j", "↓"), "Next item"), (("k", "↑"), "Previous item"), (("Enter",), "Open the selected item"),
-    (("s",), "Save or unsave the selected job"), (("d",), "Dismiss or restore the selected job"), (("/",), "Search"),
+    (("s",), "Save or unsave the selected job"), (("d",), "Mark the selected job not interested, or restore it"), (("/",), "Search"),
     (("?",), "Show these shortcuts"), (("Ctrl K", "⌘ K"), "Command palette"), (("Esc",), "Close a dialog"),
 )
 
@@ -151,12 +152,19 @@ def dialogs() -> Markup:
     return join([palette, shortcuts, confirm])
 
 
+def _undo(ctx: Ctx) -> Optional[Markup]:
+    if not ctx.flash_undo:
+        return None
+    action, fields = ctx.flash_undo
+    return post_form(ctx, action, "Undo", kind="ghost", icon_name="refresh", fields=fields)
+
+
 def document(ctx: Ctx, title: str, body: Markup, active: Optional[str] = None, heading: bool = True) -> Markup:
     """Full HTML page. heading=True renders page_head(title) as the h1; pass False when body brings its own page_head()."""
     current = active_href(ctx.path) if active is None else active
     head = tpl(_HEAD, title=title, token=ctx.token, last_alert=str(int(ctx.last_alert_id or 0)),
                css=ctx.asset("app.css"), js=ctx.asset("js/main.js"))
-    main = el("main", flash(ctx.flash, ctx.flash_kind), page_head(title) if heading else None, body,
+    main = el("main", flash(ctx.flash, ctx.flash_kind, _undo(ctx)), page_head(title) if heading else None, body,
               id="main", class_="main", data_region="main", tabindex="-1")
     sound_bar = el("div", icon("sound"),
                    el("p", "Browsers keep a tab silent until you click it. Click anywhere on this page once to hear alerts."),

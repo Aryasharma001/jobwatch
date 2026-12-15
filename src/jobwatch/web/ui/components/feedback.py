@@ -1,6 +1,6 @@
 """Empty states, flash messages and the alert feed.
 
-Hooks: flash() is .flash[role=status] (JS moves it into a toast when enhancing). alert_feed() is ul[data-alert-feed]; its empty
+Hooks: flash() is .flash[role=status] (JS moves it into a toast when enhancing; an Undo form in .flash__undo goes along). alert_feed() is ul[data-alert-feed]; its empty
 line carries [data-empty] (removed by live.js on the first alert). Rows match what live.js creates:
 li.alert.alert--loud|soft[data-id] > span.alert__when, strong.alert__title, span.alert__msg.
 """
@@ -22,12 +22,14 @@ def empty(what: str, todo: str, action: Optional[Markup] = None) -> Markup:
               el("div", action, class_="empty__action") if action else None, class_="empty")
 
 
-def flash(text: str, kind: str = "info") -> Markup:
-    """One-shot message at the top of main. Unknown kinds fall back to info."""
+def flash(text: str, kind: str = "info", undo: Optional[Markup] = None) -> Markup:
+    """One-shot message at the top of main. Unknown kinds fall back to info. `undo` is a one-button POST form (post_form): it is
+    shown next to the text as div.flash__undo, and enhance.js carries it into the toast."""
     if not text:
         return Markup("")
     k = kind if kind in FLASH_KINDS else "info"
-    return el("div", icon(FLASH_ICONS[k]), el("p", text, class_="flash__text"), class_="flash flash--" + k, role="status")
+    return el("div", icon(FLASH_ICONS[k]), el("p", text, class_="flash__text"),
+              el("div", undo, class_="flash__undo") if undo else None, class_="flash flash--" + k, role="status")
 
 
 def notice(text: Markup, kind: str = "info") -> Markup:

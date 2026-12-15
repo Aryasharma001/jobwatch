@@ -1,11 +1,13 @@
 /* enhance.js: in-place form submits, confirm dialogs and master-detail preview. Everything degrades to plain navigation or a normal submit.
 
-   Exports: sameOrigin, isPlainLeftClick, flashKind, extractRegions, buildGetUrl, describeFocus, initEnhance.
+   Exports: sameOrigin, isPlainLeftClick, flashKind, extractUndo, extractRegions, buildGetUrl, describeFocus, nextItemIndex, initEnhance.
    Hooks:
      form[data-enhance]            submitted with fetch (+ X-CSRF-Token), redirects followed, the response page's main[data-region="main"] swapped into
-                                   the current one. The response's first .flash becomes a toast (kind from its class: ok / info / warn). Scroll position
+                                   the current one. The response's first .flash becomes a toast (kind from its class: ok / info / warn); an Undo form
+                                   inside it (.flash__undo form) goes into the toast. Scroll position
                                    and focus (matched by id, else by control name inside a form with the same action) survive when the page did not change;
-                                   when it did, focus moves to main and the page scrolls to the top. The URL follows the redirect (history.pushState;
+                                   when it did, focus moves to main and the page scrolls to the top. When the focused row ([data-keynav-item]) is gone
+                                   from the new page, focus moves to the row now at its place (the next one, else the last). The URL follows the redirect (history.pushState;
                                    Back reloads). Uses document.startViewTransition when present and motion is allowed. ANY failure before a good response
                                    falls back to a normal submit; if a good HTML response cannot be used, the browser navigates to the final URL with a
                                    GET (never a second POST).
@@ -35,16 +37,33 @@ export function flashKind(node) {
   return "info";
 }
 
+/** { action, fields: [[name, value], ...] } from the .flash__undo form of a flash node, or null. Duck-typed. */
+export function extractUndo(flashNode) {
+  const form = flashNode?.querySelector?.(".flash__undo form") ?? null;
+  const action = String(form?.getAttribute?.("action") ?? "");
+  if (!form || !action) return null;
+  const inputs = [...(form.querySelectorAll?.("input[type=hidden]") ?? [])];
+  return { action, fields: inputs.map((i) => [String(i.getAttribute?.("name") ?? ""), String(i.getAttribute?.("value") ?? "")]).filter(([n]) => n) };
+}
+
 /**
  * Pull the known regions out of a parsed document (DOMParser result or a stub with querySelector).
- * Returns { main, flashNode, flash: {text, kind} | null, title }. main is null when the page has no main[data-region="main"].
+ * Returns { main, flashNode, flash: {text, kind, undo} | null, title }. main is null when the page has no main[data-region="main"].
  */
 export function extractRegions(doc) {
   const main = doc?.querySelector?.('[data-region="main"]') ?? null;
   const flashNode = main?.querySelector?.(".flash") ?? null;
-  const text = flashNode ? String(flashNode.textContent ?? "").trim() : "";
+  const textNode = flashNode?.querySelector?.(".flash__text") ?? flashNode;
+  const text = textNode ? String(textNode.textContent ?? "").trim() : "";
   const title = String(doc?.querySelector?.("title")?.textContent ?? "").trim();
-  return { main, flashNode, flash: text ? { text, kind: flashKind(flashNode) } : null, title };
+  return { main, flashNode, flash: text ? { text, kind: flashKind(flashNode), undo: extractUndo(flashNode) } : null, title };
+}
+
+/** Which row of `hrefs` (the rows after a swap) should take focus when the row that had it, `href` at position `index`, is gone.
+ *  -1 when that row is still there or there are no rows. Pure. */
+export function nextItemIndex(hrefs, href, index) {
+  if (!hrefs.length || (href && hrefs.includes(href))) return -1;
+  return Math.min(Math.max(0, index), hrefs.length - 1);
 }
 
 /** action URL + query from [name, value] string pairs (any existing query on action is replaced, like a browser GET form). */
@@ -58,6 +77,12 @@ export function buildGetUrl(action, entries, base = "http://localhost/") {
 export function describeFocus(node) {
   if (!node) return null;
   return { id: node.id || "", name: node.getAttribute?.("name") || "", action: node.form?.getAttribute?.("action") || "" };
+}
+
+function focusedRow() {
+  const row = globalThis.document.activeElement?.closest?.("[data-keynav-item]");
+  const rows = row ? $$("[data-keynav-item]", row.closest("[data-keynav]") ?? globalThis.document) : [];
+  return row ? { href: row.dataset?.href || "", index: rows.indexOf(row) } : null;
 }
 
 function findFocus(root, d) {
@@ -136,7 +161,15 @@ async function applyPage(parts, doc, finalUrl, before) {
     renderedKey = pathKey();
   }
   const samePage = before.key === pathKey();
-  const target = samePage ? findFocus(region, before.focus) : null;
+  let target = samePage ? findFocus(region, before.focus) : null;
+  if (samePage && !target && before.row) {
+    const rows = $$("[data-keynav] [data-keynav-item]", region);
+    const at = nextItemIndex(rows.map((r) => r.dataset?.href || ""), before.row.href, before.row.index);
+    if (at >= 0) {
+      target = rows[at];
+      if (!target.matches("a[href],button,input,select,textarea,[tabindex]")) target.tabIndex = -1;
+    }
+  }
   if (samePage) globalThis.scrollTo({ top: before.scrollY, behavior: "instant" });
   else globalThis.scrollTo({ top: 0, behavior: "instant" });
   if (target) {
@@ -145,7 +178,7 @@ async function applyPage(parts, doc, finalUrl, before) {
     region.tabIndex = -1;
     region.focus({ preventScroll: true });
   }
-  if (parts.flash) showFlashToast(parts.flash.text, parts.flash.kind);
+  if (parts.flash) showFlashToast(parts.flash.text, parts.flash.kind, undefined, parts.flash.undo);
   document.dispatchEvent(new CustomEvent("jw:swap", { detail: { url: finalUrl } }));
 }
 
@@ -153,7 +186,7 @@ async function submitEnhanced(form, submitter) {
   if (busy.has(form)) return;
   busy.add(form);
   form.setAttribute("aria-busy", "true");
-  const before = { key: pathKey(), scrollY: globalThis.scrollY, focus: describeFocus(document.activeElement) };
+  const before = { key: pathKey(), scrollY: globalThis.scrollY, focus: describeFocus(document.activeElement), row: focusedRow() };
   try {
     const method = String(submitter?.getAttribute("formmethod") || form.getAttribute("method") || "get").toUpperCase();
     const action = submitter?.hasAttribute("formaction") ? submitter.formAction : form.action;

@@ -264,14 +264,14 @@ class PageTests(WebBase):
         strong, stretch = self.ids["strong"], self.ids["stretch"]
         self.assertIn(f'action="/job/{strong}/apply"', row("Backend Engineer</a>"))       # greenhouse
         self.assertNotIn(f'action="/job/{stretch}/apply"', row("Platform Engineer</a>"))  # lever = alert only
-        for label in ("Open posting", "Save", "Dismiss"):
+        for label in ("Open posting", "Save", "Not interested: Platform Engineer, "):
             self.assertIn(label, row("Platform Engineer</a>"))
         self.assertIn('rel="noopener noreferrer"', row("Backend Engineer</a>"))
         greenhouse, lever = self.get(f"/job/{strong}")[2], self.get(f"/job/{stretch}")[2]   # the detail has every action
         self.assertIn("Assisted apply", greenhouse)
         self.assertIn(f'action="/job/{strong}/apply"', greenhouse)
         self.assertNotIn(f'action="/job/{stretch}/apply"', lever)
-        for label in ("Open posting", "Mark applied", "Save", "Dismiss"):
+        for label in ("Open posting", "Mark applied", "Save", "Not interested"):
             self.assertIn(label, lever)
 
     def test_job_actions_change_state_and_views(self):
@@ -282,7 +282,7 @@ class PageTests(WebBase):
         self.assertIn("Backend Engineer</a>", self.get("/jobs?view=saved")[2])
         self.post(f"/job/{jid}/dismissed", {})
         self.assertNotIn("Backend Engineer</a>", self.get("/jobs")[2].split("Backend Remote")[0])
-        self.assertIn("Dismissed", self.get("/jobs?view=dismissed")[2])
+        self.assertIn("Not interested", self.get("/jobs?view=dismissed")[2])
         self.post(f"/job/{jid}/seen", {})
         self.assertEqual(self.store.get_job(jid)["state"], "seen")
         self.post(f"/job/{jid}/applied", {})

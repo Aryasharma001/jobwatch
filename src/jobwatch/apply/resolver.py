@@ -18,7 +18,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import places
+from . import pay, places, workauth
 from .answers import SKIP, option_key
 from .forms import Question, read_form
 from .places import countries_in as _countries_in
@@ -469,9 +469,10 @@ def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: S
     return None
 
 
-def resolve(question: Any, answers: Dict[str, Any], company: str = "") -> Optional[Fill]:
+def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_pay: str = "") -> Optional[Fill]:
     """Question (+ answers bank) -> Fill, or None when no confident answer exists. Never guesses.
-    company: the hiring company, when known (answers "have you worked for us before?" from the employers the user listed)."""
+    company: the hiring company, when known (answers "have you worked for us before?" from the employers the user listed).
+    posting_pay: the posting's own pay text; a range that tops out under the user's minimum pay leaves pay questions to the human."""
     q = _as_question(question)
     label = _norm_label(q.label)
     kind, opts = q.kind, q.options
@@ -527,21 +528,26 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "") -> Option
     decided, placed = _location_rule(q, label, answers)
     if decided:
         return placed
+    if kind == "select" and (key in ("authorized_to_work", "needs_sponsorship") or _STATUS_Q_RE.search(label)):
+        engaged, status_fill = _status_option(q, label, key, answers)
+        if engaged:
+            return status_fill
     if key is None:
         return None
     auth: Tuple[Optional[bool], Optional[bool]] = (None, None)
+    basis = ""
     if key in ("authorized_to_work", "needs_sponsorship"):
-        auth = _auth_facts(label, answers)
+        auth, basis, _ = _auth_detail(label, answers)
         if kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
             return None          # a notice about the right to work is an acknowledgement, not the yes/no question
         if _REQUIRE_VISA_RE.search(label):
             if _AUTHORISED_RE.search(label):
-                return _combined_work_auth(q, label, auth)
+                return _combined_work_auth(q, label, auth, basis)
             key = "needs_sponsorship"
     if key == "authorized_to_work" and re.search(r"sponsor", label):
-        return _combined_work_auth(q, label, auth)
+        return _combined_work_auth(q, label, auth, basis)
     if key == "needs_sponsorship" and _AUTHORISED_RE.search(label):
-        return _combined_work_auth(q, label, auth)
+        return _combined_work_auth(q, label, auth, basis)
     if key == "worked_here_before" and (_NOT_ME_RE.search(label) or _EMPLOYER_OTHER_RE.search(label)):
         return None              # "employed by a partner / affiliate, do relatives work here": not about you and this company
     if key == "__resume":
@@ -565,7 +571,7 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "") -> Option
                 return None
             return _choose(q, True, "consent: you allowed ticking consent boxes", key="consent")
         if key in ("authorized_to_work", "needs_sponsorship"):
-            return _bool_answer(q, auth[0] if key == "authorized_to_work" else auth[1], f"profile: {key}", key)
+            return _bool_answer(q, auth[0] if key == "authorized_to_work" else auth[1], f"profile: {basis or key}", key)
         if key == "worked_here_before":
             return _bool_answer(q, _employment_value(q, label, answers, company), "profile: employers you listed", key)
         return _bool_answer(q, answers.get(key), f"profile: {key}", key)
@@ -580,7 +586,7 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "") -> Option
     if kind in ("bool", "checkbox"):
         return None
     if key in ("expected_ctc", "current_ctc"):
-        return _pay_answer(q, label, key, answers)
+        return _pay_answer(q, label, key, answers, posting_pay)
     if key in ("region", "city") and re.search(r"\bcity\b", label) and re.search(r"\b(state|province|region)\b", label):
         return _city_and_region(q, label, answers)
     raw = answers.get(key)
@@ -628,7 +634,7 @@ def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
     return _choose(q, b, how, key=key)
 
 
-def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Optional[bool]]) -> Optional[Fill]:
+def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Optional[bool]], basis: str = "") -> Optional[Fill]:
     """'Authorized to work here without requiring sponsorship?' -> yes only when authorized and no sponsorship is needed.
     Any other mix of the two questions in one label is ambiguous, so it is left for the human."""
     if not re.search(r"without|not (?:\w+ )?(?:require|need)|no (?:visa )?sponsor", label):
@@ -636,7 +642,8 @@ def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Opt
     authorised, spons = auth
     if authorised is None or spons is None:
         return None
-    return _choose(q, authorised and not spons, "profile: authorized and sponsorship", key="authorized_to_work")
+    return _choose(q, authorised and not spons, f"profile: {basis}" if basis else "profile: authorized and sponsorship",
+                   key="authorized_to_work")
 
 
 def _agree(a: Optional[bool], b: Optional[bool]) -> Optional[bool]:
@@ -647,26 +654,90 @@ def _the_one(values: Sequence[Optional[bool]]) -> Optional[bool]:
     return values[0] if values and all(v == values[0] for v in values) else None
 
 
-def _auth_facts(label: str, answers: Dict[str, Any]) -> Tuple[Optional[bool], Optional[bool]]:
-    """(authorised to work, needs sponsorship) for the country the question names. The lists the user typed answer per country;
-    the profile's yes/no answers cover the profile country (or a question naming none). Disagreement, or a country the user said
-    nothing about, gives None."""
+def _merge(a: Optional[bool], b: Optional[bool]) -> Tuple[Optional[bool], bool]:
+    """(the fact both sources agree on, whether they contradict each other)."""
+    if a is None or b is None or a == b:
+        return (b if a is None else a), False
+    return None, True
+
+
+def _auth_detail(label: str, answers: Dict[str, Any]) -> Tuple[Tuple[Optional[bool], Optional[bool]], str, bool]:
+    """((authorised to work, needs sponsorship), basis, conflict) for the country the question names. The user's declared status
+    (`work_status`, through the fixed table) and the lists they typed answer per country; the profile's yes/no answers cover the
+    profile country (or a question naming none). Disagreement, or a country the user said nothing about, gives None (conflict is
+    True for a disagreement). basis names the declared status an answer rests on."""
     named = _countries_in(label)
     home = _countries_in(str(answers.get("country") or ""))
     allowed = set(places.country_list(answers.get("work_authorised_in")))
     sponsor = set(places.country_list(answers.get("needs_sponsorship_in")))
+    statuses = workauth.parse_lines(answers.get("work_status"))[0]
     ba, bs = _bool_of(answers.get("authorized_to_work")), _bool_of(answers.get("needs_sponsorship"))
     auths, sponss = [], []
-    for c in sorted(named or home or {""}):
-        la = True if c in allowed else False if c in sponsor else None
-        ls = True if c in sponsor else False if c in allowed else None
+    conflict = False
+    countries = sorted(named or home or {""})
+    for c in countries:
+        status = statuses.get(c)
+        if status is None:
+            la = True if c in allowed else False if c in sponsor else None
+            ls = True if c in sponsor else False if c in allowed else None
+        else:
+            sa, ss = workauth.TABLE[status]
+            la, bad_a = _merge(sa, True if c in allowed else None)
+            ls, bad_s = _merge(ss, True if c in sponsor else False if c in allowed else None)
+            if bad_a or bad_s:
+                la = ls = None
+                conflict = True
         if not named or c in home:
             la, ls = _agree(la, ba), _agree(ls, bs)
-            if (c in allowed or c in sponsor) and ((ba is not None and la is None) or (bs is not None and ls is None)):
+            if (c in allowed or c in sponsor or c in statuses) and ((ba is not None and la is None) or (bs is not None and ls is None)):
                 la = ls = None
+                conflict = conflict or c in statuses
         auths.append(la)
         sponss.append(ls)
-    return _the_one(auths), _the_one(sponss)
+    auth = (_the_one(auths), _the_one(sponss))
+    basis = ""
+    status = statuses.get(countries[0]) if len(countries) == 1 else None
+    if status is not None and not conflict and (auth[0] is not None or auth[1] is not None):
+        c = countries[0]
+        basis = f"your declared status in {places.country_name(c)}: {status}"
+        if c in sponsor:
+            basis += ", and you listed it as needing sponsorship"
+        elif c in allowed:
+            basis += ", and you listed it as a country you may work in"
+    return auth, basis, conflict
+
+
+_STATUS_Q_RE = re.compile(r"\b(?:work|visa|immigration|residency|residence|employment eligibility) status\b|\bwork authori[sz]ation\b|"
+                          r"\bstatus\b[^?]*\b(?:visa|right to work)\b", re.I)
+
+
+def _status_country(label: str, answers: Dict[str, Any]) -> Optional[str]:
+    """The one country a work-status question is about: the one it names, else the profile country."""
+    found = _countries_in(label)
+    if found & places.GROUPS_OF_COUNTRIES or len(found) > 1:
+        return None
+    return next(iter(found)) if found else places.country_key(str(answers.get("country") or ""))
+
+
+def _status_option(q: Question, label: str, key: Optional[str], answers: Dict[str, Any]) -> Tuple[bool, Optional[Fill]]:
+    """(engaged, fill) for an option list worded as work statuses ("I am a citizen", "Permanent resident", "I require sponsorship").
+    Engaged only when the user declared a status for the country; then the one option naming exactly that status is the answer and
+    anything else is left for the human. A Yes / No in front of an option must match the table's answer to the question."""
+    if not workauth.engaged(q.options):
+        return False, None
+    country = _status_country(label, answers)
+    status = workauth.parse_lines(answers.get("work_status"))[0].get(country or "")
+    if status is None:
+        return False, None
+    (authorised, spons), _basis, conflict = _auth_detail(label, answers)
+    if conflict:
+        return True, None
+    both = _REQUIRE_VISA_RE.search(label) is not None and _AUTHORISED_RE.search(label) is not None
+    answer = None if both else authorised if key == "authorized_to_work" else spons if key == "needs_sponsorship" else None
+    option = workauth.pick_option(q.options, country or "", status, answer)
+    if option is None:
+        return True, None
+    return True, _fill(q, option, f"profile: your declared status in {places.country_name(country or '')}: {status}", option=option)
 
 
 # ----------------------------------------------------------------------------------------------------------- location rules
@@ -978,28 +1049,69 @@ def _languages_answer(q: Question, label: str, answers: Dict[str, Any]) -> Optio
 
 
 # ---------------------------------------------------------------------------------------------- pay, sources, dates, months
-def _pay_answer(q: Question, label: str, key: str, answers: Dict[str, Any]) -> Optional[Fill]:
-    """Pay only in a currency the user gave: the profile amount for the profile country's currency, the "other currencies" lines
-    for the rest. A bare "$" (which dollar?) or two currencies leave it for the human."""
+PAY_BELOW_MINIMUM = "your pay answer is below your minimum pay"
+POSTING_BELOW_MINIMUM = "posting maximum is below your minimum pay"
+PAY_CURRENCY = "pay currency not in your answers"
+PAY_NOT_A_NUMBER = "your pay answer is not a plain number"
+
+
+def _pay_answer(q: Question, label: str, key: str, answers: Dict[str, Any], posting_pay: str = "") -> Optional[Fill]:
+    return _pay_outcome(q, label, key, answers, posting_pay)[0]
+
+
+def _pay_outcome(q: Question, label: str, key: str, answers: Dict[str, Any], posting_pay: str = "") -> Tuple[Optional[Fill], str]:
+    """(Fill, "") or (None, why not). Pay only in a currency the user gave: the profile amount for the profile country's currency,
+    the "other currencies" lines for the rest. A bare "$" (which dollar?) or two currencies leave it for the human.
+    Expected pay is the user's own number, or the one band of an option list that holds it, never under their minimum pay:
+    a number below the minimum, or a posting whose range tops out under it, leaves the question to the human."""
     if key == "current_ctc" and _PAY_PART_RE.search(label):
-        return None              # a part of the pay (variable, bonus, equity) is not the whole package
+        return None, ""          # a part of the pay (variable, bonus, equity) is not the whole package
     codes, bare = places.currencies_in(q.label + " \n " + " \n ".join(q.options))
+    if bare and len(codes) == 1 and next(iter(codes)) in places.DOLLAR_CURRENCIES:
+        bare = False             # "Expected salary (USD)" over "$80,000 - $100,000"
     raw: Any = answers.get(key)
     how = f"profile: {key}"
+    home = places.HOME_CURRENCY.get(places.country_key(str(answers.get("country") or "")) or "")
+    cur = home
     if codes or bare:
-        home = places.HOME_CURRENCY.get(places.country_key(str(answers.get("country") or "")) or "")
         if bare or len(codes) != 1:
-            return None
-        code = next(iter(codes))
-        if code != home:
+            return None, PAY_CURRENCY
+        cur = next(iter(codes))
+        if cur != home:
             if key != "expected_ctc":
-                return None
-            raw, how = places.pay_lines(answers.get("expected_pay_other"))[0].get(code), f"profile: expected pay in {code}"
+                return None, PAY_CURRENCY
+            raw = places.pay_lines(answers.get("expected_pay_other"))[0].get(cur)
+            if raw is None:
+                return None, PAY_CURRENCY
     elif _FOREIGN_PAY_RE.search(q.label):
-        return None
+        return None, PAY_CURRENCY
     if raw is None or raw == "":
-        return None
-    return _choose(q, raw, how, key=key)
+        return None, ""
+    if q.kind != "select" and (pay.units_in(q.label) - {pay.UNIT_ANNUAL} or pay.label_scale(q.label) != 1.0):
+        return None, pay.UNIT_REASON      # a yearly amount in full does not answer an hourly, monthly or "in lakhs" box
+    if key != "expected_ctc":
+        return _choose(q, raw, how, key=key), ""
+    minimums = places.pay_lines(answers.get("min_pay"))[0]
+    floor = float(minimums[cur]) if cur in minimums else None
+    if minimums and pay.posting_below_minimum(posting_pay, minimums):
+        return None, POSTING_BELOW_MINIMUM
+    if minimums and cur is None:
+        return None, PAY_CURRENCY
+    number = pay.parse_number(raw, cur)
+    if floor is not None:
+        if number is None:
+            return None, PAY_NOT_A_NUMBER
+        if number < floor:
+            return None, PAY_BELOW_MINIMUM
+    mine = f"{pay.fmt(number)} {cur or ''}".strip() if number is not None else str(raw)
+    how = f"profile: your pay {mine}" + (f", minimum {pay.fmt(floor)} {cur}" if floor is not None else "")
+    if q.kind == "select" and number is not None:
+        handled, option, why = pay.pick_band(q.label, q.options, number)
+        if handled:
+            if option is None:
+                return None, why
+            return _fill(q, option, f"profile: your pay {mine} in band {option[:40]}", option=option), ""
+    return _choose(q, raw, how, key=key), ""
 
 
 def _own_site(option: str, company: str) -> bool:
@@ -1145,11 +1257,12 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
     qs = list(form)
     plan = Plan(questions=qs, captcha=str((getattr(form, "meta", None) or {}).get("captcha", "")))
     company = str((job.get("company") if isinstance(job, dict) else getattr(job, "company", "")) or "")
+    posting_pay = str((job.get("salary") if isinstance(job, dict) else getattr(job, "salary", "")) or "")
     facts: List[Any] = []
     for q in qs:
         if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
             continue   # hidden fields the Location picker fills in by itself
-        f = resolve(q, answers, company)
+        f = resolve(q, answers, company, posting_pay)
         if f is None and q.required and not _profile_has(q, answers):
             from . import resume_infer   # here, not at the top: resume_infer imports this module
             if not facts:
@@ -1160,7 +1273,7 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
         elif f is None:
             if q.required:
                 plan.missing.append(q)
-                plan.why[q.label] = missing_reason(q, answers, facts=facts[0] if facts else None)
+                plan.why[q.label] = missing_reason(q, answers, facts=facts[0] if facts else None, posting_pay=posting_pay)
         else:
             plan.fills.append(f)
     return plan
@@ -1172,7 +1285,7 @@ def _profile_has(q: Question, answers: Dict[str, Any]) -> bool:
     return key in ("degree", "graduation_year", "university") and answers.get(key) not in (None, "")
 
 
-def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None) -> str:
+def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None, posting_pay: str = "") -> str:
     """Why a required question has no confident answer: one short category for the UI / preflight / reports.
     facts: resume_infer.ResumeFacts; a weaker resume suggestion for the question is then reported for confirmation."""
     q = _as_question(question)
@@ -1199,6 +1312,17 @@ def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None) ->
         return "skill-specific experience"
     if key in ("authorized_to_work", "needs_sponsorship") and re.search(r"sponsor", label) and re.search(r"authori|eligible", label):
         return "combined work-authorisation question"
+    if key in ("expected_ctc", "current_ctc"):
+        why = _pay_outcome(q, label, key, answers, posting_pay)[1]
+        if why:
+            return why
+    if key in ("authorized_to_work", "needs_sponsorship"):
+        _, _, conflict = _auth_detail(label, answers)
+        if conflict:
+            return "your work authorisation answers disagree"
+        country = _status_country(label, answers)
+        if country and country in workauth.parse_lines(answers.get("work_status"))[0]:
+            return "no option matches your answer" if q.kind == "select" else "your declared work status does not answer this"
     if key:
         raw = answers.get(key.lstrip("_")) if key != "full_name" else answers.get("first_name")
         if key == "yoe":

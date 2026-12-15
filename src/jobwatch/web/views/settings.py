@@ -40,7 +40,7 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
      "Off: only a CAPTCHA that shows a challenge stops Auto. On: any CAPTCHA on the form stops it and the job waits on Needs you."))
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
-INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"),
+INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("skipped", "Skipped companies"),
          (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Web search"),
          ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
@@ -65,6 +65,7 @@ class SettingsVM:
     extension: _ext.ExtensionVM = _ext.ExtensionVM()
     discovery: _discovery.DiscoveryVM = _discovery.DiscoveryVM()
     resume: _resume.ResumeVM = _resume.ResumeVM()
+    suppressed: Tuple[Tuple[str, str], ...] = ()      # (normalised name, display name) of companies you are not interested in
 
 
 def _minutes(v: Any) -> str:
@@ -82,7 +83,8 @@ def fmt_time(s: Any) -> str:
 def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: bool, os_alerts: bool, network: Any,
                 pacing: Optional[Mapping[str, Any]], data_dir: str,
                 extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
-                resume: Optional[_resume.ResumeVM] = None) -> SettingsVM:
+                resume: Optional[_resume.ResumeVM] = None,
+                suppressed: Sequence[Tuple[str, str]] = ()) -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -91,7 +93,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       market_interval_minutes=_minutes(getattr(profile, "market_interval_minutes", 120)),
                       os_alerts=bool(os_alerts), insecure=bool(insecure), network=net, pacing=dict(pacing or {}),
                       data_dir=str(data_dir or ""), events=rows, extension=extension or _ext.ExtensionVM(),
-                      discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM())
+                      discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM(),
+                      suppressed=tuple((str(n), str(d)) for n, d in suppressed))
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -152,6 +155,18 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
                         "time between the two pauses, and applies to a company at most once per cooldown.")
 
 
+def _skipped(ctx: Ctx, vm: SettingsVM) -> Markup:
+    cols = (Column("Company"), Column("Remove", hidden_label=True))
+    rows = [(display, post_form(ctx, "/settings/suppressed/remove", "Remove " + display, NEXT + "#skipped", kind="ghost", icon_name="x",
+                                fields={"company": norm}))
+            for norm, display in vm.suppressed]
+    table = ledger(cols, rows, "Companies jobwatch does not apply to by itself",
+                   empty=empty("No company is skipped.", "Use Not interested in a company on a job, and it is listed here."))
+    return section("Skipped companies", table, id="skipped",
+                   lede="You said you are not interested in these companies. jobwatch never queues their jobs by itself; you can "
+                        "still open and apply to one yourself. Remove a company to let it back in.")
+
+
 def _certificates(ctx: Ctx, vm: SettingsVM) -> Markup:
     label = "Turn certificate checks back ON (safe)" if vm.insecure else "Skip certificate checks (not recommended)"
     toggle = el("form", csrf(ctx), hidden("enabled", "0" if vm.insecure else "1"),
@@ -191,7 +206,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     body = el("div", page_index(INDEX),
-              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _resume.settings_section(ctx, vm.resume),
+              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _skipped(ctx, vm), _resume.settings_section(ctx, vm.resume),
                  _ext.settings_section(ctx, vm.extension),
                  _discovery.settings_section(ctx, vm.discovery), _certificates(ctx, vm), _data(vm), _events(vm),
                  class_="indexed__body"),

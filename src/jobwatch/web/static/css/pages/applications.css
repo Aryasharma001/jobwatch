@@ -12,6 +12,10 @@
   .apps .ledger td:nth-child(2) { min-inline-size: 15rem; }
   .apps .ledger td:nth-child(7) { min-inline-size: 14rem; }
   .apps .ledger td:nth-child(8) { min-inline-size: 3rem; text-align: end; }
+  .apps .ledger td:nth-child(9) { min-inline-size: 9rem; }
+
+  /* inside the scrolling table the reasons open in the cell, not over the neighbouring rows */
+  .apps .reject__panel { position: static; margin-block-start: var(--s-1); }
 
   /* Under 700px the table reflows: one block per application, each cell labelled by its column. */
   @media (max-width: 699.98px) {
@@ -64,6 +68,7 @@
     .apps .ledger td:nth-child(6)::before { content: "When"; }
     .apps .ledger td:nth-child(7)::before { content: "Note"; }
     .apps .ledger td:nth-child(8)::before { content: "Posting"; }
+    .apps .ledger td:nth-child(9)::before { content: "Actions"; }
 
     .apps .ledger td.num { white-space: normal; }
   }

@@ -6,7 +6,7 @@ import "../shared/harvest.js";
 import { MAX_WAIT_S } from "./server.js";
 import { originPattern } from "./injector.js";
 
-const { isDeniedHost } = globalThis.JobwatchHelper.denylist;
+const { isDeniedHost, siteHost } = globalThis.JobwatchHelper.denylist;
 const { CHUNK_CHARS, chunkCount } = globalThis.JobwatchHelper.b64;
 const { FINAL_STAGES, cleanLearned } = globalThis.JobwatchHelper.messages;
 const { MAX_HITS, engineFor } = globalThis.JobwatchHelper.harvest;
@@ -17,6 +17,15 @@ export const PERMISSION_TIMEOUT_MS = 60 * 60 * 1000;
 export const EMPTY_TIMEOUT_MS = 2 * 60 * 1000;
 export const LEARN_WINDOW_MS = 30 * 60 * 1000;
 const OUTBOX_MAX = 20;
+
+const patternHost = (pattern) => String(pattern ?? "").replace(/^https:\/\//, "").replace(/\/\*$/, "");
+
+export function beatInfo(task, paused) {
+  if (!task) return { phase: paused ? "paused" : "idle" };
+  const waiting = task.phase === "permission" ? task.origins ?? [] : task.blocked ?? [];
+  if (waiting.length) return { phase: "permission", host: patternHost(waiting[0]), job: task.job.id };
+  return { phase: "running", host: siteHost(task.job.url), job: task.job.id };
+}
 
 const jobView = (job) => ({ id: job.id, url: job.url, title: String(job.title ?? ""), company: String(job.company ?? ""), source: String(job.source ?? ""), reason: String(job.reason ?? "") });
 
@@ -121,7 +130,9 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
           await setStatus({ paired: false, online: null, error: "" });
           return "unpaired";
         }
-        const ping = await server.ping();
+        const { paused = false } = await local.get("paused");
+        const task = await getTask();
+        const ping = await server.ping(beatInfo(task, paused));
         await setStatus({ paired: true, online: true, version: String(ping?.version ?? ""), mode: String(ping?.mode ?? ""), error: "" });
         if (ping?.paired === false) {
           await server.unpair();
@@ -129,8 +140,6 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
           return "unpaired";
         }
         await flushOutbox();
-        const { paused = false } = await local.get("paused");
-        const task = await getTask();
         if (task) {
           await advance(task);
           return "task";

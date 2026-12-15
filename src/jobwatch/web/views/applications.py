@@ -5,16 +5,19 @@ Pure functions: an ApplicationsVM in, Markup out. No hooks of its own; the filte
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Mapping, Optional, Sequence, Union
+from typing import Any, List, Mapping, Optional, Sequence, Union
 
 from ..ui import shell
 from ..ui.components import (STATUS_LABELS, TIER_LABELS, ChipLink, Column, Row, chip_bar, empty, external_link, fig,
-                             fit_label, ledger, link_button, page_head, status_stamp, verdict_stamp)
+                             fit_label, ledger, link_button, page_head, reject_menu, restore_button, status_stamp, verdict_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
+from ._ext import health_banner
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
 STALLED_HINT = "Nothing is working on this. jobwatch was closed before it started; it is released and tried again."
+NOT_INTERESTED = "NOT_INTERESTED"
+FINAL_STATUSES = ("SUBMITTED", "UNCONFIRMED")       # no action column: nothing left to turn down
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,8 @@ class ApplicationsVM:
     counts: Mapping[str, int] = field(default_factory=dict)   # latest status per job -> number of jobs
     submitted_today: int = 0
     submitted_week: int = 0
+    next_url: str = "/applications"                 # where the row actions return to (this exact list)
+    ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
 
 
 def _fit(r: AppRow) -> Union[Markup, str]:
@@ -59,19 +64,28 @@ def _note(r: AppRow) -> Markup:
                  el("em", STALLED_HINT, class_="apps__hint") if r.status == "STALLED" else None])
 
 
-def _row(r: AppRow) -> Row:
+def _act(ctx: Ctx, r: AppRow, next_url: str) -> Optional[Markup]:
+    if not r.job_id or r.status in FINAL_STATUSES:
+        return None
+    if r.status == NOT_INTERESTED:
+        return restore_button(ctx, r.job_id, r.title, r.company, next_url)
+    return reject_menu(ctx, r.job_id, r.title, r.company, next_url)
+
+
+def _row(ctx: Ctx, r: AppRow, next_url: str) -> Row:
     return Row(cells=[r.company, _role(r), status_stamp(r.status), verdict_stamp(r.verdict, r.verdict_reason), _fit(r), r.when,
-                      _note(r), external_link(r.url, "Posting", kind="ghost", icon_only=True)],
-               attention=r.status == "NEEDS_HUMAN", muted=r.status == "SKIPPED")
+                      _note(r), external_link(r.url, "Posting", kind="ghost", icon_only=True), _act(ctx, r, next_url)],
+               attention=r.status == "NEEDS_HUMAN", muted=r.status in ("SKIPPED", NOT_INTERESTED))
 
 
 COLUMNS = (Column("Company"), Column("Role"), Column("Status"), Column("Lane"), Column("Fit", numeric=True),
-           Column("When", mono=True), Column("Note"), Column("Posting", hidden_label=True))
+           Column("When", mono=True), Column("Note"), Column("Posting", hidden_label=True), Column("Actions"))
 
 
 def _filters(vm: ApplicationsVM) -> Markup:
     counts = vm.counts
-    items: List[ChipLink] = [ChipLink("/applications", "All", current=not vm.status, count=sum(int(n) for n in counts.values()))]
+    total = sum(int(n) for s, n in counts.items() if s != NOT_INTERESTED)
+    items: List[ChipLink] = [ChipLink("/applications", "All", current=not vm.status, count=total)]
     for status, label in STATUS_LABELS.items():
         items.append(ChipLink("/applications?status=" + status, label, current=status == vm.status, count=int(counts.get(status, 0))))
     return chip_bar(items, "Filter by status")
@@ -93,7 +107,7 @@ def _empty(vm: ApplicationsVM) -> Markup:
 
 def render(ctx: Ctx, vm: ApplicationsVM) -> Markup:
     csv = link_button("/applications.csv", "Download CSV", icon_name="download", palette="Download applications as CSV")
-    table = ledger(COLUMNS, [_row(r) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
-    body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]),
+    table = ledger(COLUMNS, [_row(ctx, r, vm.next_url) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
+    body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]), health_banner(vm.ext_health),
                  _filters(vm), el("div", table, class_="apps")])
     return shell.document(ctx, "Applications", body, active="/applications", heading=False)

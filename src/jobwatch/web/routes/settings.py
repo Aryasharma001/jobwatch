@@ -1,5 +1,5 @@
 """Settings: GET/POST /settings, POST /settings/pacing, POST /settings/discovery,
-POST /settings/resume/accept, POST /settings/extension/pair|revoke, POST /settings/<action>. HTTP in, HTTP out.
+POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/<action>. HTTP in, HTTP out.
 
 The extension pairing code is shown on the next settings page only (it is single use and lives 10 minutes); the bearer token
 never reaches this module.
@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from ... import engine, notify, paths
+from ...ext import health as ext_health
 from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
 from ..views import _discovery, _resume
@@ -37,7 +38,8 @@ def settings_get(app: Any, req: Req) -> Resp:
         data_dir = ""
     vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), data_dir,
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
-                                   discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store))
+                                   discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
+                                   suppressed=_shared.suppressed_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -118,11 +120,23 @@ def pair_extension(app: Any, req: Req) -> Resp:
 def revoke_extension(app: Any, req: Req) -> Resp:
     try:
         pairing.revoke(app.store)
+        engine.reroute_ext_jobs(app.store)
     except Exception as e:
         app.flash("Could not revoke the extension (%s)." % type(e).__name__, "warn")
         return redirect("/settings#extension")
     _shared.take(app, PAIR_CODE)
     app.flash("Extension revoked. It can no longer reach jobwatch until you pair it again.", "ok")
+    return redirect("/settings#extension")
+
+
+def set_ext_routing(app: Any, req: Req) -> Resp:
+    on = req.f("enabled") == "1"
+    app.store.set_setting(ext_health.ROUTING_KEY, on)
+    if on:
+        app.flash("Routing is on. Jobs jobwatch applies to by itself go to the extension while it is connected.", "ok")
+    else:
+        engine.reroute_ext_jobs(app.store)
+        app.flash("Routing is off. Jobs jobwatch applies to by itself use this computer's own browser.", "ok")
     return redirect("/settings#extension")
 
 
@@ -145,6 +159,17 @@ def save_discovery(app: Any, req: Req) -> Resp:
         return redirect("/settings#discovery")
     app.flash(str(msg or "")[:300] or "Search settings saved.", "ok")
     return redirect("/settings#discovery")
+
+
+def unsuppress_company(app: Any, req: Req) -> Resp:
+    """company: the normalised name from the list in Settings. jobwatch may apply to that company by itself again."""
+    name = req.f("company")
+    if name and app.store.unsuppress_company(name):
+        app.flash("jobwatch may apply to %s by itself again." % _shared.suppressed_label(app.store, name), "ok")
+        engine.APPLY.request_refill(app.store)
+    else:
+        app.flash("That company was not on the list.", "info")
+    return redirect("/settings#skipped")
 
 
 def settings_action(app: Any, req: Req, action: str) -> Resp:
@@ -188,5 +213,7 @@ ROUTES = [
     ("POST", "/settings/resume/accept", accept_resume),
     ("POST", "/settings/extension/pair", pair_extension),
     ("POST", "/settings/extension/revoke", revoke_extension),
+    ("POST", "/settings/extension/routing", set_ext_routing),
+    ("POST", "/settings/suppressed/remove", unsuppress_company),
     ("POST", re.compile(r"/settings/([a-z-]+)"), settings_action),
 ]

@@ -20,7 +20,7 @@ CSS = STATIC / "css"
 LAYERS = "@layer reset, tokens, base, layout, components, pages, utilities;"
 # classes created at runtime by static/js (toast.js, live.js, palette): they must be styled too
 JS_CLASSES = ("toast", "toast--loud", "toast--soft", "toast--ok", "toast--info", "toast--warn", "toast__title", "toast__msg",
-              "toast__link", "toast__close", "alert", "alert--loud", "alert--soft", "alert__when", "alert__title", "alert__msg",
+              "toast__link", "toast__close", "toast__undo", "toast__undo-btn", "alert", "alert--loud", "alert--soft", "alert__when", "alert__title", "alert__msg",
               "palette__item", "palette__label", "palette__hint", "palette__empty", "pathcheck", "stamp--ok", "stamp--signal",
               "stamp--muted", "sweep--waiting", "sweep--checking", "sweep--applying", "sweep--paused", "sweep--error")
 

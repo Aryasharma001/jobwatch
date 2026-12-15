@@ -29,8 +29,8 @@ def option_key(options: Any) -> List[str]:
 _STRING_KEYS = ("first_name", "last_name", "email", "phone", "linkedin", "github", "website", "resume_path", "cover_letter_path",
                 "city", "country", "current_company", "current_title", "notice_days", "current_ctc", "expected_ctc",
                 "how_heard", "university", "graduation_year", "degree",
-                "region", "postal_code", "work_authorised_in", "needs_sponsorship_in", "available_from", "expected_pay_other",
-                "field_of_study", "graduation_month", "languages", "former_employers")
+                "region", "postal_code", "work_authorised_in", "needs_sponsorship_in", "work_status", "available_from",
+                "expected_pay_other", "min_pay", "field_of_study", "graduation_month", "languages", "former_employers")
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult")
 
 

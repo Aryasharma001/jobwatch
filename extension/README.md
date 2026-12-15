@@ -27,12 +27,25 @@ Put the printed value in `manifest.json` as `"key": "<value>"`, keep the `.pem` 
 2. In Jobwatch, open the browser helper settings and create a pairing code.
 3. Click the toolbar icon, type the code, click **Pair**. The popup shows *Waiting for the next job*.
 
+### What pairing does
+
+Once paired, and while **Routing** is on in Jobwatch (Settings, Browser extension, on by default), the jobs Jobwatch applies to by itself go to this extension instead of the browser it starts on the computer. You do not have to press **Send to extension** for them; that button still works for any job you want to hand over yourself. In Review mode the extension fills the form and stops (it never submits); in Auto mode it submits only when Jobwatch allows it and every check passes, as described below.
+
+* **Heartbeat.** The 30 second ping carries what the helper is doing: `GET /api/ext/ping?phase=idle|permission|running|paused&host=<site>&job=<id>`. `host` is the plain DNS name of the job's site and `job` the job number; nothing else is sent. It also runs in the middle of a task. Jobwatch shows the state on the Applications, Needs you and Dashboard pages and in Settings.
+* **Fallback.** If Jobwatch has heard nothing from the helper for 5 minutes (the browser is closed, the computer slept), its waiting jobs go back to the browser Jobwatch starts itself, or to Needs you with the note *the browser extension has not responded: open your browser* when this computer has none. A job you sent yourself stays queued. Jobwatch gives the helper 5 minutes to show up after Jobwatch itself starts.
+* **A claimed job** is held for 2 minutes and renewed by every ping that names it. If the browser is closed mid task, the job is offered again after the 2 minutes.
+* **What still needs a human click.** The first job on each new site waits at *Needs site access* until you click **Allow**, in the popup or in the side panel. The browser's own prompt cannot be answered by the helper or by Jobwatch. Allowing every https site is a separate, optional button (below).
+
+### Site access
+
+**Allow** (popup and side panel) asks the browser for access to that one site only, from your click only. **Allow all job sites** asks once for `https://*/*`, so no further per site prompts appear. It lets the helper read and fill any https page it opens for a job; it still never acts on the deny list below, never adds anything to a page and talks only to Jobwatch on `127.0.0.1:8765`. Remove it any time on the browser's extensions page under *Site access*.
+
 The token Jobwatch returns is kept in `chrome.storage.local` and only the service worker reads it. At start the worker sets that area to `TRUSTED_CONTEXTS` (`chrome.storage.local.setAccessLevel`, Chrome 102+), so content scripts cannot read it. **Unpair** in the popup forgets it; a 401 from Jobwatch also unpairs.
 
 ## What it does
 
-* Every 30 seconds (a `chrome.alarms` alarm) the service worker asks Jobwatch for the next job, holding the request open for at most 20 seconds.
-* For a job on a site you have not allowed yet, the popup shows **Allow** for that site. Access is requested per site, only from your click.
+* Every 30 seconds (a `chrome.alarms` alarm) the service worker tells Jobwatch it is alive (the ping above) and asks for the next job, holding the request open for at most 20 seconds.
+* For a job on a site you have not allowed yet, the popup and the side panel show **Allow** for that site. Access is requested per site, only from your click.
 * It opens the job in a background tab, reads the form fields (labels, hints, options, whether they are required), and asks Jobwatch what to put in each one. Jobwatch decides every answer, including anything sensitive such as equal opportunity questions, consent and work authorisation.
 * It types values the way a person would (real input, change and blur events), attaches your resume when Jobwatch says so, then reads every field back. A field whose value did not stick is reported as not filled.
 * It submits only when Jobwatch allowed it, every required field is filled, every value stuck, and no CAPTCHA or emailed code is on the page. After submitting it waits for a confirmation page or message and reports whether it saw one.
@@ -67,7 +80,7 @@ The token Jobwatch returns is kept in `chrome.storage.local` and only the servic
 * `src/background/` service worker: `server.js` (Jobwatch client), `tasks.js` (task state machine in `chrome.storage.session`), `injector.js` (permissions and injection), `index.js` (listeners).
 * `src/content/` and `src/shared/` form helper: classic scripts that `executeScript` injects in the order of `CONTENT_FILES` (`injector.js`). Each adds its part to one namespace in the content script's isolated world and `index.js` boots it. Nothing is web accessible, so a page cannot probe for the helper.
 * `src/shared/` browser independent logic (labels, field records, deny list, CAPTCHA and confirmation detection, base64 chunks, messages, results page reading).
-* `src/ui/` popup and side panel.
+* `src/ui/` popup and side panel (`allow.js` holds the one place that calls `chrome.permissions.request`, from the two Allow buttons).
 
 ## Tests
 
@@ -77,7 +90,7 @@ From the repository root: `node --test tests/extension` (no packages needed). Th
 
 1. Load the folder in Chrome (and again in Edge). The extensions page shows no errors; **Inspect views: service worker** shows no errors in its console.
 2. Open the popup: it says *Not paired*. Pair with a code from Jobwatch: it says *Waiting for the next job*.
-3. Queue a test job in Jobwatch pointing at a test application page. The popup shows *Needs site access*; click **Allow** and accept the browser prompt.
+3. Queue a test job in Jobwatch pointing at a test application page (press **Send to extension**, or let Jobwatch route one while paired). The popup and the side panel show *Needs site access*, and Jobwatch's Applications page says *Extension needs site access for <site>*; click **Allow** and accept the browser prompt.
 4. A background tab opens. Click **Show tab** and watch fields fill. Nothing is added to the page.
 5. With submit not allowed, the popup ends with *Needs you* and lists the fields to finish; the Submit button was not clicked.
 6. With submit allowed and every field fillable, it submits and reports *Submitted*; on a page without a confirmation it reports *Submitted (no confirmation seen)*.

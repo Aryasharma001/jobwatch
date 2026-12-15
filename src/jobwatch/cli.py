@@ -133,6 +133,7 @@ def main(argv=None) -> int:
             pass
     threading.Thread(target=preflight, daemon=True).start()
     engine.recover_interrupted(store)        # jobs a previous run left QUEUED were never started: release them before anything queues
+    engine.ext_startup(store)                # the extension gets a few minutes to show up before its jobs are rerouted
     sched.start(run_immediately=engine.profile_exists())
     print(f"jobwatch is running at {url}   (Ctrl-C to stop)")
     print(f"Your data lives in {paths.home()}")

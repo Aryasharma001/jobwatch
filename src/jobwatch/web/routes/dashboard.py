@@ -158,7 +158,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         sweep_running=bool(jr.get("sweep_running")) or sched.get("state") == "checking",
         last_check=last_check(sched),
         portals=portal_links(profile),
-        queues=queue_line(store))
+        queues=queue_line(store), ext_health=_shared.ext_banner(store))
 
 
 def dashboard(app: Any, req: Req) -> Resp:

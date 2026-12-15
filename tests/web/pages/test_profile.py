@@ -137,6 +137,31 @@ class ProfileFlow(WebBase):
         self.assertRegex(body, r'name="auto_mode" value="review" checked')
         self.assertRegex(body, r'<input type="checkbox" name="allow_intern" value="1" checked>')
 
+    def test_work_status_and_minimum_pay_round_trip(self):
+        body = self.get("/profile")[2]
+        for name in ("ans_work_status", "ans_min_pay"):
+            self.assertRegex(body, r'<textarea[^>]*name="%s"' % name)
+        for status in ("citizen", "permanent resident", "work visa", "student visa with work rights", "no right to work yet"):
+            self.assertIn(status, body)
+        self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_country": "United States", "ans_expected_ctc": "90000",
+                               "ans_work_status": "usa: Citizen\nCanada : work visa holder\nNarnia: citizen\nUK: H-1B\nEurope: citizen\n"
+                                                  "Germany: no right to work\nFrance: citizen\nFrance: work visa",
+                               "ans_min_pay": "usd 100,000\nINR 1800000\nXYZ 5\nUSD 1\nfoo"})
+        a = self.apply.answers
+        self.assertEqual(a["work_status"], "United States: citizen\nCanada: work visa\nGermany: no right to work yet\nFrance: citizen")
+        self.assertEqual(a["min_pay"], "USD 100000\nINR 1800000")
+        flash = self.page_flash()
+        for dropped in ("Narnia: citizen", "UK: H-1B", "Europe: citizen", "France: work visa", "XYZ 5"):
+            self.assertIn(dropped, flash)
+        self.assertIn("Not saved (not recognised)", flash)
+        self.assertIn("under your minimum pay in USD", flash)
+        body = self.get("/profile")[2]
+        self.assertIn("United States: citizen", body)
+        self.assertIn("USD 100000", body)
+        self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_country": "United States", "ans_expected_ctc": "120000",
+                               "ans_min_pay": "USD 100000", "ans_work_status": ""})
+        self.assertEqual((self.apply.answers["work_status"], self.page_flash()), ("", "Saved."))
+
     def test_optional_answers_round_trip(self):
         self.apply.answers.update(first_name="Test", city="Seattle", country="United States")    # saved before these keys existed
         body = self.get("/profile")[2]

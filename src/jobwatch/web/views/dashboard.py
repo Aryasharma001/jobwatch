@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
 from ...discovery.boards import PRIVACY
 from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
@@ -16,6 +16,7 @@ from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing,
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
+from ._ext import health_banner
 from .jobs import JobRow, leads_box, wire_job
 
 MODE_TEXT = {"off": "Auto-apply is off: you start each application yourself with Assisted apply.",
@@ -95,6 +96,7 @@ class DashboardVM:
     last_check: str = ""              # "14:41": when the newest watch or market check finished
     portals: Tuple[Portal, ...] = ()
     queues: QueueLine = QueueLine()
+    ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -254,5 +256,5 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
                  class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
-    body = join([head, _setup(vm.setup), net, _briefing(vm), _needs(vm), _stats(vm), grid, foot])
+    body = join([head, _setup(vm.setup), net, health_banner(vm.ext_health), _briefing(vm), _needs(vm), _stats(vm), grid, foot])
     return document(ctx, "Dashboard", body, active="/", heading=False)

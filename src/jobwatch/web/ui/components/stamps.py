@@ -24,11 +24,11 @@ VERDICT_NOTES = {"auto": "jobwatch can fill and submit this form when every requ
 
 STATUS_LABELS = {"QUEUED": "Queued", "STALLED": "Stalled", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, waiting for you to submit",
                  "SUBMITTED": "Submitted", "UNCONFIRMED": "Not confirmed", "ERROR": "Error", "NO_BROWSER": "No browser",
-                 "SKIPPED": "Skipped"}
+                 "SKIPPED": "Skipped", "NOT_INTERESTED": "Not interested"}
 STATUS_VARIANT = {"QUEUED": "muted", "STALLED": "stretch", "NEEDS_HUMAN": "signal", "FILLED": "signal", "SUBMITTED": "ok", "UNCONFIRMED": "stretch",
-                  "ERROR": "signal", "NO_BROWSER": "stretch", "SKIPPED": "muted"}
+                  "ERROR": "signal", "NO_BROWSER": "stretch", "SKIPPED": "muted", "NOT_INTERESTED": "muted"}
 
-STATE_LABELS = {"new": "New", "seen": "Seen", "saved": "Saved", "applied_manually": "Applied", "dismissed": "Dismissed"}
+STATE_LABELS = {"new": "New", "seen": "Seen", "saved": "Saved", "applied_manually": "Applied", "dismissed": "Not interested"}
 STATE_VARIANT = {"new": "signal", "seen": "muted", "saved": "", "applied_manually": "ok", "dismissed": "muted"}
 
 
@@ -84,7 +84,7 @@ def status_stamp(status: str) -> Markup:
 
 
 def state_stamp(state: str) -> Markup:
-    """Job state the user set (saved, applied, dismissed). New/seen are shown by the wire margin bar instead."""
+    """Job state the user set (saved, applied, not interested). New/seen are shown by the wire margin bar instead."""
     if state not in ("saved", "applied_manually", "dismissed"):
         return Markup("")
     return stamp(STATE_LABELS[state], STATE_VARIANT[state])

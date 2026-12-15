@@ -13,6 +13,7 @@ from typing import Callable, Optional
 from . import engine
 
 FIRST_MARKET_DELAY = 45.0   # seconds after start before the first market sweep
+EXT_SWEEP_S = 60.0          # how often jobs the browser extension can no longer take are sent elsewhere
 
 
 class Scheduler:
@@ -31,6 +32,7 @@ class Scheduler:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._force: set = set()
+        self._ext_sweep_at = 0.0
         now = time.time()
         self._st = {"state": "idle", "what": "", "kind": "", "progress": None, "next_watch_at": None, "next_market_at": None,
                     "last_watch": None, "last_market": None, "last_error": "", "running": False, "started_at": now}
@@ -101,6 +103,9 @@ class Scheduler:
 
     def _step(self) -> None:
         now = time.time()
+        if now >= self._ext_sweep_at:
+            self._ext_sweep_at = now + EXT_SWEEP_S
+            engine.reroute_ext_jobs(self.store, wait=False)
         with self._lock:
             force, self._force = set(self._force), set()
             nw, nm = self._st["next_watch_at"], self._st["next_market_at"]

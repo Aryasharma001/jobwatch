@@ -58,9 +58,11 @@ class App:
         self._routes()
 
     # ------------------------------------------------------------------------------------------ helpers
-    def flash(self, msg: str, kind: str = "info") -> None:
+    def flash(self, msg: str, kind: str = "info", undo: Optional[tuple] = None) -> None:
+        """One message for the next page view. `undo` = (POST path, ((field, value), ...)): the message then carries an Undo button
+        that posts there (a toast with JS, a button in the banner without)."""
         with self._flash_lock:
-            self._flash = (msg, kind)
+            self._flash = (msg, kind, undo) if undo else (msg, kind)
 
     def _ctx(self, path: str = "/") -> Ctx:
         with self._flash_lock:
@@ -73,7 +75,8 @@ class App:
         c = Ctx(token=self.token, path=path, last_alert_id=last, status=st, asset=self.assets.url)
         c.needs_count = (st.get("counts") or {}).get("needs_you", 0)
         if fl:
-            c.flash, c.flash_kind = fl
+            c.flash, c.flash_kind = fl[0], fl[1]
+            c.flash_undo = fl[2] if len(fl) > 2 else None
         return c
 
     def stats(self) -> dict:

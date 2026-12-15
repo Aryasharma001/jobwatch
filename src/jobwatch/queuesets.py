@@ -5,10 +5,12 @@ job's state) and the jobs the apply queue is really working on (ApplyWorker.live
 Definitions (nothing else may redefine them):
   needs you   latest row NEEDS_HUMAN and the job is not dismissed or applied by hand. A job waiting on a resume suggestion or
               handed to the browser extension stays in. Best fit first (engine.apply_order_key).
-  queued      latest row QUEUED and the job is waiting or running in this process.
-  stalled     latest row QUEUED but nothing in this process works on it (jobwatch was closed or restarted); shown as "Stalled",
-              never counted as queued, released as ERROR by engine.recover_interrupted.
+  queued      latest row QUEUED and the job is waiting or running in this process, or waits in the browser extension's queue.
+  stalled     latest row QUEUED but nothing works on it (jobwatch was closed or restarted, or its entry in the extension's queue is
+              gone); shown as "Stalled", never counted as queued, released as ERROR by engine.recover_interrupted.
   filled      latest row FILLED: the form is ready and waits for your Submit click.
+  not interested  latest row NOT_INTERESTED: the user turned the job down while it had a row that was not final. It is in no queue and
+              in no other count; the Applications list shows it under its own chip and not under All.
 A NEEDS_HUMAN row of a dismissed or hand-applied job is not shown anywhere in the tracker. The rows of the Applications list and its
 chips come from the same snapshot, so a chip's number is always the length of the list behind it.
 """
@@ -19,8 +21,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 HIDDEN_STATES = ("dismissed", "applied_manually")
 STALLED = "STALLED"
+NOT_INTERESTED = "NOT_INTERESTED"
 DONE_STATUSES = ("SUBMITTED", "UNCONFIRMED", "ERROR", "NO_BROWSER", "SKIPPED")
-CHIP_ORDER = ("QUEUED", STALLED, "NEEDS_HUMAN", "FILLED") + DONE_STATUSES
+CHIP_ORDER = ("QUEUED", STALLED, "NEEDS_HUMAN", "FILLED") + DONE_STATUSES + (NOT_INTERESTED,)
 
 
 @dataclass(frozen=True)
@@ -38,12 +41,12 @@ class QueueSets:
     chips: Dict[str, int] = field(default_factory=dict)    # CHIP_ORDER key -> number of tracker rows with that chip
 
     def rows_for(self, chip: str = "") -> Tuple[Dict[str, Any], ...]:
-        """The tracker rows behind one chip ("" = all of them)."""
-        return tuple(r for r in self.rows if not chip or r["chip"] == chip)
+        """The tracker rows behind one chip ("" = all of them except the not-interested ones)."""
+        return tuple(r for r in self.rows if (r["chip"] == chip if chip else r["chip"] != NOT_INTERESTED))
 
     @property
     def total(self) -> int:
-        return len(self.rows)
+        return len(self.rows_for())
 
     @property
     def in_pipeline(self) -> int:
@@ -72,7 +75,8 @@ def queue_sets(store: Any, live: Optional[Iterable[int]] = None) -> QueueSets:
     eng = _engine()
     before = set(eng.APPLY.live_ids()) if live is None else None
     latest = store.latest_applications()
-    live_set = (before | set(eng.APPLY.live_ids())) if live is None else {int(i) for i in live}
+    live_set = {int(i) for i in live} if live is not None else (
+        before | set(eng.APPLY.live_ids()) | set(eng.ext_waiting_ids(store)))
     key = eng.apply_order_key
     rows: List[Dict[str, Any]] = []
     for r in latest:

@@ -1,5 +1,6 @@
 import "../shared/messages.js";
-import { DISCLOSURE, describe, pendingOrigins } from "./view.js";
+import { DISCLOSURE, describe } from "./view.js";
+import { bindAllow, renderAllow } from "./allow.js";
 
 const { MSG } = globalThis.JobwatchHelper.messages;
 
@@ -49,9 +50,7 @@ function render(status) {
   $("unpair").hidden = !paired;
   if (!paired) return;
   $("pause").checked = Boolean(status.paused);
-  const origins = pendingOrigins(status);
-  $("allow").hidden = origins.length === 0;
-  $("allow").textContent = origins.length ? `Allow ${origins.map((o) => o.replace(/^https:\/\//, "").replace(/\/\*$/, "")).join(", ")}` : "Allow site";
+  renderAllow({ allow: $("allow"), allowAll: $("allow-all"), note: $("allow-all-note") }, status);
   $("show-tab").hidden = status.task?.phase !== "running";
   $("skip").hidden = !status.task;
   renderHarvest(status);
@@ -77,13 +76,9 @@ $("pair-form").addEventListener("submit", async (e) => {
 
 $("pause").addEventListener("change", (e) => send({ type: MSG.PAUSE, paused: e.target.checked }).then(refresh));
 
-$("allow").addEventListener("click", () => {
-  const origins = pendingOrigins(current);
-  if (!origins.length) return;
-  // permissions.request must run synchronously inside the click to count as a user gesture.
-  chrome.permissions.request({ origins }).then((granted) => {
-    if (granted) send({ type: MSG.PERMISSION_GRANTED }).then(refresh);
-  });
+bindAllow({
+  allow: $("allow"), allowAll: $("allow-all"), getStatus: () => current, permissions: chrome.permissions,
+  onGranted: () => send({ type: MSG.PERMISSION_GRANTED }).then(refresh),
 });
 
 $("show-tab").addEventListener("click", () => send({ type: MSG.SHOW_TAB }));

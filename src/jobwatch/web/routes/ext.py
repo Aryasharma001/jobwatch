@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ... import engine
 from ...apply import runner
-from ...ext import VERSION, files, outcome, pairing
+from ...ext import VERSION, files, health, outcome, pairing
 from ...ext import learn as ext_learn
 from ...ext import plan as ext_plan
 from ...ext import queue as ext_queue
@@ -59,14 +59,31 @@ def _job(app: Any, job_id: Any) -> Optional[Dict[str, Any]]:
 
 # --------------------------------------------------------------------------------------------------------------- handlers
 def ping(app: Any, st: State, req: "_ExtReq") -> Resp:
+    beat = health.clean_beat(req.query)
+    if beat is None:
+        return _err(400, "phase must be idle, permission, running or paused, host a site name and job a job number")
+    st.heartbeat(app.store, beat or None)
+    if beat.get("job") and beat["job"] in ext_queue.list(app.store):
+        st.renew(beat["job"])
     return _json({"ok": True, "version": VERSION, "paired": True, "mode": _mode()})
+
+
+def _taken(job: Dict[str, Any], final: bool = True) -> str:
+    if job["id"] in engine.APPLY.live_ids():
+        return "jobwatch's own browser is already working on this job"
+    if job.get("state") == "dismissed":
+        return "this job was marked not interested"
+    if final and job.get("app_status") in ("SUBMITTED", "UNCONFIRMED"):
+        return "this job was already applied to"
+    return ""
 
 
 def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
     store = app.store
     for jid in ext_queue.list(store):
         job = store.get_job(jid)
-        if not job or ext_queue.off_limits(job) or job.get("app_status") in ("SUBMITTED", "UNCONFIRMED"):
+        if (not job or ext_queue.off_limits(job) or job.get("app_status") in ("SUBMITTED", "UNCONFIRMED")
+                or job.get("state") in ("dismissed", "applied_manually")):
             ext_queue.remove(store, jid)
             continue
         url = ext_queue.offer_url(job)
@@ -82,6 +99,7 @@ def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
 
 
 def next_job(app: Any, st: State, req: "_ExtReq") -> Resp:
+    st.heartbeat(app.store)
     try:
         wait = min(MAX_WAIT_S, max(0, int(req.q("wait") or 0)))
     except ValueError:
@@ -101,6 +119,9 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     job = _job(app, req.json.get("job_id"))
     if job is None:
         return _err(404, "unknown job_id")
+    why = _taken(job)
+    if why:
+        return _err(409, why)
     mode = _mode()
     try:
         response = ext_plan.build(job, req.json, _answers(), mode)
@@ -126,11 +147,18 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
     job = _job(app, req.json.get("job_id"))
     if job is None:
         return _err(404, "unknown job_id")
+    why = _taken(job, final=False)
+    if why:
+        return _err(409, why)
+    sent_by_jobwatch = job.get("app_status") == "QUEUED"
     try:
-        return _json(outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation"),
-                                      req.json.get("detail")))
+        res = outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation"),
+                             req.json.get("detail"))
     except outcome.BadRequest as e:
         return _err(400, str(e))
+    if sent_by_jobwatch and req.json.get("stage") != "opened" and not res.get("ignored"):
+        engine.ext_refill(app.store)
+    return _json(res)
 
 
 def learn(app: Any, st: State, req: "_ExtReq") -> Resp:
@@ -168,6 +196,7 @@ def pair(app: Any, st: State, req: "_ExtReq") -> Resp:
     if token is None:
         st.failed(req.client)
         return _err(401, "that pairing code is wrong or has expired: make a new one in jobwatch")
+    st.heartbeat(app.store)
     return _json({"token": token, "version": VERSION, "origin_pinned": origin})
 
 

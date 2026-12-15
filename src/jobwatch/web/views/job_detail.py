@@ -9,8 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
-from ..ui.components import (actions, external_link, fit_meter, post_form, section, stamp, state_stamp, status_stamp,
-                             tier_stamp, verdict_note, verdict_stamp)
+from ..ui.components import (actions, external_link, fit_meter, post_form, reject_menu, restore_button, section, stamp,
+                             state_stamp, status_stamp, tier_stamp, verdict_note, verdict_stamp)
 from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
@@ -71,12 +71,11 @@ def _actions(ctx: Ctx, j: JobRow) -> Markup:
         post_form(ctx, nxt + "/applied", "Mark applied", nxt, icon_name="check", palette="Mark this job as applied"),
         post_form(ctx, nxt + ("/seen" if saved else "/saved"), "Unsave" if saved else "Save", nxt, kind="ghost",
                   icon_name="bookmark", extra_class="is-on" if saved else ""),
-        post_form(ctx, nxt + ("/seen" if dismissed else "/dismissed"), "Restore" if dismissed else "Dismiss", nxt, kind="ghost",
-                  icon_name="refresh" if dismissed else "dismiss"))
+        restore_button(ctx, j.id, j.title, j.company, nxt) if dismissed else reject_menu(ctx, j.id, j.title, j.company, nxt))
 
 
 def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
-    """Offered where manual help is: a job that is not applied, submitted or dismissed (unpaired: only one that needs you, so
+    """Offered where manual help is: a job that is not applied, submitted or not interested (unpaired: only one that needs you, so
     every other job does not carry a disabled button). A queued job always shows its state."""
     done = j.app_status in APPLIED_STATUSES or j.state in ("dismissed", "applied_manually")
     if not st.queued and (done or (not st.paired and j.app_status != "NEEDS_HUMAN")):

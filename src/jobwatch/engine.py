@@ -349,6 +349,9 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
 from .applyqueue import (APPLY, ASSIST, AUTO_QUEUE_CAP, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, NEEDS_QUEUE_CAP,  # noqa: E402,F401
                          UNATTENDED, ApplyWorker, unattended_block)
+from .ext import health as _ext_health  # noqa: E402
+from .ext import pairing as _ext_pairing  # noqa: E402
+from .ext import queue as _ext_queue  # noqa: E402
 from .ext import reasons  # noqa: E402
 from .queuesets import QueueSets, queue_sets  # noqa: E402,F401
 
@@ -509,10 +512,15 @@ def _identity(row: dict) -> tuple:
 
 
 class _Pacer:
-    """Skip rules shared by every auto-queueing decision: alert verdicts, the per-company cooldown and cross-board duplicates."""
+    """Skip rules shared by every auto-queueing decision: alert verdicts, companies you are not interested in, the per-company
+    cooldown and cross-board duplicates."""
 
     def __init__(self, store):
         self.days = _pacing(store)["company_cooldown_days"]
+        try:
+            self.suppressed = set(store.suppressed_companies())
+        except Exception:
+            self.suppressed = set()
         self.cooling: set = set()
         if self.days > 0:
             since = datetime.fromtimestamp(time.time() - self.days * 86400).isoformat(timespec="seconds")
@@ -524,6 +532,8 @@ class _Pacer:
     def why_not(self, row: dict) -> str:
         if row.get("apply_verdict") == "alert":
             return "alert"
+        if self.suppressed and _norm_words(row.get("company")) in self.suppressed:
+            return "suppressed"
         company = str(row.get("company") or "").lower()
         if self.days > 0 and company and company in self.cooling:
             return "cooldown"
@@ -555,16 +565,17 @@ def daily_cap_reached(store, running: int = 0) -> bool:
 
 
 def _room(store, profile: Profile, planned: int = 0) -> int:
-    """How many more jobs may be queued now. Auto mode: AUTO_QUEUE_CAP minus what waits or runs in the unattended lane (the
-    daily cap is enforced when a worker takes a job, so a queue may hold more than one day's worth). Review mode: forms open one
-    at a time in your own browser, so the daily cap still limits how many wait."""
+    """How many more jobs may be queued now. Auto mode: AUTO_QUEUE_CAP minus what waits or runs in the unattended lane and what
+    waits for the browser extension (the daily cap is enforced when a worker takes a job, so a queue may hold more than one day's
+    worth). Review mode: forms open one at a time in your own browser, so the daily cap still limits how many wait."""
+    waiting = _ext_load(store)
     if auto_mode(profile) == "auto":
-        return AUTO_QUEUE_CAP - APPLY.lane_load(UNATTENDED) - planned
+        return AUTO_QUEUE_CAP - APPLY.lane_load(UNATTENDED) - waiting - planned
     try:
         done = int(store.applications_today())
     except Exception:
         done = 0
-    return min(AUTO_QUEUE_CAP, int(profile.max_apply_per_day) - done) - APPLY.pending() - planned
+    return min(AUTO_QUEUE_CAP, int(profile.max_apply_per_day) - done) - APPLY.pending() - waiting - planned
 
 
 def _needs_count(store) -> int:
@@ -606,7 +617,132 @@ def _send(store, row: dict, mode: str) -> str:
         except Exception:
             return ""
         return "needs"
+    route = ext_route(store, row)
+    if route == "ext":
+        return _send_ext(store, row)
+    if route == "silent" and browser_missing():
+        try:
+            store.set_application(row["id"], "NEEDS_HUMAN", EXT_SILENT_NOTE)
+            reasons.run_attempt(store, row, "NEEDS_HUMAN", EXT_SILENT_NOTE)
+        except Exception:
+            return ""
+        return "needs"
     return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto") else ""
+
+
+# ------------------------------------------------------------------------------------- the browser extension lane
+EXT_SILENT_S = _ext_health.SILENT_S
+EXT_SILENT_NOTE = "the browser extension has not responded: open your browser"
+EXT_QUEUED_NOTE = "waiting for the extension"
+EXT_REFILL_EVERY_S = 60.0
+_ext_kicked_at = 0.0
+
+
+def ext_waiting_ids(store) -> List[int]:
+    return _ext_health.queued_ids(store)
+
+
+def _ext_load(store) -> int:
+    """Jobs waiting in the extension's queue (sent by you or routed by jobwatch): they count toward the queue size and the daily cap."""
+    return len(ext_waiting_ids(store))
+
+
+def ext_route(store, row: dict) -> str:
+    """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
+    the extension has not been heard from for EXT_SILENT_S) or "" (the server's own browser: not paired, routing off, or a site the
+    extension may not take). Never raises."""
+    try:
+        if not _ext_health.paired(store) or not _ext_health.routing_on(store):
+            return ""
+        job = store.get_job(int(row["id"]))
+        if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
+            return ""
+        return "ext" if _ext_health.alive(store, clock()) else "silent"
+    except Exception:
+        return ""
+
+
+def _send_ext(store, row: dict) -> str:
+    """Hand one cleared job to the extension: "queued", or "" when it already waits there, the daily cap is used up (counting what
+    waits there) or the job cannot be queued."""
+    jid = int(row["id"])
+    if jid in _ext_health.queued_ids(store) or daily_cap_reached(store, _ext_load(store)):
+        return ""
+    try:
+        store.set_application(jid, "QUEUED", EXT_QUEUED_NOTE)
+        if not _ext_queue.add(store, jid):
+            store.set_application(jid, "ERROR", "the extension cannot take this job")
+            return ""
+    except Exception:
+        return ""
+    return "queued"
+
+
+def ext_health(store) -> dict:
+    """{"state", "text", "banner"}: see ext.health.health. Never raises."""
+    try:
+        return _ext_health.health(store, clock())
+    except Exception:
+        return {"state": "unpaired", "text": "Not paired", "banner": False}
+
+
+def _reroute_ext(store, mode: str) -> List[int]:
+    ids: List[int] = []
+    for jid in _ext_health.queued_ids(store):
+        job = store.get_job(jid)
+        if not job or job.get("app_status") != "QUEUED" or ext_route(store, job) == "ext":
+            continue
+        try:
+            _ext_queue.remove(store, jid)
+            _send(store, job, mode)
+        except Exception:
+            continue
+        ids.append(jid)
+    if ids:
+        store.log_event("info", f"{len(ids)} job(s) taken back from the browser extension: it cannot take them now")
+    return ids
+
+
+def reroute_ext_jobs(store, *, wait: bool = True) -> List[int]:
+    """Take jobs jobwatch routed to the extension (latest row QUEUED) out of its queue once it cannot take them any more (silent for
+    more than EXT_SILENT_S, unpaired, routing switched off) and send them again: to the server's browser, or to Needs you when
+    this computer has none. Jobs you sent yourself are not touched. `wait` False skips the pass when a queueing pass is running
+    (it reroutes too). -> the rerouted job ids. Never raises."""
+    try:
+        if not _ext_health.queued_ids(store):
+            return []
+        mode = auto_mode(load_profile() if profile_exists() else Profile())
+        if mode == "off" or not _kick_lock.acquire(blocking=wait):
+            return []
+        try:
+            return _reroute_ext(store, mode)
+        finally:
+            _kick_lock.release()
+    except Exception:
+        return []
+
+
+def ext_refill(store) -> None:
+    """A job the extension finished freed room: ask for a queueing pass, at most once per EXT_REFILL_EVERY_S. Never raises."""
+    global _ext_kicked_at
+    now = clock()
+    if now - _ext_kicked_at < EXT_REFILL_EVERY_S:
+        return
+    _ext_kicked_at = now
+    try:
+        kick_auto_apply(store, reason="extension queue drained", wait=0)
+    except Exception:
+        pass
+
+
+def ext_startup(store) -> None:
+    """At the start of jobwatch: the extension gets EXT_SILENT_S to show up before its jobs are rerouted."""
+    try:
+        if _ext_health.paired(store):
+            _ext_health.mark_grace(store, clock())
+        reroute_ext_jobs(store)
+    except Exception:
+        pass
 
 
 def _needs_notice(store, n: int) -> None:
@@ -1185,13 +1321,13 @@ def _applyable_sources() -> List[str]:
 
 
 def _remaining_today(store, profile: Profile) -> int:
-    """Applications still allowed to start today: the daily cap minus the finished ones and the ones running now. Jobs that wait
-    in the queue are not subtracted: they start as this room allows."""
+    """Applications still allowed to start today: the daily cap minus the finished ones, the ones running now and the ones handed
+    to the browser extension. Jobs that wait in the apply queue are not subtracted: they start as this room allows."""
     try:
         done = int(store.applications_today())
     except Exception:
         done = 0
-    return max(0, int(profile.max_apply_per_day) - done - int(APPLY.status().get("running", 0)))
+    return max(0, int(profile.max_apply_per_day) - done - int(APPLY.status().get("running", 0)) - _ext_load(store))
 
 
 def journey(store, profile: Profile, *, scheduler=None) -> dict:
@@ -1249,7 +1385,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
             "domains": list(profile.domains or []), "checklist": items, "ready_to_apply": ready,
             "apply": {"started": started, "queued": queued, "done_today": done_today, "cap": cap,
                       "remaining": _remaining_today(store, profile), "stats": apply_stats(store),
-                      "applying_now": int(ap["running"]), "waiting": int(ap["queued"]),
+                      "applying_now": int(ap["running"]), "waiting": int(ap["queued"]) + _ext_load(store),
                       "parallel": _pacing(store)["apply_workers"]}}
 
 
@@ -1316,6 +1452,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
         try:
             if RECOVER_ORPHANS:
                 recover_interrupted(store, ORPHAN_GRACE_S)
+                _reroute_ext(store, mode)
             if int(profile.max_apply_per_day) <= 0:
                 return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
             needs_now = _needs_count(store)
@@ -1379,10 +1516,10 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
 def recover_interrupted(store, older_than_s: float = 0.0) -> List[int]:
     """Release QUEUED rows that nothing in this process works on (jobwatch was closed or restarted with jobs waiting): each
     becomes an ERROR row, so the bounded retry queues it again if it is still eligible and it stops blocking its company's
-    cooldown. `older_than_s`: 0 at startup, ORPHAN_GRACE_S while running. The extension's own queue is not touched. Never
-    raises."""
+    cooldown. `older_than_s`: 0 at startup, ORPHAN_GRACE_S while running. A job that waits in the extension's queue is not an
+    orphan, and that queue is not touched here (reroute_ext_jobs does that). Never raises."""
     try:
-        ids = APPLY.release_orphans(store, older_than_s)
+        ids = store.reset_stale_queued(APPLY.live_ids() | set(_ext_health.queued_ids(store)), older_than_s)
         if ids:
             store.log_event("info", f"{len(ids)} interrupted application(s) released: jobwatch was closed or restarted")
         return ids
@@ -1463,11 +1600,12 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
             at = datetime.fromtimestamp(min(pace))
             return {"code": "pacing", "resume_at": at.isoformat(timespec="seconds"),
                     "text": f"Pausing between applications until {at:%H:%M}."}
-        from .ext import pairing as _pairing
-        from .ext import queue as _ext_queue
         sent = _ext_queue.list(store)
-        if sent and (_pairing.status(store) or {}).get("paired"):
-            return {"code": "extension", "text": f"Waiting for the browser extension to pick up {len(sent)} job(s): open its popup."}
+        if sent and (_ext_pairing.status(store) or {}).get("paired"):
+            h = ext_health(store)
+            text = (h["text"] + "." if h["state"] in ("permission", "paused") else
+                    f"Waiting for the browser extension to pick up {len(sent)} job(s): open your browser.")
+            return {"code": "extension", "text": text}
         last = store.get_setting(LAST_KICK_KEY)
         if isinstance(last, dict) and last.get("reason"):
             return {"code": "last_kick", "text": str(last["reason"])}
@@ -1502,7 +1640,7 @@ def apply_stats(store) -> dict:
     d["total"] = sum(d.values())
     try:
         st = APPLY.status()
-        d["applying_now"], d["waiting"] = int(st["running"]), int(st["queued"])
+        d["applying_now"], d["waiting"] = int(st["running"]), int(st["queued"]) + _ext_load(store)
     except Exception:
         d["applying_now"], d["waiting"] = 0, 0
     return d

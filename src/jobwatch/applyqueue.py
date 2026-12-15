@@ -43,6 +43,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import notify as _notify
 from .ext import reasons as _reasons
+from .models import FINAL_APP_STATUSES
 
 UNATTENDED, ASSIST = "unattended", "assist"
 IDLE_EXIT_S = 5.0
@@ -56,6 +57,9 @@ LOOKAHEAD = 12               # waiting jobs looked at (best first) to find one w
 CAP_POLL_S = 30.0            # how often a worker looks again while the daily cap or a vendor limit holds the queue
 CAP_REASON = "daily cap reached, resumes at midnight"
 VENDOR_REASON = "waiting for other applications to the same site to finish"
+STATE_POLL_S = 0.2           # how often a running application looks again at whether the job was marked not interested
+CANCEL_POLL_S = 0.1          # how often the watchdog loop looks for a cancel
+CANCEL_GRACE_S = 2.0         # how long a cancelled application gets to end by itself before its thread is left behind
 
 
 def _engine():
@@ -65,7 +69,8 @@ def _engine():
 
 class ApplyWorker:
     """Queued applications with status for the UI. Public API: submit, pending, auto_pending, live_ids, lane_load, release_orphans,
-    request_refill, status, wait_idle, set_workers, stop, current, detail, sleep, rng, idle_exit_s, cap_poll_s, job_timeout_s."""
+    request_refill, status, wait_idle, set_workers, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
+    job_timeout_s."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -80,6 +85,8 @@ class ApplyWorker:
         self._q: "queue.Queue" = queue.Queue()
         self._thread: Optional[threading.Thread] = None
         self._assist_ids: set = set()
+        self._assist_waiting: Dict[int, tuple] = {}   # job id -> its entry in self._q while it waits (gone = cancelled)
+        self._stops: Dict[int, threading.Event] = {}  # job id -> the Event a running job's runner polls (set by cancel)
         self._streak = False                      # an assist run finished and the assist lane has not been idle since
         self._last_end = 0.0
         # unattended lane
@@ -104,9 +111,11 @@ class ApplyWorker:
 
     # ------------------------------------------------------------------------------------------------ public API
     def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui") -> bool:
-        """Queue one job; False when it is already queued or running (or applying is stopping). origin "auto" + auto_submit ->
-        the unattended lane (best fit first); everything else -> the assist lane."""
+        """Queue one job; False when it is already queued or running (or applying is stopping) or when the user is not interested
+        in it. origin "auto" + auto_submit -> the unattended lane (best fit first); everything else -> the assist lane."""
         lane = UNATTENDED if origin == "auto" and auto_submit else ASSIST
+        if _rejected(store, job_id):
+            return False
         with self._lock:
             if self._stop.is_set() or job_id in self._queued_ids or job_id in self._abandoned:
                 return False
@@ -125,6 +134,8 @@ class ApplyWorker:
             pass
         item = (store, job_id, auto_submit, list(extra_rules or []), origin)
         if lane == ASSIST:
+            with self._lock:
+                self._assist_waiting[job_id] = item
             self._q.put(item)
             return True
         key, vendor, workers = _order_key(store, job_id), _vendor_of(store, job_id), _workers_setting(store)
@@ -146,6 +157,30 @@ class ApplyWorker:
             self._spawn_locked()
             self._cond.notify_all()
 
+    def cancel(self, job_id: int) -> bool:
+        """The user is not interested in this job any more: a job still waiting in either lane is dropped on the spot (its place,
+        its vendor slot and its auto count are released, nothing is recorded), and one that is running gets its stop Event set, so
+        the runner closes the browser before it clicks Submit and the worker moves on to the next job. True when the job was
+        waiting or running here."""
+        job_id = int(job_id)
+        with self._cond:
+            dropped = [e for e in self._heap if e[-1][1] == job_id]
+            if dropped:
+                self._heap = [e for e in self._heap if e[-1][1] != job_id]
+                heapq.heapify(self._heap)
+            waiting = self._assist_waiting.pop(job_id, None)
+            hit = bool(dropped) or waiting is not None
+            for entry in dropped:
+                self._done_locked(job_id, entry[-1][4])
+            if waiting is not None:
+                self._done_locked(job_id, waiting[4])
+            running = self._stops.get(job_id)
+            if running is not None:
+                running.set()
+                hit = True
+            self._cond.notify_all()
+        return hit
+
     def stop(self, timeout: float = 30.0) -> bool:
         """Graceful shutdown: drop every waiting job (recorded as ERROR, so the bounded retry picks it up later), let running
         jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
@@ -164,6 +199,7 @@ class ApplyWorker:
                     dropped.append(item)
             for _, job_id, _, _, origin in dropped:
                 self._done_locked(job_id, origin)
+            self._assist_waiting.clear()
             self._refill_lanes.clear()
             self._cond.notify_all()
         self._q.put(None)
@@ -336,18 +372,24 @@ class ApplyWorker:
                 continue
             store, job_id, auto_submit, rules, origin = item
             slot = {"lane": ASSIST, "worker": 0, "job_id": job_id, "label": "", "since": time.time(), "detail": "starting"}
+            stop = threading.Event()
             with self._lock:
+                if self._assist_waiting.get(job_id) is not item:
+                    continue                    # cancelled while it waited: cancel() already released its place
+                del self._assist_waiting[job_id]
                 self._slots[ASSIST] = slot
+                self._stops[job_id] = stop
                 streak, last = self._streak, self._last_end
             start = False
             try:
                 if origin == "auto" and streak:
                     self._gap(store, last, slot)
-                self._run_one(store, job_id, auto_submit, rules, unattended=False, slot=slot)
+                self._run_one(store, job_id, auto_submit, rules, unattended=False, slot=slot, stop=stop)
             except Exception as e:
                 _record_error(store, job_id, e)
             finally:
                 with self._lock:
+                    self._stops.pop(job_id, None)
                     self._slots.pop(ASSIST, None)
                     if origin == "auto" and not (self._assist_ids - {job_id}):
                         start = self._refill_locked(ASSIST)
@@ -454,6 +496,8 @@ class ApplyWorker:
     def _guarded(self, store, job_id: int, auto_submit: bool, rules, slot: dict, wnum: int) -> None:
         box = {"done": False}
         stop = threading.Event()
+        with self._lock:
+            self._stops[job_id] = stop
 
         def body():
             try:
@@ -467,7 +511,19 @@ class ApplyWorker:
         t = threading.Thread(target=body, name=f"jobwatch-apply-job-{wnum}", daemon=True)
         t.start()
         limit = _job_timeout(store, self.job_timeout_s)
-        t.join(limit)
+        end = time.monotonic() + limit
+        try:
+            while t.is_alive() and time.monotonic() < end:
+                t.join(min(CANCEL_POLL_S, max(0.0, end - time.monotonic())))
+                if stop.is_set():                       # cancelled: the runner is closing its browser; do not wait for it
+                    t.join(CANCEL_GRACE_S)
+                    with self._lock:
+                        if not box["done"]:
+                            self._abandoned[job_id] = t
+                    return
+        finally:
+            with self._lock:
+                self._stops.pop(job_id, None)
         with self._lock:
             if box["done"]:
                 return
@@ -491,6 +547,9 @@ class ApplyWorker:
         job = store.get_job(job_id)
         if not job:
             return
+        if job.get("state") == "dismissed":
+            _log(store, f"skipped a waiting application: you marked job {job_id} not interested")
+            return
         label = f"{job.get('company', '')}: {job.get('title', '')}"
         with self._lock:
             slot.update(job_id=job_id, label=label, since=time.time(), detail="reading the form")
@@ -498,6 +557,16 @@ class ApplyWorker:
         def set_detail(msg: str) -> None:
             with self._lock:
                 slot["detail"] = str(msg)[:160]
+
+        polled = {"at": 0.0, "gone": False}
+
+        def stopped() -> bool:
+            if stop is not None and stop.is_set():
+                return True
+            now = time.monotonic()
+            if not polled["gone"] and now - polled["at"] >= STATE_POLL_S:
+                polled["at"], polled["gone"] = now, _rejected(store, job_id)
+            return polled["gone"]
 
         def on_event(level, msg):
             set_detail(msg)
@@ -526,6 +595,8 @@ class ApplyWorker:
             store.set_application(job_id, "ERROR", f"could not read the form: {type(e).__name__}")
             _reasons.run_attempt(store, job, "ERROR", "could not read the form")
             on_event("error", f"could not read the form for {label}: {type(e).__name__}")
+            return
+        if _rejected(store, job_id):
             return
         verdict, why = eng._preflight(api, job, plan)
         if verdict:
@@ -557,14 +628,15 @@ class ApplyWorker:
                     kw["unattended"] = True
                 if eng._accepts(api.run_apply, "strict_captcha"):
                     kw["strict_captcha"] = strict
-            if stop is not None:
-                if stop.is_set():
-                    return
-                if eng._accepts(api.run_apply, "should_stop"):
-                    kw["should_stop"] = stop.is_set
+            if stopped():
+                return
+            if eng._accepts(api.run_apply, "should_stop"):
+                kw["should_stop"] = stopped
             status, note = api.run_apply(job, answers, **kw)
-            if stop is not None and stop.is_set() and status == "ERROR":
-                return              # the watchdog already recorded this job as ERROR
+            if status == "ERROR" and stopped():
+                return              # the watchdog already recorded this job as ERROR, or you are not interested in it any more
+        if status not in FINAL_APP_STATUSES and _rejected(store, job_id):
+            return
         store.set_application(job_id, status, note or "")
         if status != "SKIPPED":
             _reasons.run_attempt(store, job, status, note or "", plan, auto_submit)
@@ -596,6 +668,21 @@ def _notify_outcome(job: dict, job_id: int, status: str, note: str) -> None:
     elif status in ("NEEDS_HUMAN", "NO_BROWSER", "ERROR"):
         _notify.notify(f"Needs you: {company}", f"{title}: {note or status}", True, "A job needs you.",
                        link="/needs-you" if status == "NEEDS_HUMAN" else f"/job/{job_id}", job_id=job_id, kind="needs")
+
+
+def _rejected(store, job_id: int) -> bool:
+    """True when the user marked the job not interested (the store refuses every row but a final one for it)."""
+    try:
+        return store.job_state(job_id) == "dismissed"
+    except Exception:
+        return False
+
+
+def _log(store, message: str) -> None:
+    try:
+        store.log_event("info", message)
+    except Exception:
+        pass
 
 
 def _record_error(store, job_id: int, e: Exception) -> None:

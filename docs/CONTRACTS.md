@@ -458,6 +458,30 @@ APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane"
 APPLY.live_ids() -> set[int]; APPLY.lane_load(lane) -> int; APPLY.release_orphans(store, older_than_s) -> list[int];
 APPLY.request_refill(store)
 
+## Extension routing (ext/health.py, engine.py)
+* Settings keys: `ext_seen_at` (epoch seconds of the last authenticated request: pair, ping or next; written at most every 30 s, a
+  changed phase at once), `ext_beat` (`{phase, host, job}` of the last ping), `ext_grace_until` (set at the start of jobwatch:
+  the extension has `SILENT_S` to show up), `ext_routing` (default on; false keeps automatic jobs on the server's browser),
+  `ext_queue` (job ids).
+* `engine.ext_route(store, row)` -> `"ext"` (paired, `ext_routing` on, the job's page passes `ext.queue.site_url` and is not
+  off-limits, and `ext_seen_at` is within `EXT_SILENT_S` = 300 s or the start grace is running), `"silent"` (same, but the extension
+  has not been heard for longer) or `""` (not paired, routing off, or a site the extension may not take). `engine._send` uses it:
+  `"ext"` -> `ext.queue.add` and `set_application(QUEUED, "waiting for the extension")` (not when the daily cap, counting what
+  waits in the queue, is used up); `"silent"` -> the server runner, or NEEDS_HUMAN "the browser extension has not responded: open
+  Edge" when `browser_missing()`; `""` -> the server runner as before. Jobs in the extension queue count in `_room`,
+  `_remaining_today`, `apply_stats` and `journey` (`waiting`), and in `queuesets` (a QUEUED row with a queue entry is Queued, one
+  whose entry is gone is Stalled and released by `recover_interrupted`).
+* `engine.reroute_ext_jobs(store, wait=True)` (scheduler tick every 60 s, every queueing pass, start, revoke and switching routing off)
+  takes QUEUED jobs out of the extension queue once `ext_route` is no longer `"ext"` and sends them again through `_send`. Jobs
+  you sent yourself (latest row not QUEUED) stay. `engine.ext_refill(store)` asks for a queueing pass (`kick_auto_apply`) when a
+  routed job reaches a final or filled stage, at most once per 60 s.
+* `engine.ext_health(store)` -> `{"state", "text", "banner"}`: `unpaired` "Not paired", `permission` "Extension needs site access for
+  <host>: click Allow in its popup or side panel", `filling` "Extension is filling <host>", `paused`, `waiting` "Waiting for the
+  extension: open your browser" (queue not empty, nothing heard for 90 s), `quiet` "Extension last seen N min ago", `unseen`, `ok`
+  "Extension connected". `banner` is true for the states shown at the top of Applications, Needs you and the dashboard; the
+  QUEUED row of a routed job carries the text as its note while it is a banner state.
+* `POST /settings/extension/routing` (`enabled` = 1 or 0).
+
 ## Apply queue model (queuesets.py, applyqueue.py, engine.py)
 * **One set of numbers.** `queuesets.queue_sets(store, live=None) -> QueueSets`, built from `Store.latest_applications()` (the latest
   application row of every job joined with the job's state) and `ApplyWorker.live_ids()`. Needs you = latest row NEEDS_HUMAN and the job
@@ -475,10 +499,21 @@ APPLY.request_refill(store)
   daily cap is checked when a worker is about to take a job: over it the rows stay QUEUED and resume after midnight
   (`lanes.unattended.hold`). A worker looks `LOOKAHEAD` entries deep for a job whose form vendor has fewer than `VENDOR_LIMIT` (2)
   running. A slot freeing, a dismiss or "I applied" asks for a refill pass.
+* **Not interested.** `jobs.state = 'dismissed'` is the flag (shown as "Not interested"); `Store.reject_job(id, reason)` saves the state
+  to come back to (`dismissed_from`) and the reason (`dismiss_reason`: wrong_role, wrong_location, wrong_seniority, company, other)
+  and appends a NOT_INTERESTED application row when the latest row is not final (SUBMITTED, UNCONFIRMED, NOT_INTERESTED), so the job
+  leaves Needs you, Queued and Stalled; `restore_job(id)` undoes exactly that. While a job is dismissed `set_application` writes only
+  final rows (a late worker cannot bring it back). Routes: `POST /job/<id>/not-interested` (reason, company=1) then
+  `.../not-interested/undo`; `/dismissed` is an alias. The route rejects, takes the job out of the extension queue, calls
+  `ApplyWorker.cancel(id)` (a waiting job is dropped, a running one gets its stop Event, so the runner closes its browser before
+  Submit and the worker moves on) and asks for a refill. `submit` refuses a dismissed job and `_do` skips one. company=1 also adds the
+  normalised name to setting `suppressed_companies` (`_Pacer.why_not` answers "suppressed"; listed in Settings with Remove) and rejects
+  the company's other QUEUED / NEEDS_HUMAN jobs in the same transaction. The Applications "All" list and count leave NOT_INTERESTED
+  out; it has its own chip. The flash carries an Undo form (`.flash__undo`) that enhance.js turns into a toast button.
 * **Recovery.** `engine.recover_interrupted(store, older_than_s)` turns QUEUED rows nothing works on into ERROR "not started: jobwatch
   was closed or restarted" (so the bounded retry may queue them again); at startup with 0 s, at the top of every queueing pass with
   `ORPHAN_GRACE_S` (15 min); `--once` does not (`RECOVER_ORPHANS`). `cli.py` calls `APPLY.stop()` on exit. The extension's own queue is
-  not touched.
+  not touched, and a QUEUED row whose job waits in it is not an orphan.
 * **Status line.** `engine.queue_blockers(store, profile=None) -> {"code", "text", "resume_at"?} | None`: applying off, checklist
   incomplete, no browser, daily cap reached (with the resume time), Needs you full, pacing until HH:MM, waiting for the extension,
   else the last queueing pass (settings key `last_kick`). Shown on Needs you and the dashboard Queues.
@@ -558,8 +593,11 @@ region, postal code or country the user typed, none of its parts is suggested.
 
 ## Extension API (web/routes/ext.py + ext/)
 `/api/ext/*` is JSON only, bearer token (`ext.pairing`: one-time code -> token, pinned `chrome-extension://` Origin), no
-cookies or CSRF token, rate limited (`ext.guard.State`). Endpoints: `POST pair`, `GET ping`, `GET next` (long poll on the
-send-to-extension queue `ext.queue`, leased per job), `POST plan` (`ext.plan.build`: page fields -> fills with the same resolver
+cookies or CSRF token, rate limited (`ext.guard.State`). Endpoints: `POST pair`, `GET ping` (optional query `phase` =
+`idle|permission|running|paused`, `host` = a lower-case DNS name, `job` = a job number: the heartbeat; any value that is not one of
+those is a 400 and records nothing; a ping naming a job in the queue renews its lease), `GET next` (long poll on the
+extension queue `ext.queue`, leased per job for `guard.LEASE_S` = 120 s: four 30 s heartbeats; the queue holds the jobs you sent
+and the ones routed by `engine._send`), `POST plan` (`ext.plan.build`: page fields -> fills with the same resolver
 rules), `GET resume` (`ext.files`), `POST result` (`ext.outcome.record`: stages only move forward), `POST harvest`
 (`ext.outcome.harvest`: result-page links -> `engine.add_leads`), `POST learn` (`ext.learn.candidates`: answers the user typed
 into a handed-back form -> `answers.pending_rules`). A pending rule is `{match, answer, kind, options, label, company, learned}`;
@@ -619,7 +657,7 @@ UI: Needs you (`views/needs.py`, `why_section`, id `needs-why`, CSS `pages/needs
 the per-site split (tried, finished, most common reason) and the most frequent unrecognised questions, with an empty state.
 `reasons.summarize(rows)` builds the aggregate; the route passes it as `NeedsVM.why`.
 
-## Optional answers and the rules that use them (apply/answers.py, apply/places.py, apply/resolver.py)
+## Optional answers and the rules that use them (apply/answers.py, apply/places.py, apply/resolver.py, apply/pay.py, apply/workauth.py)
 Answers keys (strings in `answers.json`, empty = "ask me", never guessed; `default_answers()` adds them, so an older file gains
 them on load; edited on Profile > Answers below the yes/no answers, saved by `routes/profile.clean_more`, which drops what does
 not fit and names it in the flash "Not saved (not recognised): ..."):
@@ -630,8 +668,10 @@ not fit and names it in the flash "Not saved (not recognised): ..."):
 | `postal_code` | ZIP or postal code | `[A-Za-z0-9][A-Za-z0-9 -]{1,11}`; autocomplete `postal-code` |
 | `work_authorised_in` | Countries where you may legally work | comma list of country names (`places.country_name`); unknown names dropped |
 | `needs_sponsorship_in` | Countries where you would need visa sponsorship | same as above |
+| `work_status` | Your work status, country by country | lines `Country: status`, at most 30, one per country; the country is one standard country name (no regions such as Europe), the status is one of `citizen`, `permanent resident`, `work visa`, `student visa with work rights`, `no right to work yet` (aliases `work visa holder`, `no right to work`); stored as `Country: status` with the usual country name; anything else is dropped and named in the flash |
 | `available_from` | Earliest start date | `YYYY-MM-DD` |
 | `expected_pay_other` | Expected pay in other currencies | lines `CODE amount` (ISO 4217, yearly), at most 10, one per code |
+| `min_pay` | Lowest yearly pay you accept | same lines; include the profile country's own currency here (`expected_ctc` carries no code). Saving an expected pay under the minimum for the same currency flashes a warning |
 | `field_of_study` | Field of study | text |
 | `graduation_month` | Graduation month | `1`..`12` |
 | `languages` | Languages you can work in | comma list (business fluent or better), at most 30 items of 80 characters |
@@ -650,9 +690,19 @@ Resolver rules (every guard before them is unchanged; any conflict or ambiguity 
   ("I live locally / willing to relocate / ...") pick the matching situation; a country or city list without the user's own
   picks "Other".
 - On-site and hybrid: `willing_onsite` and `preferred_work_mode` must agree; fully on-site needs `onsite` among the modes.
-- Work authorisation: a named country is answered from `work_authorised_in` / `needs_sponsorship_in` (a country in both: may work
-  now, needs sponsorship later; in neither: no answer). The profile country, or a question naming none, uses the yes/no answers,
-  which must agree with the lists. Several named countries must all agree.
+- Work authorisation: a named country is answered from `work_status`, `work_authorised_in` and `needs_sponsorship_in` (a country
+  in both lists: may work now, needs sponsorship later; in neither and with no status: no answer). The profile country, or a
+  question naming none, uses the yes/no answers, which must agree with the rest. Several named countries must all agree. Any
+  disagreement between the declared status, the two lists and the yes/no answers gives no answer (reason "your work authorisation
+  answers disagree"). Fixed table, declared status -> (authorised to work, needs sponsorship): citizen and permanent resident ->
+  (Yes, No); work visa -> (Yes, sponsorship Yes only when the country is also in `needs_sponsorship_in`, else no answer); no right
+  to work yet -> (No, Yes); student visa with work rights -> no answer to either (the right depends on hours and employer; only a
+  `needs_sponsorship_in` entry answers sponsorship). Option lists worded as statuses ("I am a citizen", "Permanent resident", "I
+  require sponsorship") are answered only for a country with a declared status: the one option that, after lowercasing and
+  dropping a leading Yes / No, "I am a" and the country's name or demonym, equals one of the fixed wordings of that status
+  (`workauth.WORDINGS`; "green card holder" for the United States only); a leading Yes / No must equal the table's answer to the
+  question. An option naming another country, no match, or two matches gives no answer; there is no nearest option. Visa types
+  (H-1B, TN, Blue Card, OPT...) are never mapped.
 - Former employers: "worked for X" is Yes when X is in `former_employers`, `current_company` or the resume's roles (confidence
   0.8 or more); No only when `former_employers` is set or every resume role names its employer; a name that only overlaps ("Acme"
   vs "Acme Labs") gives no answer. "Current employee" uses `current_company` and current resume roles. For the hiring company it
@@ -660,8 +710,22 @@ Resolver rules (every guard before them is unchanged; any conflict or ambiguity 
 - How heard: the saved source, else the hiring company's own careers-site option for "company website" (an option naming another
   body is not it), else "Other" when no option is about that source; a follow-up "if you selected Other" box stays human.
 - Pay: only in a currency the user gave (the profile country's currency for `expected_ctc` / `current_ctc`, `expected_pay_other`
-  for others, expected pay only); a bare "$" or two currencies give no answer. Availability bands map to `notice_days`; a start
+  for others, expected pay only); a bare "$" (unless the label names one dollar currency such as USD) or two currencies give
+  no answer. Expected pay is the user's own number, or for an option list the one band that holds it (`pay.pick_band`): bands read
+  as "$80,000 - $100,000", "80-100k", "100k+", "Up to 60k", "< $60k", "10 - 15 LPA", "8,00,000 - 12,00,000", "1 - 1.5 Cr"; both ends
+  inclusive, so a number on the edge of two bands gives no answer, and so do zero holding bands, a European thousands dot
+  ("80.000"), a plain number under 1000 without a scale, and any mix of units. Yearly is the default; "per month" is used only
+  when the label or the options say so (the number is divided by 12), hourly, weekly and daily never, and a text box labelled
+  hourly, monthly or "in lakhs" gets no answer. `min_pay` is a floor per currency: an expected pay under it, or one that is not
+  a number it can be compared with, gives no answer, and a job whose posting pay (`job["salary"]`) tops out under the minimum in
+  the posting's own currency leaves every expected-pay question to the human (reason "posting maximum is below your minimum
+  pay", shown on Needs you); the posting's maximum is never submitted. A posting that names no currency counts only when exactly
+  one dollar currency has a minimum; hourly or unreadable postings are ignored. Availability bands map to `notice_days`; a start
   date field uses `available_from` (never a past date).
+- Record: `Fill.how` names the declared fact an answer rests on ("profile: your pay 120000 USD in band $100,000 - $149,999",
+  "profile: your pay 120000 USD, minimum 100000 USD", "profile: your declared status in Canada: permanent resident"). The
+  server runner logs it as "answered 'Question' from ..." beside the "filled" line; the extension plan reports it as source
+  `profile`.
 - Education: degree options by kind, then by level (an MBA never maps to a Master of Science); `field_of_study`; graduation
   month and year as the label's format (`MM/YYYY`); "School" means university. GPA stays human.
 - Languages: a language multiselect picks the listed languages; "do you speak X (at business level)" is Yes for a listed language

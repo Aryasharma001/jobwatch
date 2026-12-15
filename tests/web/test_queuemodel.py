@@ -170,6 +170,7 @@ class CapacityTests(QueueBase):
             human(self.store, n1)
             human(self.store, n2)
             waiting = self.strong(3, "Waiting Co")
+            self.store.set_verdict(waiting, "assist", "the form has an essay question")
             p = self.auto_profile()
             engine.save_profile(p)
             r = engine.kick_auto_apply(self.store, p, wait=None)
@@ -178,18 +179,56 @@ class CapacityTests(QueueBase):
             self.assertEqual(self.status_of(waiting), "")
             self.store.set_job_state(n1, "dismissed")
             engine.APPLY.request_refill(self.store)
-            self.assertTrue(wait_for(lambda: self.status_of(waiting) == "SUBMITTED"))
+            self.assertTrue(wait_for(lambda: self.status_of(waiting) == "NEEDS_HUMAN"))
 
     def test_needs_lane_capped_at_50(self):
         self.assertEqual(engine.NEEDS_QUEUE_CAP, 50)
         for i in range(50):
             human(self.store, self.strong(i, f"Held {i}"))
         extra = self.strong(99, "Extra Co")
+        self.store.set_verdict(extra, "assist", "the form has an essay question")
         r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
         self.assertEqual(r["queued"], 0)
         self.assertIn("Needs you is full (50 of 50)", r["reason"])
         self.assertEqual(self.status_of(extra), "")
         self.assertEqual(self.rec.calls, [])
+
+    def test_a_full_needs_lane_does_not_hold_back_jobs_that_need_nobody(self):
+        for i in range(50):
+            human(self.store, self.strong(i, f"Held {i}"))
+        ready = self.strong(98, "Ready Co")
+        held = self.strong(99, "Essay Co", score=85)
+        self.store.set_verdict(held, "assist", "the form has an essay question")
+        r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
+        self.assertEqual(r["queued"], 1)
+        self.assertTrue(wait_for(lambda: self.status_of(ready) == "SUBMITTED"))
+        self.assertEqual(self.status_of(held), "")
+
+    def test_review_mode_is_held_back_by_a_full_needs_lane(self):
+        for i in range(50):
+            human(self.store, self.strong(i, f"Held {i}"))
+        extra = self.strong(99, "Extra Co")
+        r = engine.kick_auto_apply(self.store, self.auto_profile(mode="review"), wait=None)
+        self.assertEqual(r["queued"], 0)
+        self.assertIn("Needs you is full (50 of 50)", r["reason"])
+        self.assertEqual(self.status_of(extra), "")
+
+    def test_a_job_waiting_in_the_extension_queue_is_never_also_started_on_the_server(self):
+        from jobwatch.ext import queue as ext_queue
+        jid = self.strong(1, "Acme Corp")
+        ext_queue.add(self.store, jid)
+        r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
+        self.assertEqual(r["queued"], 0)
+        self.assertEqual(self.rec.calls, [])
+        self.assertEqual(self.status_of(jid), "")
+
+    def test_released_jobs_waiting_for_their_retry_are_explained(self):
+        jid = self.strong(1, "Acme Corp")
+        self.store.set_application(jid, "ERROR", "not started: jobwatch was closed or restarted")
+        r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
+        self.assertEqual(r["queued"], 0)
+        self.assertIn("will be tried again within", r["reason"])
+        self.assertNotIn("No new strong matches", r["reason"])
 
     def test_assist_verdicts_stop_at_the_needs_cap(self):
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 3):
@@ -372,7 +411,8 @@ class StatusReasonTests(QueueBase):
         self.assertEqual(self.blockers(self.auto_profile(cap=9)), None)
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 1):
             human(self.store, self.strong(20, "Held Co"))
-            self.assertEqual(self.blockers(self.auto_profile(cap=9))["code"], "needs_full")
+            self.assertEqual(self.blockers(self.auto_profile(cap=9, mode="review"))["code"], "needs_full")
+            self.assertIsNone(self.blockers(self.auto_profile(cap=9)))
         self.store.set_setting(engine.LAST_KICK_KEY, {"reason": "No new strong matches that can be applied to automatically yet."})
         self.assertEqual(self.blockers(self.auto_profile(cap=9))["code"], "last_kick")
 
@@ -649,11 +689,12 @@ class RefillFromThePageTests(SeedMixin, QueueBase, WebBase):
             human(self.store, n1)
             human(self.store, n2)
             waiting = self.seed(3)
+            self.store.set_verdict(waiting, "assist", "the form has an essay question")
             p = self.auto_profile()
             engine.save_profile(p)
             self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 0)
             self.post(f"/job/{n2}/dismissed", {})
-            self.assertTrue(wait_for(lambda: self.status_of(waiting) == "SUBMITTED"))
+            self.assertTrue(wait_for(lambda: self.status_of(waiting) == "NEEDS_HUMAN"))
 
 
 class CliRecoveryTests(Base):

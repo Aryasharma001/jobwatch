@@ -127,6 +127,27 @@ def timeline(store: Any, job: Mapping[str, Any]) -> Tuple[detail_view.TimelineEn
         return ()
 
 
+def application_log(store: Any, job: Mapping[str, Any]) -> Tuple[Tuple[detail_view.LogEntry, ...], Tuple[detail_view.SentRow, ...]]:
+    """The job's application log (oldest first) and the rows of its newest answer summary."""
+    try:
+        events = store.application_events(int(job["id"]))
+    except Exception:
+        return (), ()
+    log = tuple(detail_view.LogEntry(str(e.get("time") or ""), str(e.get("via") or ""), str(e.get("kind") or ""),
+                                     str(e.get("text") or ""), str((e.get("data") or {}).get("url") or "")
+                                     if e.get("kind") == "confirmation" else "") for e in events)
+    sent: Tuple[detail_view.SentRow, ...] = ()
+    for e in reversed(events):
+        if e.get("kind") == "answer_summary":
+            sent = tuple(detail_view.SentRow(str(r.get("label") or ""), str(r.get("source") or ""), str(r.get("basis") or ""),
+                                             str(r.get("answer") or "") if not r.get("sensitive") else "", bool(r.get("filled")),
+                                             r.get("verified") if isinstance(r.get("verified"), bool) else None,
+                                             bool(r.get("sensitive")))
+                         for r in (e.get("data") or {}).get("rows") or [] if isinstance(r, dict))
+            break
+    return log, sent
+
+
 def related(store: Any, job: Mapping[str, Any], mine: Mapping[str, str]) -> Tuple[jobs_view.JobRow, ...]:
     if not job.get("company"):
         return ()
@@ -144,9 +165,10 @@ def job_page(app: Any, req: Req, jid: str) -> Resp:
     mine = my_domains(webapp.domain_taxonomy()[1])
     row = jobs_view.job_row(j, mine, app.applyable(str(j.get("source") or "")))
     paired = bool(_shared.ext_status(app.store).get("paired"))
+    log, sent = application_log(app.store, j)
     vm = detail_view.JobDetail(job=row, now=time.time(), description=str(j.get("description") or "").strip(),
                                timeline=timeline(app.store, j), related=related(app.store, j, mine),
-                               ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)))
+                               ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)), log=log, sent=sent)
     ctx = app._ctx(req.path)
     return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
 
@@ -170,7 +192,7 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
             engine.APPLY.request_refill(app.store)
     elif action == "applied":
         app.store.set_job_state(jid, "applied_manually")
-        app.store.set_application(jid, "SUBMITTED", "marked as applied by you")
+        app.store.set_application(jid, "SUBMITTED", "marked as applied by you", via="you")
         app.flash("Marked as applied. It is in your Applications tracker.")
         engine.APPLY.request_refill(app.store)
     elif action == "apply":

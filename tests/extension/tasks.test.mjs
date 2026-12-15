@@ -53,6 +53,20 @@ test("resume after a worker restart: a fresh instance continues the same task fr
   assert.equal(w.storage.session.data.last.stage, "submitted");
 });
 
+test("a confirmed submission sends the page's confirmation wording and address with the result", async () => {
+  const w = world();
+  await w.boot().tick();
+  const res = await w.boot().onReport(sender(100), cleanReport({ stage: "submitted", note: "ok", confirmation: true, proof: { text: "Thank you for applying", url: "https://jobs.example.com/acme/thanks" } }));
+  assert.equal(res.final, true);
+  const body = w.server.callsOf("result").at(-1)[0];
+  assert.equal(body.confirmation_text, "Thank you for applying");
+  assert.equal(body.final_url, "https://jobs.example.com/acme/thanks");
+  const failed = world();
+  await failed.boot().tick();
+  await failed.boot().onReport(sender(100), cleanReport({ stage: "needs_human", note: "x", proof: { text: "Thank you", url: "https://jobs.example.com/a" } }));
+  assert.equal("confirmation_text" in failed.server.callsOf("result").at(-1)[0], false, "only a submission carries proof");
+});
+
 test("without site access the task waits, badges the action, and opens once access is granted", async () => {
   const w = world({ granted: [] });
   const tasks = w.boot();

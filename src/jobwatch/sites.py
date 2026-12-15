@@ -1,0 +1,248 @@
+"""Where jobwatch applies: what it CAN do on each site, derived from the code that does it, never typed by hand.
+
+Every row comes from a constant or a behaviour that exists today:
+
+* a vendor in `sources.ATS` is "Applies by itself" / "Fills the form, you submit" / "Alert only" from what `apply.runner.preflight`
+  answers for that source (it reads `APPLY_SOURCES`, `ASSIST_ONLY_SOURCES`, `_ALERT_SOURCES`, `_ALERT_HOSTS`) and from the source's
+  `applyable` flag; the job feeds in `sources.FEEDS` are one grouped row, level worked out the same way;
+* a vendor that only the runner knows (its hard-stop list) is an "Alert only" row with the runner's own reason;
+* the deny-listed boards (`sources._common.OFF_LIMITS`) are one "Never touched" row;
+* "Stops for you" rows come from the gates that exist: the CAPTCHA and code reasons of `ext.plan`, the account walls of the runner's
+  hard-stop list and the resolver's own wording for what it never answers.
+
+Public API: `site_levels() -> List[SiteRow]`, `for_job(job) -> SiteRow`, `level_counts(rows)`, `summary(rows)`, `right_now(...)`.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from typing import Any, Dict, Iterable, List, Mapping, Tuple
+
+from . import sources
+from .apply import resolver, runner
+from .apply.forms import Question
+from .ext import plan as ext_plan
+from .ext import queue as ext_queue
+from .ext import reasons
+from .sources._common import OFF_LIMITS
+
+APPLIES = "Applies by itself"
+FILLS = "Fills the form, you submit"
+ALERT = "Alert only: you apply"
+STOPS = "Stops for you"
+NEVER = "Never touched"
+LEVELS = (APPLIES, FILLS, ALERT, STOPS, NEVER)
+
+HOW = {
+    APPLIES: "Reads the form, fills it in a browser and clicks Submit itself when every required answer is known.",
+    FILLS: "Fills the form in a visible browser window and stops: you check it and click Submit.",
+    ALERT: "Finds and ranks the job and sends you the link. jobwatch opens no form on this site.",
+}
+APPLIES_NOTES = ("Auto mode submits; Review mode fills and stops. Needs a browser installed (Playwright) or the paired extension, "
+                 "which needs site access to the employer's page.")
+ALERT_NOTES = ("The paired extension can still fill the form if you send the job to it from the job page: it never submits "
+               "on a site like this.")
+NO_FORM_FILLER = "No form filler for this site yet."
+NOT_ENABLED = "Reading the form works, but applying is switched off for this site."
+NEVER_HOW = "jobwatch never opens, reads or automates these sites, and a link to one is never queued, not even for the extension."
+NEVER_NOTES = "Their terms forbid automation."
+
+_LABELS = {
+    "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workable": "Workable", "recruitee": "Recruitee",
+    "smartrecruiters": "SmartRecruiters", "workday": "Workday", "rippling": "Rippling", "radancy": "Radancy sites",
+    "amazon": "Amazon jobs", "teamtailor": "Teamtailor", "personio": "Personio", "breezy": "Breezy", "gem": "Gem",
+    "bamboohr": "BambooHR", "icims": "iCIMS", "taleo": "Taleo", "successfactors": "SuccessFactors", "keka": "Keka",
+    "darwinbox": "Darwinbox", "applytojob": "ApplyToJob", "jazzhr": "JazzHR", "freshteam": "Freshteam", "oraclecloud": "Oracle",
+    "sapsf": "SAP SuccessFactors", "hn_hiring": "Hacker News Who is hiring", "weworkremotely": "We Work Remotely",
+    "remoteok": "Remote OK", "workingnomads": "Working Nomads", "himalayas": "Himalayas", "jobicy": "Jobicy",
+    "arbeitnow": "Arbeitnow", "remotive": "Remotive",
+}
+
+
+@dataclass(frozen=True)
+class SiteRow:
+    key: str
+    label: str
+    level: str
+    how: str
+    notes: str = ""
+    sources: Tuple[str, ...] = ()
+
+
+def label_of(key: str) -> str:
+    return _LABELS.get(key) or str(key).replace("_", " ").replace("-", " ").title()
+
+
+def _stub(key: str) -> Dict[str, str]:
+    return {"source": key, "token": "", "job_id": "", "url": "", "apply_url": ""}
+
+
+def _sentence(text: str) -> str:
+    text = str(text or "").strip()
+    if text[:1].islower() and not text[1:2].isupper():
+        text = text[0].upper() + text[1:]
+    return text.rstrip(".") + "." if text else ""
+
+
+def _join(*parts: str) -> str:
+    return " ".join(p for p in parts if p)
+
+
+def _source_level(key: str, info: Any) -> Tuple[str, str]:
+    """(level, why) for one source key, from the runner's own verdict for a posting of that source and the `applyable` flag."""
+    verdict, _reason = runner.preflight(_stub(key))
+    if not bool(getattr(info, "applyable", False)) or verdict == "alert":
+        hard = runner._ALERT_SOURCES.get(key, "")
+        if hard:
+            return ALERT, _sentence(hard)
+        return ALERT, NOT_ENABLED if verdict != "alert" else NO_FORM_FILLER
+    if verdict == "assist":
+        return FILLS, _sentence(runner.ASSIST_ONLY_SOURCES.get(key, ""))
+    return APPLIES, ""
+
+
+def _vendor_row(key: str, info: Any) -> SiteRow:
+    level, why = _source_level(key, info)
+    notes = {APPLIES: APPLIES_NOTES, FILLS: _join(why, "Auto mode leaves it on Needs you; start it there and jobwatch fills the form "
+                                                   "in a visible window."),
+             ALERT: _join(why, ALERT_NOTES)}[level]
+    return SiteRow(key, label_of(key), level, HOW[level], notes, (key,))
+
+
+def _feed_rows() -> List[SiteRow]:
+    by_level: Dict[str, List[str]] = {}
+    for key, mod in sources.FEEDS.items():
+        by_level.setdefault(_source_level(key, mod.INFO)[0], []).append(key)
+    out = []
+    for i, (level, keys) in enumerate(by_level.items()):
+        names = ", ".join(label_of(k) for k in keys)
+        notes = _join("Read from public feeds: %s." % names, ALERT_NOTES if level == ALERT else "")
+        out.append(SiteRow("feeds" if level == ALERT else "feeds-%d" % i, "Job feeds", level, HOW[level], notes, tuple(keys)))
+    return out
+
+
+def _host_names(pattern: str) -> List[str]:
+    return re.findall(r"([a-z0-9]+)\\\.", pattern)
+
+
+def _runner_only_rows(seen: Iterable[str]) -> List[SiteRow]:
+    """Hard-stop vendors the runner knows that are not a job source: its `_ALERT_SOURCES` keys and the `_ALERT_HOSTS` rules."""
+    known = set(seen)
+    out = []
+    for key, why in runner._ALERT_SOURCES.items():
+        if key not in known:
+            known.add(key)
+            out.append(SiteRow(key, label_of(key), ALERT, HOW[ALERT], _join(_sentence(why), ALERT_NOTES), (key,)))
+    for rx, why in runner._ALERT_HOSTS:
+        if rx.search("linkedin.com"):
+            continue
+        if any(re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(k), rx.pattern) for k in known):
+            continue
+        names = [n for n in _host_names(rx.pattern) if n not in known]
+        if not names:
+            continue
+        known.update(names)
+        out.append(SiteRow(names[0], ", ".join(label_of(n) for n in names), ALERT, HOW[ALERT], _join(_sentence(why), ALERT_NOTES),
+                           tuple(names)))
+    return out
+
+
+def _never_row() -> SiteRow:
+    names = list(dict.fromkeys(OFF_LIMITS.values()))
+    return SiteRow("never", ", ".join(names), NEVER, NEVER_HOW, NEVER_NOTES, tuple(names))
+
+
+def _stop_rows() -> List[SiteRow]:
+    out: List[SiteRow] = []
+    if reasons.CAPTCHA in reasons.FIXED_CODES:
+        out.append(SiteRow("stops-captcha", "CAPTCHA", STOPS, _sentence(ext_plan.CAPTCHA_REASON),
+                           "jobwatch never solves or bypasses one. An invisible CAPTCHA does not stop Auto mode unless the strict "
+                           "CAPTCHA rule in Pacing is on."))
+    if reasons.EMAILED_CODE in reasons.FIXED_CODES:
+        out.append(SiteRow("stops-code", "Emailed or texted code", STOPS, _sentence(ext_plan.CODE_REASON),
+                           "The code goes to you, so only you can enter it."))
+    walls = [label_of(k) for k, why in runner._ALERT_SOURCES.items() if re.search(r"account|log ?in", why, re.I)]
+    if walls:
+        out.append(SiteRow("stops-account", "Account or login wall", STOPS,
+                           "jobwatch never creates an account or logs in for you: these sites are alert only.",
+                           "Sites with an account wall: %s." % ", ".join(walls)))
+    essay = resolver.missing_reason(Question(label="Why do you want to work here?", required=True, kind="textarea"), {})
+    upload = resolver.missing_reason(Question(label="Upload a copy of your ID or a video", required=True, kind="file"), {})
+    out.append(SiteRow("stops-question", "A question only you can answer", STOPS,
+                       "A required essay, an unrecognised question or an upload jobwatch does not hold (an ID, a video) is left "
+                       "for you on Needs you.",
+                       "Reported as: %s; %s. Answer a question once, tick remember, and it is not asked again." % (essay, upload)))
+    return out
+
+
+def site_levels() -> List[SiteRow]:
+    """Every row of the table, most capable first. Static: what jobwatch can do, not what is switched on right now."""
+    rows = [_vendor_row(key, mod.INFO) for key, mod in sources.ATS.items()]
+    rows += _feed_rows()
+    rows += _runner_only_rows(r.key for r in rows)
+    rows += _stop_rows()
+    rows.append(_never_row())
+    return sorted(rows, key=lambda r: (LEVELS.index(r.level), r.label.lower()))
+
+
+def level_counts(rows: Iterable[SiteRow]) -> Dict[str, int]:
+    out = {level: 0 for level in LEVELS}
+    for r in rows:
+        out[r.level] += 1
+    return out
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return "%d %s" % (n, one if n == 1 else many)
+
+
+def summary(rows: Iterable[SiteRow]) -> str:
+    c = level_counts(rows)
+    a, f, k = c[APPLIES], c[FILLS], c[ALERT]
+    return "%s by itself, %s and hand%s off, %s alert only." % (
+        _plural(a, "site applies", "sites apply"), _plural(f, "fills", "fill"), "s" if f == 1 else "", k)
+
+
+def right_now(mode: str, browser_missing: bool, ext: Mapping[str, Any]) -> str:
+    """What the table means today, from the apply mode (off | review | auto), whether this computer has a browser to fill forms
+    with and engine.ext_health (the extension's state and one-line text)."""
+    state = str((ext or {}).get("state") or "unpaired")
+    paired = state != "unpaired"
+    if mode == "auto":
+        head = ("Auto mode is on, so jobs on the sites that apply by themselves are submitted when every required answer is "
+                "known; the rest wait for you.")
+    elif mode == "review":
+        head = "Review mode is on, so jobs on these sites are filled and left for you to submit."
+    else:
+        return "Applying is off, so jobwatch only alerts you about jobs on every site below, and you start any application yourself."
+    if browser_missing and not paired:
+        tail = "No browser is installed for jobwatch to fill forms with and the extension is not paired, so nothing can be filled yet."
+    elif browser_missing:
+        tail = "No browser is installed on this computer, so forms are filled by the extension only. %s." % _text(ext)
+    elif paired:
+        tail = "Browser extension: %s." % _text(ext)
+    else:
+        tail = "The browser extension is not paired, so jobwatch's own browser fills the forms."
+    return _join(head, tail)
+
+
+def _text(ext: Mapping[str, Any]) -> str:
+    return str((ext or {}).get("text") or "not paired").rstrip(".")
+
+
+def for_job(job: Mapping[str, Any]) -> SiteRow:
+    """The row that describes how jobwatch handles one job's site: never touched for a deny-listed link, the vendor's row for its
+    source (made alert-only when the job's own page is on a hard-stop host) and an alert-only row for a source it does not know."""
+    j = dict(job or {})
+    site = ext_queue.off_limits(j)
+    if site:
+        return replace(_never_row(), label=site)
+    source = str(j.get("source") or "")
+    row = next((r for r in site_levels() if source and source in r.sources and r.level in (APPLIES, FILLS, ALERT)), None)
+    if row is None:
+        return SiteRow(source or "unknown", label_of(source) if source else "This site", ALERT, HOW[ALERT],
+                       _join(NO_FORM_FILLER, ALERT_NOTES), (source,) if source else ())
+    verdict, why = runner.preflight(j)
+    if verdict == "alert" and row.level != ALERT:
+        return replace(row, level=ALERT, how=HOW[ALERT], notes=_join(_sentence(why), ALERT_NOTES))
+    return row

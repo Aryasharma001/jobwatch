@@ -15,6 +15,7 @@ from jobwatch.models import Job
 from tests.apply._common import HomeTestCase
 from tests.apply.fakes import FakeClock, FakePage, FakePlaywright, PWTimeout, StrictModeViolation
 
+SUCCESS_WORDS = r"(?i)thank you|application|submitted|received"
 YN = ["Yes", "No"]
 JOB = Job(source="greenhouse", company="Acme Corp", token="acme", id="4000001", title="Software Engineer, Platform")
 ASHBY_JOB = Job(source="ashby", company="Acme Corp", token="acme", id="u-1", title="Backend Engineer")
@@ -117,6 +118,42 @@ class GreenhouseRunTests(RunnerBase):
         self.assertIn("alert", self.levels())                                    # "READY" alert fired
         self.assertTrue(self.pw.chromium.context.closed)
         self.assertTrue(self.page.screenshots)
+
+    def run_recorded(self, **kw):
+        got = []
+        status = runner.run_apply(self.job, self.ans, on_event=lambda lvl, msg: self.events.append((lvl, msg)),
+                                  on_record=lambda kind, data: got.append((kind, data)), **kw)
+        return status, got
+
+    def test_the_application_log_feed_gets_the_address_the_answers_and_the_confirmation(self):
+        self.prepare()
+        status, got = self.run_recorded(auto_submit=True)
+        self.assertEqual(status, ("SUBMITTED", "auto-submitted"))
+        self.assertEqual([k for k, _ in got], ["opened", "answers", "confirmation"])
+        self.assertEqual(got[0][1], {"url": "http://local/job"})
+        rows = {r["label"]: r for r in got[1][1]}
+        self.assertEqual((rows["First Name"]["answer"], rows["First Name"]["filled"], rows["First Name"]["verified"]), ("Test", True, True))
+        self.assertTrue(rows["Resume/CV"]["answer"].endswith("resume.pdf"))
+        self.assertNotIn("/", rows["Resume/CV"]["answer"])
+        self.assertTrue(rows["What do you identify as?"]["sensitive"])
+        self.assertEqual(rows["What do you identify as?"]["answer"], "")
+        proof = got[2][1]
+        self.assertRegex(proof["text"], SUCCESS_WORDS)
+        self.assertTrue(proof["url"])
+
+    def test_nothing_is_confirmed_when_the_form_is_only_filled(self):
+        self.prepare()
+        status, got = self.run_recorded(auto_submit=False)
+        self.assertEqual(status[0], "FILLED")
+        self.assertEqual([k for k, _ in got], ["opened", "answers"])
+
+    def test_a_broken_feed_never_breaks_the_run(self):
+        self.prepare()
+
+        def boom(kind, data):
+            raise RuntimeError("log is down")
+        self.assertEqual(runner.run_apply(self.job, self.ans, auto_submit=True, on_event=lambda *a: None, on_record=boom),
+                         ("SUBMITTED", "auto-submitted"))
 
     def test_assisted_mode_never_clicks_submit_itself(self):
         self.prepare()
@@ -543,6 +580,15 @@ class UnverifiedFillTests(unittest.TestCase):
     def test_unverified_is_only_a_note_when_a_human_clicks_submit(self):
         failed, _ = self.run_fill_all(["unverified", ""], strict=False)
         self.assertEqual(failed, [])
+
+    def test_each_field_reports_its_outcome(self):
+        results = {}
+        with mock.patch.object(runner, "fill_one", side_effect=["unverified", RuntimeError("no such control"), RuntimeError("no such control")]):
+            runner._fill_all(_StubPage(), self.FILLS, lambda *a: None, results=results)
+        self.assertEqual(results, {"q1": "unverified", "q2": "failed"})
+        with mock.patch.object(runner, "fill_one", return_value=""):
+            runner._fill_all(_StubPage(), self.FILLS, lambda *a: None, results=results)
+        self.assertEqual(results, {"q1": "ok", "q2": "ok"})
 
     def test_verified_fills_pass_when_strict(self):
         failed, _ = self.run_fill_all(["", ""], strict=True)

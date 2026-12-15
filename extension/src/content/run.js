@@ -200,6 +200,7 @@
       return rpc.report({
         stage: "submitted",
         confirmation: confirmed,
+        proof: { text: confirmed ? outcome.text : "", url: confirmed ? outcome.url : location.href },
         note: confirmed ? "Submitted and the page confirmed it." : "Submitted, but the page showed no confirmation.",
         detail: summary.detail,
       });

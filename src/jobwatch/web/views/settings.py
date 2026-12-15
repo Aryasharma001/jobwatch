@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
+from ... import sites as site_table
 from ...models import MAX_APPLY_PER_DAY
 from ..ui.components import (Column, button, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check, page_head,
                              page_index, post_form, section, stamp)
@@ -39,9 +40,11 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
     ("strict_captcha", "Never auto-submit a form that embeds any CAPTCHA, even an invisible one", 0,
      "Off: only a CAPTCHA that shows a challenge stops Auto. On: any CAPTCHA on the form stops it and the job waits on Needs you."))
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
+LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT: "signal", site_table.STOPS: "stretch",
+               site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
-INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("skipped", "Skipped companies"),
-         (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Web search"),
+INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("sites", "Where jobwatch applies"),
+         ("skipped", "Skipped companies"), (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Web search"),
          ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
 
@@ -66,6 +69,8 @@ class SettingsVM:
     discovery: _discovery.DiscoveryVM = _discovery.DiscoveryVM()
     resume: _resume.ResumeVM = _resume.ResumeVM()
     suppressed: Tuple[Tuple[str, str], ...] = ()      # (normalised name, display name) of companies you are not interested in
+    sites: Tuple[site_table.SiteRow, ...] = ()        # sites.site_levels(): what jobwatch can do on each site
+    sites_now: str = ""                               # sites.right_now: what that means with the current mode, browser and extension
 
 
 def _minutes(v: Any) -> str:
@@ -84,7 +89,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                 pacing: Optional[Mapping[str, Any]], data_dir: str,
                 extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
                 resume: Optional[_resume.ResumeVM] = None,
-                suppressed: Sequence[Tuple[str, str]] = ()) -> SettingsVM:
+                suppressed: Sequence[Tuple[str, str]] = (), sites: Optional[Sequence[site_table.SiteRow]] = None,
+                sites_now: str = "") -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -94,7 +100,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       os_alerts=bool(os_alerts), insecure=bool(insecure), network=net, pacing=dict(pacing or {}),
                       data_dir=str(data_dir or ""), events=rows, extension=extension or _ext.ExtensionVM(),
                       discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM(),
-                      suppressed=tuple((str(n), str(d)) for n, d in suppressed))
+                      suppressed=tuple((str(n), str(d)) for n, d in suppressed),
+                      sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""))
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -155,6 +162,20 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
                         "time between the two pauses, and applies to a company at most once per cooldown.")
 
 
+def level_stamp(level: str) -> Markup:
+    return stamp(level, LEVEL_STAMP.get(level, "muted"))
+
+
+def _sites(vm: SettingsVM) -> Markup:
+    cols = (Column("Site"), Column("What jobwatch does"), Column("How it works today"), Column("Notes"))
+    rows = [(el("strong", r.label), level_stamp(r.level), r.how, r.notes) for r in vm.sites]
+    table = ledger(cols, rows, "Where jobwatch applies, site by site",
+                   empty=empty("No sites are listed.", "This is a bug: please report it."))
+    return section("Where jobwatch applies", el("p", vm.sites_now, class_="sites__now") if vm.sites_now else None, table, id="sites",
+                   lede="What jobwatch can do on each site, read from the code that does it. The line below says what that means "
+                        "with your current settings.")
+
+
 def _skipped(ctx: Ctx, vm: SettingsVM) -> Markup:
     cols = (Column("Company"), Column("Remove", hidden_label=True))
     rows = [(display, post_form(ctx, "/settings/suppressed/remove", "Remove " + display, NEXT + "#skipped", kind="ghost", icon_name="x",
@@ -206,7 +227,8 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     body = el("div", page_index(INDEX),
-              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _skipped(ctx, vm), _resume.settings_section(ctx, vm.resume),
+              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _sites(vm), _skipped(ctx, vm),
+                 _resume.settings_section(ctx, vm.resume),
                  _ext.settings_section(ctx, vm.extension),
                  _discovery.settings_section(ctx, vm.discovery), _certificates(ctx, vm), _data(vm), _events(vm),
                  class_="indexed__body"),

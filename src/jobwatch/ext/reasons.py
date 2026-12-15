@@ -16,6 +16,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .. import record
 from ..apply import runner
 from ..dedupe import ats_triple
 from .queue import off_limits, off_limits_url
@@ -99,6 +100,8 @@ class Observed:
         self.flags: List[str] = []
         self.review = False
         self.url = ""
+        self.rows: Dict[str, Dict[str, Any]] = {}            # ref -> one line of "what was sent" (sensitive answers already dropped)
+        self.logged = False
 
     def plan(self, job: Dict[str, Any], body: Dict[str, Any], response: Dict[str, Any], mode: str) -> None:
         url = str(body.get("url") or "")[:2000]
@@ -121,6 +124,33 @@ class Observed:
         found += [EMAILED_CODE] if body.get("code_gate") is True else []
         self.flags = _unique(self.flags + found)
         self.review = self.review or (response.get("verdict") == "auto" and mode != "auto")
+        self._rows(body, response)
+
+    def _rows(self, body: Dict[str, Any], response: Dict[str, Any]) -> None:
+        from . import plan as ext_plan
+        labels = {}
+        for raw in body.get("fields") or []:
+            try:
+                fd = ext_plan._field(raw)
+                labels[fd["ref"]] = fd["label"]
+            except Exception:
+                continue
+        for f in response.get("fills") or []:
+            ref = f.get("ref") if isinstance(f, dict) else None
+            if ref not in labels or f.get("action") in ("skip", None):
+                continue
+            how = getattr(f, "how", "")
+            upload = f.get("action") == "upload"
+            value = {"resume": "resume file", "cover_letter": "cover letter file"}.get(f.get("value"), "") if upload else f.get("value")
+            self.rows[ref] = record.answer_row(labels[ref], value, how, True, source="" if how else str(f.get("source") or ""))
+        for ref, (label, category) in self.missing.items():
+            self.rows[ref] = record.missing_row(label, category)
+
+    def summary(self, detail: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The rows of "what was sent": a field the extension filled is verified when it reported no unconfirmed field."""
+        unconfirmed = detail.get("unconfirmed")
+        ok = (unconfirmed == 0) if isinstance(unconfirmed, int) and not isinstance(unconfirmed, bool) else None
+        return [dict(r, verified=ok if r["filled"] else None) for r in list(self.rows.values())[:record.MAX_ROWS]]
 
     def reasons(self, note: str, detail: Dict[str, Any]) -> List[str]:
         codes = list(self.flags) + [category_code(cat) for _label, cat in self.missing.values()]

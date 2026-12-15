@@ -36,7 +36,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .. import paths
+from .. import paths, record
 from .forms import APPLY_SOURCES, Question, apply_url, job_ref
 from .resolver import Fill, Plan, build_plan, pick_option, resolve
 
@@ -529,9 +529,11 @@ def _submit_button(page):
     return btn.last if btn.count() else None
 
 
-def _fill_all(page, fills: List[Fill], on_event, strict: bool = False) -> List[str]:
-    """strict (the run may submit by itself): a value that could not be read back counts as a failed field."""
+def _fill_all(page, fills: List[Fill], on_event, strict: bool = False, results: Optional[Dict[str, str]] = None) -> List[str]:
+    """strict (the run may submit by itself): a value that could not be read back counts as a failed field. results (when given)
+    receives each field's outcome by name: "ok", "unverified" or "failed"."""
     failed: List[str] = []
+    results = results if results is not None else {}
     for f in fills:
         err = note = ""
         for attempt in (1, 2):
@@ -548,6 +550,7 @@ def _fill_all(page, fills: List[Fill], on_event, strict: bool = False) -> List[s
             except Exception as e:
                 err = (str(e).splitlines() or [type(e).__name__])[0][:60] or type(e).__name__
                 page.wait_for_timeout(400)
+        results[f.name] = "failed" if err else ("unverified" if note == "unverified" else "ok")
         if err:
             failed.append(f"{f.label[:45]} ({err})")
         elif strict and note == "unverified":
@@ -564,6 +567,7 @@ def _fill_all(page, fills: List[Fill], on_event, strict: bool = False) -> List[s
                     reset = not _is_combo(_info(ctrl)) and not _same_text(got, str(f.value))
                 if reset:
                     failed.append(f"{f.label[:45]} (value was reset)")
+                    results[f.name] = "failed"
             except Exception:
                 pass
     try:
@@ -591,6 +595,23 @@ def _control_label(page, el) -> str:
             if t:
                 return t
     return el.get_attribute("aria-label") or el.get_attribute("name") or "unnamed field"
+
+
+def _emit(on_record, kind: str, data: Any) -> None:
+    if on_record is not None:
+        try:
+            on_record(kind, data)
+        except Exception:
+            pass
+
+
+def _confirmed(page, on_record) -> None:
+    """Hand the application log the confirmation wording and address the page shows now."""
+    if on_record is None:
+        return
+    text = _body(page) or ""
+    m = SUCCESS_RE.search(text)
+    _emit(on_record, "confirmation", {"text": text[max(0, m.start() - 40):] if m else "", "url": getattr(page, "url", "") or ""})
 
 
 def _planned(el, fills: List[Fill]) -> bool:
@@ -714,11 +735,16 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
 def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
               on_event: Callable[[str, str], None] = lambda level, msg: None, headless: bool = False,
               unattended: bool = False, strict_captcha: bool = False,
-              should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
+              should_stop: Optional[Callable[[], bool]] = None,
+              on_record: Optional[Callable[[str, Any], None]] = None,
+              pre_submit: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None) -> Tuple[str, str]:
     """Plan the application, fill it in the user's browser, and (only when everything is answered) optionally submit.
     unattended: nobody is watching (Auto mode's background workers): never wait for a human, throwaway browser profile.
     strict_captcha: never submit a form that embeds any CAPTCHA, even an invisible one. should_stop: checked between steps and in
     every wait; once True the browser is closed and ("ERROR", STOPPED_NOTE) returned (UNCONFIRMED after our Submit click).
+    on_record(kind, data): the application log's feed, kind "opened" (the address), "answers" (record.answer_row lines, one per
+    planned field and unanswered question) or "confirmation" ({text, url} of the confirmation page).
+    pre_submit(page text): asked once more right before the Submit click; a (status, note) answer is returned instead of clicking.
     Returns (APP_STATUS, note). Never raises."""
     verdict, why = preflight(job)
     if verdict == "alert":
@@ -753,7 +779,7 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
     try:
         return _run_in_browser(job, plan, sync_playwright, auto_submit and verdict == "auto", on_event, headless,
                                answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended,
-                               should_stop=should_stop)
+                               should_stop=should_stop, on_record=on_record, pre_submit=pre_submit)
     except Exception as e:
         on_event("error", f"{type(e).__name__}: {e}")
         return "ERROR", f"{type(e).__name__}: {str(e)[:200]}"
@@ -764,19 +790,21 @@ CAPTCHA_PAGE_NOTE = "missing: a CAPTCHA / human verification page is showing (on
 
 def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool,
                     answers: Optional[Dict[str, Any]] = None, assist_reason: str = "",
-                    unattended: bool = False, should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
+                    unattended: bool = False, should_stop: Optional[Callable[[], bool]] = None,
+                    on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None) -> Tuple[str, str]:
     """One browser session. unattended: a fresh throwaway profile directory (always removed) and no waiting for a human."""
     profile_dir = tempfile.mkdtemp(prefix="jobwatch-run-") if unattended else None
     try:
         return _browse(job, plan, sync_playwright, auto_submit, on_event, headless, answers, assist_reason, unattended,
-                       profile_dir, should_stop)
+                       profile_dir, should_stop, on_record, pre_submit)
     finally:
         if profile_dir:
             shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool, answers, assist_reason: str,
-            unattended: bool, profile_dir: Optional[str], should_stop: Optional[Callable[[], bool]] = None) -> Tuple[str, str]:
+            unattended: bool, profile_dir: Optional[str], should_stop: Optional[Callable[[], bool]] = None,
+            on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None) -> Tuple[str, str]:
     shot = screenshot_path(job)
     url = apply_url(job)
     source = job_ref(job)["source"]
@@ -792,6 +820,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
             _check_stop(should_stop)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             on_event("info", f"opening {url}")
+            _emit(on_record, "opened", {"url": url})
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             try:
                 page.wait_for_selector("form, input", timeout=30000)
@@ -817,7 +846,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 return "ERROR", f"the application form did not load (posting closed or page changed); screenshot: {shot}"
 
             _check_stop(should_stop)
-            failed = _fill_all(page, plan.fills, on_event, strict=auto_submit)
+            results: Dict[str, str] = {}
+            failed = _fill_all(page, plan.fills, on_event, strict=auto_submit, results=results)
             _check_stop(should_stop)
             if source in REQUIRED_SCAN_SOURCES:
                 failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event)
@@ -825,6 +855,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 _check_stop(should_stop)
             page.screenshot(path=shot, full_page=True)
             on_event("info", f"filled {len(plan.fills) - len(failed)}/{len(plan.fills)} fields; screenshot: {shot}")
+            _emit(on_record, "answers", record.fill_rows(plan.fills, results)
+                  + [record.missing_row(q.label, plan.why.get(q.label, "")) for q in plan.missing])
 
             if failed:
                 msg = "unfilled: " + "; ".join(failed)
@@ -836,6 +868,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
                 outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
                                            should_stop=should_stop)
+                if outcome == "success":
+                    _confirmed(page, on_record)
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -846,6 +880,9 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if btn is None:
                     return "NEEDS_HUMAN", f"no Submit button found; screenshot: {shot}"
                 _check_stop(should_stop)
+                held = pre_submit(_body(page) or "") if pre_submit is not None else None
+                if held:
+                    return held
                 on_event("info", "every required field is answered and filled; clicking Submit")
                 btn.click()
                 try:
@@ -856,6 +893,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     return "UNCONFIRMED", ("submitted, then stopped by the apply watchdog before a confirmation page showed; "
                                            "check your email")
                 if outcome == "success":
+                    _confirmed(page, on_record)
                     return "SUBMITTED", "auto-submitted"
                 try:
                     page.screenshot(path=shot, full_page=True)
@@ -883,6 +921,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
             outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
                                        should_stop=should_stop)
             if outcome == "success":
+                _confirmed(page, on_record)
                 return "SUBMITTED", "submitted by you"
             return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
         except _Stopped:

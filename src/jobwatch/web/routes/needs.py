@@ -8,7 +8,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
-from ... import engine
+from ... import engine, sites
 from ...apply.answers import label_regex
 from ...ext import reasons
 from ...queuesets import QueueSets
@@ -107,7 +107,8 @@ def needs_page(app: Any, req: Req) -> Resp:
     vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
                       all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=_shared.queue_status_line(app.store),
-                      next_url=req.raw_target, ext_health=_shared.ext_banner(app.store))
+                      next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
+                      sites_summary=sites.summary(sites.site_levels()))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 

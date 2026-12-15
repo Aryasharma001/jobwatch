@@ -143,6 +143,7 @@ class NeedsVM:
     status_line: str = ""       # why the queue is not moving (engine.queue_blockers), "" when nothing holds it
     next_url: str = "/needs-you"
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
+    sites_summary: str = ""     # sites.summary: how many sites apply by themselves, hand off or are alert only
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -384,12 +385,18 @@ def alerts_section(ctx: Ctx, vm: NeedsVM) -> Optional[Markup]:
                    id="needs-apply-yourself", lede=lede, actions=[el("span", "%d to apply" % len(vm.alerts), class_="needs__count")])
 
 
+def sites_line(vm: NeedsVM) -> Optional[Markup]:
+    if not vm.sites_summary:
+        return None
+    return el("p", vm.sites_summary, " ", el("a", "See the full list of sites", href="/settings#sites"), class_="note needs__sites")
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), queues(ctx, vm.queues, vm.status_line), learned,
+        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line), learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does."), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -397,7 +404,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
-                           health_banner(vm.ext_health), queues(ctx, vm.queues, vm.status_line), learned,
+                           health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:
         rows = groups[key]

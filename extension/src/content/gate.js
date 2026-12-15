@@ -1,7 +1,7 @@
 (function (ns) {
   "use strict";
   const { collapse } = ns.labels;
-  const { detectChallenge, isConfirmation } = ns.captcha;
+  const { confirmationSnippet, detectChallenge, isConfirmation } = ns.captcha;
 
   const SUBMIT_TEXT = /^(?:submit|send|apply|finish|complete)(?: (?:my |your |the )?(?:application|now))?!?$/i;
   const NEXT_TEXT = /^(?:next|continue|next step|save (?:and|&) continue|proceed)\b/i;
@@ -100,7 +100,7 @@
       const challenge = pageChallenge(root, dom);
       if (challenge.hit) return { kind: "challenge", challenge };
       const now = snapshot(root, dom, location);
-      if (isConfirmation({ beforeUrl: before.url, url: now.url, beforeText: before.text, text: now.text })) return { kind: "confirmed" };
+      if (isConfirmation({ beforeUrl: before.url, url: now.url, beforeText: before.text, text: now.text })) return { kind: "confirmed", text: confirmationSnippet(now.text), url: now.url };
       return null;
     }, timeoutMs);
     return outcome ?? { kind: "timeout" };

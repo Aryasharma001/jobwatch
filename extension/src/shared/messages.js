@@ -41,6 +41,7 @@
       stage,
       note: String(message?.note ?? "").slice(0, 2000),
       confirmation: message?.confirmation === true,
+      proof: { text: clip(message?.proof?.text, 300), url: clip(message?.proof?.url, 500) },
       detail: {
         filled: Number.isInteger(message?.detail?.filled) ? message.detail.filled : 0,
         unconfirmed: (Array.isArray(message?.detail?.unconfirmed) ? message.detail.unconfirmed : []).slice(0, 50).map(String),

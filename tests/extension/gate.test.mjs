@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { loadFixture, makeDom, parseHTML } from "./_dom.mjs";
 import { ns } from "./_ns.mjs";
 
-const { captchaText, codeGateText, confirmationText, detectChallenge, isChallengeFrame, isConfirmation } = ns.captcha;
+const { captchaText, codeGateText, confirmationSnippet, confirmationText, detectChallenge, isChallengeFrame, isConfirmation } = ns.captcha;
 const { awaitOutcome, decideSubmit, findNext, findSubmit, formScope, pageChallenge } = ns.gate;
 
 const RECORDED = ["greenhouse_form", "ashby_form", "lever_form", "recruitee_form"];
@@ -115,10 +115,25 @@ test("awaitOutcome: confirmation, challenge after submit, and timeout", async ()
   const before = { url: location.href, text: dom.visibleText(doc) };
   assert.equal((await awaitOutcome({ root: doc, dom, location, wait: quickWait, before })).kind, "timeout");
   doc.getElementById("result").hidden = false;
-  assert.equal((await awaitOutcome({ root: doc, dom, location, wait: quickWait, before })).kind, "confirmed");
+  const confirmed = await awaitOutcome({ root: doc, dom, location, wait: quickWait, before });
+  assert.equal(confirmed.kind, "confirmed");
+  assert.match(confirmed.text, /submitted|received|sent|thank/i, "the outcome carries the page's confirmation wording");
+  assert.ok(confirmed.text.length <= 300);
+  assert.equal(confirmed.url, location.href);
   doc.getElementById("result").hidden = true;
   doc.getElementById("captcha-frame").hidden = false;
   assert.equal((await awaitOutcome({ root: doc, dom, location, wait: quickWait, before })).kind, "challenge");
+});
+
+test("confirmationSnippet starts a little before the first confirmation wording, is capped and is empty without any", () => {
+  const text = `${"Header ".repeat(30)}Thank you for applying to Acme Corp! ${"More words. ".repeat(60)}`;
+  const snippet = confirmationSnippet(text);
+  assert.equal(snippet.length, 300);
+  assert.ok(snippet.includes("Thank you for applying to Acme Corp!"));
+  assert.ok(text.indexOf(snippet) >= text.indexOf("Thank you") - 40);
+  assert.equal(confirmationSnippet("Apply now\n\n  Submit  "), "");
+  assert.equal(confirmationSnippet("  Your   application\nwas submitted. ").startsWith("Your application was submitted."), true);
+  assert.equal(confirmationSnippet(null), "");
 });
 
 function attachShadow(host, html) {

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from ... import engine
+from ... import engine, guards
 from ...apply import runner
 from ...ext import VERSION, files, health, outcome, pairing
 from ...ext import learn as ext_learn
@@ -123,8 +123,12 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     if why:
         return _err(409, why)
     mode = _mode()
+    answers = _answers()
+    again = guards.recheck(job, guards.fresh_profile(), answers, engine.clock(), store=app.store,
+                           auto=job.get("app_status") == "QUEUED", live=False)
     try:
-        response = ext_plan.build(job, req.json, _answers(), mode)
+        response = (ext_plan.build(job, req.json, answers, mode) if again.ok else
+                    {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False, "reason": again.reason})
     except ext_plan.BadPlan as e:
         return _err(400, str(e))
     ext_reasons.observe(st, job, req.json, response, mode)
@@ -153,7 +157,8 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
     sent_by_jobwatch = job.get("app_status") == "QUEUED"
     try:
         res = outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation"),
-                             req.json.get("detail"))
+                             req.json.get("detail"),
+                             {"text": req.json.get("confirmation_text"), "url": req.json.get("final_url")})
     except outcome.BadRequest as e:
         return _err(400, str(e))
     if sent_by_jobwatch and req.json.get("stage") != "opened" and not res.get("ignored"):

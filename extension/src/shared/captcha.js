@@ -59,6 +59,16 @@
     return CONFIRM_TEXT.some((re) => re.test(text ?? ""));
   }
 
+  // The page's own confirmation wording, from a little before the first match, for the application log.
+  function confirmationSnippet(text, max = 300) {
+    const flat = String(text ?? "").replace(/\s+/g, " ");
+    for (const re of CONFIRM_TEXT) {
+      const m = re.exec(flat);
+      if (m) return flat.slice(Math.max(0, m.index - 40)).trim().slice(0, max);
+    }
+    return "";
+  }
+
   function isConfirmation({ beforeUrl = "", url = "", beforeText = "", text = "" } = {}) {
     if (url && url !== beforeUrl) {
       try {
@@ -71,5 +81,5 @@
     return confirmationText(text) && !confirmationText(beforeText);
   }
 
-  ns.captcha = Object.freeze({ isChallengeFrame, captchaText, codeGateText, detectChallenge, confirmationText, isConfirmation });
+  ns.captcha = Object.freeze({ isChallengeFrame, captchaText, codeGateText, detectChallenge, confirmationText, confirmationSnippet, isConfirmation });
 })((globalThis.JobwatchHelper ??= {}));

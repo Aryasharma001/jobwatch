@@ -10,7 +10,7 @@ import os
 import re
 from typing import Any
 
-from ... import engine, notify, paths
+from ... import engine, notify, paths, sites
 from ...ext import health as ext_health
 from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
@@ -39,7 +39,9 @@ def settings_get(app: Any, req: Req) -> Resp:
     vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), data_dir,
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
                                    discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
-                                   suppressed=_shared.suppressed_vm(app.store))
+                                   suppressed=_shared.suppressed_vm(app.store), sites=sites.site_levels(),
+                                   sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
+                                                             engine.ext_health(app.store)))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 

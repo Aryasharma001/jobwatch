@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List
 
+from .. import record as app_record
 from . import queue, reasons
 from .guard import State
 
@@ -24,7 +25,32 @@ def clean_note(v: Any) -> str:
     return _CTRL_RE.sub(" ", v if isinstance(v, str) else "").strip()[:MAX_NOTE]
 
 
-def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any, detail: Any = None) -> Dict[str, Any]:
+def _log(store, jid: int, kind: str, text: str, data: Any = None) -> None:
+    try:
+        store.add_application_event(jid, "extension", kind, text, data)
+    except Exception:
+        pass
+
+
+def _log_summary(store, st: State, jid: int, detail: Any) -> None:
+    obs = st.observed.get(jid)
+    if obs is None or obs.logged or not obs.rows:
+        return
+    obs.logged = True
+    rows = obs.summary(detail if isinstance(detail, dict) else {})
+    _log(store, jid, "answer_summary", app_record.summary_text(rows), app_record.summary_data(rows))
+
+
+def _log_confirmation(store, st: State, jid: int, proof: Any) -> None:
+    proof = proof if isinstance(proof, dict) else {}
+    obs = st.observed.get(jid)
+    url = app_record.safe_url(proof.get("url")) or app_record.safe_url(obs.url if obs else "")
+    _log(store, jid, "confirmation", app_record.confirmation_text(proof.get("text")) or "the page confirmed the application",
+         {"url": url} if url else {})
+
+
+def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any, detail: Any = None,
+           proof: Any = None) -> Dict[str, Any]:
     if stage not in STAGES:
         raise BadRequest(f"stage must be one of {', '.join(STAGES)}")
     step = "unconfirmed" if stage == "submitted" and confirmation is not True else stage
@@ -34,9 +60,17 @@ def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirm
     prev = st.stages.get(job["id"], "")
     if not st.advance(job["id"], step, RANK, floor):
         return {"ok": True, "ignored": True}
-    if step != "opened":
+    barred = job.get("state") == "dismissed" and step not in ("submitted", "unconfirmed")
+    if step == "opened":
+        if not barred:
+            _log(store, job["id"], "opened", "the page was opened in your browser")
+    else:
         text = clean_note(note)
-        store.set_application(job["id"], _STATUS[step], "browser extension" + (f": {text}" if text else ""))
+        if step != "filled" and not barred:
+            _log_summary(store, st, job["id"], detail)
+        store.set_application(job["id"], _STATUS[step], "browser extension" + (f": {text}" if text else ""), via="extension")
+        if step == "submitted":
+            _log_confirmation(store, st, job["id"], proof)
         queue.remove(store, job["id"])
         if step != "filled":
             reasons.ext_attempt(store, st, job, step, text, confirmation, detail, prev)

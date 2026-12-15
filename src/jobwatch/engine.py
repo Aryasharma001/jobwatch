@@ -22,7 +22,7 @@ from . import domains as _domains
 from . import notify as _notify
 from . import paths
 from . import posting_time
-from .models import AUTO_MIN_SCORE_LIMITS, FAMILIES, MAX_APPLY_PER_DAY, Profile
+from .models import AUTO_MIN_SCORE_LIMITS, FAMILIES, FINAL_APP_STATUSES, MAX_APPLY_PER_DAY, Profile
 
 MAX_WORKERS = 6
 DESC_BUDGET = 40          # description fetches per cycle (polite)
@@ -48,6 +48,7 @@ CANDIDATE_WINDOW = 200            # best-fit candidates one queueing pass looks 
 LAST_KICK_KEY = "last_kick"       # settings: what the latest queueing pass did, shown as the queue's status line
 APPLY_RETRIES = 2                 # ERROR / NO_BROWSER: at most this many more attempts (NEEDS_HUMAN, SKIPPED: never)
 RETRY_BACKOFF_S = 10 * 60         # between two attempts of the same job
+APPLIED_STATUSES = tuple(x for x in FINAL_APP_STATUSES if x != "NOT_INTERESTED")   # the application went out (or may have)
 clock: Callable[[], float] = time.time     # replaceable: tests move time forward for the retry backoff
 
 
@@ -515,7 +516,9 @@ class _Pacer:
     """Skip rules shared by every auto-queueing decision: alert verdicts, companies you are not interested in, the per-company
     cooldown and cross-board duplicates."""
 
-    def __init__(self, store):
+    def __init__(self, store, applied_besides: Optional[int] = None):
+        """`applied_besides`: a job id; the cooldown then comes only from the OTHER jobs of a company that were submitted
+        (the check made just before a queued job is submitted: the job's own queued row must not cool its own company)."""
         self.days = _pacing(store)["company_cooldown_days"]
         try:
             self.suppressed = set(store.suppressed_companies())
@@ -524,19 +527,31 @@ class _Pacer:
         self.cooling: set = set()
         if self.days > 0:
             since = datetime.fromtimestamp(time.time() - self.days * 86400).isoformat(timespec="seconds")
-            self.cooling = set(store.recent_application_companies(since))
+            if applied_besides is None:
+                self.cooling = set(store.recent_application_companies(since))
+            else:
+                self.cooling = {str(r["company"]).lower() for r in store.latest_applications()
+                                if r.get("status") in APPLIED_STATUSES and r.get("time", "") >= since and r.get("company")
+                                and int(r["job_id"]) != int(applied_besides)}
         self.seen: dict = {}              # identity -> ids of jobs with that identity (a retried job is not its own duplicate)
         for r in store.applied_job_identities():
             self.seen.setdefault(_identity(r), set()).add(r.get("id"))
 
-    def why_not(self, row: dict) -> str:
-        if row.get("apply_verdict") == "alert":
-            return "alert"
+    def company_why_not(self, row: dict) -> str:
+        """"suppressed" (you are not interested in the company), "cooldown" or ""."""
         if self.suppressed and _norm_words(row.get("company")) in self.suppressed:
             return "suppressed"
         company = str(row.get("company") or "").lower()
         if self.days > 0 and company and company in self.cooling:
             return "cooldown"
+        return ""
+
+    def why_not(self, row: dict) -> str:
+        if row.get("apply_verdict") == "alert":
+            return "alert"
+        why = self.company_why_not(row)
+        if why:
+            return why
         if self.seen.get(_identity(row), set()) - {row.get("id")}:
             return "duplicate"
         return ""
@@ -585,14 +600,33 @@ def _needs_count(store) -> int:
         return 0
 
 
+def auto_fit_block(profile: Profile, tier, score) -> str:
+    """Why a job of this fit is not applied to automatically: "tier" (only strong ones are) or "score" (below the profile's
+    auto_min_score); "" when it may be. The one test of queueing time (_may_auto_apply) and of submit time (guards.recheck)."""
+    if tier != "strong":
+        return "tier"
+    return "score" if _num(score) < min_score(profile) else ""
+
+
+def refit(store, profile: Profile, row: dict):
+    """The Fit of a stored row scored again with `profile` as it is now, by the scorer the watch cycles use."""
+    return _scorer(profile, company_domain_map(store) if store is not None else None)(_row_job(row))
+
+
+def company_block(store, row: dict) -> str:
+    """"suppressed", "cooldown" or "": the company rules of queueing time as they stand just before a queued job is submitted
+    (the cooldown then counts only OTHER jobs of the company that were submitted)."""
+    return _Pacer(store, applied_besides=int(row["id"])).company_why_not(row)
+
+
 def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
     """New strong job scoring at least auto_min_score on an applyable board, in Review/Auto mode, not alert-only, not cooling
     down, not a duplicate, and with room in the apply queue (counting what this cycle already cleared). Reserves the
     company/identity when it says yes."""
     p = ctx.profile
-    if not p.auto_apply or row.get("tier") != "strong" or not ctx.applyable(row.get("source", "")):
+    if not p.auto_apply or not ctx.applyable(row.get("source", "")):
         return False
-    if _num(row.get("score")) < min_score(p):
+    if auto_fit_block(p, row.get("tier"), row.get("score")):
         return False
     try:
         if ctx.pacer is None:
@@ -606,9 +640,20 @@ def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
     return True
 
 
+def _needs_blocked(mode: str, row: dict, held: int) -> bool:
+    """Needs you holds its limit and this job would add to it: every job in Review mode, only assist-verdict jobs in Auto mode
+    (the others are submitted without a person, so a full Needs you never holds them back)."""
+    return held >= NEEDS_QUEUE_CAP and (mode != "auto" or row.get("apply_verdict") == "assist")
+
+
 def _send(store, row: dict, mode: str) -> str:
     """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict: recorded for a person, no worker spent)
-    or "" (already queued)."""
+    or "" (already queued, or waiting in the extension's queue where the server's browser must not start it too)."""
+    try:
+        if row["id"] in _ext_queue.list(store):
+            return ""
+    except Exception:
+        pass
     if mode == "auto" and row.get("apply_verdict") == "assist":
         note = unattended_block(None, "assist", str(row.get("apply_reason") or ""), False)
         try:
@@ -766,8 +811,10 @@ def _queue_auto(ctx: _Ctx) -> None:
     with _kick_lock:
         needs_now = _needs_count(ctx.store)
         for row in rows:
-            if _room(ctx.store, ctx.profile) <= 0 or needs_now + needs >= NEEDS_QUEUE_CAP:
+            if _room(ctx.store, ctx.profile) <= 0:
                 break
+            if _needs_blocked(mode, row, needs_now + needs):
+                continue
             sent = _send(ctx.store, row, mode)
             needs += sent == "needs"
             ctx.res.queued_apply += sent == "queued"
@@ -1406,7 +1453,7 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
     attempts, RETRY_BACKOFF_S apart), scoring at least the profile's auto_min_score, not an alert-only verdict, outside the
     per-company cooldown (given to the best-scoring role of a company), not the same opening already applied to on another
     board, best fit first (apply_order_key), up to the room left in the apply queue (AUTO_QUEUE_CAP in Auto mode; Review mode is
-    also held to the daily cap) and `limit`. Nothing is queued while Needs you holds NEEDS_QUEUE_CAP jobs. QUEUED rows that
+    also held to the daily cap) and `limit`. While Needs you holds NEEDS_QUEUE_CAP jobs nothing that would add to it is queued (every job in Review mode, only assist-verdict jobs in Auto mode). QUEUED rows that
     nothing works on any more are first released as ERROR (recover_interrupted).
     Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); a job whose
     verdict is "assist" is recorded as NEEDS_HUMAN at once (it needs a person) without spending a worker. Review mode -> the
@@ -1456,7 +1503,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             if int(profile.max_apply_per_day) <= 0:
                 return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
             needs_now = _needs_count(store)
-            if needs_now >= NEEDS_QUEUE_CAP:
+            if needs_now >= NEEDS_QUEUE_CAP and mode != "auto":
                 return out(0, f"Needs you is full ({needs_now} of {NEEDS_QUEUE_CAP}). Nothing more is queued until you clear some.")
             room = _room(store, profile)
             if room <= 0:
@@ -1466,7 +1513,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             n = room if limit is None else min(room, max(0, int(limit)))
             if n <= 0:
                 return out(0, "Nothing to queue (limit is 0).")
-            queued, skipped, needs, pacer, api = 0, 0, 0, _Pacer(store), None
+            queued, skipped, held, needs, pacer, api = 0, 0, 0, 0, _Pacer(store), None
             retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
             rows = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW, retry_before=retry_before,
                                           max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
@@ -1478,8 +1525,11 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                         store.set_verdict(row["id"], v, r)
                         row["apply_verdict"], row["apply_reason"] = v, r
             for row in sorted(rows, key=apply_order_key):
-                if queued >= n or needs_now + needs >= NEEDS_QUEUE_CAP:
+                if queued >= n:
                     break
+                if _needs_blocked(mode, row, needs_now + needs):
+                    held += 1
+                    continue
                 if pacer.why_not(row):
                     skipped += 1
                     continue
@@ -1493,9 +1543,22 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                 if needs:
                     return out(0, f"{needs} strong match(es) need you to finish the form (see Needs you); nothing else can "
                                   "be applied to automatically right now.")
+                if held:
+                    return out(0, f"{held} strong match(es) need a person and wait because Needs you is full "
+                                  f"({needs_now} of {NEEDS_QUEUE_CAP}). Jobs that need nobody are still queued.")
                 if skipped:
                     return out(0, f"Nothing to queue right now: {skipped} strong match(es) wait for a company cooldown, were "
                                   "already applied to on another board, or must be applied to on the site itself.")
+                try:
+                    later = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW,
+                                                   retry_before=datetime.now().isoformat(timespec="seconds"),
+                                                   max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
+                    retrying = len(later) - len(rows)
+                except Exception:
+                    retrying = 0
+                if retrying > 0:
+                    return out(0, f"{retrying} job(s) that stopped earlier will be tried again within "
+                                  f"{RETRY_BACKOFF_S // 60} minutes.")
                 return out(0, "No new strong matches that can be applied to automatically yet.")
             store.set_setting("initial_apply_started", True)
             how = ("applying in the background and submitting only when every answer is known (never on a CAPTCHA)"
@@ -1590,7 +1653,7 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
             return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"),
                     "text": f"Daily limit reached ({done} of {cap} today). Waiting jobs stay queued and start again at {at:%H:%M}."}
         needs = _needs_count(store)
-        if needs >= NEEDS_QUEUE_CAP:
+        if needs >= NEEDS_QUEUE_CAP and auto_mode(profile) != "auto":
             return {"code": "needs_full", "text": f"Needs you is full ({needs} of {NEEDS_QUEUE_CAP}). Nothing more is queued "
                                                    "until you clear some."}
         st = APPLY.status()

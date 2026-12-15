@@ -146,3 +146,11 @@ test("messages: reports are cleaned to the contract shape", () => {
   assert.deepEqual(r.detail, { filled: 3, unconfirmed: ["1"], missing: [] });
   assert.equal(cleanReport({ stage: "empty" }).stage, "empty");
 });
+
+test("messages: the confirmation proof is flattened and capped", () => {
+  const r = cleanReport({ stage: "submitted", confirmation: true, proof: { text: `Thank   you\n${"x".repeat(900)}`, url: `https://x.example/${"p".repeat(900)}` } });
+  assert.equal(r.proof.text.length, 300);
+  assert.ok(r.proof.text.startsWith("Thank you x"));
+  assert.equal(r.proof.url.length, 500);
+  assert.deepEqual(cleanReport({ stage: "failed" }).proof, { text: "", url: "" });
+});

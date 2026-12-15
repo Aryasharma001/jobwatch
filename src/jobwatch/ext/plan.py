@@ -130,11 +130,17 @@ def _confidence(how: str, src: str) -> float:
     return 0.95 if src == "answers" else 1.0
 
 
+class _Out(dict):
+    """A planned fill as sent to the extension; `how` (the resolver's provenance text) stays on the server for the application log."""
+    how = ""
+
+
 def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any]) -> Dict[str, Any]:
     value_of = {t: v for v, t in reversed(fd["options"])}
     src = _source(fill.how)
-    out = {"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src,
-           "confidence": _confidence(fill.how, src)}
+    out = _Out({"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src,
+                "confidence": _confidence(fill.how, src)})
+    out.how = fill.how
     kind = fd["kind"]
     if kind in ("multiselect",) or (kind == "checkbox" and len(fd["options"]) > 1):
         chosen = list(fill.options or [])

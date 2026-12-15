@@ -41,7 +41,9 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import guards as _guards
 from . import notify as _notify
+from . import record as _record
 from .ext import reasons as _reasons
 from .models import FINAL_APP_STATUSES
 
@@ -294,9 +296,9 @@ class ApplyWorker:
         if not self._queued_ids and not self._refilling:
             self._idle.set()
 
-    def _run_one(self, store, job_id, auto_submit, rules, *, unattended, slot, stop=None) -> None:
+    def _run_one(self, store, job_id, auto_submit, rules, *, unattended, slot, stop=None, origin="") -> None:
         try:
-            self._do(store, job_id, auto_submit, rules, unattended=unattended, slot=slot, stop=stop)
+            self._do(store, job_id, auto_submit, rules, unattended=unattended, slot=slot, stop=stop, origin=origin)
         except Exception as e:  # never die
             _record_error(store, job_id, e)
 
@@ -384,7 +386,7 @@ class ApplyWorker:
             try:
                 if origin == "auto" and streak:
                     self._gap(store, last, slot)
-                self._run_one(store, job_id, auto_submit, rules, unattended=False, slot=slot, stop=stop)
+                self._run_one(store, job_id, auto_submit, rules, unattended=False, slot=slot, stop=stop, origin=origin)
             except Exception as e:
                 _record_error(store, job_id, e)
             finally:
@@ -471,7 +473,7 @@ class ApplyWorker:
                 try:
                     if last_end is not None:
                         self._gap(store, last_end, slot)
-                    self._guarded(store, job_id, auto_submit, rules, slot, wnum)
+                    self._guarded(store, job_id, auto_submit, rules, slot, wnum, origin)
                 except Exception as e:
                     _record_error(store, job_id, e)
                 finally:
@@ -493,7 +495,7 @@ class ApplyWorker:
                     del self._workers[wnum]
                 self._cond.notify_all()
 
-    def _guarded(self, store, job_id: int, auto_submit: bool, rules, slot: dict, wnum: int) -> None:
+    def _guarded(self, store, job_id: int, auto_submit: bool, rules, slot: dict, wnum: int, origin: str = "") -> None:
         box = {"done": False}
         stop = threading.Event()
         with self._lock:
@@ -501,7 +503,7 @@ class ApplyWorker:
 
         def body():
             try:
-                self._run_one(store, job_id, auto_submit, rules, unattended=True, slot=slot, stop=stop)
+                self._run_one(store, job_id, auto_submit, rules, unattended=True, slot=slot, stop=stop, origin=origin)
             finally:
                 with self._lock:
                     box["done"] = True
@@ -541,7 +543,7 @@ class ApplyWorker:
 
     # ------------------------------------------------------------------------------------------------- one job
     def _do(self, store, job_id: int, auto_submit: bool, extra_rules, *, unattended: bool = False,
-            slot: Optional[dict] = None, stop: Optional[threading.Event] = None) -> None:
+            slot: Optional[dict] = None, stop: Optional[threading.Event] = None, origin: str = "") -> None:
         eng = _engine()
         slot = slot if slot is not None else {}
         job = store.get_job(job_id)
@@ -553,6 +555,7 @@ class ApplyWorker:
         label = f"{job.get('company', '')}: {job.get('title', '')}"
         with self._lock:
             slot.update(job_id=job_id, label=label, since=time.time(), detail="reading the form")
+        _event(store, job_id, "started", "started working on this application")
 
         def set_detail(msg: str) -> None:
             with self._lock:
@@ -575,6 +578,15 @@ class ApplyWorker:
             except Exception:
                 pass
 
+        proof: Dict[str, object] = {}
+
+        def on_record(kind, data):
+            if kind == "opened" and not _rejected(store, job_id):
+                url = _record.safe_url(data.get("url"))
+                _event(store, job_id, "opened", f"opened {url}" if url else "opened the application page", {"url": url})
+            else:
+                proof[kind] = data
+
         api = eng.apply_api()
         verdict, why = eng._preflight(api, job)
         if verdict:
@@ -589,6 +601,11 @@ class ApplyWorker:
         if extra_rules:
             answers = dict(answers)
             answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
+        set_detail("checking that the job still fits and is still open")
+        found = _recheck(store, job_id, origin == "auto", answers, eng.clock())
+        if not found.ok:
+            _block(store, job_id, job, found)
+            return
         try:
             plan = api.build_plan(job, answers)
         except Exception as e:
@@ -605,6 +622,7 @@ class ApplyWorker:
         if missing:
             cats = ", ".join(sorted(eng._plan_categories(plan, missing)))
             labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
+            _log_answers(store, job_id, lambda: _planned_rows(plan))
             store.set_application(job_id, "NEEDS_HUMAN", f"missing: {labels} [{cats}]")
             _reasons.run_attempt(store, job, "NEEDS_HUMAN", f"missing: {labels} [{cats}]", plan)
             _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {len(missing)} question(s) "
@@ -632,12 +650,33 @@ class ApplyWorker:
                 return
             if eng._accepts(api.run_apply, "should_stop"):
                 kw["should_stop"] = stopped
+            held: Dict[str, bool] = {}
+
+            def pre_submit(page_text: str):
+                again = _recheck(store, job_id, origin == "auto", answers, eng.clock(), page_text)
+                if again.ok:
+                    return None
+                held["blocked"] = True
+                return _block(store, job_id, job, again)
+
+            if eng._accepts(api.run_apply, "pre_submit"):
+                kw["pre_submit"] = pre_submit
+            if eng._accepts(api.run_apply, "on_record"):
+                kw["on_record"] = on_record
             status, note = api.run_apply(job, answers, **kw)
+            if held:
+                return              # pre_submit stopped the run before the Submit click and recorded why
             if status == "ERROR" and stopped():
                 return              # the watchdog already recorded this job as ERROR, or you are not interested in it any more
         if status not in FINAL_APP_STATUSES and _rejected(store, job_id):
             return
+        if "answers" in proof:
+            _log_answers(store, job_id, lambda: proof["answers"])
+        elif status in ("FILLED", "SUBMITTED", "UNCONFIRMED"):
+            _log_answers(store, job_id, lambda: _record.fill_rows(getattr(plan, "fills", None) or [], None, filled_default=True))
         store.set_application(job_id, status, note or "")
+        if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
+            _log_confirmation(store, job_id, proof["confirmation"])
         if status != "SKIPPED":
             _reasons.run_attempt(store, job, status, note or "", plan, auto_submit)
         _notify_outcome(job, job_id, status, note)
@@ -670,12 +709,70 @@ def _notify_outcome(job: dict, job_id: int, status: str, note: str) -> None:
                        link="/needs-you" if status == "NEEDS_HUMAN" else f"/job/{job_id}", job_id=job_id, kind="needs")
 
 
+def _recheck(store, job_id: int, auto: bool, answers: dict, now: float, page_text: str = "") -> "_guards.Verdict":
+    """guards.recheck of the job as the store holds it now, with the profile as it is saved now."""
+    try:
+        job = store.get_job(job_id)
+        if not job:
+            return _guards.OK
+        return _guards.recheck(job, _guards.fresh_profile(), answers, now, store=store, auto=auto, page_text=page_text)
+    except Exception:
+        return _guards.OK
+
+
+def _block(store, job_id: int, job: dict, v: "_guards.Verdict") -> tuple:
+    """A failed recheck ends the job without submitting it: the reason becomes the application's note (SKIPPED, or NEEDS_HUMAN where a
+    person may still decide), a closed posting leaves every list (dismissed), a job that already has its final say keeps it. Returns
+    the (status, note) the runner hands back."""
+    status = _guards.status_for(v.code)
+    try:
+        if status:
+            store.set_application(job_id, status, v.reason)
+            if v.code == _guards.POSTING_CLOSED:
+                store.set_job_state(job_id, "dismissed")
+        store.log_event("info", f"not applied to {job.get('company', '')}: {job.get('title', '')}: {v.reason}")
+    except Exception:
+        pass
+    if status == "NEEDS_HUMAN":
+        _notify_outcome(job, job_id, status, v.reason)
+    return status or "SKIPPED", v.reason
+
+
 def _rejected(store, job_id: int) -> bool:
     """True when the user marked the job not interested (the store refuses every row but a final one for it)."""
     try:
         return store.job_state(job_id) == "dismissed"
     except Exception:
         return False
+
+
+def _event(store, job_id: int, kind: str, text: str, data: Optional[dict] = None) -> None:
+    try:
+        store.add_application_event(job_id, "server", kind, text, data)
+    except Exception:
+        pass
+
+
+def _planned_rows(plan) -> List[dict]:
+    """The log lines of a plan that stopped before the browser: each planned answer (not filled) and each unanswered question."""
+    return (_record.fill_rows(getattr(plan, "fills", None) or [])
+            + [_record.missing_row(getattr(q, "label", q), (getattr(plan, "why", None) or {}).get(getattr(q, "label", q), ""))
+               for q in getattr(plan, "missing", None) or []])
+
+
+def _log_answers(store, job_id: int, make: Callable[[], List[dict]]) -> None:
+    try:
+        rows = make()
+        if rows:
+            _event(store, job_id, "answer_summary", _record.summary_text(rows), _record.summary_data(rows))
+    except Exception:
+        pass
+
+
+def _log_confirmation(store, job_id: int, proof: dict) -> None:
+    url = _record.safe_url(proof.get("url"))
+    _event(store, job_id, "confirmation", _record.confirmation_text(proof.get("text")) or "the page confirmed the application",
+           {"url": url} if url else {})
 
 
 def _log(store, message: str) -> None:

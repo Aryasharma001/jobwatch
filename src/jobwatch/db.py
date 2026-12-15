@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from . import dedupe as _dedupe
-from . import paths, posting_time
+from . import paths, posting_time, record
 from .matching import TIER_RANK, location_variants
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SUPPRESSED_KEY = "suppressed_companies"
 
 _TABLES = [
@@ -46,6 +46,9 @@ _TABLES = [
         time TEXT NOT NULL, via TEXT NOT NULL DEFAULT '', vendor TEXT NOT NULL DEFAULT '', completed INTEGER NOT NULL DEFAULT 0,
         reasons TEXT NOT NULL DEFAULT '[]', questions TEXT NOT NULL DEFAULT '[]', req_done INTEGER NOT NULL DEFAULT 0,
         req_total INTEGER NOT NULL DEFAULT 0, all_done INTEGER NOT NULL DEFAULT 0, all_total INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS application_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        time TEXT NOT NULL, via TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '{}')""",
     "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, level TEXT NOT NULL, "
     "message TEXT NOT NULL)",
@@ -76,6 +79,7 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_apps_job ON applications(job_id, id)",
     "CREATE INDEX IF NOT EXISTS ix_apps_time ON applications(time)",
     "CREATE INDEX IF NOT EXISTS ix_attempts_time ON apply_attempts(time)",
+    "CREATE INDEX IF NOT EXISTS ix_appevents_job ON application_events(job_id, id)",
 ]
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
@@ -86,6 +90,9 @@ _DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineerin
 _REMOTE_RX = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere", re.I)
 _MAX_EVENTS = 5000
 _MAX_ATTEMPTS = 5000
+_MAX_APP_EVENTS = 20000
+_MAX_APP_EVENTS_PER_JOB = 200
+_MAX_EVENT_DATA = 40000
 _UNUSUAL_REASON = '%"unusual title: description needed"%'
 _UNUSUAL_WHERE = "tier='other' AND needs_description=1 AND state != 'dismissed' AND reasons LIKE ?"
 
@@ -388,6 +395,9 @@ class Store:
         if changed:
             db.execute("UPDATE jobs SET state='dismissed', dismissed_from=?, dismiss_reason=? WHERE id=?",
                        (job["state"], reason, job_id))
+            self._add_event_locked(db, job_id, "you", "not_interested",
+                                   "marked not interested" + (": " + dict(NOT_INTERESTED_REASONS)[reason].lower() if reason else ""),
+                                   {"reason": reason})
         elif reason and not job["dismiss_reason"]:
             db.execute("UPDATE jobs SET dismiss_reason=? WHERE id=?", (reason, job_id))
         last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
@@ -419,6 +429,7 @@ class Store:
                 return False
             back = job["dismissed_from"] if job["dismissed_from"] in JOB_STATES and job["dismissed_from"] != "dismissed" else "seen"
             db.execute("UPDATE jobs SET state=?, dismissed_from='', dismiss_reason='' WHERE id=?", (back, int(job_id)))
+            self._add_event_locked(db, int(job_id), "you", "restored", f"restored to {back}", {"state": back})
             last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
             if last is not None and last["status"] == "NOT_INTERESTED":
                 prev = db.execute("SELECT status, note, screenshot FROM applications WHERE job_id=? AND status != 'NOT_INTERESTED' "
@@ -717,6 +728,7 @@ class Store:
                 db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
                            (jid, "ERROR", note, "", _now()))
                 db.execute("UPDATE jobs SET app_status='ERROR', app_note=? WHERE id=?", (note, jid))
+                self._add_event_locked(db, jid, "server", "released", note, {"status": "ERROR"})
                 released.append(jid)
         if released:
             try:
@@ -751,8 +763,9 @@ class Store:
                 "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)").fetchone()[0]
 
     # ------------------------------------------------------------------------------------------------ applications
-    def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "") -> None:
-        """Append a history row for the job's application and refresh the tracker CSV (next to the database file)."""
+    def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "", via: str = "server") -> None:
+        """Append a history row for the job's application, record it in the application log (`via`: server, extension or you)
+        and refresh the tracker CSV (next to the database file)."""
         if status not in APP_STATUSES:
             raise ValueError(f"status must be one of {APP_STATUSES}, got {status!r}")
         with self._tx() as db:
@@ -764,6 +777,8 @@ class Store:
             db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
                        (job_id, status, (note or "")[:2000], screenshot or "", _now()))
             db.execute("UPDATE jobs SET app_status=?, app_note=? WHERE id=?", (status, (note or "")[:2000], job_id))
+            self._add_event_locked(db, job_id, via, record.status_kind(status, note), record.status_text(status, note),
+                                   {"status": status})
         try:
             self.export_tracker_csv()
         except OSError:
@@ -793,6 +808,48 @@ class Store:
             rows = self._conn.execute("SELECT status, note, screenshot, time FROM applications WHERE job_id=? ORDER BY id DESC "
                                       "LIMIT ?", (int(job_id), max(0, int(limit)))).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def _add_event_locked(db: sqlite3.Connection, job_id: int, via: str, kind: str, text: str = "",
+                          data: Optional[Dict[str, Any]] = None) -> None:
+        """One application-log row inside an open transaction; the log keeps the newest _MAX_APP_EVENTS_PER_JOB rows per job and
+        the newest _MAX_APP_EVENTS overall. `via` and `kind` must come from record.VIAS and record.KINDS."""
+        if via not in record.VIAS:
+            raise ValueError(f"via must be one of {record.VIAS}, got {via!r}")
+        if kind not in record.KINDS:
+            raise ValueError(f"kind must be one of {record.KINDS}, got {kind!r}")
+        blob = json.dumps(data or {}, ensure_ascii=False, separators=(",", ":"))
+        if len(blob) > _MAX_EVENT_DATA:
+            blob = '{"truncated":true}'
+        cur = db.execute("INSERT INTO application_events(job_id, time, via, kind, text, data) VALUES(?,?,?,?,?,?)",
+                         (job_id, _now(), via, kind, record.clean(text), blob))
+        db.execute("DELETE FROM application_events WHERE id <= ?", (cur.lastrowid - _MAX_APP_EVENTS,))
+        db.execute("DELETE FROM application_events WHERE job_id = ? AND id <= (SELECT id FROM application_events WHERE job_id = ? "
+                   "ORDER BY id DESC LIMIT 1 OFFSET ?)", (job_id, job_id, _MAX_APP_EVENTS_PER_JOB))
+
+    def add_application_event(self, job_id: int, via: str, kind: str, text: str = "", data: Optional[Dict[str, Any]] = None) -> None:
+        """Append one row to a job's application log (what happened, newest last). `via` is server, extension or you; `kind` is
+        one of record.KINDS; `text` is one plain sentence; `data` a small JSON object (answer rows, a confirmation address).
+        Nothing sensitive may be passed in: see record.py. Raises ValueError for an unknown job, via or kind."""
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE id=?", (int(job_id),)).fetchone() is None:
+                raise ValueError(f"unknown job id {job_id}")
+            self._add_event_locked(db, int(job_id), via, kind, text, data)
+
+    def application_events(self, job_id: int) -> List[Dict[str, Any]]:
+        """The application log of one job, oldest first: {id, time, via, kind, text, data}. Empty for an unknown job."""
+        with self._lock:
+            rows = self._conn.execute("SELECT id, time, via, kind, text, data FROM application_events WHERE job_id=? ORDER BY id",
+                                      (int(job_id),)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["data"] = json.loads(d["data"])
+            except ValueError:
+                d["data"] = {}
+            out.append(d)
+        return out
 
     def applications_today(self) -> int:
         """Jobs filled, submitted or submitted-unconfirmed today (local date): what the daily auto-apply cap counts."""
@@ -826,19 +883,22 @@ class Store:
         return out
 
     def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
-        """Write every application event (oldest first) as CSV: time, company, title, location, url, fit, status, note."""
+        """Write every application row (oldest first) as CSV: time, company, title, location, url, fit, status, note, last_event (the
+        text of the job's newest application-log entry)."""
         out = Path(path) if path else self.path.parent / paths.tracker_csv_path().name
         with self._csv_lock:    # one export at a time: the newest snapshot is always the one left on disk
             with self._lock:
                 rows = self._conn.execute(
                     "SELECT a.time, j.company, j.title, j.location, COALESCE(NULLIF(j.apply_url,''), j.url) AS url, j.tier, "
-                    "a.status, a.note FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
+                    "a.status, a.note, COALESCE((SELECT text FROM application_events e WHERE e.job_id = a.job_id "
+                    "ORDER BY e.id DESC LIMIT 1), '') AS last_event FROM applications a JOIN jobs j ON j.id = a.job_id "
+                    "ORDER BY a.id").fetchall()
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_name(f"{out.name}.{threading.get_ident()}.tmp")
             try:
                 with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f)
-                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note"])
+                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note", "last_event"])
                     for r in rows:
                         # neutralise spreadsheet formula injection from job titles/notes written by third parties
                         w.writerow([("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c

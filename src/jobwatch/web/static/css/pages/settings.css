@@ -95,4 +95,29 @@
     font-size: var(--t-s);
     font-weight: 560;
   }
+
+  /* where jobwatch applies: the sentence for today's settings, the Needs you summary and the job detail line */
+  .sites__now {
+    max-inline-size: var(--prose);
+    margin-block-end: var(--s-4);
+    padding: var(--s-3) var(--s-4);
+    border-inline-start: 3px solid var(--ink);
+    background: var(--sunken);
+    font-size: var(--t-s);
+  }
+
+  #sites .ledger td { vertical-align: top; }
+  #sites .ledger td:nth-child(3), #sites .ledger td:nth-child(4) { min-inline-size: 16rem; }
+
+  .needs__sites { margin-block-end: var(--s-4); }
+
+  .job-detail__site {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    margin-block-end: var(--s-4);
+    color: var(--ink-2);
+    font-size: var(--t-s);
+  }
 }

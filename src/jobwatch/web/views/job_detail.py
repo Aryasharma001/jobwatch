@@ -7,16 +7,18 @@ takes that element out of this page and swaps it into [data-region="detail"]). T
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
-from ..ui.components import (actions, external_link, fit_meter, post_form, reject_menu, restore_button, section, stamp,
-                             state_stamp, status_stamp, tier_stamp, verdict_note, verdict_stamp)
+from ... import sites
+from ..ui.components import (STATUS_LABELS, Column, actions, external_link, fit_meter, ledger, post_form, reject_menu,
+                             restore_button, section, stamp, state_stamp, status_stamp, tier_stamp, verdict_note, verdict_stamp)
 from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
 from ._ext import ExtState, send_control
 from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips
+from .settings import level_stamp
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
 STATUS_HINTS = {"UNCONFIRMED": UNCONFIRMED_HINT,
@@ -35,6 +37,26 @@ class TimelineEntry:
 
 
 @dataclass(frozen=True)
+class LogEntry:
+    time: str
+    via: str                 # server | extension | you
+    kind: str                # record.KINDS
+    text: str = ""
+    url: str = ""            # the confirmation page's host and path, when the entry has one
+
+
+@dataclass(frozen=True)
+class SentRow:
+    label: str
+    source: str = ""
+    basis: str = ""
+    answer: str = ""         # empty for a sensitive question: its value is never stored
+    filled: bool = False
+    verified: Optional[bool] = None
+    sensitive: bool = False
+
+
+@dataclass(frozen=True)
 class JobDetail:
     job: JobRow
     now: float
@@ -42,6 +64,8 @@ class JobDetail:
     timeline: Tuple[TimelineEntry, ...] = ()          # newest first
     related: Tuple[JobRow, ...] = ()                  # other openings at the same company
     ext: ExtState = ExtState()                        # the browser extension's view of this job
+    log: Tuple[LogEntry, ...] = ()                    # the application log, oldest first
+    sent: Tuple[SentRow, ...] = ()                    # "what was sent": the rows of the newest answer summary
 
 
 def _when(iso: str) -> str:
@@ -72,6 +96,12 @@ def _actions(ctx: Ctx, j: JobRow) -> Markup:
         post_form(ctx, nxt + ("/seen" if saved else "/saved"), "Unsave" if saved else "Save", nxt, kind="ghost",
                   icon_name="bookmark", extra_class="is-on" if saved else ""),
         restore_button(ctx, j.id, j.title, j.company, nxt) if dismissed else reject_menu(ctx, j.id, j.title, j.company, nxt))
+
+
+def _site(j: JobRow) -> Markup:
+    row = sites.for_job({"source": j.source, "url": j.url})
+    return el("p", "How jobwatch handles this site: ", level_stamp(row.level), " ", el("a", "See all sites", href="/settings#sites"),
+              class_="job-detail__site")
 
 
 def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
@@ -112,6 +142,65 @@ def _timeline(t: Tuple[TimelineEntry, ...]) -> Markup:
     return section("Application", el("ol", rows, class_="timeline", aria_label="Application history, newest first"), id="jd-app")
 
 
+def headline(status: str, log: Tuple[LogEntry, ...], note: str = "") -> str:
+    """One line on what the application came to, in the words of the status stamps (STATUS_LABELS)."""
+    if not status:
+        return "Not applied yet"
+    kinds = [e.kind for e in log]
+    if status == "SUBMITTED":
+        if "submitted" not in kinds:
+            return "Submitted. No log was kept for this one."
+        last = len(kinds) - 1 - kinds[::-1].index("submitted")
+        return "Submitted and confirmed" if "confirmation" in kinds[last:] else "Submitted, no confirmation seen"
+    if status == "UNCONFIRMED":
+        return "Submitted, no confirmation seen"
+    if status == "NEEDS_HUMAN":
+        return "Not submitted: needs you"
+    why = STATUS_LABELS.get(status, status).lower()
+    return "Not submitted: " + why + (" (%s)" % note[:120] if note and status in ("ERROR", "SKIPPED", "NO_BROWSER") else "")
+
+
+def _kind(kind: str) -> str:
+    return kind.replace("_", " ")
+
+
+def _verified(r: SentRow) -> str:
+    if not r.filled:
+        return "-"
+    return "not checked" if r.verified is None else ("yes" if r.verified else "no")
+
+
+def _sent(rows: Tuple[SentRow, ...]) -> Markup:
+    if not rows:
+        return Markup("")
+    table = [[r.label,
+              el("span", "not stored", class_="is-missing", title="Sensitive answers are never kept") if r.sensitive
+              else (r.answer or el("span", "-", class_="is-missing")),
+              r.source, r.basis, "yes" if r.filled else "no",
+              _verified(r)] for r in rows]
+    return el("div", el("h3", "What was sent", class_="record__sub"),
+              ledger([Column("Question"), Column("Answer"), Column("Source"), Column("Basis"), Column("Filled"), Column("Verified")],
+                     table, "What was sent in the newest answer summary"), class_="record__sent")
+
+
+def _record(vm: JobDetail) -> Markup:
+    note = vm.timeline[0].note if vm.timeline else ""
+    line = headline(vm.job.app_status, vm.log, note)
+    ok = line == "Submitted and confirmed"
+    items = []
+    for e in vm.log:
+        items.append(el("li", el("time", _when(e.time), datetime=e.time[:19], class_="timeline__when"),
+                        el("div", el("p", el("span", e.via), el("span", _kind(e.kind), class_="record__kind"),
+                                     class_="record__tags"),
+                           el("p", e.text, class_="timeline__note") if e.text else None,
+                           el("p", e.url, class_="timeline__hint") if e.url else None, class_="timeline__body"),
+                        class_="timeline__item"))
+    body = el("ol", items, class_="timeline", aria_label="What happened, oldest first") if items else el(
+        "p", "Nothing has been logged for this job yet.", class_="note")
+    return section("What happened", el("p", line, class_="record__headline" + (" is-ok" if ok else ""), role="status"), body,
+                   _sent(vm.sent), id="jd-log")
+
+
 def _description(text: str) -> Markup:
     body = (el("div", text[:DESC_LIMIT], class_="job-detail__desc") if text.strip()
             else el("p", "The description has not been fetched yet. Open the posting to read it.", class_="note"))
@@ -128,7 +217,8 @@ def _related(j: JobRow, rel: Tuple[JobRow, ...]) -> Markup:
 
 def article(ctx: Ctx, vm: JobDetail) -> Markup:
     j = vm.job
-    return el("article", _head(j, vm.now), _actions(ctx, j), _extension(ctx, j, vm.ext), _why(j), _timeline(vm.timeline), _description(vm.description),
+    return el("article", _head(j, vm.now), _actions(ctx, j), _site(j), _extension(ctx, j, vm.ext), _why(j), _timeline(vm.timeline), _record(vm),
+              _description(vm.description),
               _related(j, vm.related), id="job-detail", class_="job-detail", aria_labelledby="job-detail-title")
 
 

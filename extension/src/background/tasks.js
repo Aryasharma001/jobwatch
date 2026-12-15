@@ -65,9 +65,10 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     await session.set({ outbox: left });
   }
 
-  async function finish(task, stage, note, { confirmation = false, detail = null } = {}) {
+  async function finish(task, stage, note, { confirmation = false, detail = null, proof = null } = {}) {
     const counts = detail && Array.isArray(detail.unconfirmed) ? { detail: { filled: detail.filled, unconfirmed: detail.unconfirmed.length } } : {};
-    await sendResult({ job_id: task.job.id, stage, note, confirmation, ...counts });
+    const seen = stage === "submitted" && (proof?.text || proof?.url) ? { confirmation_text: proof.text, final_url: proof.url } : {};
+    await sendResult({ job_id: task.job.id, stage, note, confirmation, ...counts, ...seen });
     await session.set({ last: { job: jobView(task.job), stage, note, confirmation, detail, at: now() } });
     await session.remove(["task", "resume"]);
     // A tab handed back to the user is where they type the answers Jobwatch may offer to remember (with their approval).
@@ -229,7 +230,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
         return { ok: true };
       }
       if (!FINAL_STAGES.includes(report.stage)) return { ok: false };
-      await finish(task, report.stage, report.note, { confirmation: report.stage === "submitted" && report.confirmation, detail: report.detail });
+      await finish(task, report.stage, report.note, { confirmation: report.stage === "submitted" && report.confirmation, detail: report.detail, proof: report.proof });
       return { ok: true, final: true };
     },
 

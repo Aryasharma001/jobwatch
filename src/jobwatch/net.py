@@ -325,6 +325,30 @@ def http_get(url: str, timeout: float = 30, retries: int = 3, headers: Optional[
     return _request(url, None, timeout, retries, headers)
 
 
+PROBE_MAX_BYTES = 1_000_000
+
+
+def probe(url: str, timeout: float = 10) -> Tuple[int, str, str]:
+    """One GET, no retry, no redirect followed: (HTTP status, the redirect target or `url`, the first PROBE_MAX_BYTES of the body
+    as text). Any status is answered, 4xx and 5xx included; the target check and the per-host spacing are the ones every other
+    request uses. Raises HttpError(BLOCKED) for a refused target and the network error for anything that did not answer."""
+    _check_target(url, "target")
+    _space(url)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_ssl_ctx()))
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html, */*;q=0.5"})
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return r.status, url, r.read(PROBE_MAX_BYTES).decode(r.headers.get_content_charset() or "utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(PROBE_MAX_BYTES).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        where = e.headers.get("Location") if e.code in _REDIRECT_CODES and e.headers is not None else None
+        e.close()
+        return e.code, urljoin(url, where.strip()) if where else url, body
+
+
 def http_post_json(url: str, payload: dict, timeout: float = 30, retries: int = 3) -> str:
     return _request(url, json.dumps(payload).encode(), timeout, retries, None)
 

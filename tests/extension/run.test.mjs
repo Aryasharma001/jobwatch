@@ -70,6 +70,8 @@ test("happy path: plan, fill every field, re-scan, submit, see the confirmation"
   await h.run();
   assert.deepEqual(h.reports.map((r) => r.stage), ["filled", "submitted"]);
   assert.equal(h.final().confirmation, true);
+  assert.match(h.final().proof.text, /thank you|submitted|received|sent/i);
+  assert.ok(h.final().proof.text.length <= 300);
   assert.equal(h.final().detail.filled, 10);
   assert.equal(h.planBodies.length, 1);
   const body = h.planBodies[0];
@@ -119,6 +121,7 @@ test("no confirmation within the bounded wait reports submitted with confirmatio
   const h = harness(doc, { plans: [{ fills: FULL_FILLS, submit_allowed: true }] });
   await h.run();
   assert.deepEqual([h.final().stage, h.final().confirmation], ["submitted", false]);
+  assert.equal(h.final().proof.text, "", "no confirmation: no wording is claimed");
 });
 
 test("a required field whose value does not stick blocks submission", async () => {

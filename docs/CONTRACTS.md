@@ -42,6 +42,9 @@ Behaviour (port from legacy `http()`): urllib + gzip; certificate fallback chain
 -> certifi/system bundle -> **curl fallback** (`curl.exe` on Windows, uses the OS certificate store) when Python cannot verify
 certificates; `JOBWATCH_FORCE_CURL=1` forces curl (used in tests). Retries with backoff on network/5xx/429.
 Polite: a per-host minimum spacing of 0.2s between requests.
+`probe(url, timeout=10) -> (status, location or url, text)`: one GET with no retry and no redirect followed, any status answered (4xx and 5xx
+included), body capped at `PROBE_MAX_BYTES`; the same address check (public hosts only, never an off-limits site) and per-host spacing as every
+other request. Used by `guards.py` to see whether a posting is still open.
 
 ## db.py (core): `Store`
 ```python
@@ -62,9 +65,13 @@ class Store:
     def set_job_state(self, job_id: int, state: str)       # one of models.JOB_STATES
     def update_description(self, job_id: int, text: str, fit: Fit | None = None)
     # applications
-    def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "") -> None  # appends history, tracker row
+    def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "", via: str = "server") -> None
+        # appends history + one application-log event (see "Per-application record"), refreshes the tracker CSV
+    def add_application_event(self, job_id, via, kind, text="", data=None) -> None     # the application log
+    def application_events(self, job_id) -> list[dict]                                 # oldest first: id, time, via, kind, text, data
     def list_applications(self, status=None) -> list[dict]; def applications_today(self) -> int
-    def export_tracker_csv(self, path: Path | None = None) -> Path    # columns: time, company, title, location, url, fit, status, note
+    def export_tracker_csv(self, path: Path | None = None) -> Path
+        # columns: time, company, title, location, url, fit, status, note, last_event (text of the job's newest log event)
     # settings + events
     def get_setting(self, key, default=None); def set_setting(self, key, value)    # JSON-serialisable values
     def log_event(self, level: str, message: str); def recent_events(self, n=100) -> list[dict]
@@ -730,3 +737,97 @@ Resolver rules (every guard before them is unchanged; any conflict or ambiguity 
   month and year as the label's format (`MM/YYYY`); "School" means university. GPA stays human.
 - Languages: a language multiselect picks the listed languages; "do you speak X (at business level)" is Yes for a listed language
   and No only when the question asks for business or professional fluency. A level question stays human.
+
+## Where jobwatch applies (sites.py)
+```
+# sites.py (pure; nothing is typed by hand except display names, so the table cannot drift from the code)
+# SiteRow(key, label, level, how, notes, sources=())   frozen dataclass
+# LEVELS = APPLIES "Applies by itself" | FILLS "Fills the form, you submit" | ALERT "Alert only: you apply"
+#          | STOPS "Stops for you" | NEVER "Never touched"
+# site_levels() -> List[SiteRow]    static: what jobwatch CAN do, ordered by level then label. Derived from:
+#   one row per sources.ATS vendor: level from apply.runner.preflight(<posting of that source>) and the source's INFO.applyable
+#     (verdict "auto" + applyable -> APPLIES; "assist" (runner.ASSIST_ONLY_SOURCES) -> FILLS; anything else -> ALERT, with the
+#     runner._ALERT_SOURCES reason in notes). Feeds (sources.FEEDS) are one grouped ALERT row, leveled the same way.
+#   runner-only hard-stop vendors (runner._ALERT_SOURCES keys that are not a source, runner._ALERT_HOSTS rules not already named
+#     by a row) -> one ALERT row each
+#   NEVER: one row, the unique values of sources._common.OFF_LIMITS ("their terms forbid automation")
+#   STOPS: rules rows from the gates that exist: ext.plan CAPTCHA_REASON / CODE_REASON (guarded by ext.reasons codes), the account
+#     walls in runner._ALERT_SOURCES, and the resolver's own wording for an essay and a file upload it cannot answer
+# for_job(job) -> SiteRow           one job's site: NEVER for a deny-listed link, the vendor's row for its source (ALERT when the
+#                                   job's own page is on a hard-stop host), an ALERT row for a source it does not know
+# level_counts(rows), summary(rows) -> "4 sites apply by itself, 1 fills and hands off, 17 alert only."
+# right_now(mode, browser_missing, ext_health) -> one sentence: the apply mode (off|review|auto), a missing browser and the
+#   extension's state (engine.ext_health) read together
+# Pages: Settings section #sites ("Where jobwatch applies": right-now line, then the ledger with a text stamp per level),
+#   Needs you one-line summary linking to /settings#sites above the queues, job detail line
+#   "How jobwatch handles this site: <level>".
+# tests/core/test_sites.py fails when APPLY_SOURCES, an `applyable` flag, ASSIST_ONLY_SOURCES, the runner's hard-stop lists or
+#   OFF_LIMITS change without the rows following, and checks the extension's deny list and gates against the same lists.
+```
+
+## Per-application record (schema v7; owner: core, written by applyqueue, apply/runner, ext/outcome)
+What happened to one application, shown on the job detail page under "What happened" and "What was sent". Table
+`application_events(id, job_id -> jobs ON DELETE CASCADE, time, via, kind, text, data JSON)`, index `(job_id, id)`, `CREATE IF NOT
+EXISTS` (a v6 database gains it on open, nothing is back-filled). The newest 200 rows per job and the newest 20000 overall are kept,
+trimmed on every insert. `data` over 40000 characters is replaced by `{"truncated": true}`.
+```
+Store.add_application_event(job_id, via, kind, text="", data=None)   # ValueError for an unknown job, via or kind; text is cut to 500
+Store.application_events(job_id) -> [{id, time, via, kind, text, data}]       # oldest first
+via  in server | extension | you
+kind in queued started opened filled answer_summary needs_you blocked submitted confirmation unconfirmed failed skipped
+        not_interested restored released                                        (record.KINDS)
+```
+Written automatically: `set_application` adds one event per row it writes (queued, needs_you, filled, submitted, unconfirmed, failed,
+skipped, not_interested; an ERROR note starting "not started" is `released`), unless its dismissed-job guard ignores the row (then
+nothing is logged). `reject_job` adds not_interested and `restore_job` restored (via you); `reset_stale_queued` adds released.
+Written by the paths that hold the data: `started` and `answer_summary` (applyqueue, server runner), `opened` (runner, extension),
+`answer_summary` and `confirmation` (runner, extension), `blocked` (the submit-time re-check: `add_application_event(job_id,
+"server", "blocked", reason)`). A runner reports through `run_apply(..., on_record=cb)`, `cb("opened", {url})`, `cb("answers",
+rows)`, `cb("confirmation", {text, url})`; the extension sends `confirmation_text` and `final_url` with a confirmed `submitted`
+result. An `answer_summary` is written just before the status event it belongs to, a `confirmation` just after the `submitted` one.
+`answer_summary` data is `{"rows": [row, ...]}`, at most 80 rows, built only by `record.answer_row`/`record.missing_row`:
+`{label, source (profile|saved rule|resume|page hint|needs you|...), basis, answer, filled, verified (true|false|null), sensitive}`.
+A `confirmation` event keeps the first 300 characters of the confirmation wording as `text` and `data.url` as host + path (no query
+string, fragment or credentials); an unconfirmed submission is logged as `unconfirmed` with text "no confirmation seen".
+
+Privacy rule (record.py is the only place that applies it): the record is local and holds no password, token or resume text. For a
+question about demographics, disability, veteran status, work authorisation, sponsorship, pay, consent or a credential
+(`record.sensitive_category`, judged from the label and from the provenance text) only the label, the source and the category name
+(as `basis`) are stored: never the answer, never the provenance text, which can quote it. Every other answer is stored cut to 120
+characters; a file is stored by name, never by content or path. Verification of a server-filled row is the runner's read-back; the
+extension reports only a count, so its filled rows are `verified: true` when no field was unconfirmed and `null` otherwise.
+
+Job detail headline (`views/job_detail.headline`, same words as `STATUS_LABELS`): "Submitted and confirmed" (SUBMITTED with a
+`confirmation` event after the newest `submitted` event), "Submitted, no confirmation seen" (UNCONFIRMED, or SUBMITTED without one),
+"Not submitted: needs you", "Not submitted: <status label in lower case>" (+ the note for error, skipped and no browser), "Not
+applied yet". A SUBMITTED job with no log at all (recorded before v7) says so instead of claiming a confirmation.
+
+## Submit-time re-check (`guards.py`)
+`recheck(job, profile, answers, now, fetch_live=None, *, store=None, auto=False, live=True, page_text="") -> Verdict(ok, code, reason)`.
+`job` is a `Store.get_job` row read just now, `profile` the saved profile read just now. It runs (a) when an apply worker takes a job
+(`ApplyWorker._do`, before the form is read), (b) once more right before the Submit click (`run_apply(pre_submit=...)`, called with the page
+text the browser shows) and (c) in `POST /api/ext/plan` (`live=False`). The first failing check wins; a check that cannot be made (no
+store, the scorer or the network failed) never blocks.
+
+1. the job's own state and latest row, always: `not_interested` (state dismissed, or latest row NOT_INTERESTED), `applied_by_hand`
+   (state applied_manually), `already_applied` (latest row SUBMITTED or UNCONFIRMED). Nothing is recorded: the job has its final say.
+2. the fit, only for jobs the engine queued (`auto`; a job you sent yourself is yours to decide) and with a store: the stored row is scored
+   again with the saved profile by the scorer queueing uses (`engine.refit`) and tested by the test queueing uses (`engine.auto_fit_block`).
+   Codes `location_mismatch`, `excluded_word`, `seniority_mismatch`, `role_mismatch` (the first reason of the fit names the gate; the
+   words come from `matching.score`), `tier_dropped` (only strong jobs are applied to automatically), `score_below_min`
+   (below `profile.auto_min_score`). Recorded as SKIPPED with the reason as the note.
+3. the company, same conditions: `company_suppressed` (SKIPPED) and `company_cooldown` (NEEDS_HUMAN: a person may still decide), from
+   `engine.company_block`, which is `_Pacer.company_why_not` with the cooldown counting only OTHER jobs of the company whose latest row is
+   SUBMITTED or UNCONFIRMED (the job's own queued row, or another job that merely waits, never cools it).
+4. the posting, always: `posting_closed` (SKIPPED, note "posting is closed", and the job is set to the existing state `dismissed` so it
+   leaves Top fits and every queue). With `page_text` it reads that text; else, when `live`, it asks `posting_state(url)`: one
+   `fetch_live(url) -> (status, final url, text)` (default `net.probe`) of the job's apply address (else its listing address), kept 10
+   minutes per address. HTTP 404/410, or a closed-posting phrase in the visible text (`guards.CLOSED_PHRASES`, scripts and styles ignored), is
+   closed. Any other status, a network error, a redirect (not followed by `net.probe`; one reported by an injected fetch to another host or
+   to a login path) or a page without a phrase is live or unknown, and unknown never blocks and is cached too.
+
+`status_for(code)` gives the status a failure is recorded as. The worker writes the row (SKIPPED or NEEDS_HUMAN, never over a final row),
+logs the reason, releases the slot and the lane refills as after any finished job. Extension plan: a failure answers
+`{"verdict": "alert", "submit_allowed": false, "reason": <reason>, "fills": [], "missing": []}`, so the extension stops without filling and
+reports the reason; that row is NEEDS_HUMAN through the extension's normal result report, not SKIPPED. Known gap: the extension does not send
+the page text, so a closed posting is not detected on the extension path.

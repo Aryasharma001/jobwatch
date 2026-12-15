@@ -288,6 +288,12 @@
   .timeline__note { color: var(--ink-2); font-size: var(--t-s); overflow-wrap: anywhere; }
   .timeline__hint { color: var(--ink-3); font-size: var(--t-s); }
 
+  .record__headline { font-weight: 600; margin-block-end: var(--s-3); &.is-ok { color: var(--fit-strong); } }
+  .record__tags { display: flex; gap: var(--s-2); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
+  .record__kind { color: var(--ink-2); }
+  .record__sent { margin-block-start: var(--s-5); }
+  .record__sub { margin-block-end: var(--s-2); font-size: var(--t-s); }
+
   .job-detail__desc {
     max-width: var(--prose);
     color: var(--ink);

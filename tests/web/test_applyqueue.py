@@ -192,7 +192,7 @@ class UnattendedLaneTests(QueueBase):
         early_tie = self.strong(4, "Example Labs", score=80, posted=f"{day}T09:00:00Z")
         date_only = self.strong(5, "Sample Co", score=99, posted=day)
         seen_now = self.strong(6, "Vandelay Industries", score=10, posted="")
-        seen_long_ago = self.strong(7, "Globex", title="Backend Developer", score=99, posted="")
+        seen_long_ago = self.strong(7, "Soylent Corp", title="Backend Developer", score=99, posted="")
         with self.store._tx() as db:
             db.execute("UPDATE jobs SET first_seen=? WHERE id=?",
                        ((datetime.now() - timedelta(days=10)).isoformat(timespec="seconds"), seen_long_ago))

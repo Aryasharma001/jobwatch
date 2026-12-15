@@ -250,8 +250,8 @@ def journey(store, profile) -> dict
 #  "ready_to_apply": bool,               # every checklist item ok and mode != "off"
 #  "apply": {"started": bool, "queued": int, "done_today": int, "cap": int}}
 def start_initial_apply(store, profile, *, limit: int | None = None) -> dict
-# -> {"queued": int, "reason": str}. Queues the best strong, applyable, not-yet-applied, not-dismissed jobs (score desc) up to the
-# remaining daily cap (`profile.max_apply_per_day - applications_today - pending`) and `limit`. `auto_submit` follows the profile
+# -> {"queued": int, "reason": str}. Queues the best strong, applyable, not-yet-applied, not-dismissed jobs (score desc) scoring at
+# least `profile.auto_min_score`, up to the room in the apply queue (see "Apply queue model") and `limit`. `auto_submit` follows the profile
 # mode ("auto" -> True, "review" -> False = fill and wait for the human). Refuses (queued 0 + reason) when mode == "off" or the
 # checklist is incomplete. Idempotent: never queues a job that already has an application row or is already queued. Sets settings
 # key "initial_apply_started".
@@ -354,8 +354,8 @@ Read `forms.py`, `resolver.py`, `runner.py`, `answers.py` and the existing fixtu
 6. Everything unit-tested with fixtures and the strict fake Playwright already in `tests/apply/`; real-browser tests remain gated by `JOBWATCH_BROWSER=1`.
 
 ## Round 3b (after 3a; engine agent then web agent)
-* **Engine**: `apply_rank(row)` = relevance and recency: strong tier first, then by `score * 0.6 + recency * 0.4` (newest posted first
-  within equal relevance); used by `start_initial_apply` and by the auto-apply of newly found jobs. Per-company cooldown (default 1
+* **Engine**: `apply_order_key(row)` = best fit score first, then the newest posting (the earlier `apply_rank` was removed); used by
+  `start_initial_apply` and by the auto-apply of newly found jobs. Per-company cooldown (default 1
   application per company per 7 days, setting `company_cooldown_days`), de-duplication of the same job across boards (company +
   normalised title + location), randomised gaps between applications (setting `apply_gap_seconds`, default 20-60 s), daily cap.
   Preflight verdict stored per job; `alert` verdicts raise a loud "apply now" alert with the deep link, `assist` goes to Needs you
@@ -373,9 +373,9 @@ returns SKIPPED+deep link for `alert`; new status `UNCONFIRMED`; NEEDS_HUMAN not
 `sources.off_limits_site(text) -> str`; `fetch_market_feeds(profile, on_error=None)`.
 ```python
 # engine.py (engine agent)
-def apply_rank(row: dict, now: float | None = None) -> float
-    # higher is better; strong tier always outranks stretch; inside a tier: 0.6*score/100 + 0.4*recency (1.0 = posted today, decays
-    # to ~0 after 30 days; unknown posted = 0.3). Used by start_initial_apply and by every auto-apply queueing decision.
+def apply_order_key(row: dict) -> tuple
+    # ascending sort key: (-score, -posting time (first_seen when unknown), id). Used by start_initial_apply and by every auto-apply
+    # queueing decision.
 def add_leads(store, profile, blob: str) -> list[dict]
     # one dict per lead from sources.parse_leads(blob): {"lead": str, "status": "found"|"not_found"|"off_limits"|"error",
     #  "site": str ("LinkedIn"... when off_limits), "message": str (plain sentence for the user),
@@ -397,7 +397,7 @@ Engine behaviour: store the preflight verdict and reason per job in new jobs col
 backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs
 using `preflight(job)` and refine with `preflight(job, plan)` after a form is read. Auto-queueing (`start_initial_apply` and new-job
 auto-apply) skips `alert` verdicts, skips companies applied within `company_cooldown_days`, skips duplicates of the same job on
-another board (company + normalised title + location), orders by `apply_rank`, and spaces runs with a random gap in
+another board (company + normalised title + location), orders by `apply_order_key`, and spaces runs with a random gap in
 [apply_gap_min, apply_gap_max] seconds (use an injectable sleep/rng so tests are instant). `alert` verdict + tier strong raises the
 loud "apply now" alert with the deep link; `UNCONFIRMED` raises a soft "check this application" alert and is counted in stats;
 `NEEDS_HUMAN` alerts include the categories.
@@ -417,16 +417,17 @@ by category (captcha, code, essay, unknown question, other) with the reason text
 
 ## Auto mode: parallel unattended applying (engine + apply runner)
 Auto mode starts applying as soon as it is enabled (the web layer calls `kick_auto_apply` on profile save), after every market
-sweep and at the end of every watch cycle. Order everywhere: newest posting time first (first_seen when unknown), then best fit
-score (`engine.apply_order_key`); a job found later is placed by its posting time among the waiting ones. Only strong jobs are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
+sweep and at the end of every watch cycle. Order everywhere: best fit score first, then the newest posting time (first_seen when
+unknown) (`engine.apply_order_key`); a job found later is placed by that order among the waiting ones, so a new 98 starts before a
+waiting 87. Only strong jobs scoring at least `profile.auto_min_score` (default 70, 40-100) are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
 when every required question is answered and filled, never on a CAPTCHA.
 ```python
 # engine.py
 def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None = 2.0, limit: int | None = None) -> dict
     # -> {"queued": int, "reason": str, "started": bool}. Off -> refused (started False); checklist incomplete -> refused with the
-    # missing items; Review -> queues to the visible assist lane (like start_initial_apply); Auto -> queues every eligible waiting
-    # strong job (apply_candidates, alert verdicts / company cooldown / cross-board duplicates skipped, daily cap) newest first
-    # on the unattended lane; an "assist" verdict is recorded NEEDS_HUMAN at once without a worker. Bounded retry: a job whose
+    # missing items; Review -> queues to the visible assist lane (like start_initial_apply); Auto -> queues the best eligible waiting
+    # strong jobs (apply_candidates with a LIMIT, alert verdicts / company cooldown / cross-board duplicates skipped) best fit first
+    # on the unattended lane, up to AUTO_QUEUE_CAP in flight, and nothing while Needs you holds NEEDS_QUEUE_CAP jobs; an "assist" verdict is recorded NEEDS_HUMAN at once without a worker. Bounded retry: a job whose
     # latest result is ERROR / NO_BROWSER is queued again at most APPLY_RETRIES (2) more times, RETRY_BACKOFF_S (10 min) apart;
     # NEEDS_HUMAN and SKIPPED never. Runs in a background thread and waits at most `wait` s (None = inline); started True = the
     # queueing pass ran or is still running. Lock-protected, idempotent, sets "initial_apply_started" when it queued anything.
@@ -442,15 +443,50 @@ def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button:
 
 # applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
 APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui") -> bool
-    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, a heap on apply_order_key (newest posting
+    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, a heap on apply_order_key (best fit
     # first). Everything else -> ASSIST lane: one visible browser, FIFO, waits for the human. The two lanes never wait for each
     # other. Random gap apply_gap_min..max per thread between its consecutive automatic applications.
-    # Auto-refill: when a job ends and its lane has nothing waiting, one background pass calls engine.refill_queue.
+    # Auto-refill: whenever a slot frees (a job ends) or request_refill(store) is called (dismiss / applied by hand), one
+    # background pass calls engine.refill_queue.
     # Watchdog: each unattended job runs in its own thread; past JOB_TIMEOUT_S (setting apply_job_timeout_s, 30..3600, default
     # 300) it is recorded ERROR (so the bounded retry may pick it up), its slot goes to the next job, and its stop flag is set:
     # run_apply(should_stop=...) closes the browser at the next step or wait. The job is not queued again until its thread ended.
-APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane", "worker", "job_id", "label", "since", "detail"}],
-                   "lanes": {"unattended": {"running", "queued", "threads", "max_threads"}, "assist": {"running", "queued"}}}
+APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane", "worker", "job_id", "label", "since", "detail",
+                   "vendor", "resume_at" (only while pausing between applications)}],
+                   "lanes": {"unattended": {"running", "queued", "threads", "max_threads", "refilling", "cap", "hold"},
+                             "assist": {"running", "queued"}}}
+APPLY.live_ids() -> set[int]; APPLY.lane_load(lane) -> int; APPLY.release_orphans(store, older_than_s) -> list[int];
+APPLY.request_refill(store)
+
+## Apply queue model (queuesets.py, applyqueue.py, engine.py)
+* **One set of numbers.** `queuesets.queue_sets(store, live=None) -> QueueSets`, built from `Store.latest_applications()` (the latest
+  application row of every job joined with the job's state) and `ApplyWorker.live_ids()`. Needs you = latest row NEEDS_HUMAN and the job
+  not dismissed / applied by hand (jobs waiting on a resume suggestion or handed to the extension stay in), best fit first. Queued =
+  latest row QUEUED and live in this process. Stalled = latest row QUEUED but not live (listed as "Stalled", never counted as Queued).
+  The nav badge, `/api/status` `counts` (`needs_you`, `queued`, `running`), the Applications chips AND list (same snapshot: a chip's
+  number is the list's length), the Needs you page, the dashboard strip, Queues and funnel, `engine.queue_status`, `apply_stats` and
+  `journey` all read it. A NEEDS_HUMAN row of a dismissed or hand-applied job is shown nowhere in the tracker.
+* **Order.** Best fit score first, then the newest posting (first_seen when unknown), then id, in SQL (`apply_candidates`,
+  `score DESC, sort_date DESC, id DESC`) and in `engine.apply_order_key`. The per-company cooldown goes to the best-scoring role of a
+  company in a queueing pass. `Profile.auto_min_score` (default 70, 40-100; strong fits start at 70) is the lowest score applied to
+  automatically (`_may_auto_apply`, `apply_candidates(min_score=)`, the retry path).
+* **Sizes.** `AUTO_QUEUE_CAP = 50`: jobs waiting or running in the unattended lane (Review mode is also held to the daily cap, because
+  its forms open one at a time in your browser). `NEEDS_QUEUE_CAP = 50`: at that many jobs in Needs you nothing more is queued. The
+  daily cap is checked when a worker is about to take a job: over it the rows stay QUEUED and resume after midnight
+  (`lanes.unattended.hold`). A worker looks `LOOKAHEAD` entries deep for a job whose form vendor has fewer than `VENDOR_LIMIT` (2)
+  running. A slot freeing, a dismiss or "I applied" asks for a refill pass.
+* **Recovery.** `engine.recover_interrupted(store, older_than_s)` turns QUEUED rows nothing works on into ERROR "not started: jobwatch
+  was closed or restarted" (so the bounded retry may queue them again); at startup with 0 s, at the top of every queueing pass with
+  `ORPHAN_GRACE_S` (15 min); `--once` does not (`RECOVER_ORPHANS`). `cli.py` calls `APPLY.stop()` on exit. The extension's own queue is
+  not touched.
+* **Status line.** `engine.queue_blockers(store, profile=None) -> {"code", "text", "resume_at"?} | None`: applying off, checklist
+  incomplete, no browser, daily cap reached (with the resume time), Needs you full, pacing until HH:MM, waiting for the extension,
+  else the last queueing pass (settings key `last_kick`). Shown on Needs you and the dashboard Queues.
+* **Needs you page.** Ten to a page (`page`, `category` query), form plans only for the rows shown; below them "Apply yourself":
+  `Store.alert_jobs(limit=50)` = strong jobs with verdict "alert", no application row, state new / seen / saved, best fit first, each
+  with a link (`engine._deep_link`). Nothing is written for them and they are not in the badge or the caps.
+* **Fit labels.** Strong-tier scores read Excellent fit (90+), Strong fit (80-89), Good fit (70-79); stretch (40-69) stays Stretch,
+  "not applied automatically".
 
 # apply/runner.py
 def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, unattended=False, strict_captcha=False,
@@ -486,7 +522,7 @@ def discover_text(store, profile, text, *, resolve=None, careers=None) -> dict  
 #   from the store when it opens; db.RETIRED_SETTINGS, together with adzuna_app_id / adzuna_app_key)
 ```
 Discovered jobs go through the lead path (`_store_lead_jobs`: scored, never a silent baseline, their boards still baseline on
-the first real scan), then alert and are cleared for auto-apply like any new job (`_may_auto_apply`, `_queue_auto`, newest
+the first real scan), then alert and are cleared for auto-apply like any new job (`_may_auto_apply`, `_queue_auto`, best fit
 first). Sweeps and watch cycles do not search by themselves. `CycleResult.discovered` counts the new jobs (also in `new`). `add_leads` keeps its signature
 and shape; a "Title at company.domain" lead nothing resolved tries that domain's careers pages.
 

@@ -116,7 +116,7 @@ Settings (grouped sections), error and result pages. Each page has a proper `<h1
 * **Send to extension** (`views/_ext.py`, POST `/job/<id>/extension` and `.../extension/cancel`, field `next`) on Needs you and the
   job detail: queued shows "Waiting for the extension" + Cancel; unpaired or an off-limits site renders a disabled button with the
   reason (`aria-describedby`). Needs you shows the queues (`engine.queue_status`) and a Next button (POST `/needs-you/next`) that
-  submits the engine's next job to the assist lane only on that click; items keep the engine's apply order (newest posting first).
+  submits the engine's next job to the assist lane only on that click; items keep the engine's apply order (best fit first, then newest posting).
 * **Settings > Resume suggestions** (`views/_resume.py`, anchor `#resume-suggestions`, POST `/settings/resume/accept`, field
   `keys`): from `engine.resume_suggestions`, a ruled `.sugg-list` of pickable rows (label, the engine's `value_preview`, an evidence
   snippet of at most 80 characters, High/Medium plus the number; High is 0.85 and up, the engine's fill threshold). Every box

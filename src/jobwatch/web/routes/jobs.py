@@ -161,10 +161,13 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
         app.store.set_job_state(jid, action)
         app.flash({"seen": "Restored.", "saved": "Saved.",
                    "dismissed": "Dismissed. It is under Status: Dismissed if you change your mind."}[action])
+        if action == "dismissed":
+            engine.APPLY.request_refill(app.store)      # a dismissed job may have been holding a place in Needs you
     elif action == "applied":
         app.store.set_job_state(jid, "applied_manually")
         app.store.set_application(jid, "SUBMITTED", "marked as applied by you")
         app.flash("Marked as applied. It is in your Applications tracker.")
+        engine.APPLY.request_refill(app.store)
     elif action == "apply":
         if not app.applyable(j.get("source", "")):
             app.flash("jobwatch cannot fill applications on this site. Use Open posting and apply there.", "warn")

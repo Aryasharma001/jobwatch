@@ -12,7 +12,7 @@ from typing import Any, List, Tuple
 
 from ... import engine
 from ...apply import places
-from ...models import MAX_APPLY_PER_DAY
+from ...models import AUTO_MIN_SCORE_LIMITS, MAX_APPLY_PER_DAY
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import profile as profile_view
@@ -113,6 +113,8 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
     mode = req.f("auto_mode", "off")
     engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
     profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, MAX_APPLY_PER_DAY))
+    profile.auto_min_score = int(to_float(req.f("auto_min_score", str(profile.auto_min_score)), profile.auto_min_score,
+                                          *AUTO_MIN_SCORE_LIMITS))
     before = engine.load_profile()
     engine.save_profile(profile)
     if any(getattr(before, k) != getattr(profile, k) for k in

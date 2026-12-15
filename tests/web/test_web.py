@@ -59,17 +59,20 @@ class PageTests(WebBase):
         srcs = script_srcs(body)                       # the Ledger shell: theme-boot + one module, nothing else
         self.assertEqual((len(srcs), srcs[0], srcs[1].split("?")[0]), (2, "/static/js/theme-boot.js", "/static/js/main.js"))
 
-    def test_dashboard_shows_state_counts_and_portals(self):
-        engine.save_profile(Profile(families=["backend", "ml"], locations=["Pune"]))
+    def test_dashboard_shows_state_counts_and_job_board_buttons(self):
+        engine.save_profile(Profile(families=["ml", "backend"], locations=["Pune"]))
         _, _, body = self.get("/")
         self.assertIn("data-live-big", body)           # the live status panel (was the legacy "hero-state")
         self.assertIn('data-count="needs_you"', body)
-        self.assertIn("linkedin.com/jobs/search", body)
-        self.assertIn("naukri.com", body)
-        self.assertIn("indeed.com", body)
-        self.assertIn("wellfound.com", body)
+        for host in ("linkedin.com/jobs/search", "naukri.com", "indeed.com", "glassdoor.com", "wellfound.com", "instahyre.com",
+                     "cutshort.io"):
+            self.assertIn(host, body)
         self.assertIn("machine%20learning%20engineer", body)
         self.assertIn("Pune", body)
+        self.assertIn("Search other job boards", body)
+        self.assertIn('href="/search#boards"', body)
+        self.assertNotIn("cannot read", body.split('id="dash-portals"', 1)[1].split("</section>", 1)[0])
+        self.assertNotIn("r3600", body)
 
     # ------------------------------------------------------------------------------------------ escaping
     def test_hostile_strings_are_escaped_everywhere(self):
@@ -338,8 +341,13 @@ class PageTests(WebBase):
         self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        self.assertRegex(self.get("/jobs")[2], r'<span class="count" data-needs-count>1</span>')
         self.store.set_job_state(jid, "dismissed")
         self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
+        self.assertRegex(self.get("/jobs")[2], r"<span class=\"count\" data-needs-count hidden>0</span>")
+        self.assertEqual(json.loads(self.get("/api/status")[2])["counts"]["needs_you"], 0)
+        self.assertRegex(self.get("/applications")[2], r"<span>All</span><span class=\"chip__count\">0<")
+        self.assertRegex(self.get("/applications")[2], r"status=NEEDS_HUMAN[^>]*><span>Needs you</span><span class=\"chip__count\">0<")
 
     def test_needs_you_reports_unreadable_form(self):
         jid = self.add_job(1, "Backend Engineer")

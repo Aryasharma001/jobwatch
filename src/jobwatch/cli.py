@@ -98,6 +98,7 @@ def main(argv=None) -> int:
     store = _open_store()
     _apply_saved_settings(store, args.insecure)
     if args.once:
+        engine.RECOVER_ORPHANS = False       # a running jobwatch may own the QUEUED rows of its own waiting jobs
         profile = engine.load_profile()
         results = [engine.run_watch_cycle(store, profile)]
         if args.market:
@@ -131,6 +132,7 @@ def main(argv=None) -> int:
         except Exception:
             pass
     threading.Thread(target=preflight, daemon=True).start()
+    engine.recover_interrupted(store)        # jobs a previous run left QUEUED were never started: release them before anything queues
     sched.start(run_immediately=engine.profile_exists())
     print(f"jobwatch is running at {url}   (Ctrl-C to stop)")
     print(f"Your data lives in {paths.home()}")
@@ -142,6 +144,7 @@ def main(argv=None) -> int:
         print("\nStopping...")
     finally:
         sched.stop()
+        engine.APPLY.stop()
         srv.server_close()
     return 0
 

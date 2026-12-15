@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from jobwatch.discovery import boards
+from jobwatch.models import Profile
 from jobwatch.web.routes import dashboard as route
 from jobwatch.web.ui.components import AlertItem, FunnelStep
 from jobwatch.web.ui.context import Ctx
@@ -35,7 +37,8 @@ def full_vm(**over) -> dv.DashboardVM:
                 alerts=(AlertItem(2, h("when"), h("alert"), h("msg"), "javascript:alert(1)", True), AlertItem(1, "13:40", "t", "m", "/job/1")),
                 apply=dv.ApplyState("auto", 2, 3, 2, 4, 10, h("current"), True, 1), setup=h("setup"), network_problem=h("net"),
                 total_jobs=220, last_check=h("last"),
-                portals=(dv.Portal(h("site"), h("label"), "https://example.com/?q=\"'><script>"),))
+                portals=(dv.Portal(h("site"), h("label"), "https://example.com/?q=\"'><script>"),
+                         dv.Portal(h("site2"), h("label2"), "javascript:alert(1)")))
     base.update(over)
     return dv.DashboardVM(**base)
 
@@ -52,6 +55,28 @@ class DashboardViewTest(unittest.TestCase):
             self.assertIn(hook, out)
         self.assertEqual(out.count("data-live "), 2)                    # rail + panel; live.js updates every block
         self.assertNotIn('href="javascript:', out)
+
+    def test_job_board_card_has_a_safe_wording_and_one_link_per_board(self):
+        out = str(dv.render(self.ctx, full_vm()))
+        card = out.split('id="dash-portals"', 1)[1].split("</section>", 1)[0]
+        t = text_of(card)
+        self.assertIn("Search other job boards", t)
+        self.assertIn(boards.PRIVACY, t)
+        self.assertIn('href="/search#boards"', card)
+        self.assertNotIn("cannot read", t)
+        self.assertEqual(card.count('target="_blank"'), 1)              # the javascript: portal is dropped
+        self.assertNotIn("javascript:", card)
+        self.assertNotIn("<script>", card)
+        self.assertNotIn("Search other job boards", str(dv.render(self.ctx, full_vm(portals=()))))
+
+    def test_portal_links_come_from_the_profile_for_the_past_day(self):
+        links = route.portal_links(Profile(families=["data"], locations=["Remote", "Pune"], allow_remote=True))
+        self.assertEqual([p.site for p in links],
+                         ["LinkedIn", "Indeed", "Naukri", "Glassdoor", "Wellfound", "Instahyre", "Cutshort"])
+        self.assertTrue(all(p.label == "data engineer" for p in links))
+        self.assertIn("f_TPR=r86400", links[0].url)
+        self.assertIn("location=Pune", links[0].url)
+        self.assertEqual(route.portal_links(Profile(families=[], current_title="")), ())
 
     def test_empty_view_model(self):
         out = str(dv.render(self.ctx, dv.DashboardVM(now=time.time())))

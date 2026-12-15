@@ -9,11 +9,12 @@ from typing import List, Mapping, Optional, Sequence, Union
 
 from ..ui import shell
 from ..ui.components import (STATUS_LABELS, TIER_LABELS, ChipLink, Column, Row, chip_bar, empty, external_link, fig,
-                             ledger, link_button, page_head, status_stamp, verdict_stamp)
+                             fit_label, ledger, link_button, page_head, status_stamp, verdict_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
+STALLED_HINT = "Nothing is working on this. jobwatch was closed before it started; it is released and tried again."
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ class ApplicationsVM:
 def _fit(r: AppRow) -> Union[Markup, str]:
     if r.tier not in ("strong", "stretch", "other") or not isinstance(r.score, (int, float)) or isinstance(r.score, bool):
         return el("span", "-", class_="is-missing", title=TIER_LABELS.get(r.tier, "Not scored"))
-    return el("span", "%d" % int(r.score), title=TIER_LABELS[r.tier])
+    return el("span", "%d" % int(r.score), title=fit_label(r.tier, r.score))
 
 
 def _role(r: AppRow) -> Markup:
@@ -54,7 +55,8 @@ def _role(r: AppRow) -> Markup:
 
 def _note(r: AppRow) -> Markup:
     return join([el("span", r.note) if r.note else None,
-                 el("em", UNCONFIRMED_HINT, class_="apps__hint") if r.status == "UNCONFIRMED" else None])
+                 el("em", UNCONFIRMED_HINT, class_="apps__hint") if r.status == "UNCONFIRMED" else None,
+                 el("em", STALLED_HINT, class_="apps__hint") if r.status == "STALLED" else None])
 
 
 def _row(r: AppRow) -> Row:
@@ -91,7 +93,7 @@ def _empty(vm: ApplicationsVM) -> Markup:
 
 def render(ctx: Ctx, vm: ApplicationsVM) -> Markup:
     csv = link_button("/applications.csv", "Download CSV", icon_name="download", palette="Download applications as CSV")
-    table = ledger(COLUMNS, [_row(r) for r in vm.rows], "Applications, newest first", empty=_empty(vm))
+    table = ledger(COLUMNS, [_row(r) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
     body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]),
                  _filters(vm), el("div", table, class_="apps")])
     return shell.document(ctx, "Applications", body, active="/applications", heading=False)

@@ -50,6 +50,7 @@ _TABLES = [
     "message TEXT NOT NULL)",
 ]
 VERDICTS = ("auto", "assist", "alert")
+STALE_QUEUED_NOTE = "not started: jobwatch was closed or restarted"
 # Statuses that mean "jobwatch is applying / has applied to this company" (company cooldown).
 _ACTIVE_APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED")
 # Columns added after the first release go here: (table, column, definition). Applied only when missing.
@@ -415,9 +416,9 @@ class Store:
         return out
 
     def apply_candidates(self, sources: List[str], limit: Optional[int] = None, *, retry_before: Optional[str] = None,
-                         max_attempts: int = 3) -> List[Dict[str, Any]]:
-        """Strong jobs from `sources` (applyable boards) that the user has not dismissed or applied to and that have no
-        application row yet: newest first (posting time, else first_seen), then best score.
+                         max_attempts: int = 3, min_score: int = 0) -> List[Dict[str, Any]]:
+        """Strong jobs from `sources` (applyable boards) scoring at least `min_score` that the user has not dismissed or applied
+        to and that have no application row yet: best fit score first, then newest posting (posting time, else first_seen).
 
         With `retry_before` (ISO local time) also jobs whose latest row is ERROR or NO_BROWSER written at or before that time
         and that were queued (QUEUED rows) fewer than `max_attempts` times. NEEDS_HUMAN and SKIPPED are never retried."""
@@ -431,9 +432,10 @@ class Store:
                      "WHERE job_id = jobs.id) AND a.status IN ('ERROR','NO_BROWSER') AND a.time <= ?) "
                      "AND (SELECT COUNT(*) FROM applications q WHERE q.job_id = jobs.id AND q.status = 'QUEUED') < ?))")
             args += [str(retry_before), max(0, int(max_attempts))]
-        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier='strong' AND source IN (%s) "
+        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier='strong' AND source IN (%s) AND score >= ? "
                f"AND state NOT IN ('dismissed','applied_manually') AND {fresh} "
-               "ORDER BY sort_date DESC, score DESC, id DESC" % ",".join("?" * len(srcs)))
+               "ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(srcs)))
+        args.insert(len(srcs), int(min_score or 0))
         if limit is not None:
             sql += " LIMIT ?"
             args.append(max(0, int(limit)))
@@ -532,13 +534,53 @@ class Store:
                 "EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)").fetchall()
         return [dict(r) for r in rows]
 
-    def needs_human_jobs(self) -> List[Dict[str, Any]]:
-        """Jobs whose latest application row is NEEDS_HUMAN and that the user has not dismissed or applied to by hand."""
+    def latest_applications(self) -> List[Dict[str, Any]]:
+        """The latest application row of every job joined with the job's own state and fit: {job_id, id (the job id), app_id,
+        status, note, time, state, company, title, location, url, apply_url, tier, score, source, posted, posted_ts,
+        posted_conf, first_seen, apply_verdict, apply_reason}. The one query every queue count and list is built from (jobwatch.queuesets)."""
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT {_JOB_FIELDS} FROM jobs WHERE state NOT IN ('dismissed','applied_manually') AND EXISTS "
-                "(SELECT 1 FROM applications a WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = jobs.id) "
-                "AND a.status = 'NEEDS_HUMAN') ORDER BY sort_date DESC, score DESC, id DESC").fetchall()
+                "SELECT a.id AS app_id, a.job_id, j.id, a.status, a.note, a.time, j.state, j.company, j.title, j.tier, j.score, "
+                "j.source, j.location, j.url, j.apply_url, j.posted, j.posted_ts, j.posted_conf, j.first_seen, j.apply_verdict, "
+                "j.apply_reason "
+                "FROM applications a JOIN jobs j ON j.id = a.job_id "
+                "WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)").fetchall()
+        return [dict(r) for r in rows]
+
+    def reset_stale_queued(self, live_ids, older_than_s: float = 0.0, note: str = STALE_QUEUED_NOTE) -> List[int]:
+        """Jobs whose latest application row is QUEUED, was written at least `older_than_s` seconds ago and whose id is not in
+        `live_ids` (waiting or running in an apply queue of this process) get an ERROR row with `note`: nothing is working on
+        them any more, and ERROR is what the bounded retry picks up. Returns the job ids."""
+        live = {int(i) for i in (live_ids or ())}
+        cutoff = (datetime.now() - timedelta(seconds=max(0.0, float(older_than_s)))).isoformat(timespec="seconds")
+        released: List[int] = []
+        with self._tx() as db:
+            rows = db.execute("SELECT a.job_id FROM applications a WHERE a.status = 'QUEUED' AND a.time <= ? "
+                              "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (cutoff,)).fetchall()
+            for r in rows:
+                jid = int(r["job_id"])
+                if jid in live:
+                    continue
+                db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
+                           (jid, "ERROR", note, "", _now()))
+                db.execute("UPDATE jobs SET app_status='ERROR', app_note=? WHERE id=?", (note, jid))
+                released.append(jid)
+        if released:
+            try:
+                self.export_tracker_csv()
+            except OSError:
+                pass
+        return released
+
+    def alert_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Strong jobs on sites jobwatch cannot fill (apply verdict "alert") that the user can still act on: state new, seen or
+        saved and no application row. Best fit first. Nothing is ever written for these; dismissing or marking one applied
+        removes it from the list."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier = 'strong' AND apply_verdict = 'alert' "
+                "AND state IN ('new','seen','saved') AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id) "
+                "ORDER BY score DESC, sort_date DESC, id DESC LIMIT ?", (max(0, int(limit)),)).fetchall()
         return [self._row(r) for r in rows]
 
     def latest_status_counts(self) -> Dict[str, int]:
@@ -710,7 +752,7 @@ class Store:
         total = sum(by_tier.values())
         return {"total": total, "total_visible": total - by_tier["excluded"], "by_tier": by_tier, "by_state": by_state,
                 "new_today": sum(new_today_by_tier.values()), "new_today_by_tier": new_today_by_tier,
-                "applications_by_status": apps, "needs_you": apps.get("NEEDS_HUMAN", 0), "companies": companies,
+                "applications_by_status": apps, "companies": companies,
                 "applications_today": self.applications_today(), "last_cycle": self.get_setting("last_cycle")}
 
 

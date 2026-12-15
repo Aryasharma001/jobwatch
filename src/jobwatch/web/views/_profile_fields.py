@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
-from ...models import FAMILIES, MAX_APPLY_PER_DAY
+from ...models import AUTO_MIN_SCORE_DEFAULT, AUTO_MIN_SCORE_LIMITS, FAMILIES, MAX_APPLY_PER_DAY
 from ..ui.components import (Choice, button, check, choices, csrf, domain_chips, empty, field, fieldset, form_actions, hidden,
                              path_check, post_form)
 from ..ui.context import Ctx
@@ -105,6 +105,7 @@ class ProfileForm:
     exclude_words: str = ""
     mode: str = "off"
     max_apply_per_day: int = 10
+    auto_min_score: int = 70
 
 
 @dataclass(frozen=True)
@@ -134,11 +135,16 @@ def profile_form(profile: Any, mode: str) -> ProfileForm:
         cap = int(g("max_apply_per_day", 10))
     except (TypeError, ValueError):
         cap = 10
+    try:
+        min_score = int(g("auto_min_score", AUTO_MIN_SCORE_DEFAULT))
+    except (TypeError, ValueError):
+        min_score = AUTO_MIN_SCORE_DEFAULT
     return ProfileForm(current_title=str(g("current_title", "") or ""), yoe=_num_text(g("yoe", 2.0)),
                        past_employers=_joined(g("past_employers")), families=tuple(str(f) for f in (g("families") or ())),
                        locations=_joined(g("locations")), allow_remote=bool(g("allow_remote", True)),
                        allow_intern=bool(g("allow_intern", False)), exclude_words=_joined(g("exclude_words")),
-                       mode=mode if mode in MODES else "off", max_apply_per_day=cap)
+                       mode=mode if mode in MODES else "off", max_apply_per_day=cap,
+                       auto_min_score=min_score)
 
 
 def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
@@ -202,6 +208,10 @@ def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                     field("max_apply_per_day", "Most applications per day", vm.max_apply_per_day, kind="number", min="0",
                           max=str(MAX_APPLY_PER_DAY), step="1", hint="The daily cap. Pauses, parallel applications and the hidden window are "
                                                     "under Settings, Pacing."),
+                    field("auto_min_score", "Lowest fit score to apply to automatically", vm.auto_min_score, kind="number",
+                          min=str(AUTO_MIN_SCORE_LIMITS[0]), max=str(AUTO_MIN_SCORE_LIMITS[1]), step="1",
+                          hint="Jobs below this score are never applied to for you. Only strong fits (70 and up) are applied "
+                               "to automatically, so a value under 70 changes nothing; raise it to apply only to the best fits."),
                     lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 
 

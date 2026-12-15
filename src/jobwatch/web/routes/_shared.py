@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Dict, Mapping, Optional, Set, Tuple
 
 from ... import engine
+from ...applyqueue import AUTO_QUEUE_CAP, NEEDS_QUEUE_CAP
 from ...discovery import ATS_DOMAINS, DEFAULT_ATS
 from ...ext import pairing
 from ...ext import queue as ext_queue
@@ -120,15 +121,29 @@ def discovery_vm(store: Any, st: Optional[Dict[str, Any]] = None) -> _discovery.
 
 # ---------------------------------------------------------------------------------------------------- queues
 def queue_counts(store: Any) -> Dict[str, Any]:
-    """{"auto_queued", "auto_running", "needs", "next_job_id"} from engine.queue_status; zeros when it cannot be read."""
+    """{"auto_queued", "auto_running", "auto_cap", "needs", "needs_cap", "stalled", "next_job_id"} from engine.queue_status (one
+    Needs you set for every page); zeros when it cannot be read."""
+    q: Dict[str, Any] = {}
     try:
         q = engine.queue_status(store)
         auto, needs = q.get("auto") or {}, q.get("needs") or {}
     except Exception:
-        auto, needs = {}, {}
+        q, auto, needs = {}, {}, {}
     nxt = needs.get("next_job_id")
-    return {"auto_queued": _int(auto.get("queued")), "auto_running": _int(auto.get("running")), "needs": _int(needs.get("count")),
+    caps = q.get("caps") if isinstance(q.get("caps"), dict) else {}
+    return {"auto_queued": _int(auto.get("queued")), "auto_running": _int(auto.get("running")),
+            "auto_cap": _int(caps.get("auto")) or AUTO_QUEUE_CAP, "needs": _int(needs.get("count")),
+            "needs_cap": _int(caps.get("needs")) or NEEDS_QUEUE_CAP, "stalled": _int(q.get("stalled")),
             "next_job_id": nxt if isinstance(nxt, int) and not isinstance(nxt, bool) else None}
+
+
+def queue_status_line(store: Any) -> str:
+    """The sentence that says why the apply queue is not moving (engine.queue_blockers), or ''."""
+    try:
+        b = engine.queue_blockers(store)
+    except Exception:
+        return ""
+    return str(b.get("text") or "") if isinstance(b, dict) else ""
 
 
 # --------------------------------------------------------------------------------------------- resume suggestions

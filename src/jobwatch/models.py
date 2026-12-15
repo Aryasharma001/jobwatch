@@ -14,6 +14,9 @@ FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "
 LEVELS = ("intern", "entry", "mid", "senior", "staff", "management")
 # Highest "most applications per day" the profile page, Settings and the engine accept.
 MAX_APPLY_PER_DAY = 200
+# Lowest fit score jobwatch applies to by itself (Profile.auto_min_score): the strong band starts at 70, so lower values change nothing.
+AUTO_MIN_SCORE_LIMITS = (40, 100)
+AUTO_MIN_SCORE_DEFAULT = 70
 
 
 @dataclass
@@ -69,6 +72,7 @@ class Profile:
     auto_apply: bool = False
     auto_submit: bool = False            # False = fill the form and wait for the human to click Submit
     max_apply_per_day: int = 10
+    auto_min_score: int = AUTO_MIN_SCORE_DEFAULT   # only jobs scoring at least this are applied to automatically (40-100)
     past_employers: List[str] = field(default_factory=list)   # free text, optional; used only to infer domains
     domains: List[str] = field(default_factory=list)          # keys of domains.DOMAINS; filled automatically, user may edit
     domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"

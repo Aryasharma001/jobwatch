@@ -85,7 +85,11 @@ class App:
     def counts(self) -> dict:
         s = self.stats()
         by_tier = s.get("by_tier") or {}
-        by_app = s.get("applications_by_status") or {}
+        try:
+            sets = engine.queue_sets(self.store)
+            needs, queued, running = len(sets.needs_you_ids), len(sets.queued_ids), sets.auto_running + sets.assist_running
+        except Exception:
+            needs = queued = running = 0
         try:
             done = self.store.applications_today()
         except Exception:
@@ -96,7 +100,7 @@ class App:
             cap = 0
         nt = s.get("new_today_by_tier") or {}
         return {"new_today": nt.get("strong", 0) + nt.get("stretch", 0), "strong_total": by_tier.get("strong", 0), "total": s.get("total", 0),
-                "needs_you": by_app.get("NEEDS_HUMAN", 0), "applied_today": done, "cap": cap}
+                "needs_you": needs, "queued": queued, "running": running, "applied_today": done, "cap": cap}
 
     def market_registry_size(self):
         if self.market_size is None:

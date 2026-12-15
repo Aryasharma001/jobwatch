@@ -48,6 +48,8 @@
 
   .need__kinds { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); }
 
+  .needs__status { max-width: var(--prose); margin-block-start: var(--s-2); color: var(--ink-2); font-size: var(--t-s); }
+
   .need__reason { max-width: var(--prose); color: var(--ink-3); font-size: var(--t-s); overflow-wrap: anywhere; }
 
   .need__form { display: grid; gap: var(--s-4); max-inline-size: 44rem; }

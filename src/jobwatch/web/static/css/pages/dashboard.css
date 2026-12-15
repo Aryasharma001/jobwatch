@@ -68,6 +68,8 @@
 
   .dash-apply__mode { color: var(--ink); }
 
+  .dash-apply__status { color: var(--ink-2); font-size: var(--t-s); }
+
   .dash-apply__line { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
   .dash-apply__now { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
@@ -93,7 +95,7 @@
 
   .dash-foot > .section { margin-block-start: 0; }
 
-  .portals { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); list-style: none; }
+  .portals { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); margin-block-end: var(--s-3); list-style: none; }
 
   @container stage (max-width: 980px) {
     .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }

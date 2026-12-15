@@ -1,5 +1,5 @@
 """Dashboard (/): briefing, needs-you strip, four stats with a sparkline, top fits, recent alerts, live status, applying state,
-the funnel, what jobwatch did by itself, add leads and the sites jobwatch cannot read. Pure: view-model in, Markup out.
+the funnel, what jobwatch did by itself, add leads and the job-board search buttons. Pure: view-model in, Markup out.
 
 Hooks used (kit only): stat(count_key="needs_you") -> [data-count]; alert_feed -> ul[data-alert-feed]; sweep(variant="panel") ->
 a second [data-live] block (live.js updates every block); the top-fits wire is ol[data-keynav]; forms are form[data-enhance].
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Tuple
 
+from ...discovery.boards import PRIVACY
 from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
                              notice, page_head, post_form, section, sparkline, stat, stats, sweep, tally, wire)
 from ..ui.context import Ctx
@@ -60,6 +61,10 @@ class QueueLine:
     needs: int = 0
     desc_pending: int = 0             # jobs waiting for a description check (engine.unusual_status)
     desc_fetched: int = 0             # descriptions checked in the last sweep
+    auto_cap: int = 50                # most jobs the Auto queue holds (waiting plus running)
+    needs_cap: int = 50               # Needs you size at which nothing more is queued
+    stalled: int = 0                  # QUEUED rows nothing works on (released at the next queueing pass)
+    status_line: str = ""             # why the queue is not moving (engine.queue_blockers)
 
 
 @dataclass(frozen=True)
@@ -201,11 +206,15 @@ def _applying(vm: DashboardVM) -> Markup:
                                 what=_plural(a.no_browser, "application stopped", "applications stopped"),
                                 link=el("a", "See them", href="/applications?status=NO_BROWSER")), "warn"))
     q = vm.queues
-    items = [Tally("Auto queue", tpl("{w} waiting, {r} running", w=fig(q.auto_waiting), r=fig(q.auto_running)),
-                   "/applications?status=QUEUED"),
-             Tally("Needs you", fig(q.needs, q.needs > 0), "/needs-you", signal=q.needs > 0)]
+    items = [Tally("Auto queue", tpl("{w} waiting, {r} running, {n} of {c}", w=fig(q.auto_waiting), r=fig(q.auto_running),
+                                     n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap)), "/applications?status=QUEUED"),
+             Tally("Needs you", tpl("{n} of {c}", n=fig(q.needs, q.needs > 0), c=str(q.needs_cap)), "/needs-you",
+                   signal=q.needs > 0)]
+    if q.stalled:
+        items.append(Tally("Stalled", fig(q.stalled), "/applications?status=STALLED"))
     if q.desc_pending > 0:
         items.append(Tally("Description checks", desc_line(q)))
+    parts.insert(0, el("p", q.status_line, class_="note dash-apply__status", id="dash-queue-status") if q.status_line else None)
     parts.insert(0, tally(items, "Queues", id="dash-queues"))
     return section("Applying", el("div", parts, class_="dash-apply"), id="dash-apply",
                    actions=[link_button("/profile", "Change mode", "ghost", "sm")])
@@ -225,10 +234,11 @@ def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
 def _portals(ps: Tuple[Portal, ...]) -> Markup:
     if not ps:
         return Markup("")
-    links = [el("li", external_link(p.url, "%s: %s" % (p.site, p.label), kind="ghost")) for p in ps]
-    return section("Sites jobwatch cannot read", el("ul", links, class_="portals"), id="dash-portals",
-                   lede="LinkedIn, Naukri, Indeed and similar sites do not allow automated reading, so jobwatch never touches them. "
-                        "These links open searches built from your profile in a new tab. You look, you apply.")
+    links = [el("li", external_link(p.url, p.site, kind="ghost")) for p in ps]
+    return section("Search other job boards", el("ul", links, class_="portals"),
+                   el("p", tpl("Searching for {w}, past 24 hours where the site has a date filter. ", w=ps[0].label),
+                      el("a", "Change the words, place or window", href="/search#boards"), ".", class_="note"),
+                   el("p", PRIVACY, class_="note"), id="dash-portals")
 
 
 def render(ctx: Ctx, vm: DashboardVM) -> Markup:

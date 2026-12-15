@@ -1,18 +1,23 @@
-"""Needs you: GET /needs-you (the queue, newest posting first like the engine's apply order), POST /needs-you/<id> (save
-answers, optionally remember them, apply again) and POST /needs-you/next (the next waiting job into the visible assist lane,
-only on that explicit click)."""
+"""Needs you: GET /needs-you (the queue, best fit first like the engine's apply order, ten to a page, plus the strong jobs on
+sites jobwatch cannot fill), POST /needs-you/<id> (save answers, optionally remember them, apply again) and POST /needs-you/next
+(the next waiting job into the visible assist lane, only on that explicit click)."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
 from ... import engine
 from ...apply.answers import label_regex
 from ...ext import reasons
+from ...queuesets import QueueSets
 from ..routing import Req, Resp, redirect
 from ..views import needs as view
 from . import _shared
+
+PER_PAGE = 10
+ALERT_LIMIT = 50
 
 
 def _auto_mode() -> str:
@@ -20,24 +25,6 @@ def _auto_mode() -> str:
         return engine.auto_mode(engine.load_profile())
     except Exception:
         return "off"
-
-
-def _waiting_jobs(app: Any) -> List[dict]:
-    try:
-        rows = app.store.list_applications(status="NEEDS_HUMAN")
-    except Exception:
-        rows = []
-    jobs: List[dict] = []
-    for r in rows:
-        jid = r.get("job_id") or r.get("id")
-        j = app.store.get_job(int(jid)) if jid is not None else None
-        if j and j.get("state") != "dismissed" and all(x["id"] != j["id"] for x in jobs):
-            jobs.append(j)
-    try:
-        jobs.sort(key=engine.apply_order_key)
-    except Exception:
-        pass
-    return jobs
 
 
 def _item(app: Any, job: dict, questions: list, err: Any, ext: Any) -> view.NeedItem:
@@ -74,8 +61,39 @@ def _why(app: Any) -> view.Why:
                     tuple(s["vendors"]), tuple(s["questions"]))
 
 
+def _page_number(req: Req) -> int:
+    try:
+        return max(1, int(req.q("page", "1")))
+    except ValueError:
+        return 1
+
+
+def _alert_items(app: Any) -> tuple:
+    try:
+        rows = app.store.alert_jobs(ALERT_LIMIT)
+    except Exception:
+        return ()
+    return tuple(view.AlertJob(job_id=int(r["id"]), title=str(r.get("title") or ""), company=str(r.get("company") or ""),
+                               location=str(r.get("location") or ""), tier=str(r.get("tier") or ""), score=r.get("score"),
+                               reason=str(r.get("apply_reason") or ""), link=engine._deep_link(r)) for r in rows)
+
+
 def needs_page(app: Any, req: Req) -> Resp:
-    jobs = _waiting_jobs(app)
+    """The jobs waiting for you (queuesets.needs_you_ids, best fit first), ten to a page, optionally one category. Form plans
+    are built only for the rows on the page. Below them, the strong jobs on sites jobwatch cannot fill: apply yourself."""
+    try:
+        sets = engine.queue_sets(app.store)
+    except Exception:
+        sets = QueueSets()
+    cat_of = {int(r["job_id"]): view.needs_category(r.get("note"), r.get("apply_reason")) for r in sets.rows
+              if r["chip"] == "NEEDS_HUMAN"}
+    counts = Counter(cat_of.values())
+    category = req.q("category")
+    category = category if counts.get(category) else ""
+    ids = [i for i in sets.needs_you_ids if not category or cat_of.get(i) == category]
+    pages = max(1, -(-len(ids) // PER_PAGE))
+    page = min(_page_number(req), pages)
+    jobs = [j for j in (app.store.get_job(i) for i in ids[(page - 1) * PER_PAGE:page * PER_PAGE]) if j]
     answers = app._answers()
     items: List[view.NeedItem] = []
     paired, queued = bool(_shared.ext_status(app.store).get("paired")), _shared.ext_queued(app.store)
@@ -85,10 +103,12 @@ def needs_page(app: Any, req: Req) -> Resp:
                 items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued)))
     q = _shared.queue_counts(app.store)
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
-                         next_job_id=q["next_job_id"])
-    ctx = app._ctx(req.path)
-    return Resp(200, view.render(ctx, view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app))),
-                headers={"Cache-Control": "no-store"})
+                         next_job_id=q["next_job_id"], auto_cap=q["auto_cap"], needs_cap=q["needs_cap"], stalled=q["stalled"])
+    vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
+                      category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
+                      all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=_shared.queue_status_line(app.store),
+                      next_url=req.raw_target)
+    return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 
 def needs_next(app: Any, req: Req) -> Resp:

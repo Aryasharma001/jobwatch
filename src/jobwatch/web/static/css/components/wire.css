@@ -87,6 +87,10 @@
 
   .wire__company { color: var(--ink-2); }
   .wire__loc, .wire__src { color: var(--ink-3); }
+  .wire__mark { display: none; color: var(--ink-3); font-family: var(--font-mono); font-size: var(--t-xs); text-transform: uppercase; }
+  .wire__mark--auto { color: var(--ink-3); }
+  .wire__mark--alert { color: var(--signal); }
+  .wire--compact .wire__mark { display: inline; }
 
   .wire__chips {
     grid-column: 3;

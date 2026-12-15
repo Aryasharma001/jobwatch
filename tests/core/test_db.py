@@ -574,7 +574,7 @@ class TestSettingsEventsStats(StoreCase):
         self.assertEqual(st["new_today"], 3)
         self.assertEqual(st["new_today_by_tier"]["other"], 0)
         self.assertEqual(st["applications_by_status"], {"NEEDS_HUMAN": 1, "SUBMITTED": 1})
-        self.assertEqual(st["needs_you"], 1)
+        self.assertNotIn("needs_you", st)                 # the one Needs you set is queuesets.queue_sets
         self.assertEqual(st["applications_today"], 1)
         self.assertEqual(st["companies"], 1)
         self.assertEqual(st["last_cycle"], {"at": "now", "new": 2})
@@ -910,12 +910,29 @@ class TestPostingTime(StoreCase):
         self.add([mk(1, posted="")])
         self.assertEqual(self.row(i)["posted_conf"], "exact")
 
-    def test_apply_candidates_newest_first_then_score(self):
-        old_best, new_low, new_high = self.add(
-            [mk(1, posted="2026-12-01T10:00:00Z"), mk(2, posted="2026-12-12T10:00:00Z"), mk(3, posted="2026-12-12T10:00:00Z")],
-            [fit("strong", 99), fit("strong", 70), fit("strong", 90)])
-        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [new_high, new_low, old_best])
+    def test_apply_candidates_best_fit_first(self):
+        now = datetime.now(timezone.utc)
+        five_days = (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        an_hour = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        best_old, good_new = self.add([mk(1, posted=five_days), mk(2, posted=an_hour)], [fit("strong", 98), fit("strong", 87)])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [best_old, good_new])
         self.assertEqual(self.s.apply_candidates(["greenhouse"])[0]["posted_conf"], "exact")
+
+    def test_apply_candidates_ties_on_score_go_to_the_newest_posting_then_the_higher_id(self):
+        old, new_a, new_b = self.add(
+            [mk(1, posted="2026-12-01T10:00:00Z"), mk(2, posted="2026-12-12T10:00:00Z"), mk(3, posted="2026-12-12T10:00:00Z")],
+            [fit("strong", 90), fit("strong", 90), fit("strong", 90)])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"])], [new_b, new_a, old])
+
+    def test_apply_candidates_min_score_applies_to_fresh_jobs_and_to_retries(self):
+        low, high, low_retry = self.add([mk(1), mk(2), mk(3)], [fit("strong", 72), fit("strong", 90), fit("strong", 72)])
+        self.s.set_application(low_retry, "QUEUED")
+        self.s.set_application(low_retry, "ERROR", "page crashed")
+        later = "2999-01-01T00:00:00"
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"], min_score=80)], [high])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"], retry_before=later, min_score=80)], [high])
+        self.assertEqual([r["id"] for r in self.s.apply_candidates(["greenhouse"], retry_before=later, min_score=0)],
+                         [high, low_retry, low])
 
     def test_v3_database_without_posting_columns_is_backfilled(self):
         import sqlite3
@@ -1040,3 +1057,51 @@ class TestUpgradeJob(StoreCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestQueueQueries(StoreCase):
+    def test_latest_applications_has_one_row_per_job_with_the_job_state(self):
+        a, b = self.add([mk(1), mk(2)], [fit("strong", 90), fit("strong", 75)])
+        self.s.set_application(a, "QUEUED", "waiting to start")
+        self.s.set_application(a, "NEEDS_HUMAN", "missing: x [captcha]")
+        self.s.set_application(b, "FILLED")
+        self.s.set_job_state(a, "dismissed")
+        rows = {r["job_id"]: r for r in self.s.latest_applications()}
+        self.assertEqual(set(rows), {a, b})
+        self.assertEqual((rows[a]["status"], rows[a]["state"], rows[a]["id"], rows[a]["score"]), ("NEEDS_HUMAN", "dismissed", a, 90))
+        self.assertEqual(rows[b]["status"], "FILLED")
+        for key in ("note", "time", "company", "title", "tier", "posted_ts", "posted_conf", "first_seen", "apply_verdict", "url"):
+            self.assertIn(key, rows[a])
+
+    def test_reset_stale_queued_releases_only_old_queued_rows_nothing_works_on(self):
+        old, live, fresh, done = self.add([mk(1), mk(2), mk(3), mk(4)])
+        for j in (old, live, fresh):
+            self.s.set_application(j, "QUEUED", "waiting to start")
+        self.s.set_application(done, "QUEUED")
+        self.s.set_application(done, "SUBMITTED")
+        stale = (datetime.now() - timedelta(minutes=30)).isoformat(timespec="seconds")
+        with self.s._tx() as db:
+            db.execute("UPDATE applications SET time=? WHERE job_id IN (?, ?)", (stale, old, live))
+        self.assertEqual(self.s.reset_stale_queued({live}, 15 * 60), [old])
+        self.assertEqual(self.s.get_job(old)["app_status"], "ERROR")
+        self.assertEqual(self.s.get_job(old)["app_note"], dbmod.STALE_QUEUED_NOTE)
+        self.assertEqual([self.s.get_job(j)["app_status"] for j in (live, fresh, done)], ["QUEUED", "QUEUED", "SUBMITTED"])
+        self.assertEqual(self.s.reset_stale_queued({live}, 15 * 60), [])                 # nothing left to release
+        self.assertEqual(sorted(self.s.reset_stale_queued(set(), 0)), sorted([live, fresh]))
+
+    def test_alert_jobs_are_strong_alert_verdict_untouched_and_best_first(self):
+        a, b, c, d, e, f, g = self.add([mk(i) for i in range(1, 8)],
+                                       [fit("strong", 95), fit("strong", 97), fit("strong", 80), fit("stretch", 99),
+                                        fit("strong", 91), fit("strong", 92), fit("strong", 93)])
+        for j in (a, b, c, d, e, f):
+            self.s.set_verdict(j, "alert", "Workday: apply on the site")
+        self.s.set_verdict(g, "auto", "")
+        self.s.set_job_state(c, "dismissed")
+        self.s.set_job_state(e, "saved")
+        self.s.set_application(f, "SKIPPED", "apply yourself")
+        self.assertEqual([r["id"] for r in self.s.alert_jobs()], [b, a, e])             # stretch, dismissed, with a row, auto: out
+        self.assertEqual([r["id"] for r in self.s.alert_jobs(limit=2)], [b, a])
+        self.s.set_job_state(b, "applied_manually")
+        self.assertEqual([r["id"] for r in self.s.alert_jobs()], [a, e])
+        self.assertEqual(self.s.latest_applications()[0]["status"], "SKIPPED")          # alert_jobs wrote nothing
+        self.assertEqual(len(self.s.latest_applications()), 1)

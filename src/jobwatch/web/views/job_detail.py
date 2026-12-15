@@ -11,7 +11,7 @@ from typing import Tuple
 
 from ..ui.components import (actions, external_link, fit_meter, post_form, section, stamp, state_stamp, status_stamp,
                              tier_stamp, verdict_note, verdict_stamp)
-from ..ui.components.fit import TIER_WORDS
+from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
@@ -86,7 +86,7 @@ def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
 
 
 def _why(j: JobRow) -> Markup:
-    word = TIER_WORDS.get(j.tier, j.tier or "other")
+    word = fit_word(j.tier, j.score)
     score = "%d of 100" % int(j.score + 0.5) if j.score is not None else "not scored"
     gauge = el("div", fit_meter(j.score, j.tier),
                el("p", el("span", "Fit ", class_="visually-hidden"), score, ", ", word, class_="job-detail__fitword"),

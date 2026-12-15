@@ -17,6 +17,7 @@ from jobwatch.models import Company, Profile
 from tests.web.helpers import Base, mk_job
 
 COMPANIES = ["Acme Corp", "Globex", "Initech", "Example Labs", "Sample Co", "Vandelay Industries"]
+VENDORS = ["greenhouse", "ashby", "workable", "rippling", "smartrecruiters", "teamtailor"]    # one form vendor per job
 CHECKBOX = "the form has a visible CAPTCHA checkbox (recaptcha): you tick it and click Submit"
 
 
@@ -78,10 +79,11 @@ def ready_answers(tmp, **over):
 class QueueBase(Base):
     def setUp(self):
         super().setUp()
-        self._saved_apply = (engine.APPLY.sleep, engine.APPLY.rng, engine.APPLY.idle_exit_s)
+        self._saved_apply = (engine.APPLY.sleep, engine.APPLY.rng, engine.APPLY.idle_exit_s, engine.APPLY.cap_poll_s)
         self.slept = []
         engine.APPLY.sleep = self.slept.append
         engine.APPLY.idle_exit_s = 0.05
+        engine.APPLY.cap_poll_s = 0.05
         self.rec = Recorder()
         self.apply.run_apply = self.rec
         self.apply.answers = ready_answers(self.tmp)
@@ -92,14 +94,15 @@ class QueueBase(Base):
 
     def tearDown(self):
         self.gate.set()
+        engine.APPLY.stop(5)                               # drops anything the daily cap or a vendor limit still holds back
         engine.APPLY.wait_idle(10)
         leaked = wait_for(lambda: not apply_threads(), 8)
-        engine.APPLY.sleep, engine.APPLY.rng, engine.APPLY.idle_exit_s = self._saved_apply
+        engine.APPLY.sleep, engine.APPLY.rng, engine.APPLY.idle_exit_s, engine.APPLY.cap_poll_s = self._saved_apply
         super().tearDown()
         self.assertTrue(leaked, f"apply threads still running: {apply_threads()}")
 
-    def strong(self, i, company, score=90, title="Backend Engineer", posted="2026-12-10"):
-        j = mk_job(i, title, token=company.lower().replace(" ", ""), company=company)
+    def strong(self, i, company, score=90, title="Backend Engineer", posted="2026-12-10", source="greenhouse"):
+        j = mk_job(i, title, source=source, token=company.lower().replace(" ", ""), company=company)
         j.posted = posted
         f = self.match.score(j, Profile())
         f.score = score
@@ -122,7 +125,7 @@ class UnattendedLaneTests(QueueBase):
         self.store.set_setting("apply_workers", 3)
         barrier = threading.Barrier(3, timeout=5)
         self.rec.hook = lambda job: (barrier.wait(), self.gate.wait(5), None)[2]
-        ids = [self.strong(i, co) for i, co in enumerate(COMPANIES[:3])]
+        ids = [self.strong(i, co, source=VENDORS[i]) for i, co in enumerate(COMPANIES[:3])]
         self.assertTrue(all(self.auto(j) for j in ids))
         self.assertFalse(self.auto(ids[0]))                               # already queued
         self.assertTrue(wait_for(lambda: self.rec.active == 3))         # all three inside run_apply at once
@@ -177,7 +180,7 @@ class UnattendedLaneTests(QueueBase):
         engine.APPLY.wait_idle(10)
         self.assertEqual(self.rec.order(), [blocker, newer, older[1], older[0]])
 
-    def test_order_is_posting_time_then_score_with_first_seen_fallback(self):
+    def test_order_is_score_then_posting_time_with_first_seen_fallback(self):
         self.store.set_setting("apply_workers", 1)
         blocker = self.strong(1, "Acme Corp", posted=ago(25))
         self.rec.hook = lambda job: (self.gate.wait(5) if job["id"] == blocker else None) and None
@@ -197,7 +200,7 @@ class UnattendedLaneTests(QueueBase):
             self.auto(j)
         self.gate.set()
         engine.APPLY.wait_idle(10)
-        self.assertEqual(self.rec.order(), [blocker, seen_now, late, early_best, early_tie, date_only, seen_long_ago])
+        self.assertEqual(self.rec.order(), [blocker, early_best, date_only, seen_long_ago, early_tie, late, seen_now])
 
     def test_slow_job_does_not_block_the_others(self):
         self.store.set_setting("apply_workers", 2)
@@ -324,7 +327,7 @@ class UnattendedLaneTests(QueueBase):
     def test_pool_grows_and_shrinks_with_the_setting(self):
         p = Profile(max_apply_per_day=10)
         self.store.set_setting("apply_workers", 1)
-        ids = [self.strong(i, co, posted=ago(i)) for i, co in enumerate(COMPANIES)]
+        ids = [self.strong(i, co, posted=ago(i), source=VENDORS[i]) for i, co in enumerate(COMPANIES)]
         active_at_start = {}
 
         def hook(job):
@@ -449,7 +452,7 @@ class KickTests(QueueBase):
 
     def test_queues_all_waiting_strong_jobs_in_rank_order_on_the_unattended_lane(self):
         self.store.set_setting("apply_workers", 1)
-        ids = [self.strong(i, co, score=50 + 10 * i) for i, co in enumerate(COMPANIES[:4])]
+        ids = [self.strong(i, co, score=70 + 5 * i) for i, co in enumerate(COMPANIES[:4])]
         self.strong(10, "Sample Co", title="Platform Engineer")           # stretch: never auto-applied
         with mock.patch.object(engine.APPLY, "submit", wraps=engine.APPLY.submit) as sub:
             r = engine.kick_auto_apply(self.store, self.auto_profile(), reason="profile saved")      # default: background
@@ -462,12 +465,13 @@ class KickTests(QueueBase):
         self.assertTrue(self.store.get_setting("initial_apply_started"))
         self.assertTrue(any("profile saved" in e["message"] for e in self.store.recent_events(20)))
 
-    def test_idempotent_and_concurrent_calls_respect_the_daily_cap(self):
+    def test_idempotent_and_concurrent_calls_queue_every_job_once_and_the_daily_cap_holds_the_rest(self):
         self.store.set_setting("apply_workers", 3)
         self.rec.hook = lambda job: (self.gate.wait(5), None)[1]
         for i, co in enumerate(COMPANIES):
-            self.strong(i, co)
+            self.strong(i, co, source=VENDORS[i % 2])
         p = self.auto_profile(cap=3)
+        engine.save_profile(p)
         start, results = threading.Barrier(4, timeout=5), []
 
         def call():
@@ -478,17 +482,18 @@ class KickTests(QueueBase):
             t.start()
         for t in ts:
             t.join(10)
-        self.assertEqual(sum(r["queued"] for r in results), 3)
-        self.assertEqual(engine.APPLY.pending(), 3)
+        self.assertEqual(sum(r["queued"] for r in results), 6)                  # all six wait; the cap is checked at take
+        self.assertEqual(engine.APPLY.pending(), 6)
         self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 0)     # nothing queued twice
         self.gate.set()
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(len(self.rec.calls), 3)
+        self.assertTrue(wait_for(lambda: self.store.applications_today() == 3))
+        self.assertTrue(wait_for(lambda: engine.APPLY.status()["running"] == 0))
+        time.sleep(0.2)
+        self.assertEqual(len(self.rec.calls), 3)                                # the cap stops the other three
         self.assertEqual(len(set(self.rec.order())), 3)
+        self.assertEqual(engine.APPLY.status()["lanes"]["unattended"]["queued"], 3)
         self.assertEqual(self.store.applications_today(), 3)
-        r = engine.kick_auto_apply(self.store, p, wait=None)
-        self.assertEqual(r["queued"], 0)
-        self.assertIn("Daily limit", r["reason"])
+        self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 0)
 
     def test_cooldown_and_duplicates_are_skipped_with_a_reason(self):
         a1 = self.strong(1, "Acme Corp", score=95)
@@ -583,10 +588,12 @@ class KickTests(QueueBase):
         g = self.strong(3, "Globex", posted=ago(2))
         i = self.strong(4, "Initech", posted=ago(3))
         self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None, limit=1)["queued"], 1)
-        self.assertTrue(engine.APPLY.wait_idle(10))
+        self.assertTrue(wait_for(lambda: self.store.applications_today() == 2))
+        self.assertTrue(wait_for(lambda: engine.APPLY.status()["running"] == 0))
         self.assertEqual(self.rec.order(), [a1, g])
-        self.assertEqual((self.status_of(a2), self.status_of(i)), ("", ""))
+        self.assertEqual(self.status_of(a2), "")                          # cooldown: same company as a1
         self.assertEqual(self.store.applications_today(), 2)
+        self.assertEqual(self.status_of(i), "QUEUED")                     # waits for tomorrow instead of being dropped
 
     def test_review_mode_refills_the_visible_lane_only(self):
         p = self.auto_profile(mode="review")
@@ -649,16 +656,16 @@ class TriggerTests(QueueBase):
         for i, co in enumerate(COMPANIES[1:4]):
             self.strong(i + 1, co)
         p = self.auto_profile(cap=1)
-        self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 1)
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 0)       # cap reached today
-        engine.APPLY.wait_idle(10)
+        engine.save_profile(p)
+        self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 3)       # all wait; one runs today
+        self.assertTrue(wait_for(lambda: self.store.applications_today() == 1))
+        self.assertTrue(wait_for(lambda: engine.APPLY.status()["running"] == 0))
+        self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 0)       # nothing new to queue
+        self.assertEqual(len(self.rec.calls), 1)                                      # cap reached today
         yesterday = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
         with self.store._tx() as db:
-            db.execute("UPDATE applications SET time=?", (yesterday,))
-        self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 1)
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(len(self.rec.calls), 2)
+            db.execute("UPDATE applications SET time=? WHERE status='SUBMITTED'", (yesterday,))
+        self.assertTrue(wait_for(lambda: len(self.rec.calls) == 2))                   # the waiting jobs resume without a trigger
 
     def test_every_market_sweep_kicks_in_auto_mode(self):
         p = self.auto_profile()

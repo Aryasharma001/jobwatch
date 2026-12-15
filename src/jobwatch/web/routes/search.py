@@ -8,6 +8,7 @@ from typing import Any, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 from ... import engine
+from ...discovery import boards
 from ..routing import Req, Resp, redirect
 from ..views import _discovery
 from ..views import search as view
@@ -64,6 +65,20 @@ def _profile() -> Any:
         return None
 
 
+def board_query(profile: Any, req: Req) -> view.BoardQuery:
+    """The panel's fields: from the query string once the form was used, else from the profile."""
+    if "kw" not in req.query:
+        d = boards.search_defaults(profile)
+        return view.BoardQuery(d["keywords"], d["location"], d["remote"], boards.DEFAULT_WINDOW)
+    age = req.q("age")
+    return view.BoardQuery(boards.clean(req.q("kw")), boards.clean(req.q("loc")), req.q("remote") == "1",
+                           age if age in boards.WINDOW_KEYS else boards.DEFAULT_WINDOW)
+
+
+def board_links(q: view.BoardQuery) -> List[boards.BoardLink]:
+    return [b for b in boards.board_links(q.keywords, q.location, q.remote, q.window) if boards.is_board_url(b.url)]
+
+
 def search_page(app: Any, req: Req) -> Resp:
     st = _shared.discovery_status(app.store) or {}
     options = _shared.ats_options()
@@ -83,8 +98,10 @@ def search_page(app: Any, req: Req) -> Resp:
             found = links(fn(app.store, _profile(), window=window, ats=list(ats)))
         except Exception:
             found = []
+    query = board_query(_profile(), req)
     vm = view.SearchVM(available=fn is not None, window=window, ats=tuple(ats), options=options, links=tuple(found),
-                       paired=bool(_shared.ext_status(app.store).get("paired")), result=_shared.peek(app, LAST_PASTE))
+                       paired=bool(_shared.ext_status(app.store).get("paired")), result=_shared.peek(app, LAST_PASTE),
+                       board_query=query, boards=tuple(board_links(query)))
     return Resp(200, view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 

@@ -49,8 +49,9 @@ def _steps(vm: WelcomeVM) -> Sequence[Tuple[str, str]]:
              "have worked, so similar industries rank higher. Your details for application forms stay on this computer."),
             ("First market sweep", "jobwatch reads the public job boards of %s plus open job feeds and stores every software "
              "opening. The first sweep is quiet (no alerts) and can take several minutes. You watch its progress." % size),
-            ("Review the ranked list", "Each job is labelled Strong fit, Stretch or Other, with the reasons shown. Start with the "
-             "strong fits; the rest of the market is one click away. After the first sweep you are alerted the moment a new one fits."),
+            ("Review the ranked list", "Each job gets a score from 0 to 100 and a label: Excellent fit (90 and up), Strong fit (80 to "
+             "89), Good fit (70 to 79), Stretch or Other, with the reasons shown. Start with the top of the list; the rest of "
+             "the market is one click away. After the first sweep you are alerted the moment a new one fits."),
             ("Auto applies for you", "Review: jobwatch fills the form in your browser and you click Submit. Auto: it fills and "
              "submits, but only when every required question has an answer, never on a CAPTCHA, several at once. Off: alerts only."))
 

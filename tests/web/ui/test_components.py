@@ -103,7 +103,7 @@ class FitTest(unittest.TestCase):
     def test_label_and_tier(self):
         out = c.fit_meter(87, "strong")
         self.assertIn('role="img"', out)
-        self.assertIn('aria-label="Fit 87 of 100, strong"', out)
+        self.assertIn('aria-label="Fit 87 of 100, strong fit"', out)
         self.assertIn("fit--strong", out)
         self.assertEqual(out.count("<span"), 13)
         self.assertIn("fit--other", c.fit_meter(10, "excluded"))
@@ -118,10 +118,24 @@ class StampTest(unittest.TestCase):
         self.assertNotIn("stamp--ok", c.status_stamp("UNCONFIRMED"))
         self.assertIn("stamp--signal", c.verdict_stamp("alert"))
         self.assertEqual(c.verdict_stamp("bogus"), "")
-        self.assertIn("Strong fit 91", c.tier_stamp("strong", 91))
+        self.assertIn("Excellent fit 91", c.tier_stamp("strong", 91))
         self.assertEqual(c.state_stamp("new"), "")
         with self.assertRaises(ValueError):
             c.stamp("x", "purple")
+
+    def test_fit_labels_follow_the_score_bands_of_the_strong_tier(self):
+        for score, label in ((100, "Excellent fit"), (90, "Excellent fit"), (89, "Strong fit"), (80, "Strong fit"),
+                             (79, "Good fit"), (70, "Good fit")):
+            self.assertEqual(c.fit_label("strong", score), label, score)
+            self.assertIn("%s %d" % (label, score), c.tier_stamp("strong", score))
+        self.assertEqual(c.fit_label("strong", None), "Strong fit")
+        self.assertEqual((c.fit_label("stretch", 69), c.fit_label("other", 20)), ("Stretch", "Other SDE job"))
+
+    def test_stretch_says_it_is_not_applied_automatically(self):
+        out = c.tier_stamp("stretch", 64)
+        self.assertIn("Stretch 64", out)
+        self.assertIn('title="Not applied automatically"', out)
+        self.assertNotIn("title=", c.tier_stamp("strong", 64))
 
     def test_count_badge(self):
         self.assertIn("hidden", c.count_badge(0, "needs"))

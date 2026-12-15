@@ -2,6 +2,7 @@
 the copied results page to jobwatch (POST /search/paste, field results). Pure: SearchVM in, Markup out.
 
 Link-outs are plain a[target=_blank][rel="noopener noreferrer"]; the route passes only https links on each engine's own host.
+The "Search other job boards" panel at the top is a GET form (no script needed); its fields live in the query string only.
 Hooks: none beyond the kit (the paste form is form[data-enhance]).
 """
 from __future__ import annotations
@@ -9,8 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from ..ui.components import (Column, Tally, button, csrf, empty, field, fig, form_actions, hidden, icon, ledger, link_button, notice,
-                             page_head, section, tally)
+from ...discovery.boards import PRIVACY, WINDOWS as BOARD_WINDOWS, BoardLink, window_label as board_window_label
+from ..ui.components import (Column, Tally, button, check, csrf, empty, field, fig, form_actions, hidden, icon, ledger, link_button,
+                             notice, page_head, section, tally)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
@@ -54,6 +56,14 @@ class PasteResult:
 
 
 @dataclass(frozen=True)
+class BoardQuery:
+    keywords: str = ""
+    location: str = ""
+    remote: bool = False
+    window: str = "7d"
+
+
+@dataclass(frozen=True)
 class SearchVM:
     available: bool = True        # the engine can build link-outs in this install
     window: str = "week"
@@ -62,10 +72,43 @@ class SearchVM:
     links: Tuple[SearchLink, ...] = ()
     paired: bool = False
     result: Optional[PasteResult] = None
+    board_query: BoardQuery = BoardQuery()
+    boards: Tuple[BoardLink, ...] = ()
 
 
 def _plural(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
+
+
+def _board_state(vm: SearchVM) -> Markup:
+    q = vm.board_query
+    return join([hidden("kw", q.keywords), hidden("loc", q.location), hidden("remote", "1") if q.remote else None,
+                 hidden("age", q.window)])
+
+
+def _board_item(b: BoardLink) -> Markup:
+    when = board_window_label(b.applied_window) or "No date filter"
+    aria = "%s, %s (opens a new tab)" % (b.label, when.lower())
+    return el("li", el("a", icon("external"), el("span", b.label, class_="btn__label"), href=b.url, target="_blank",
+                       rel="noopener noreferrer", class_="btn btn--sm", aria_label=aria),
+              el("span", when, class_="board__when"), el("p", b.note, class_="board__note") if b.note else None, class_="board")
+
+
+def _boards(vm: SearchVM) -> Markup:
+    q = vm.board_query
+    carry = join([hidden("pick", "1"), hidden("window", vm.window), [hidden("ats", a) for a in vm.ats]])
+    form = el("form", carry,
+              el("div", field("kw", "Job words", q.keywords, id="boards-kw", maxlength="100", placeholder="backend engineer"),
+                 field("loc", "Place", q.location, id="boards-loc", maxlength="100", placeholder="Pune"),
+                 field("age", "Posted within", q.window, kind="select", choices=BOARD_WINDOWS, id="boards-age"),
+                 check("remote", "Remote jobs", q.remote, id="boards-remote"),
+                 button("Update the links", "primary", type_="submit", icon_name="refresh"), class_="search__bar"),
+              method="get", action="/search#boards", class_="search__form")
+    links = (el("ul", [_board_item(b) for b in vm.boards], class_="boards") if vm.boards else
+             el("p", "Add some job words to get the links.", class_="note"))
+    return section("Search other job boards", form, links, el("p", PRIVACY, class_="note"), id="boards", eyebrow="Opens in your browser",
+                   lede="LinkedIn, Indeed, Naukri, Glassdoor and others run their own search. These buttons open that search, "
+                        "already filled in, in a new tab. You look and you apply there.")
 
 
 def _choices(vm: SearchVM) -> Markup:
@@ -73,7 +116,7 @@ def _choices(vm: SearchVM) -> Markup:
     boards = el("details", el("summary", icon("filter"), el("span", "Job boards: %d of %d" % (picked, len(vm.options))),
                               class_="search__summary"),
                 ats_field(vm.options, vm.ats), class_="search__boards", open=not vm.links)
-    return el("form", hidden("pick", "1"), el("div", window_field(vm.window, "search-window"),
+    return el("form", hidden("pick", "1"), _board_state(vm), el("div", window_field(vm.window, "search-window"),
                          button("Update the links", "primary", type_="submit", icon_name="refresh"), class_="search__bar"),
               boards, method="get", action="/search", class_="search__form")
 
@@ -155,5 +198,5 @@ def render(ctx: Ctx, vm: SearchVM) -> Markup:
                           "find and jobwatch checks every job on the company's own board.")
     search = section("Search the web", el("p", YOUR_BROWSER, class_="search__prose"), _choices(vm), _links(vm),
                      el("p", COARSE, class_="note"), id="links")
-    body = join([head, search, _paste(ctx, vm), _result(vm.result) if vm.result else None])
+    body = join([head, _boards(vm), search, _paste(ctx, vm), _result(vm.result) if vm.result else None])
     return document(ctx, TITLE, body, active="/search", heading=False)

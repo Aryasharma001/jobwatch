@@ -52,12 +52,15 @@ class AutoFlowTests(QueueBase):
         self.assertEqual(res.queued_apply, 1)
         new_id = self.store.list_jobs(q="Fresh")[0]["id"]
         late = self.strong(20, "Contoso", title="Backend Engineer Late", posted=ago(20))   # stored without any trigger
-        engine.clock = lambda: time.time() + engine.RETRY_BACKOFF_S + 60
         self.gate.set()
         self.assertTrue(engine.APPLY.wait_idle(10))
         ids = self.ids
-        self.assertEqual(self.rec.order(), [ids["Human"], new_id, ids["Flaky"], ids["Skip"], ids["Fine A"], ids["Fine B"],
-                                            ids["Flaky"], late])
+        self.assertEqual(self.rec.order(), [ids["Human"], new_id, ids["Flaky"], ids["Skip"], ids["Fine A"], ids["Fine B"], late])
+        engine.clock = lambda: time.time() + engine.RETRY_BACKOFF_S + 60          # the backoff is over: Flaky may try again
+        engine.APPLY.request_refill(self.store)
+        self.assertTrue(wait_for(lambda: self.status_of(ids["Flaky"]) == "SUBMITTED"))
+        self.assertTrue(engine.APPLY.wait_idle(10))
+        self.assertEqual(self.rec.order()[-1], ids["Flaky"])
         self.assertEqual({n: self.status_of(j) for n, j in ids.items()},
                          {"Human": "NEEDS_HUMAN", "Flaky": "SUBMITTED", "Skip": "SKIPPED", "Fine A": "SUBMITTED",
                           "Fine B": "SUBMITTED"})

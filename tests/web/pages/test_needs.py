@@ -110,9 +110,9 @@ class NeedsPreviewTest(unittest.TestCase):
     def test_every_class_used_is_styled(self):
         assert_classes_styled(self, self.body)
 
-    def test_jump_chips_link_to_each_section(self):
+    def test_category_chips_filter_the_list_and_count_every_waiting_job(self):
         for k in KEYS:
-            self.assertIn('href="#needs-%s"' % k, self.body)
+            self.assertIn('href="/needs-you?category=%s"' % k, self.body)
 
 
 class NeedsOtherScenariosTest(unittest.TestCase):

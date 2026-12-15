@@ -50,6 +50,15 @@ def _actions(ctx: Ctx, j: WireJob, next_url: str) -> Markup:
     return join([external_link(j.url, "Open posting", kind="ghost", icon_only=True, seen_url=seen), save, dismiss])
 
 
+MARKS = {"auto": "auto", "alert": "apply yourself"}
+
+
+def _mark(j: WireJob) -> Optional[Markup]:
+    """A small word for how this job gets applied to, kept in the main column so the compact wire (no chips) still shows it."""
+    text = MARKS.get(j.verdict)
+    return el("span", text, class_=classes("wire__mark", "wire__mark--" + j.verdict), title=j.verdict_reason or None) if text else None
+
+
 def wire_row(ctx: Ctx, j: WireJob, next_url: str, selected: bool = False, preview: bool = False) -> Markup:
     """One job row. Title is the link; company, location and source in the mono meta line below."""
     href = "/job/%d" % int(j.id)
@@ -57,7 +66,7 @@ def wire_row(ctx: Ctx, j: WireJob, next_url: str, selected: bool = False, previe
     title = el("a", new, j.title or "Untitled job", href=href, class_="wire__title", data_preview="#job-detail" if preview else None)
     meta = [el("span", j.company or "Company not stated", class_="wire__company"),
             el("span", j.location or "Location not stated", class_=classes("wire__loc", not j.location and "is-missing")),
-            el("span", "via " + j.source, class_="wire__src") if j.source else None]
+            el("span", "via " + j.source, class_="wire__src") if j.source else None, _mark(j)]
     stamps = [verdict_stamp(j.verdict, j.verdict_reason), status_stamp(j.app_status), state_stamp(j.state)]
     age = el("time", j.age, title=j.age_title or None) if j.age else el("span", "--", class_="is-missing")
     return el("li",

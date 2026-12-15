@@ -5,6 +5,7 @@ loads even when they are missing and so tests can swap them for fakes.
 """
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import json
 import os
@@ -14,14 +15,14 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from typing import Callable, List, Optional
 
 from . import domains as _domains
 from . import notify as _notify
 from . import paths
 from . import posting_time
-from .models import FAMILIES, MAX_APPLY_PER_DAY, Profile
+from .models import AUTO_MIN_SCORE_LIMITS, FAMILIES, MAX_APPLY_PER_DAY, Profile
 
 MAX_WORKERS = 6
 DESC_BUDGET = 40          # description fetches per cycle (polite)
@@ -41,6 +42,10 @@ LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold j
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
 PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "apply_workers": 3, "apply_headless": 1,
                    "strict_captcha": 0, "apply_job_timeout_s": 300}
+ORPHAN_GRACE_S = 15 * 60          # a QUEUED row nothing works on is released as ERROR once it is this old (0 at startup)
+RECOVER_ORPHANS = True            # the command-line one-shot run turns this off: another process may own the queued rows
+CANDIDATE_WINDOW = 200            # best-fit candidates one queueing pass looks at (cooldown and duplicates thin them out)
+LAST_KICK_KEY = "last_kick"       # settings: what the latest queueing pass did, shown as the queue's status line
 APPLY_RETRIES = 2                 # ERROR / NO_BROWSER: at most this many more attempts (NEEDS_HUMAN, SKIPPED: never)
 RETRY_BACKOFF_S = 10 * 60         # between two attempts of the same job
 clock: Callable[[], float] = time.time     # replaceable: tests move time forward for the retry backoff
@@ -342,9 +347,10 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 
 # ----------------------------------------------------------------------------------------- apply worker
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
-from .applyqueue import (APPLY, ASSIST, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, UNATTENDED, ApplyWorker,  # noqa: E402,F401
-                         unattended_block)
+from .applyqueue import (APPLY, ASSIST, AUTO_QUEUE_CAP, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, NEEDS_QUEUE_CAP,  # noqa: E402,F401
+                         UNATTENDED, ApplyWorker, unattended_block)
 from .ext import reasons  # noqa: E402
+from .queuesets import QueueSets, queue_sets  # noqa: E402,F401
 
 
 def _preflight(api, job, plan=None) -> tuple:
@@ -478,19 +484,19 @@ def _num(v) -> float:
 
 
 def apply_order_key(row: dict) -> tuple:
-    """Sort key (ascending) for every apply queueing decision: newest posting time first (first_seen when unknown), then
-    best fit score, then id."""
-    return (-posting_time.sort_key(_posted_time(row), row.get("first_seen") or ""), -_num(row.get("score")),
+    """Sort key (ascending) for every apply queueing decision: best fit score first, then the newest posting time (first_seen
+    when it is unknown), then id."""
+    return (-_num(row.get("score")), -posting_time.sort_key(_posted_time(row), row.get("first_seen") or ""),
             int(_num(row.get("id"))))
 
 
-def apply_rank(row: dict, now: Optional[float] = None) -> float:
-    """Higher is better. Strong always outranks stretch (then other); inside a tier 0.6 * score/100 + 0.4 * recency, where
-    recency is 1.0 for a job posted now, decaying linearly to 0 at 30 days (0.3 when the posting date is unknown)."""
-    tier = {"strong": 3, "stretch": 2, "other": 1}.get(str(row.get("tier") or ""), 0)
-    score = min(100.0, max(0.0, _num(row.get("score"))))
-    n = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)
-    return tier * 10.0 + 0.6 * score / 100.0 + 0.4 * posting_time.recency(_posted_time(row, n), n)
+def min_score(profile: Profile) -> int:
+    """The lowest fit score applied to automatically (Profile.auto_min_score), clamped to its limits."""
+    lo, hi = AUTO_MIN_SCORE_LIMITS
+    try:
+        return max(lo, min(hi, int(profile.auto_min_score)))
+    except (TypeError, ValueError, AttributeError):
+        return Profile().auto_min_score
 
 
 def _norm_words(s) -> str:
@@ -531,24 +537,56 @@ class _Pacer:
         self.seen.setdefault(_identity(row), set()).add(row.get("id"))
 
 
-def _cap_left(store, profile: Profile, planned: int = 0) -> int:
+def daily_cap(store=None) -> int:
+    """The most applications jobwatch makes by itself per day (the profile's max_apply_per_day)."""
+    try:
+        return int((load_profile() if profile_exists() else Profile()).max_apply_per_day)
+    except Exception:
+        return Profile().max_apply_per_day
+
+
+def daily_cap_reached(store, running: int = 0) -> bool:
+    """True when today's finished applications plus the `running` ones already counted on this cap reach the daily cap. Never
+    raises, and never takes a lock of the apply queue (the queue calls it while holding its own)."""
+    try:
+        return int(store.applications_today()) + max(0, int(running)) >= daily_cap(store)
+    except Exception:
+        return False
+
+
+def _room(store, profile: Profile, planned: int = 0) -> int:
+    """How many more jobs may be queued now. Auto mode: AUTO_QUEUE_CAP minus what waits or runs in the unattended lane (the
+    daily cap is enforced when a worker takes a job, so a queue may hold more than one day's worth). Review mode: forms open one
+    at a time in your own browser, so the daily cap still limits how many wait."""
+    if auto_mode(profile) == "auto":
+        return AUTO_QUEUE_CAP - APPLY.lane_load(UNATTENDED) - planned
     try:
         done = int(store.applications_today())
     except Exception:
         done = 0
-    return max(0, int(profile.max_apply_per_day)) - done - APPLY.auto_pending() - planned
+    return min(AUTO_QUEUE_CAP, int(profile.max_apply_per_day) - done) - APPLY.pending() - planned
+
+
+def _needs_count(store) -> int:
+    try:
+        return len(queue_sets(store).needs_you_ids)
+    except Exception:
+        return 0
 
 
 def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
-    """New strong job on an applyable board, in Review/Auto mode, not alert-only, not cooling down, not a duplicate, and
-    under the daily cap (counting what this cycle already cleared). Reserves the company/identity when it says yes."""
+    """New strong job scoring at least auto_min_score on an applyable board, in Review/Auto mode, not alert-only, not cooling
+    down, not a duplicate, and with room in the apply queue (counting what this cycle already cleared). Reserves the
+    company/identity when it says yes."""
     p = ctx.profile
     if not p.auto_apply or row.get("tier") != "strong" or not ctx.applyable(row.get("source", "")):
+        return False
+    if _num(row.get("score")) < min_score(p):
         return False
     try:
         if ctx.pacer is None:
             ctx.pacer = _Pacer(ctx.store)
-        if ctx.pacer.why_not(row) or _cap_left(ctx.store, p, len(ctx.auto_rows)) <= 0:
+        if ctx.pacer.why_not(row) or _room(ctx.store, p, len(ctx.auto_rows)) <= 0:
             return False
         ctx.pacer.take(row)
     except Exception as e:
@@ -582,16 +620,17 @@ def _needs_notice(store, n: int) -> None:
 
 
 def _queue_auto(ctx: _Ctx) -> None:
-    """Send the cleared new strong jobs to the apply queue, newest first (apply_order_key), within the daily cap; the queue
-    places them by posting time among the waiting ones. Serialised with kick_auto_apply so two queueing passes never both spend
-    the same remaining cap."""
+    """Send the cleared new strong jobs to the apply queue, best fit first (apply_order_key), while the queue has room and Needs
+    you is not full; the queue places them by the same order among the waiting ones. Serialised with kick_auto_apply so two
+    queueing passes never both fill the same room."""
     rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_order_key), []
     if not rows:
         return
     mode, needs = auto_mode(ctx.profile), 0
     with _kick_lock:
+        needs_now = _needs_count(ctx.store)
         for row in rows:
-            if _cap_left(ctx.store, ctx.profile) <= 0:
+            if _room(ctx.store, ctx.profile) <= 0 or needs_now + needs >= NEEDS_QUEUE_CAP:
                 break
             sent = _send(ctx.store, row, mode)
             needs += sent == "needs"
@@ -711,7 +750,7 @@ def _dedupe():
 
 
 def _alert_new(ctx: _Ctx, rows: list) -> None:
-    """Alert (and clear for auto-apply) the strong/stretch rows not alerted yet this cycle, newest first."""
+    """Alert (and clear for auto-apply) the strong/stretch rows not alerted yet this cycle, best fit first."""
     res = ctx.res
     for row in sorted((r for r in rows if r.get("tier") in ("strong", "stretch") and r.get("id") not in ctx.alerted),
                       key=apply_order_key):
@@ -1146,11 +1185,13 @@ def _applyable_sources() -> List[str]:
 
 
 def _remaining_today(store, profile: Profile) -> int:
+    """Applications still allowed to start today: the daily cap minus the finished ones and the ones running now. Jobs that wait
+    in the queue are not subtracted: they start as this room allows."""
     try:
         done = int(store.applications_today())
     except Exception:
         done = 0
-    return max(0, int(profile.max_apply_per_day) - done - APPLY.pending())
+    return max(0, int(profile.max_apply_per_day) - done - int(APPLY.status().get("running", 0)))
 
 
 def journey(store, profile: Profile, *, scheduler=None) -> dict:
@@ -1179,7 +1220,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
             running = True
             progress = progress or (list(st["progress"]) if st.get("progress") else None)
     try:
-        applyable_strong = len(store.apply_candidates(_applyable_sources()))
+        applyable_strong = len(store.apply_candidates(_applyable_sources(), min_score=min_score(profile)))
     except Exception:
         applyable_strong = 0
     counts = {"strong": count(tiers=["strong"]), "stretch": count(tiers=["stretch"]), "applyable_strong": applyable_strong,
@@ -1207,7 +1248,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
             "progress": progress if running else None, "counts": counts, "mode": mode,
             "domains": list(profile.domains or []), "checklist": items, "ready_to_apply": ready,
             "apply": {"started": started, "queued": queued, "done_today": done_today, "cap": cap,
-                      "remaining": max(0, cap - done_today - queued), "stats": apply_stats(store),
+                      "remaining": _remaining_today(store, profile), "stats": apply_stats(store),
                       "applying_now": int(ap["running"]), "waiting": int(ap["queued"]),
                       "parallel": _pacing(store)["apply_workers"]}}
 
@@ -1219,15 +1260,18 @@ _initial_lock = _kick_lock
 
 def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "", wait: Optional[float] = KICK_WAIT_S,
                     limit: Optional[int] = None) -> dict:
-    """Start or top up applying: queue every eligible strong job that is already waiting, newest first. Called after every
+    """Start or top up applying: queue the best eligible strong jobs that are already waiting, best fit first. Called after every
     market sweep and watch cycle in Auto mode, by the Start page button (start_initial_apply), by the web layer when the
     profile is saved and by the apply queue itself when a lane runs dry (refill_queue). Safe to call repeatedly and
     concurrently (a lock; queued jobs get an application row, so they are never queued twice).
 
     Eligible: strong tier (stretch is never auto-applied; "new fitting jobs" means new STRONG fits), an applyable board, not
     dismissed or applied by hand, no application row yet (or a retry: latest ERROR / NO_BROWSER, at most APPLY_RETRIES more
-    attempts, RETRY_BACKOFF_S apart), not an alert-only verdict, outside the per-company cooldown, not the same opening already
-    applied to on another board, newest first (apply_order_key), up to the remaining daily cap and `limit`.
+    attempts, RETRY_BACKOFF_S apart), scoring at least the profile's auto_min_score, not an alert-only verdict, outside the
+    per-company cooldown (given to the best-scoring role of a company), not the same opening already applied to on another
+    board, best fit first (apply_order_key), up to the room left in the apply queue (AUTO_QUEUE_CAP in Auto mode; Review mode is
+    also held to the daily cap) and `limit`. Nothing is queued while Needs you holds NEEDS_QUEUE_CAP jobs. QUEUED rows that
+    nothing works on any more are first released as ERROR (recover_interrupted).
     Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); a job whose
     verdict is "assist" is recorded as NEEDS_HUMAN at once (it needs a person) without spending a worker. Review mode -> the
     visible assist lane (fills, you submit); Off -> nothing.
@@ -1262,19 +1306,33 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
 
 def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
     def out(n: int, msg: str) -> dict:
+        try:
+            store.set_setting(LAST_KICK_KEY, {"reason": msg, "queued": n, "time": datetime.now().isoformat(timespec="seconds")})
+        except Exception:
+            pass
         return {"queued": n, "reason": msg, "started": True}
 
     with _kick_lock:
         try:
-            remaining = _remaining_today(store, profile)
-            if remaining <= 0:
+            if RECOVER_ORPHANS:
+                recover_interrupted(store, ORPHAN_GRACE_S)
+            if int(profile.max_apply_per_day) <= 0:
+                return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
+            needs_now = _needs_count(store)
+            if needs_now >= NEEDS_QUEUE_CAP:
+                return out(0, f"Needs you is full ({needs_now} of {NEEDS_QUEUE_CAP}). Nothing more is queued until you clear some.")
+            room = _room(store, profile)
+            if room <= 0:
+                if mode == "auto":
+                    return out(0, f"The apply queue is full ({AUTO_QUEUE_CAP} of {AUTO_QUEUE_CAP}). It fills again as jobs finish.")
                 return out(0, f"Daily limit reached ({int(profile.max_apply_per_day)} per day). Applying continues tomorrow.")
-            n = remaining if limit is None else min(remaining, max(0, int(limit)))
+            n = room if limit is None else min(room, max(0, int(limit)))
             if n <= 0:
                 return out(0, "Nothing to queue (limit is 0).")
             queued, skipped, needs, pacer, api = 0, 0, 0, _Pacer(store), None
             retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
-            rows = store.apply_candidates(_applyable_sources(), retry_before=retry_before, max_attempts=APPLY_RETRIES + 1)
+            rows = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW, retry_before=retry_before,
+                                          max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
             for row in rows:
                 if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
                     api = api or apply_api()
@@ -1283,7 +1341,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                         store.set_verdict(row["id"], v, r)
                         row["apply_verdict"], row["apply_reason"] = v, r
             for row in sorted(rows, key=apply_order_key):
-                if queued >= n:
+                if queued >= n or needs_now + needs >= NEEDS_QUEUE_CAP:
                     break
                 if pacer.why_not(row):
                     skipped += 1
@@ -1318,6 +1376,20 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             return out(0, f"Could not start applying: {type(e).__name__}.")
 
 
+def recover_interrupted(store, older_than_s: float = 0.0) -> List[int]:
+    """Release QUEUED rows that nothing in this process works on (jobwatch was closed or restarted with jobs waiting): each
+    becomes an ERROR row, so the bounded retry queues it again if it is still eligible and it stops blocking its company's
+    cooldown. `older_than_s`: 0 at startup, ORPHAN_GRACE_S while running. The extension's own queue is not touched. Never
+    raises."""
+    try:
+        ids = APPLY.release_orphans(store, older_than_s)
+        if ids:
+            store.log_event("info", f"{len(ids)} interrupted application(s) released: jobwatch was closed or restarted")
+        return ids
+    except Exception:
+        return []
+
+
 def refill_queue(store, lane: str) -> dict:
     """Called by the apply queue when `lane` ran dry: the unattended lane refills only in Auto mode, the assist lane only in
     Review mode (in Auto mode a visible browser opens only when the user starts it). Uses the saved profile. Never raises."""
@@ -1331,16 +1403,77 @@ def refill_queue(store, lane: str) -> dict:
 
 
 def queue_status(store) -> dict:
-    """{"auto": {"queued", "running", "waiting_refill"}, "needs": {"count", "next_job_id"}}: the unattended lane, and the jobs
-    waiting for a person (latest application NEEDS_HUMAN, newest first; next_job_id is what a "next" button would open in the
-    assist lane, None when there is none). Never raises."""
+    """{"auto": {"queued", "running", "waiting_refill"}, "needs": {"count", "next_job_id"}, "caps": {"auto", "needs"}, "stalled",
+    "filled"}:
+    the unattended lane (what waits or runs in this process), the jobs waiting for a person (queuesets.queue_sets: the one
+    Needs you set every page agrees on, best fit first; next_job_id is what a "next" button would open in the assist lane, None
+    when there is none), the QUEUED rows nothing works on, and the forms filled and waiting for your Submit click. Never raises."""
     st = APPLY.status()["lanes"][UNATTENDED]
     try:
-        rows = sorted(store.needs_human_jobs(), key=apply_order_key)
+        sets = queue_sets(store)
+        needs, stalled, filled = list(sets.needs_you_ids), len(sets.stalled_ids), len(sets.filled_ids)
     except Exception:
-        rows = []
+        needs, stalled, filled = [], 0, 0
     return {"auto": {"queued": int(st["queued"]), "running": int(st["running"]), "waiting_refill": bool(st["refilling"])},
-            "needs": {"count": len(rows), "next_job_id": rows[0]["id"] if rows else None}}
+            "needs": {"count": len(needs), "next_job_id": needs[0] if needs else None},
+            "caps": {"auto": AUTO_QUEUE_CAP, "needs": NEEDS_QUEUE_CAP}, "stalled": stalled, "filled": filled}
+
+
+def browser_missing() -> bool:
+    """Playwright is not importable on this computer (forms cannot be filled)."""
+    try:
+        return importlib.util.find_spec("playwright") is None
+    except (ImportError, ValueError):
+        return True
+
+
+def _midnight() -> datetime:
+    return datetime.combine(datetime.now().date() + timedelta(days=1), datetime.min.time())
+
+
+def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
+    """Why the apply queue is not moving, as one plain sentence: the first of applying off, checklist incomplete, no browser,
+    daily cap reached, Needs you full, pacing between applications, waiting for the browser extension, or what the last
+    queueing pass said. {"code", "text", "resume_at" (ISO time, when the wait ends by itself)}; None when nothing holds it back.
+    Never raises."""
+    try:
+        if profile is None:
+            profile = load_profile() if profile_exists() else Profile()
+        if auto_mode(profile) == "off":
+            return {"code": "off", "text": "Applying is off. Choose Review or Auto in your profile to start."}
+        missing = [i["label"] for i in setup_checklist() if not i["ok"]]
+        if missing:
+            return {"code": "checklist", "text": "Finish your checklist first: " + ", ".join(missing) + "."}
+        if browser_missing():
+            return {"code": "no_browser", "text": "No browser is available to fill forms: install Playwright (see Dashboard)."}
+        cap = int(profile.max_apply_per_day)
+        done = int(store.applications_today())
+        if done >= cap:
+            at = _midnight()
+            return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"),
+                    "text": f"Daily limit reached ({done} of {cap} today). Waiting jobs stay queued and start again at {at:%H:%M}."}
+        needs = _needs_count(store)
+        if needs >= NEEDS_QUEUE_CAP:
+            return {"code": "needs_full", "text": f"Needs you is full ({needs} of {NEEDS_QUEUE_CAP}). Nothing more is queued "
+                                                   "until you clear some."}
+        st = APPLY.status()
+        pace = [w["resume_at"] for w in st["workers"] if w["lane"] == UNATTENDED and w.get("resume_at")]
+        busy = [w for w in st["workers"] if w["lane"] == UNATTENDED]
+        if pace and len(pace) == len(busy) and max(pace) > time.time():
+            at = datetime.fromtimestamp(min(pace))
+            return {"code": "pacing", "resume_at": at.isoformat(timespec="seconds"),
+                    "text": f"Pausing between applications until {at:%H:%M}."}
+        from .ext import pairing as _pairing
+        from .ext import queue as _ext_queue
+        sent = _ext_queue.list(store)
+        if sent and (_pairing.status(store) or {}).get("paired"):
+            return {"code": "extension", "text": f"Waiting for the browser extension to pick up {len(sent)} job(s): open its popup."}
+        last = store.get_setting(LAST_KICK_KEY)
+        if isinstance(last, dict) and last.get("reason"):
+            return {"code": "last_kick", "text": str(last["reason"])}
+    except Exception:
+        return None
+    return None
 
 
 def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None) -> dict:
@@ -1353,17 +1486,19 @@ def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None)
 def apply_stats(store) -> dict:
     """What jobwatch did by itself, from the latest application row per job plus the stored apply verdicts:
     {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed, total} plus the live queue: applying_now (jobs being
-    applied right now, all lanes) and waiting (queued, not started); those two are not part of total. Never raises."""
+    applied right now, all lanes) and waiting (queued, not started); those two are not part of total. needs_you is the one set
+    queuesets.queue_sets gives every page. Never raises."""
     try:
-        c = store.latest_status_counts()
+        sets = queue_sets(store)
+        c, needs, filled = sets.done, len(sets.needs_you_ids), len(sets.filled_ids)
     except Exception:
-        c = {}
+        c, needs, filled = {}, 0, 0
     try:
         alert_only = int(store.count_alert_only())
     except Exception:
         alert_only = 0
-    d = {"auto_submitted": int(c.get("SUBMITTED", 0)), "filled_waiting": int(c.get("FILLED", 0)),
-         "needs_you": int(c.get("NEEDS_HUMAN", 0)), "alert_only": alert_only, "unconfirmed": int(c.get("UNCONFIRMED", 0))}
+    d = {"auto_submitted": int(c.get("SUBMITTED", 0)), "filled_waiting": filled, "needs_you": needs, "alert_only": alert_only,
+         "unconfirmed": int(c.get("UNCONFIRMED", 0))}
     d["total"] = sum(d.values())
     try:
         st = APPLY.status()

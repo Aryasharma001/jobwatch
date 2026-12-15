@@ -8,9 +8,11 @@ import unittest
 from html.parser import HTMLParser
 from typing import Dict, List
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from jobwatch import engine
+from jobwatch.discovery import boards
+from jobwatch.models import Profile
 from jobwatch.ext import pairing
 from jobwatch.web.routes import search as routes
 from jobwatch.web.ui.context import Ctx
@@ -31,6 +33,11 @@ class Anchors(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag == "a":
             self.found.append({k: v or "" for k, v in attrs})
+
+
+def engine_anchors(html: str) -> List[Dict[str, str]]:
+    """External links of the search-engine section only (the job-board panel above it has its own tests)."""
+    return external_anchors(html.split('id="links"', 1)[1])
 
 
 def external_anchors(html: str) -> List[Dict[str, str]]:
@@ -115,7 +122,7 @@ class SearchScenarios(unittest.TestCase):
         self.assertRegex(body, r'<input type="checkbox" name="ats" value="greenhouse">')
         self.assertIn("Job boards: 2 of", body)
         self.assertIn("the closest Bing has to past 4 hours", body)
-        hrefs = [a["href"] for a in external_anchors(body)]
+        hrefs = [a["href"] for a in engine_anchors(body)]
         self.assertTrue(all("lever" in h or "ashby" in h for h in hrefs), hrefs[:3])
 
     def test_full_preview_shows_the_last_paste_with_escaped_dead_links_and_the_extension_hint(self):
@@ -161,6 +168,62 @@ class SearchView(unittest.TestCase):
 
 
 class SearchRoutes(WebBase):
+    def board_anchors(self, body: str) -> List[Dict[str, str]]:
+        return external_anchors(body.split('id="boards"', 1)[1].split('id="links"', 1)[0])
+
+    def test_board_panel_is_first_and_each_board_opens_in_a_new_tab(self):
+        body = self.get("/search")[2]
+        order = [body.index(m) for m in ('id="boards"', 'id="links"', 'id="paste"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("Search other job boards", body)
+        anchors = self.board_anchors(body)
+        self.assertEqual(len(anchors), 7)
+        for a in anchors:
+            with self.subTest(href=a["href"][:50]):
+                self.assertEqual((a.get("target"), a.get("rel")), ("_blank", "noopener noreferrer"))
+                self.assertIn("(opens a new tab)", a["aria-label"])
+                self.assertIn(urlsplit(a["href"]).hostname, boards.ALLOWED_HOSTS)
+        self.assertNotIn("Open all", body)
+        self.assertIn(boards.PRIVACY, body)
+        assert_clean_page(body)
+
+    def test_board_fields_start_from_the_profile(self):
+        engine.save_profile(Profile(families=["ml", "backend"], locations=["Pune"], allow_remote=True, current_title="Staff Cook"))
+        body = self.get("/search")[2]
+        self.assertRegex(body, r'name="kw"[^>]*value="machine learning engineer"|value="machine learning engineer"[^>]*name="kw"')
+        self.assertRegex(body, r'name="loc"[^>]*value="Pune"|value="Pune"[^>]*name="loc"')
+        self.assertRegex(body, r'<option value="7d" selected>Past 7 days</option>')
+        self.assertIn("keywords=machine%20learning%20engineer&amp;location=Pune&amp;f_TPR=r604800", body)
+        engine.save_profile(Profile(families=[], locations=[], allow_remote=True, current_title="Staff Cook"))
+        body = self.get("/search")[2]
+        self.assertIn('value="Staff Cook"', body)
+        self.assertRegex(body, r'<input type="checkbox" name="remote" value="1" checked id="boards-remote">')
+        self.assertIn("keywords=Staff%20Cook%20remote&amp;location=Remote", body)
+
+    def test_board_fields_are_remembered_in_the_query_string_only(self):
+        body = self.get("/search?kw=data+engineer&loc=Chennai&remote=1&age=14d")[2]
+        self.assertRegex(body, r'<option value="14d" selected>Past 14 days</option>')
+        self.assertIn('value="data engineer"', body)
+        self.assertIn("keywords=data%20engineer%20remote&amp;location=Chennai&amp;f_TPR=r2592000", body)
+        self.assertIn("This site has no filter for the past 14 days; closest is the past 30 days.", body)
+        self.assertNotIn("Set-Cookie", "".join(self.get("/search?kw=a")[1]))
+        self.assertIn("sort=date", body)
+
+    def test_empty_words_give_no_board_links_and_hostile_ones_stay_inside_their_value(self):
+        body = self.get("/search?kw=&loc=Pune")[2]
+        self.assertEqual(self.board_anchors(body), [])
+        self.assertIn("Add some job words", body)
+        evil = "a&b=1#x\"'<script>alert(1)</script>\n" + "z" * 5000
+        body = self.get("/search?kw=%s&loc=%s&age=%s" % (quote(evil), quote(evil), quote(evil)))[2]
+        self.assertNotIn("<script>alert", body)
+        anchors = self.board_anchors(body)
+        self.assertEqual(len(anchors), 7)
+        for a in anchors:
+            self.assertEqual(set(parse_qs(urlsplit(a["href"]).query)) - {"keywords", "location", "f_TPR", "q", "l", "fromage", "sort",
+                                                                          "sc.keyword", "fromAge", "tbs", "jobAge"}, set())
+        self.assertIn('value="Pune"', self.get("/search?kw=x&loc=Pune&age=nope")[2])
+        self.assertIn('<option value="7d" selected>', self.get("/search?kw=x&age=nope")[2])
+
     def test_links_off_the_engine_host_are_dropped(self):
         raw = [link("google", "https://www.google.com/search?q=ok"), link("google", "https://evil.example.com/search?q=x"),
                link("bing", "http://www.bing.com/search?q=plain-http"), link("bing", "https://user@www.bing.com/search?q=x"),
@@ -170,7 +233,7 @@ class SearchRoutes(WebBase):
             body = self.get("/search?window=48h&ats=lever&ats=bogus")[2]
         self.assertEqual(fn.call_args.kwargs["window"], "48h")
         self.assertEqual(fn.call_args.kwargs["ats"], ["lever"])
-        hrefs = sorted(a["href"] for a in external_anchors(body))
+        hrefs = sorted(a["href"] for a in engine_anchors(body))
         self.assertEqual(hrefs, ["https://search.brave.com/search?q=ok", "https://www.google.com/search?q=ok"])
         self.assertNotIn("evil.example", body)
         self.assertNotIn("javascript:", body)

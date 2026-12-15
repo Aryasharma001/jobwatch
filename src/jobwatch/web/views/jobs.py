@@ -25,7 +25,7 @@ FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "F
                  "ml": "Machine learning / AI", "data": "Data engineering", "devops": "DevOps / SRE / platform",
                  "mobile": "Mobile", "security": "Security", "qa": "QA / SDET", "embedded": "Embedded / systems",
                  "generic": "Generalist software engineer"}
-TIER_CHIPS = (("fit", "Best fits"), ("strong", "Strong"), ("stretch", "Stretch"), ("all", "All software jobs"))
+TIER_CHIPS = (("fit", "Best fits"), ("strong", "Strong (70+)"), ("stretch", "Stretch (40-69)"), ("all", "All software jobs"))
 VIEW_CHIPS = (("active", "Active"), ("saved", "Saved"), ("applied", "Applied"), ("dismissed", "Dismissed"), ("all", "Everything"))
 SORT_CHIPS = (("score", "Best fit first"), ("newest", "Newest first"))
 SINCE_OPTS = (("", "any time"), ("1", "last 24 hours"), ("3", "last 3 days"), ("7", "last week"), ("30", "last month"))

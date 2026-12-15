@@ -206,15 +206,20 @@ PREVIEW_ENGINE = {"resume_suggestions": preview_resume_suggestions,
 def preview_patches(registry=None) -> Iterator[None]:
     """Swap the engine's lazy accessors and the network preflight for offline stubs; restored on exit."""
     reg = registry if registry is not None else data.registry(random.Random(SEED))
-    saved = (engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status)
+    saved = (engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status, engine.queue_sets)
     saved_extra = {name: getattr(engine, name, _ABSENT) for name in PREVIEW_ENGINE}
-    real_queue_status = engine.queue_status
+    real_queue_status, real_queue_sets = engine.queue_status, engine.queue_sets
 
     def queue_status(store):
         q = real_queue_status(store)
         auto = store.get_setting(PREVIEW_QUEUE_KEY)
         return dict(q, auto=dict(q["auto"], **auto)) if isinstance(auto, dict) else q
+    def queue_sets(store, live=None):          # nothing runs in a preview: its QUEUED rows count as waiting, not stalled
+        if live is None:
+            live = {r["job_id"] for r in store.latest_applications() if r["status"] == "QUEUED"}
+        return real_queue_sets(store, live)
     engine.sources, engine.apply_api, engine.queue_status = (lambda: PreviewSources(reg)), (lambda: PreviewApply()), queue_status
+    engine.queue_sets = queue_sets
     net.preflight = lambda *a, **k: (True, "Preview mode: network checks are switched off.")   # type: ignore
     notify.OS_ENABLED = False
     for name, fn in PREVIEW_ENGINE.items():
@@ -222,7 +227,7 @@ def preview_patches(registry=None) -> Iterator[None]:
     try:
         yield
     finally:
-        engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status = saved
+        engine.sources, engine.apply_api, net.preflight, notify.OS_ENABLED, engine.queue_status, engine.queue_sets = saved
         for name, old in saved_extra.items():
             if old is _ABSENT:
                 delattr(engine, name)
@@ -303,9 +308,8 @@ def _seed_bridge(store, now: datetime) -> None:
     from jobwatch.ext import pairing
     from jobwatch.ext import queue as ext_queue
     pairing.redeem(store, pairing.mint_code(store), PREVIEW_EXT_ORIGIN)
-    waiting = sorted(store.needs_human_jobs(), key=engine.apply_order_key)
-    for job in waiting:
-        if ext_queue.add(store, job["id"]):
+    for job_id in engine.queue_sets(store).needs_you_ids:
+        if ext_queue.add(store, job_id):
             break
     engine.save_discovery(store, window="24h")
     store.set_setting(PREVIEW_QUEUE_KEY, {"queued": 4, "running": 1})

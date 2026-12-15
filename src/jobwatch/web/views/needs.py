@@ -1,5 +1,7 @@
-"""Needs you: the two apply queues at the top, then the jobs waiting for the human grouped by category (in the order the route
-gives, newest posting first; nothing here re-sorts), with inline answer forms and Send to extension. A job waiting on a resume suggestion links to Settings, Resume suggestions.
+"""Needs you: the two apply queues and the queue's status line at the top, then the jobs waiting for the human, ten to a page, grouped
+by category (in the order the route gives, best fit first; nothing here re-sorts), with inline answer forms and Send to extension. A job
+waiting on a resume suggestion links to Settings, Resume suggestions. Below them "Apply yourself": strong jobs on sites jobwatch
+cannot fill, each with a link to the posting (they are not counted in the queues).
 
 Pure functions: a NeedsVM in, Markup out. Hooks used: form[data-enhance] (answers update in place), [data-needs-count] comes
 from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>); the Next
@@ -12,6 +14,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..ui import shell
+from urllib.parse import urlencode
+
 from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
                              ledger, link_button, notice, page_head, post_form, section, tally, tier_stamp)
 from ..ui.context import Ctx
@@ -77,11 +81,27 @@ class NeedItem:
 
 
 @dataclass(frozen=True)
+class AlertJob:
+    """A strong job on a site jobwatch cannot fill: the user opens the link and applies there."""
+    job_id: int
+    title: str
+    company: str = ""
+    location: str = ""
+    tier: str = ""
+    score: Optional[float] = None
+    reason: str = ""
+    link: str = ""              # the posting's apply link ("" when it is not a web address)
+
+
+@dataclass(frozen=True)
 class Queues:
     auto_waiting: int = 0
     auto_running: int = 0
     needs: int = 0
     next_job_id: Optional[int] = None
+    auto_cap: int = 50
+    needs_cap: int = 50
+    stalled: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,11 +128,20 @@ class Why:
 
 @dataclass(frozen=True)
 class NeedsVM:
-    items: Tuple[NeedItem, ...] = ()
+    items: Tuple[NeedItem, ...] = ()        # the rows of this page only
     mode: str = "off"           # off | review | auto
     queues: Queues = Queues()
     learned: Tuple[Learned, ...] = ()
     why: Why = Why()
+    page: int = 1
+    pages: int = 1
+    total: int = 0              # jobs matching the category filter, over all pages
+    category: str = ""          # the active category filter, "" for all
+    categories: Tuple[Tuple[str, int], ...] = ()   # (category key, jobs waiting) over all pages
+    all_total: int = 0          # every job waiting for you
+    alerts: Tuple[AlertJob, ...] = ()
+    status_line: str = ""       # why the queue is not moving (engine.queue_blockers), "" when nothing holds it
+    next_url: str = "/needs-you"
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -199,17 +228,17 @@ def _form(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
               method="post", action="/needs-you/%d" % it.job_id, class_="need__form", data_enhance=True)
 
 
-def _item(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
+def _item(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Markup:
     where = " · ".join(x for x in (it.company, it.location) if x)
     head = el("div", el("div", el("h3", el("a", it.title or "Untitled job", href="/job/%d" % it.job_id), class_="need__title"),
                         el("p", where, class_="need__meta") if where else None, class_="need__id"),
               tier_stamp(it.tier, it.score), class_="need__head")
-    assist = (post_form(ctx, "/job/%d/apply" % it.job_id, "Open the form", next_url="/needs-you")
+    assist = (post_form(ctx, "/job/%d/apply" % it.job_id, "Open the form", next_url=next_url)
               if it.can_apply and cat not in ("captcha", "code") else None)
     review = (link_button(RESUME_HREF, "Review suggestions", "primary", "sm", icon_name="check")
               if asks_resume_ok(it.note, it.reason) else None)
-    tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, "/needs-you"),
-               post_form(ctx, "/job/%d/dismissed" % it.job_id, "Dismiss this job", next_url="/needs-you", kind="ghost"),
+    tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, next_url),
+               post_form(ctx, "/job/%d/dismissed" % it.job_id, "Dismiss this job", next_url=next_url, kind="ghost"),
                class_="actions need__tools")
     return el("article", head, _why(it), _form(ctx, it, cat), tools, class_="need", id="need-%d" % it.job_id,
               aria_label="%s at %s" % (it.title, it.company) if it.company else it.title)
@@ -223,6 +252,7 @@ def _groups(items: Sequence[NeedItem]) -> Dict[str, List[NeedItem]]:
 
 
 def _lede(n: int) -> Markup:
+    """n = every job waiting for you, over all pages."""
     if n == 1:
         return tpl("{n} application is waiting for you. jobwatch never guesses and never submits with a required question "
                    "unanswered.", n=fig(n, signal=True))
@@ -230,16 +260,21 @@ def _lede(n: int) -> Markup:
                "unanswered.", n=fig(n, signal=True))
 
 
-def queues(ctx: Ctx, q: Queues) -> Markup:
-    auto = tpl("{w} waiting, {r} running", w=fig(q.auto_waiting), r=fig(q.auto_running))
-    line = tally([Tally("Auto queue", auto), Tally("Needs you", fig(q.needs, q.needs > 0), signal=q.needs > 0)],
-                 "Apply queues", id="needs-queues")
+def queues(ctx: Ctx, q: Queues, status_line: str = "") -> Markup:
+    auto = tpl("{w} waiting, {r} running, {n} of {c}", w=fig(q.auto_waiting), r=fig(q.auto_running),
+               n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap))
+    needs = tpl("{n} of {c}", n=fig(q.needs, q.needs > 0), c=str(q.needs_cap))
+    items = [Tally("Auto queue", auto), Tally("Needs you", needs, signal=q.needs > 0)]
+    if q.stalled:
+        items.append(Tally("Stalled", fig(q.stalled), "/applications?status=STALLED"))
+    line = tally(items, "Apply queues", id="needs-queues")
     nxt = (post_form(ctx, "/needs-you/next", "Next", size="md", kind="primary", icon_name="chevron-right",
                      palette="Open the next job that needs you")
            if q.needs and q.next_job_id is not None else None)
-    hint = (el("p", "Next opens the newest waiting job in a visible browser window, one at a time. Nothing starts until you "
+    hint = (el("p", "Next opens the best-fitting waiting job in a visible browser window, one at a time. Nothing starts until you "
                     "press it.", class_="note") if nxt else None)
-    return el("div", line, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
+    status = el("p", status_line, class_="note needs__status", id="needs-status") if status_line else None
+    return el("div", line, status, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
 
 
 def _learned_row(ctx: Ctx, c: Learned) -> Markup:
@@ -300,25 +335,73 @@ def why_section(why: Why) -> Markup:
     return section("Why forms need you", el("div", parts, class_="needs__why"), id="needs-why", lede=lede)
 
 
+def needs_url(category: str = "", page: int = 1) -> str:
+    q = {k: v for k, v in (("category", category), ("page", page if page > 1 else "")) if v}
+    return "/needs-you?" + urlencode(q) if q else "/needs-you"
+
+
+def _filters(vm: NeedsVM) -> Optional[Markup]:
+    """Category filter chips (counts over all pages). Hidden when everything waiting is of one category."""
+    if len(vm.categories) < 2 and not vm.category:
+        return None
+    titles = {key: title for key, title, _b in NEEDS_CATEGORIES}
+    items = [ChipLink(needs_url(), "All", current=not vm.category, count=vm.all_total)]
+    items += [ChipLink(needs_url(key), titles.get(key, key), current=key == vm.category, count=n) for key, n in vm.categories]
+    return chip_bar(items, "Show one category")
+
+
+def _pager(vm: NeedsVM) -> Optional[Markup]:
+    if vm.pages <= 1:
+        return None
+    prev = link_button(needs_url(vm.category, vm.page - 1), "Previous page", "ghost", "sm") if vm.page > 1 else None
+    nxt = (link_button(needs_url(vm.category, vm.page + 1), "Next page", size="sm", icon_name="chevron-right")
+           if vm.page < vm.pages else None)
+    return el("nav", prev, el("span", "page %d of %d" % (vm.page, vm.pages), class_="pager__where"), nxt, class_="pager",
+              aria_label="Pages")
+
+
+def _alert_row(ctx: Ctx, a: AlertJob, next_url: str) -> Markup:
+    where = " · ".join(x for x in (a.company, a.location) if x)
+    head = el("div", el("div", el("h3", el("a", a.title or "Untitled job", href="/job/%d" % a.job_id), class_="need__title"),
+                        el("p", where, class_="need__meta") if where else None, class_="need__id"),
+              tier_stamp(a.tier, a.score), class_="need__head")
+    tools = el("div", external_link(a.link, "Open and apply", kind="primary"),
+               post_form(ctx, "/job/%d/applied" % a.job_id, "I applied", next_url=next_url),
+               post_form(ctx, "/job/%d/dismissed" % a.job_id, "Dismiss this job", next_url=next_url, kind="ghost"),
+               class_="actions need__tools")
+    return el("article", head, el("p", a.reason, class_="need__reason") if a.reason else None, tools, class_="need",
+              id="alert-%d" % a.job_id, aria_label="%s at %s" % (a.title, a.company) if a.company else a.title)
+
+
+def alerts_section(ctx: Ctx, vm: NeedsVM) -> Optional[Markup]:
+    """Strong jobs on sites jobwatch cannot fill. Nothing is queued or written for them and they are not counted above."""
+    if not vm.alerts:
+        return None
+    lede = ("Strong fits on sites jobwatch cannot fill: open the posting and apply there yourself. They are not part of the "
+            "queues above. Dismiss one, or press I applied after you did, and it leaves this list.")
+    return section("Apply yourself", el("div", [_alert_row(ctx, a, vm.next_url) for a in vm.alerts], class_="needs__list"),
+                   id="needs-apply-yourself", lede=lede, actions=[el("span", "%d to apply" % len(vm.alerts), class_="needs__count")])
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     learned = learned_section(ctx, vm.learned)
+    yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues), learned,
-                     empty("Nothing needs you.", "jobwatch will tell you when something does."), why_section(vm.why),
+        body = join([page_head("Needs you", eyebrow="Queue"), queues(ctx, vm.queues, vm.status_line), learned,
+                     empty("Nothing needs you.", "jobwatch will tell you when something does."), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
     groups = _groups(vm.items)
+    totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
-    jump = (chip_bar([ChipLink("#needs-" + key, title, count=len(groups[key])) for key, title, _b in shown],
-                     "Jump to a category") if len(shown) > 1 else None)
-    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(len(vm.items))), queues(ctx, vm.queues), learned,
-                           notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, jump]
+    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
+                           queues(ctx, vm.queues, vm.status_line), learned,
+                           notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:
         rows = groups[key]
-        count = el("span", "%d waiting" % len(rows), class_="needs__count")
-        parts.append(section(title, el("div", [_item(ctx, it, key) for it in rows], class_="needs__list"),
+        count = el("span", "%d waiting" % totals.get(key, len(rows)), class_="needs__count")
+        parts.append(section(title, el("div", [_item(ctx, it, key, vm.next_url) for it in rows], class_="needs__list"),
                              id="needs-" + key, lede=blurb, actions=[count]))
-    parts.append(why_section(vm.why))
-    parts.append(el("p", MODE_HINTS[mode], class_="note needs__mode"))
+    parts += [_pager(vm), yourself, why_section(vm.why), el("p", MODE_HINTS[mode], class_="note needs__mode")]
     return shell.document(ctx, "Needs you", join(parts), active="/needs-you", heading=False)

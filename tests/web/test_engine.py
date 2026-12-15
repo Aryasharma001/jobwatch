@@ -783,33 +783,8 @@ class Round3bBase(Base):
             db.execute("UPDATE applications SET time=?", (t,))
 
 
-class ApplyRankTests(unittest.TestCase):
-    def test_tier_then_score_and_recency(self):
-        now = datetime(2026, 12, 13, 12, 0).timestamp()
-        strong_weak_old = {"tier": "strong", "score": 1, "posted": "2026-10-01"}
-        stretch_best_new = {"tier": "stretch", "score": 100, "posted": "2026-12-13"}
-        self.assertGreater(engine.apply_rank(strong_weak_old, now), engine.apply_rank(stretch_best_new, now))
-        new = {"tier": "strong", "score": 80, "posted": "2026-12-13"}
-        old = {"tier": "strong", "score": 80, "posted": "2026-12-01"}
-        unknown = {"tier": "strong", "score": 80, "posted": ""}
-        self.assertGreater(engine.apply_rank(new, now), engine.apply_rank(old, now))
-        self.assertAlmostEqual(engine.apply_rank(unknown, now) - engine.apply_rank(dict(unknown, score=0), now), 0.48)
-        self.assertAlmostEqual(engine.apply_rank(unknown, now), 30 + 0.48 + 0.12)            # unknown posted = 0.3 recency
-        self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 0, "posted": "2026-10-01"}, now), 30.0)
-        self.assertEqual(engine.apply_rank({}, now), 0.12)                                   # never raises on a bare row
-
-    def test_recency_uses_aware_posting_times(self):
-        from datetime import timezone
-        now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc).timestamp()
-        self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 50, "posted": "2026-12-13T12:00:00Z"}, now), 30.7)
-        self.assertAlmostEqual(engine.apply_rank({"tier": "strong", "score": 50, "posted": "2026-11-28T12:00:00Z"}, now), 30.5)
-        stored = {"tier": "strong", "score": 50, "posted": "3 days ago", "posted_ts": "2026-12-13T12:00:00Z",
-                  "posted_conf": "inferred"}
-        self.assertAlmostEqual(engine.apply_rank(stored, now), 30.7)                          # the stored time, not a re-parse
-
-
 class ApplyOrderKeyTests(unittest.TestCase):
-    def test_newest_posting_time_then_score_then_id_with_first_seen_fallback(self):
+    def test_order_key_score_desc_then_newest_then_id(self):
         rows = {
             "afternoon": {"id": 5, "score": 60, "posted": "2026-12-11T15:00:00Z"},
             "morning_best": {"id": 4, "score": 99, "posted": "2026-12-11T09:00:00Z"},
@@ -821,8 +796,16 @@ class ApplyOrderKeyTests(unittest.TestCase):
             "unknown_never_seen": {"id": 8, "score": 99, "posted": "nonsense"},
         }
         got = sorted(rows, key=lambda k: engine.apply_order_key(rows[k]))
-        self.assertEqual(got, ["unknown_seen_today", "afternoon", "morning_best", "morning_tie_low_id", "morning_tie_high_id",
-                               "date_only", "unknown_seen_old", "unknown_never_seen"])
+        self.assertEqual(got, ["morning_best", "date_only", "unknown_seen_old", "unknown_never_seen", "morning_tie_low_id",
+                               "morning_tie_high_id", "afternoon", "unknown_seen_today"])
+
+    def test_a_better_fit_posted_days_ago_outranks_a_fresh_weaker_one(self):
+        old_98 = {"id": 1, "score": 98, "posted": "2026-12-08T09:00:00Z"}
+        new_87 = {"id": 2, "score": 87, "posted": "2026-12-13T08:00:00Z"}
+        self.assertEqual(sorted([new_87, old_98], key=engine.apply_order_key), [old_98, new_87])
+
+    def test_apply_rank_is_gone(self):
+        self.assertFalse(hasattr(engine, "apply_rank"))
 
     def test_stored_posting_time_wins_over_the_posted_text(self):
         stored = {"id": 1, "score": 50, "posted": "30 days ago", "posted_ts": "2026-12-12T10:00:00Z", "posted_conf": "inferred"}
@@ -912,7 +895,7 @@ class VerdictIngestTests(Round3bBase):
         self.assertEqual(res.queued_apply, 1)
         self.assertEqual(self.store.get_job(self.apply.runs[0]["job_id"])["title"], "Backend Developer")
 
-    def test_new_jobs_are_queued_in_apply_rank_order(self):
+    def test_new_jobs_are_queued_in_apply_order(self):
         self.store.set_setting("company_cooldown_days", 0)
         old = mk_job(1, "Backend Engineer Old")
         old.posted = days_ago(25)
@@ -937,7 +920,7 @@ class InitialApplyRulesTests(Round3bBase):
         f.score = score
         return self.store.upsert_jobs([j], [f])[0]
 
-    def test_rank_alert_cooldown_and_duplicates(self):
+    def test_best_fit_first_alert_cooldown_and_duplicates(self):
         a = self.job(1, "Backend Engineer", "Acme Corp", days_ago(20), 95)
         b = self.job(2, "Backend Engineer", "Globex", days_ago(0), 90)
         c = self.job(3, "Backend ALERTSITE", "Example Labs", days_ago(0), 99)        # alert verdict computed lazily: skipped
@@ -948,7 +931,7 @@ class InitialApplyRulesTests(Round3bBase):
         r = engine.start_initial_apply(self.store, self.profile)
         engine.APPLY.wait_idle(10)
         self.assertEqual(r["queued"], 2)
-        self.assertEqual([x["job_id"] for x in self.apply.runs], [b, a])          # 0.6*0.90+0.4*1 > 0.6*0.95+0.4*0.33
+        self.assertEqual([x["job_id"] for x in self.apply.runs], [a, b])          # best fit first, whatever the posting date
         self.assertEqual(self.store.get_job(c)["apply_verdict"], "alert")
         self.assertEqual(self.store.get_job(d)["app_status"], "")
         self.assertEqual(self.store.get_job(e)["app_status"], "")

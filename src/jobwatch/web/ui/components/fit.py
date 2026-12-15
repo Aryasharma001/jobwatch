@@ -7,6 +7,14 @@ from ..html import Markup, el
 
 FIT_TIERS = ("strong", "stretch", "other")
 TIER_WORDS = {"strong": "strong", "stretch": "stretch", "other": "other", "excluded": "not engineering"}
+FIT_WORDS = ((90, "excellent fit"), (80, "strong fit"), (70, "good fit"))
+
+
+def fit_word(tier: str, score: Optional[float] = None) -> str:
+    """Lower-case fit word for screen readers and the job page: the band of a strong-tier score, else the tier word."""
+    if tier == "strong" and isinstance(score, (int, float)) and not isinstance(score, bool):
+        return next((w for floor, w in FIT_WORDS if score >= floor), FIT_WORDS[-1][1])
+    return TIER_WORDS.get(tier, tier or "other")
 
 
 def ticks_on(score: Optional[float]) -> int:
@@ -20,7 +28,7 @@ def ticks_on(score: Optional[float]) -> int:
 def fit_meter(score: Optional[float], tier: str = "other") -> Markup:
     """<span class="fit fit--tier" role="img" aria-label="Fit 87 of 100, strong"> ticks + score."""
     css_tier = tier if tier in FIT_TIERS else "other"
-    word = TIER_WORDS.get(tier, tier or "other")
+    word = fit_word(tier, score)
     valid = isinstance(score, (int, float)) and not isinstance(score, bool)
     if valid:
         value = int(max(0.0, min(100.0, float(score))) + 0.5)

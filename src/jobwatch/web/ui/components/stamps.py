@@ -11,6 +11,9 @@ from ..html import Markup, classes, el
 STAMP_VARIANTS = ("strong", "stretch", "other", "signal", "ok", "muted")
 
 TIER_LABELS = {"strong": "Strong fit", "stretch": "Stretch", "other": "Other SDE job", "excluded": "Not engineering"}
+# Inside the strong tier (score 70-100) the label says how good the fit is. Stretch (40-69) is never applied to automatically.
+FIT_BANDS = ((90, "Excellent fit"), (80, "Strong fit"), (70, "Good fit"))
+STRETCH_NOTE = "not applied automatically"
 TIER_VARIANT = {"strong": "strong", "stretch": "stretch", "other": "other", "excluded": "muted"}
 
 VERDICT_LABELS = {"auto": "Auto", "assist": "You click Submit", "alert": "Apply yourself"}
@@ -19,10 +22,10 @@ VERDICT_NOTES = {"auto": "jobwatch can fill and submit this form when every requ
                  "assist": "jobwatch fills the form in your browser; you read it and click Submit.",
                  "alert": "jobwatch cannot fill this site. You get the alert and the link, and you apply yourself."}
 
-STATUS_LABELS = {"QUEUED": "Queued", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, waiting for you to submit",
+STATUS_LABELS = {"QUEUED": "Queued", "STALLED": "Stalled", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, waiting for you to submit",
                  "SUBMITTED": "Submitted", "UNCONFIRMED": "Not confirmed", "ERROR": "Error", "NO_BROWSER": "No browser",
                  "SKIPPED": "Skipped"}
-STATUS_VARIANT = {"QUEUED": "muted", "NEEDS_HUMAN": "signal", "FILLED": "signal", "SUBMITTED": "ok", "UNCONFIRMED": "stretch",
+STATUS_VARIANT = {"QUEUED": "muted", "STALLED": "stretch", "NEEDS_HUMAN": "signal", "FILLED": "signal", "SUBMITTED": "ok", "UNCONFIRMED": "stretch",
                   "ERROR": "signal", "NO_BROWSER": "stretch", "SKIPPED": "muted"}
 
 STATE_LABELS = {"new": "New", "seen": "Seen", "saved": "Saved", "applied_manually": "Applied", "dismissed": "Dismissed"}
@@ -38,12 +41,23 @@ def stamp(text: str, variant: str = "", title: str = "", extra_class: str = "") 
     return el("span", text, class_=classes("stamp", variant and "stamp--" + variant, extra_class), title=title or None)
 
 
+def fit_label(tier: str, score: Optional[float] = None) -> str:
+    """The fit word for a tier and score: strong-tier jobs are Excellent fit (90+), Strong fit (80-89) or Good fit (70-79); the
+    other tiers keep their tier label."""
+    if tier == "strong" and isinstance(score, (int, float)) and not isinstance(score, bool):
+        for floor, label in FIT_BANDS:
+            if score >= floor:
+                return label
+        return FIT_BANDS[-1][1]
+    return TIER_LABELS.get(tier, tier or "")
+
+
 def tier_stamp(tier: str, score: Optional[float] = None) -> Markup:
-    """Tier label, with the score appended for scored tiers ("Strong fit 87")."""
-    label = TIER_LABELS.get(tier, tier or "")
+    """Fit label, with the score appended for scored tiers ("Excellent fit 91"). Stretch says it is not applied automatically."""
+    label = fit_label(tier, score)
     if isinstance(score, (int, float)) and not isinstance(score, bool) and tier in ("strong", "stretch", "other"):
         label = "%s %d" % (label, int(score))
-    return stamp(label, TIER_VARIANT.get(tier, "muted"))
+    return stamp(label, TIER_VARIANT.get(tier, "muted"), title=STRETCH_NOTE.capitalize() if tier == "stretch" else "")
 
 
 def verdict_stamp(verdict: str, reason: str = "") -> Markup:

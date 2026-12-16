@@ -237,3 +237,21 @@ test("a job run again after an allow click tells the plan it was resumed, and a 
   await t2.onPlan(sender(fresh.storage.session.data.task.tabId), { url: "https://jobs.example.com/apply" });
   assert.equal("resumed" in fresh.server.callsOf("plan").at(-1)[0], false);
 });
+
+test("pairing again forgets the set-aside jobs of the earlier pairing", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
+  const tasks = w.boot();
+  await tasks.tick();
+  assert.equal(w.storage.local.data.parked.length, 1);
+  await tasks.pair("123456");
+  assert.equal(w.storage.local.data.parked, undefined);
+});
+
+test("unpairing forgets the set-aside jobs", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
+  const tasks = w.boot();
+  await tasks.tick();
+  assert.equal(w.storage.local.data.parked.length, 1);
+  await tasks.unpair();
+  assert.equal(w.storage.local.data.parked, undefined);
+});

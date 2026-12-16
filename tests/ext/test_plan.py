@@ -5,6 +5,8 @@ import json
 import os
 import unittest
 
+from unittest import mock
+
 from jobwatch import engine
 from jobwatch.ext import plan as ext_plan
 from jobwatch.models import Profile
@@ -334,6 +336,16 @@ class SubmitGate(PlanBase):
         b = self.plan("ashby")
         self.assertFalse(b["submit_allowed"])
         self.assertTrue(b["fills"])
+        self.assertIn(ext_routes.CAP_REASON, b["reason"])
+
+    def test_a_queued_job_is_not_submitted_while_server_jobs_running_now_fill_the_cap(self):
+        self.cap(2)
+        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
+        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
+        busy = {"lanes": {"unattended": {"running": 1}}}
+        with mock.patch.object(engine.APPLY, "status", return_value=busy):
+            b = self.plan("ashby")
+        self.assertFalse(b["submit_allowed"])
         self.assertIn(ext_routes.CAP_REASON, b["reason"])
 
     def test_the_job_itself_does_not_count_against_the_cap(self):

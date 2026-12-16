@@ -130,11 +130,12 @@ def next_job(app: Any, st: State, req: "_ExtReq") -> Resp:
 
 
 def _cap_used_by_others(store: Any, job_id: int) -> bool:
-    """Today's applications other than this job's own already reach the daily cap."""
+    """Today's applications other than this job's own, and the unattended jobs running right now, already reach the daily cap."""
     today = datetime.now().strftime("%Y-%m-%d")
     own = any(r.get("status") in ("FILLED", "SUBMITTED", "UNCONFIRMED") and str(r.get("time") or "") >= today
               for r in store.application_history(job_id))
-    return int(store.applications_today()) - int(own) >= engine.daily_cap(store)
+    running = int(engine.APPLY.status()["lanes"]["unattended"]["running"])
+    return int(store.applications_today()) - int(own) + running >= engine.daily_cap(store)
 
 
 def plan(app: Any, st: State, req: "_ExtReq") -> Resp:

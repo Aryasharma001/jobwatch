@@ -4,6 +4,7 @@ submitted anywhere."""
 from __future__ import annotations
 
 import time
+import unittest
 from types import SimpleNamespace
 from unittest import mock
 
@@ -84,7 +85,8 @@ class Fallback(RoutingBase):
         jid = self.strong(1, "Acme Corp")
         pair_store(self.store, seen_ago=0)
         self.assertEqual(self.kick()["queued"], 1)
-        self.assertTrue(guard.state_for(SimpleNamespace(store=self.store)).lease(jid))
+        app = SimpleNamespace(store=self.store)
+        self.assertTrue(guard.state_for(app).lease(jid))
         self.beat("paused")
         self.assertEqual(engine.reroute_ext_jobs(self.store), [])
         self.assertEqual(self.rec.order(), [])
@@ -409,3 +411,16 @@ class Tick(RoutingBase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class StateRegistry(unittest.TestCase):
+    def test_a_state_is_forgotten_with_its_app(self):
+        import gc
+
+        store = SimpleNamespace()
+        app = SimpleNamespace(store=store)
+        guard.state_for(app)
+        self.assertIn(id(store), guard._by_store)
+        del app
+        gc.collect()
+        self.assertNotIn(id(store), guard._by_store)

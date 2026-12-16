@@ -338,12 +338,14 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
 
     async pair(code) {
       const info = await server.pair(code);
+      await local.remove("parked");
       await setStatus({ paired: true, error: "", version: info.version });
       return { ok: true, ...info };
     },
 
     async unpair() {
       await server.unpair();
+      await local.remove("parked");
       await setStatus({ paired: false, error: "" });
       return { ok: true };
     },

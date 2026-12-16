@@ -60,8 +60,8 @@ test("the 30 s tick pings with the phase: idle, paused, permission and running, 
   await t.tick();
   assert.deepEqual(pings(paused), [{ phase: "paused" }]);
 
-  const waiting = world({ granted: [] });
-  await waiting.boot().tick();
+  const waiting = world({ job: null, granted: [] });
+  waiting.storage.session.data.task = { job: JOB, phase: "permission", origins: [ORIGIN], createdAt: waiting.c.now(), updatedAt: waiting.c.now() };
   await waiting.boot().tick();
   assert.deepEqual(pings(waiting).at(-1), { phase: "permission", host: "jobs.example.com", job: 41 });
 

@@ -78,6 +78,14 @@ def _taken(job: Dict[str, Any], final: bool = True) -> str:
     return ""
 
 
+def _set_aside(store: Any, job: Dict[str, Any]) -> None:
+    """A queued job the extension cannot open leaves its queue (so it holds no place) and, when jobwatch sent it, waits in Needs you."""
+    ext_queue.remove(store, job["id"])
+    if job.get("app_status") == "QUEUED":
+        store.set_application(job["id"], "NEEDS_HUMAN", "the extension cannot open this job's page: apply on the site itself",
+                              via="extension")
+
+
 def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
     store = app.store
     for jid in ext_queue.list(store):
@@ -88,6 +96,7 @@ def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
             continue
         url = ext_queue.offer_url(job)
         if not ext_queue.site_url(url) or ext_queue.off_limits_url(url):
+            _set_aside(store, job)
             continue
         if not st.lease(jid):
             continue
@@ -158,7 +167,7 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
     try:
         res = outcome.record(app.store, st, job, req.json.get("stage"), req.json.get("note"), req.json.get("confirmation"),
                              req.json.get("detail"),
-                             {"text": req.json.get("confirmation_text"), "url": req.json.get("final_url")})
+                             {"text": req.json.get("confirmation_text"), "url": req.json.get("final_url")}, auto=_mode() == "auto")
     except outcome.BadRequest as e:
         return _err(400, str(e))
     if sent_by_jobwatch and req.json.get("stage") != "opened" and not res.get("ignored"):

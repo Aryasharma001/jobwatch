@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_TIMEOUT_MS, LEARN_WINDOW_MS, PERMISSION_TIMEOUT_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
+import { EMPTY_TIMEOUT_MS, LEARN_WINDOW_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
 import { clock, fakeBrowser, fakeServer, fakeStorage } from "./_fakes.mjs";
 import { ns } from "./_ns.mjs";
 
@@ -67,30 +67,22 @@ test("a confirmed submission sends the page's confirmation wording and address w
   assert.equal("confirmation_text" in failed.server.callsOf("result").at(-1)[0], false, "only a submission carries proof");
 });
 
-test("without site access the task waits, badges the action, and opens once access is granted", async () => {
+test("without site access the job is handed to Needs you at once and the helper moves on", async () => {
   const w = world({ granted: [] });
   const tasks = w.boot();
-  await tasks.tick();
-  assert.equal(w.storage.session.data.task.phase, "permission");
-  assert.deepEqual(w.storage.session.data.task.origins, [ORIGIN]);
+  assert.equal(await tasks.tick(), "idle", "nothing else is waiting");
+  assert.equal(w.storage.session.data.task, undefined, "no task holds the helper");
   assert.ok(w.browser.calls.some((c) => c[0] === "setBadge" && c[1] === "!"));
   assert.ok(!w.browser.calls.some((c) => c[0] === "openTab"));
-  assert.equal(await w.boot().tick(), "task", "still waiting, and no second job is claimed");
-  assert.equal(w.server.callsOf("next").length, 1);
+  const result = w.server.callsOf("result")[0][0];
+  assert.deepEqual([result.job_id, result.stage], [41, "needs_human"]);
+  assert.match(result.note, /Needs site access for jobs\.example\.com/);
+  assert.deepEqual(w.storage.session.data.parked.map((p) => [p.job.id, p.origins]), [[41, [ORIGIN]]]);
   w.browser.grant(ORIGIN);
-  await w.boot().tick();
+  assert.equal(await w.boot().tick(), "resumed");
   assert.equal(w.storage.session.data.task.phase, "running");
-  const status = await w.boot().status();
-  assert.equal(status.task.phase, "running");
-});
-
-test("site access that never comes times out as needs_human", async () => {
-  const w = world({ granted: [] });
-  await w.boot().tick();
-  w.c.advance(PERMISSION_TIMEOUT_MS + 1);
-  await w.boot().tick();
-  assert.equal(w.storage.session.data.task, undefined);
-  assert.equal(w.server.callsOf("result").at(-1)[0].stage, "needs_human");
+  assert.equal(w.storage.session.data.parked.length, 0);
+  assert.equal((await w.boot().status()).task.phase, "running");
 });
 
 test("deny-listed and non-https jobs are refused without opening anything", async () => {

@@ -50,13 +50,17 @@ def _log_confirmation(store, st: State, jid: int, proof: Any) -> None:
 
 
 def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any, detail: Any = None,
-           proof: Any = None) -> Dict[str, Any]:
+           proof: Any = None, auto: bool = False) -> Dict[str, Any]:
+    """`auto`: the run is meant to end by itself (Auto mode), so a filled form is only a step of it: it is logged, but the job stays
+    queued, outside the daily cap, until the run ends in a submit or in Needs you."""
     if stage not in STAGES:
         raise BadRequest(f"stage must be one of {', '.join(STAGES)}")
     step = "unconfirmed" if stage == "submitted" and confirmation is not True else stage
     floor = _FLOOR.get(str(job.get("app_status") or ""), -1)
     if step == "opened":
         st.observed.pop(job["id"], None)
+        if st.stages.get(job["id"]) in ("needs_human", "failed"):
+            st.stages.pop(job["id"], None)
     prev = st.stages.get(job["id"], "")
     if not st.advance(job["id"], step, RANK, floor):
         return {"ok": True, "ignored": True}
@@ -64,6 +68,9 @@ def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirm
     if step == "opened":
         if not barred:
             _log(store, job["id"], "opened", "the page was opened in your browser")
+    elif step == "filled" and auto:
+        if not barred:
+            _log(store, job["id"], "filled", clean_note(note) or "the form was filled")
     else:
         text = clean_note(note)
         if step != "filled" and not barred:
@@ -72,6 +79,8 @@ def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirm
         if step == "submitted":
             _log_confirmation(store, st, job["id"], proof)
         queue.remove(store, job["id"])
+        with st.lock:
+            st.leases.pop(job["id"], None)
         if step != "filled":
             reasons.ext_attempt(store, st, job, step, text, confirmation, detail, prev)
     return {"ok": True}

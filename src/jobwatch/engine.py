@@ -26,6 +26,7 @@ from .models import AUTO_MIN_SCORE_LIMITS, FAMILIES, FINAL_APP_STATUSES, MAX_APP
 
 MAX_WORKERS = 6
 DESC_BUDGET = 40          # description fetches per cycle (polite)
+EMPTY_BOARD_MIN = 3       # a board that returns nothing while this many of its jobs are stored is reported
 ALERT_OS_LIMIT = 3        # at most this many OS popups per cycle, then one summary
 DOMAIN_MODES = ("prefer", "focus", "off")
 COMPANY_DOMAINS_KEY = "company_domains"      # settings cache: {company: {domain: strength}}
@@ -301,6 +302,11 @@ class CycleResult:
     discovered: int = 0                 # new jobs found through discovery (search API results); also counted in `new`
     duplicates: int = 0
     error_messages: List[str] = field(default_factory=list)
+    empty_boards: int = 0               # boards that returned no jobs although jobs of theirs are stored (changed or blocking us?)
+    by_source: dict = field(default_factory=dict)   # source -> {companies, fetched, new, errors, empty}
+
+    def source_stat(self, source: str) -> dict:
+        return self.by_source.setdefault(str(source), {"companies": 0, "fetched": 0, "new": 0, "errors": 0, "empty": 0})
 
     def asdict(self):
         return asdict(self)
@@ -319,6 +325,8 @@ class CycleResult:
             s += f", {self.queued_apply} sent to apply"
         if self.errors:
             s += f", {self.errors} source error(s)"
+        if self.empty_boards:
+            s += f", {self.empty_boards} board(s) returned no jobs"
         return s
 
 
@@ -450,6 +458,7 @@ class _Ctx:
         self.unusual_budget = _unusual_budget(store)
         self.unusual_fetched = 0
         self.unusual_tried: set = set()
+        self.empty_names: List[str] = []
         self.alerted: set = set()
 
     def applyable(self, source: str) -> bool:
@@ -667,8 +676,9 @@ def _send(store, row: dict, mode: str) -> str:
         return _send_ext(store, row)
     if route == "silent" and browser_missing():
         try:
-            store.set_application(row["id"], "NEEDS_HUMAN", EXT_SILENT_NOTE)
-            reasons.run_attempt(store, row, "NEEDS_HUMAN", EXT_SILENT_NOTE)
+            note = _ext_down_note(store)
+            store.set_application(row["id"], "NEEDS_HUMAN", note)
+            reasons.run_attempt(store, row, "NEEDS_HUMAN", note)
         except Exception:
             return ""
         return "needs"
@@ -678,6 +688,8 @@ def _send(store, row: dict, mode: str) -> str:
 # ------------------------------------------------------------------------------------- the browser extension lane
 EXT_SILENT_S = _ext_health.SILENT_S
 EXT_SILENT_NOTE = "the browser extension has not responded: open your browser"
+EXT_PAUSED_NOTE = "the browser extension is paused: clear Pause in its popup"
+EXT_ACCESS_NOTE = "the browser extension is waiting for site access: click Allow in its popup"
 EXT_QUEUED_NOTE = "waiting for the extension"
 EXT_REFILL_EVERY_S = 60.0
 _ext_kicked_at = 0.0
@@ -694,17 +706,27 @@ def _ext_load(store) -> int:
 
 def ext_route(store, row: dict) -> str:
     """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
-    the extension has not been heard from for EXT_SILENT_S) or "" (the server's own browser: not paired, routing off, or a site the
-    extension may not take). Never raises."""
+    the extension has not been heard from for EXT_SILENT_S, or it says it is paused or stuck waiting for site access) or "" (the
+    server's own browser: not paired, routing off, or a site the extension may not take). Never raises."""
     try:
         if not _ext_health.paired(store) or not _ext_health.routing_on(store):
             return ""
         job = store.get_job(int(row["id"]))
         if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
             return ""
-        return "ext" if _ext_health.alive(store, clock()) else "silent"
+        if not _ext_health.alive(store, clock()) or _ext_health.stalled(store, clock()):
+            return "silent"
+        return "ext"
     except Exception:
         return ""
+
+
+def _ext_down_note(store) -> str:
+    try:
+        why = _ext_health.stalled(store, clock())
+    except Exception:
+        why = ""
+    return {"paused": EXT_PAUSED_NOTE, "permission": EXT_ACCESS_NOTE}.get(why, EXT_SILENT_NOTE)
 
 
 def _send_ext(store, row: dict) -> str:
@@ -776,6 +798,19 @@ def ext_refill(store) -> None:
     _ext_kicked_at = now
     try:
         kick_auto_apply(store, reason="extension queue drained", wait=0)
+    except Exception:
+        pass
+
+
+def apply_tick(store) -> None:
+    """The scheduler's minute tick: while applying is on and today's cap is not used up, ask for a queueing pass, so a lane that
+    ran dry (a retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass
+    already running makes this a no-op. Never raises."""
+    try:
+        profile = load_profile() if profile_exists() else Profile()
+        if auto_mode(profile) == "off" or _kick_lock.locked() or daily_cap_reached(store):
+            return
+        kick_auto_apply(store, profile, reason="periodic check", wait=0)
     except Exception:
         pass
 
@@ -1019,6 +1054,13 @@ def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optiona
     store, res = ctx.store, ctx.res
     bkey = f"{source}:{token}"
     known = store.known_keys(source, token)
+    stat = res.source_stat(source)
+    stat["companies"] += 1
+    stat["fetched"] += len(jobs)
+    if not jobs and len(known) >= EMPTY_BOARD_MIN:
+        res.empty_boards += 1
+        stat["empty"] += 1
+        ctx.empty_names.append(bkey)
     first_scan = bkey not in ctx.baselines and (not known or bkey in ctx.lead_boards)
     seen, new_jobs = set(), []
     for j in jobs:
@@ -1039,6 +1081,7 @@ def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optiona
             ctx.emit("info", f"first scan of {new_jobs[0].company}: stored {len(ids)} job(s), no alerts")
         return
     res.new += len(rows)
+    stat["new"] += len(rows)
     _alert_new(ctx, rows)
 
 
@@ -1068,6 +1111,7 @@ def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _C
                     on_progress(done, len(companies))
                 if err is not None:
                     res.errors += 1
+                    res.source_stat(c.ats)["errors"] += 1
                     msg = f"{c.name} ({c.ats}): {type(err).__name__}: {str(err)[:100]}"
                     if len(res.error_messages) < 20:
                         res.error_messages.append(msg)
@@ -1088,6 +1132,12 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
     res.finished = time.time()
     res.error_messages = [_redact(m, ctx.secrets) for m in res.error_messages]
     _save_baselines(ctx.store, ctx.new_baselines)
+    if ctx.empty_names:
+        more = f" and {len(ctx.empty_names) - 5} more" if len(ctx.empty_names) > 5 else ""
+        ctx.emit("warn", f"{len(ctx.empty_names)} board(s) returned no jobs although jobs are stored for them "
+                         f"({', '.join(ctx.empty_names[:5])}{more}): the board may have changed or be blocking jobwatch")
+    if res.companies and not ctx.fetched_ok and res.errors >= res.companies:
+        ctx.emit("error", f"every source failed this cycle ({res.errors} of {res.companies}): check your connection")
     if ctx.suppressed:
         _notify.notify("More new jobs", f"{ctx.suppressed} more new matches. Open jobwatch to see them.", False,
                        link="/jobs", kind="summary")
@@ -1515,29 +1565,36 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                 return out(0, "Nothing to queue (limit is 0).")
             queued, skipped, held, needs, pacer, api = 0, 0, 0, 0, _Pacer(store), None
             retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
-            rows = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW, retry_before=retry_before,
-                                          max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
-            for row in rows:
-                if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
-                    api = api or apply_api()
-                    v, r = _preflight(api, row)
-                    if v:
-                        store.set_verdict(row["id"], v, r)
-                        row["apply_verdict"], row["apply_reason"] = v, r
-            for row in sorted(rows, key=apply_order_key):
-                if queued >= n:
+            window, seen = CANDIDATE_WINDOW, set()
+            while True:
+                rows = [r for r in store.apply_candidates(_applyable_sources(), window, retry_before=retry_before,
+                                                          max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
+                        if r["id"] not in seen]
+                seen.update(r["id"] for r in rows)
+                for row in rows:
+                    if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
+                        api = api or apply_api()
+                        v, r = _preflight(api, row)
+                        if v:
+                            store.set_verdict(row["id"], v, r)
+                            row["apply_verdict"], row["apply_reason"] = v, r
+                for row in sorted(rows, key=apply_order_key):
+                    if queued >= n:
+                        break
+                    if _needs_blocked(mode, row, needs_now + needs):
+                        held += 1
+                        continue
+                    if pacer.why_not(row):
+                        skipped += 1
+                        continue
+                    sent = _send(store, row, mode)
+                    if sent:
+                        pacer.take(row)
+                        queued += sent == "queued"
+                        needs += sent == "needs"
+                if queued >= n or not (skipped or held) or len(seen) < window:
                     break
-                if _needs_blocked(mode, row, needs_now + needs):
-                    held += 1
-                    continue
-                if pacer.why_not(row):
-                    skipped += 1
-                    continue
-                sent = _send(store, row, mode)
-                if sent:
-                    pacer.take(row)
-                    queued += sent == "queued"
-                    needs += sent == "needs"
+                window *= 4                                    # the best jobs all wait for a cooldown: look further down the list
             _needs_notice(store, needs)
             if not queued:
                 if needs:
@@ -1553,7 +1610,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     later = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW,
                                                    retry_before=datetime.now().isoformat(timespec="seconds"),
                                                    max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
-                    retrying = len(later) - len(rows)
+                    retrying = len(later) - len(seen)
                 except Exception:
                     retrying = 0
                 if retrying > 0:

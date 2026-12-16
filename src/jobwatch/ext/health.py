@@ -2,6 +2,7 @@
 
   ext_seen_at     epoch seconds of the last authenticated request (ping or next), written at most every 30 s
   ext_beat        {phase, host, job} from the last ping: phase is idle, permission, running or paused
+  ext_beat_since  epoch seconds when that beat last changed
   ext_grace_until epoch seconds: after a start of jobwatch the extension has until then to show up before its jobs are rerouted
   ext_routing     False turns routing of automatic jobs to the extension off (default on)
 
@@ -15,12 +16,14 @@ from . import pairing, queue
 
 SEEN_KEY = "ext_seen_at"
 BEAT_KEY = "ext_beat"
+SINCE_KEY = "ext_beat_since"
 GRACE_KEY = "ext_grace_until"
 ROUTING_KEY = "ext_routing"
 PHASES = ("idle", "permission", "running", "paused")
 SILENT_S = 300.0       # paired, but nothing heard for this long: its jobs go back to the server runner
 WAITING_S = 90.0       # three missed 30 s heartbeats: the pages say "open your browser"
 GRACE_S = SILENT_S
+STUCK_S = 180.0        # the extension has reported "needs site access" for this long: it is not taking jobs
 _JOB = re.compile(r"[0-9]{1,12}")
 
 
@@ -68,6 +71,24 @@ def alive(store, now: float) -> bool:
         return now < float(store.get_setting(GRACE_KEY))
     except (TypeError, ValueError):
         return False
+
+
+def stalled(store, now: float) -> str:
+    """"paused" or "permission" when the extension, heard from lately, says it is not taking jobs (the person paused it, or it has
+    waited for a site access click for STUCK_S), else ""."""
+    seen = seen_at(store)
+    if seen is None or now - seen > WAITING_S:
+        return ""
+    beat = store.get_setting(BEAT_KEY)
+    phase = str(beat.get("phase") or "") if isinstance(beat, dict) else ""
+    if phase == "paused":
+        return phase
+    if phase == "permission":
+        try:
+            return phase if now - float(store.get_setting(SINCE_KEY)) >= STUCK_S else ""
+        except (TypeError, ValueError):
+            return ""
+    return ""
 
 
 def mark_grace(store, now: float) -> None:

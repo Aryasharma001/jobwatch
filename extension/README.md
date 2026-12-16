@@ -34,7 +34,8 @@ Once paired, and while **Routing** is on in Jobwatch (Settings, Browser extensio
 * **Heartbeat.** The 30 second ping carries what the helper is doing: `GET /api/ext/ping?phase=idle|permission|running|paused&host=<site>&job=<id>`. `host` is the plain DNS name of the job's site and `job` the job number; nothing else is sent. It also runs in the middle of a task. Jobwatch shows the state on the Applications, Needs you and Dashboard pages and in Settings.
 * **Fallback.** If Jobwatch has heard nothing from the helper for 5 minutes (the browser is closed, the computer slept), its waiting jobs go back to the browser Jobwatch starts itself, or to Needs you with the note *the browser extension has not responded: open your browser* when this computer has none. A job you sent yourself stays queued. Jobwatch gives the helper 5 minutes to show up after Jobwatch itself starts.
 * **A claimed job** is held for 2 minutes and renewed by every ping that names it. If the browser is closed mid task, the job is offered again after the 2 minutes.
-* **What still needs a human click.** The first job on each new site waits at *Needs site access* until you click **Allow**, in the popup or in the side panel. The browser's own prompt cannot be answered by the helper or by Jobwatch. Allowing every https site is a separate, optional button (below).
+* **What still needs a human click.** The first job on each new site cannot start until you click **Allow**, in the popup or in the side panel. The helper does not wait for that click: it hands the job to Jobwatch's Needs you list with the note *Needs site access for <site>* and goes on with the next job. After you click **Allow** it runs the set-aside jobs for that site again. The browser's own prompt cannot be answered by the helper or by Jobwatch. Allowing every https site is a separate, optional button (below).
+* **Paused or stuck.** While you have **Pause** on, or the helper has waited 3 minutes for a site access click, Jobwatch sends its waiting and new jobs to the browser it starts itself (or to Needs you when this computer has none) instead of holding them for the helper.
 
 ### Site access
 
@@ -90,7 +91,7 @@ From the repository root: `node --test tests/extension` (no packages needed). Th
 
 1. Load the folder in Chrome (and again in Edge). The extensions page shows no errors; **Inspect views: service worker** shows no errors in its console.
 2. Open the popup: it says *Not paired*. Pair with a code from Jobwatch: it says *Waiting for the next job*.
-3. Queue a test job in Jobwatch pointing at a test application page (press **Send to extension**, or let Jobwatch route one while paired). The popup and the side panel show *Needs site access*, and Jobwatch's Applications page says *Extension needs site access for <site>*; click **Allow** and accept the browser prompt.
+3. Queue a test job in Jobwatch pointing at a test application page (press **Send to extension**, or let Jobwatch route one while paired). The job moves to Needs you with *Needs site access for <site>* and the popup and the side panel show **Allow** for that site; click **Allow** and accept the browser prompt, and the helper runs the job again.
 4. A background tab opens. Click **Show tab** and watch fields fill. Nothing is added to the page.
 5. With submit not allowed, the popup ends with *Needs you* and lists the fields to finish; the Submit button was not clicked.
 6. With submit allowed and every field fillable, it submits and reports *Submitted*; on a page without a confirmation it reports *Submitted (no confirmation seen)*.

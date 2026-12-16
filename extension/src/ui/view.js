@@ -46,6 +46,15 @@ export function describe(status) {
       if (task.note) lines.push(task.note);
     }
   }
+  const parked = status.parked ?? [];
+  if (parked.length) {
+    if (!task && headline === "Waiting for the next job") {
+      headline = "Needs site access";
+      tone = "warn";
+    }
+    const hosts = [...new Set(parked.flatMap((p) => p.origins ?? []).filter(isSitePattern).map(hostLabel))].join(", ");
+    lines.push(`${parked.length} job(s) wait in Needs you for site access. Allow ${hosts || "the site"} and the helper tries them again.`);
+  }
   if (status.last) {
     const label = STAGE_TEXT[status.last.stage] ?? status.last.stage;
     const confirm = status.last.stage === "submitted" && !status.last.confirmation ? " (no confirmation seen)" : "";
@@ -58,7 +67,8 @@ export function describe(status) {
 
 export function pendingOrigins(status) {
   const task = status?.task;
-  if (!task) return [];
+  const own = task ? (task.phase === "permission" ? task.origins : task.blocked ?? []) : [];
+  const parked = (status?.parked ?? []).flatMap((p) => p.origins ?? []);
   // permissions.request is called with exactly this list, so a pattern that is not one plain https site is never offered.
-  return (task.phase === "permission" ? task.origins : task.blocked ?? []).filter(isSitePattern);
+  return [...new Set([...own, ...parked])].filter(isSitePattern);
 }

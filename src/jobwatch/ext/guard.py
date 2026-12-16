@@ -40,6 +40,7 @@ class State:
         self.observed: Dict[int, Any] = {}
         self.seen = 0.0
         self._beat: Optional[Dict[str, Any]] = None
+        self._since = 0.0
         self._beat_written = 0.0
 
     def heartbeat(self, store: Any, beat: Optional[Dict[str, Any]] = None) -> None:
@@ -53,12 +54,16 @@ class State:
                 return
             if beat is not None:
                 self._beat = dict(beat)
+                if changed:
+                    self._since = now
             self._beat_written = now
             write = dict(self._beat) if self._beat is not None else None
+            since = self._since
         try:
             store.set_setting(health.SEEN_KEY, now)
             if write is not None:
                 store.set_setting(health.BEAT_KEY, write)
+                store.set_setting(health.SINCE_KEY, since)
         except Exception:
             pass
 

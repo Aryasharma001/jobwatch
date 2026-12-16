@@ -467,21 +467,30 @@ APPLY.request_refill(store)
 
 ## Extension routing (ext/health.py, engine.py)
 * Settings keys: `ext_seen_at` (epoch seconds of the last authenticated request: pair, ping or next; written at most every 30 s, a
-  changed phase at once), `ext_beat` (`{phase, host, job}` of the last ping), `ext_grace_until` (set at the start of jobwatch:
+  changed phase at once), `ext_beat` (`{phase, host, job}` of the last ping), `ext_beat_since` (when that beat last changed),
+  `ext_grace_until` (set at the start of jobwatch:
   the extension has `SILENT_S` to show up), `ext_routing` (default on; false keeps automatic jobs on the server's browser),
   `ext_queue` (job ids).
 * `engine.ext_route(store, row)` -> `"ext"` (paired, `ext_routing` on, the job's page passes `ext.queue.site_url` and is not
   off-limits, and `ext_seen_at` is within `EXT_SILENT_S` = 300 s or the start grace is running), `"silent"` (same, but the extension
-  has not been heard for longer) or `""` (not paired, routing off, or a site the extension may not take). `engine._send` uses it:
+  has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, or a site the extension may not take). `engine._send` uses it:
   `"ext"` -> `ext.queue.add` and `set_application(QUEUED, "waiting for the extension")` (not when the daily cap, counting what
   waits in the queue, is used up); `"silent"` -> the server runner, or NEEDS_HUMAN "the browser extension has not responded: open
-  Edge" when `browser_missing()`; `""` -> the server runner as before. Jobs in the extension queue count in `_room`,
+  Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner as before. Jobs in the extension queue count in `_room`,
   `_remaining_today`, `apply_stats` and `journey` (`waiting`), and in `queuesets` (a QUEUED row with a queue entry is Queued, one
   whose entry is gone is Stalled and released by `recover_interrupted`).
 * `engine.reroute_ext_jobs(store, wait=True)` (scheduler tick every 60 s, every queueing pass, start, revoke and switching routing off)
   takes QUEUED jobs out of the extension queue once `ext_route` is no longer `"ext"` and sends them again through `_send`. Jobs
   you sent yourself (latest row not QUEUED) stay. `engine.ext_refill(store)` asks for a queueing pass (`kick_auto_apply`) when a
-  routed job reaches a final or filled stage, at most once per 60 s.
+  routed job reaches a final or filled stage, at most once per 60 s. `engine.apply_tick(store)` (the scheduler's minute tick, which
+  also runs while a long watch cycle or market sweep is going) asks for one too while applying is on and today's cap is not used up,
+  so a lane that ran dry fills again without waiting for the next cycle.
+* A routed job never holds the helper: the extension hands a job that needs a click on Allow straight back (`needs_human`, "Needs
+  site access for <host>"), keeps it in its own list and starts the next job; the click on Allow runs the kept jobs again, and
+  `ext.outcome.record` starts a fresh stage memory when a job that ended (`needs_human` / `failed`) reports `opened` again. In Auto
+  mode the `filled` stage of a run is only logged (`record(auto=True)`): the job stays QUEUED, outside the daily cap, until the
+  run ends in a submit or in Needs you; in Review mode it is the FILLED row and counts. A final result gives the job's lease back.
+  A queued job whose page the extension cannot open (`ext.queue.site_url`) leaves the queue and waits in Needs you.
 * `engine.ext_health(store)` -> `{"state", "text", "banner"}`: `unpaired` "Not paired", `permission` "Extension needs site access for
   <host>: click Allow in its popup or side panel", `filling` "Extension is filling <host>", `paused`, `waiting` "Waiting for the
   extension: open your browser" (queue not empty, nothing heard for 90 s), `quiet` "Extension last seen N min ago", `unseen`, `ok`

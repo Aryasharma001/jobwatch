@@ -26,7 +26,7 @@ function handleContent(msg, sender) {
     case MSG.RESUME_CHUNK: return asResult(tasks.onResumeChunk(sender, msg.index));
     case MSG.REPORT:
       return tasks.onReport(sender, cleanReport(msg)).then((res) => {
-        if (res.final) tasks.tick();
+        if (res.final) tasks.kick();
         return res;
       });
     case MSG.HARVEST_HITS: return tasks.onHarvestHits(sender, msg);
@@ -39,12 +39,15 @@ function handleUi(msg) {
   switch (msg.type) {
     case MSG.STATUS: return tasks.status();
     case MSG.PAIR: return tasks.pair(msg.code).then((res) => {
-      tasks.tick();
+      tasks.kick();
       return res;
     });
     case MSG.UNPAIR: return tasks.unpair();
-    case MSG.PAUSE: return tasks.setPaused(msg.paused === true);
-    case MSG.PERMISSION_GRANTED: return tasks.tick().then(() => ({ ok: true }));
+    case MSG.PAUSE: return tasks.setPaused(msg.paused === true).then((res) => {
+      if (!res.paused) tasks.kick();
+      return res;
+    });
+    case MSG.PERMISSION_GRANTED: return tasks.kick().then(() => ({ ok: true }));
     case MSG.SKIP: return tasks.skip();
     case MSG.SHOW_TAB: return tasks.showTab();
     case MSG.HARVEST_SCAN: return tasks.harvestScan(msg.tabId, msg.url);
@@ -64,7 +67,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) tasks.tick();
 });
 chrome.permissions.onAdded.addListener(() => {
-  tasks.tick();
+  tasks.kick();
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   tasks.onTabRemoved(tabId);

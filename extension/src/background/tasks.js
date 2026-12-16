@@ -13,12 +13,16 @@ const { MAX_HITS, engineFor } = globalThis.JobwatchHelper.harvest;
 
 export const LOCK_MS = 28000;
 export const TASK_TIMEOUT_MS = 15 * 60 * 1000;
-export const PERMISSION_TIMEOUT_MS = 60 * 60 * 1000;
 export const EMPTY_TIMEOUT_MS = 2 * 60 * 1000;
 export const LEARN_WINDOW_MS = 30 * 60 * 1000;
+export const SET_ASIDE_MAX = 20;
+export const PARKED_MAX = 50;
 const OUTBOX_MAX = 20;
 
 const patternHost = (pattern) => String(pattern ?? "").replace(/^https:\/\//, "").replace(/\/\*$/, "");
+const accessNote = (origins) => `Needs site access for ${origins.slice(0, 3).map(patternHost).join(", ")}: click Allow in the helper's popup or side panel and it will try again.`;
+// A refusal that will never change (the job is gone, finished or not ours) is not worth keeping for another try.
+const permanent = (e) => e.code === "http" && e.status >= 400 && e.status < 500 && e.status !== 408;
 
 export function beatInfo(task, paused) {
   if (!task) return { phase: paused ? "paused" : "idle" };
@@ -44,7 +48,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     try {
       await server.result(body);
     } catch (e) {
-      if (e.code === "unpaired") return;
+      if (e.code === "unpaired" || permanent(e)) return;
       const { outbox = [] } = await session.get("outbox");
       await session.set({ outbox: [...outbox, body].slice(-OUTBOX_MAX) });
     }
@@ -58,6 +62,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       try {
         await server.result(body);
       } catch (e) {
+        if (permanent(e)) continue;
         if (e.code !== "unpaired") left.push(...outbox.slice(i));
         break;
       }
@@ -85,12 +90,31 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     await sendResult({ job_id: task.job.id, stage: "opened", note: "", confirmation: false });
   }
 
+  // A job that cannot start without a click on Allow is handed to Needs you at once and remembered here, so the next job starts
+  // now; the click on Allow runs the remembered jobs again (resumeParked).
+  async function park(task, origins) {
+    const { parked = [] } = await session.get("parked");
+    await session.set({ parked: [...parked.filter((p) => p.job.id !== task.job.id), { job: task.job, origins, parkedAt: now() }].slice(-PARKED_MAX) });
+    await sendResult({ job_id: task.job.id, stage: "needs_human", note: accessNote(origins), confirmation: false });
+    await session.remove(["task", "resume"]);
+    await browser.setBadge("!");
+  }
+
+  async function resumeParked() {
+    const { parked = [] } = await session.get("parked");
+    for (const entry of parked) {
+      if (!(await browser.hasOrigins(entry.origins))) continue;
+      await session.set({ parked: parked.filter((p) => p.job.id !== entry.job.id) });
+      await open({ job: entry.job, phase: "permission", origins: entry.origins, createdAt: now() });
+      return true;
+    }
+    return false;
+  }
+
   async function advance(task) {
     if (task.phase === "permission") {
       if (await browser.hasOrigins(task.origins)) return open(task);
-      if (now() - task.createdAt > PERMISSION_TIMEOUT_MS) return finish(task, "needs_human", "Site access was not granted in time.");
-      await browser.setBadge("!");
-      return;
+      return park(task, task.origins);
     }
     if (task.phase !== "running") return;
     if (now() - task.startedAt > TASK_TIMEOUT_MS) return finish(task, "failed", "The page did not finish in time.");
@@ -101,16 +125,34 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     }
     const frames = task.frames ?? [];
     const allEmpty = frames.length > 0 && frames.every((f) => (task.emptyFrames ?? []).includes(f));
-    if (allEmpty && now() - task.updatedAt > EMPTY_TIMEOUT_MS) return finish(task, "needs_human", "No application form was found on the page. It may need you to click Apply first.");
+    if (allEmpty && now() - task.updatedAt > EMPTY_TIMEOUT_MS) {
+      if ((task.blocked ?? []).length) return park(task, task.blocked);
+      return finish(task, "needs_human", "No application form was found on the page. It may need you to click Apply first.");
+    }
+    if (!frames.length && now() - task.startedAt > EMPTY_TIMEOUT_MS) {
+      if ((task.blocked ?? []).length) return park(task, task.blocked);
+      return finish(task, "needs_human", "The helper could not start on this page. Open it yourself to finish.");
+    }
   }
 
+  // "started" when a tab opened for the job; "parked" or "refused" when the job was handed back and the next one can start.
   async function claim(job) {
-    if (isDeniedHost(job.url)) return sendResult({ job_id: job.id, stage: "failed", note: "Refused: this site is on the helper's deny list.", confirmation: false });
+    if (isDeniedHost(job.url)) {
+      await sendResult({ job_id: job.id, stage: "failed", note: "Refused: this site is on the helper's deny list.", confirmation: false });
+      return "refused";
+    }
     const pattern = originPattern(job.url);
-    if (!pattern) return sendResult({ job_id: job.id, stage: "failed", note: "Only https job pages are supported.", confirmation: false });
+    if (!pattern) {
+      await sendResult({ job_id: job.id, stage: "failed", note: "Only https job pages are supported.", confirmation: false });
+      return "refused";
+    }
     const task = { job: jobView(job), phase: "permission", origins: [pattern], createdAt: now() };
-    await saveTask(task);
-    return advance({ ...task, updatedAt: now() });
+    if (!(await browser.hasOrigins(task.origins))) {
+      await park(task, task.origins);
+      return "parked";
+    }
+    await open(task);
+    return "started";
   }
 
   async function withLock(fn) {
@@ -146,14 +188,17 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
           return "task";
         }
         if (paused) return "paused";
-        const job = await server.next(MAX_WAIT_S);
-        if (!job) return "idle";
-        if (await getTask()) {
-          await sendResult({ job_id: job.id, stage: "needs_human", note: "The helper was busy with another application.", confirmation: false });
-          return "task";
+        if (await resumeParked()) return "resumed";
+        for (let i = 0; i < SET_ASIDE_MAX; i++) {
+          const job = await server.next(MAX_WAIT_S);
+          if (!job) return "idle";
+          if (await getTask()) {
+            await sendResult({ job_id: job.id, stage: "needs_human", note: "The helper was busy with another application.", confirmation: false });
+            return "task";
+          }
+          if ((await claim(job)) === "started") return "claimed";
         }
-        await claim(job);
-        return "claimed";
+        return "parked";
       } catch (e) {
         if (e.code === "unpaired") await setStatus({ paired: false, error: e.message });
         else await setStatus({ online: e.code !== "offline", error: e.message });
@@ -167,8 +212,19 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     return task && task.phase === "running" && sender?.tab?.id === task.tabId ? task : null;
   }
 
+  // A tick that found another one running tries again shortly, so a finished job never leaves the helper waiting for the next alarm.
+  async function kick({ tries = 5, delayMs = 2000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+    for (let i = 0; i < tries; i++) {
+      const res = await tick();
+      if (res !== "busy") return res;
+      await sleep(delayMs);
+    }
+    return "busy";
+  }
+
   return {
     tick,
+    kick,
 
     async onNavigated(tabId, frameId, url) {
       const task = await getTask();
@@ -321,8 +377,8 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     },
 
     async status() {
-      const [{ status = {} }, { task = null }, { last = null }, { harvest = null }, { harvestSent = null }, { paused = false }, { pairing = null }] = await Promise.all([
-        session.get("status"), session.get("task"), session.get("last"), session.get("harvest"), session.get("harvestSent"), local.get("paused"), local.get("pairing"),
+      const [{ status = {} }, { task = null }, { last = null }, { harvest = null }, { harvestSent = null }, { paused = false }, { pairing = null }, { parked = [] }] = await Promise.all([
+        session.get("status"), session.get("task"), session.get("last"), session.get("harvest"), session.get("harvestSent"), local.get("paused"), local.get("pairing"), session.get("parked"),
       ]);
       const paired = await server.isPaired();
       return {
@@ -330,6 +386,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
         originPinned: pairing?.origin_pinned === true,
         task: task && { phase: task.phase, job: task.job, origins: task.origins ?? [], blocked: task.blocked ?? [], note: task.note ?? "", detail: task.detail ?? null },
         last,
+        parked: parked.map((p) => ({ job: p.job, origins: p.origins })),
         harvest: harvest && { pending: !harvest.preview, ...(harvest.preview ?? {}), count: harvest.preview?.hits.length ?? 0 },
         harvestSent,
       };

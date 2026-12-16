@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from . import engine
 
 FIRST_MARKET_DELAY = 45.0   # seconds after start before the first market sweep
-EXT_SWEEP_S = 60.0          # how often jobs the browser extension can no longer take are sent elsewhere
+EXT_SWEEP_S = 60.0          # how often jobs the browser extension can no longer take are sent elsewhere and the apply queues are topped up
 
 
 class Scheduler:
@@ -101,11 +101,19 @@ class Scheduler:
             self._wake.wait(self.tick)
             self._wake.clear()
 
+    def _heal(self, now: float) -> None:
+        """Once a minute, also while a long watch cycle or market sweep runs: take back jobs the extension cannot take and ask for
+        a queueing pass, so the apply queues never sit empty while jobs wait."""
+        with self._lock:
+            if now < self._ext_sweep_at:
+                return
+            self._ext_sweep_at = now + EXT_SWEEP_S
+        engine.reroute_ext_jobs(self.store, wait=False)
+        engine.apply_tick(self.store)
+
     def _step(self) -> None:
         now = time.time()
-        if now >= self._ext_sweep_at:
-            self._ext_sweep_at = now + EXT_SWEEP_S
-            engine.reroute_ext_jobs(self.store, wait=False)
+        self._heal(now)
         with self._lock:
             force, self._force = set(self._force), set()
             nw, nm = self._st["next_watch_at"], self._st["next_market_at"]
@@ -129,6 +137,10 @@ class Scheduler:
         def progress(done, total):
             with self._lock:
                 self._st["progress"] = [done, total]
+            try:
+                self._heal(time.time())
+            except Exception:
+                pass
 
         try:
             res = fn(self.store, self._profile(), should_stop=self._stop.is_set, on_progress=progress)

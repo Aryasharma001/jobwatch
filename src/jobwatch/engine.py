@@ -358,6 +358,7 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
 from .applyqueue import (APPLY, ASSIST, AUTO_QUEUE_CAP, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, NEEDS_QUEUE_CAP,  # noqa: E402,F401
                          UNATTENDED, ApplyWorker, unattended_block)
+from .ext import guard as _ext_guard  # noqa: E402
 from .ext import health as _ext_health  # noqa: E402
 from .ext import pairing as _ext_pairing  # noqa: E402
 from .ext import queue as _ext_queue  # noqa: E402
@@ -674,9 +675,10 @@ def _send(store, row: dict, mode: str) -> str:
     route = ext_route(store, row)
     if route == "ext":
         return _send_ext(store, row)
-    if route == "silent" and browser_missing():
+    no_access = route == "" and _ext_no_access(store, row)
+    if (route == "silent" or no_access) and browser_missing():
         try:
-            note = _ext_down_note(store)
+            note = EXT_NO_ACCESS_NOTE if no_access else _ext_down_note(store)
             store.set_application(row["id"], "NEEDS_HUMAN", note)
             reasons.run_attempt(store, row, "NEEDS_HUMAN", note)
         except Exception:
@@ -690,6 +692,8 @@ EXT_SILENT_S = _ext_health.SILENT_S
 EXT_SILENT_NOTE = "the browser extension has not responded: open your browser"
 EXT_PAUSED_NOTE = "the browser extension is paused: clear Pause in its popup"
 EXT_ACCESS_NOTE = "the browser extension is waiting for site access: click Allow in its popup"
+EXT_NO_ACCESS_NOTE = ("the browser extension has no access to this job's site yet: click Allow in its popup, then press Send to "
+                      "extension on the job")
 EXT_QUEUED_NOTE = "waiting for the extension"
 EXT_REFILL_EVERY_S = 60.0
 _ext_kicked_at = 0.0
@@ -707,18 +711,30 @@ def _ext_load(store) -> int:
 def ext_route(store, row: dict) -> str:
     """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
     the extension has not been heard from for EXT_SILENT_S, or it says it is paused or stuck waiting for site access) or "" (the
-    server's own browser: not paired, routing off, or a site the extension may not take). Never raises."""
+    server's own browser: not paired, routing off, a site the extension may not take, or one it recently parked a job for because
+    it has no access there yet). Never raises."""
     try:
         if not _ext_health.paired(store) or not _ext_health.routing_on(store):
             return ""
         job = store.get_job(int(row["id"]))
         if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
             return ""
+        if _ext_no_access(store, job):
+            return ""
         if not _ext_health.alive(store, clock()) or _ext_health.stalled(store, clock()):
             return "silent"
         return "ext"
     except Exception:
         return ""
+
+
+def _ext_no_access(store, job: dict) -> bool:
+    """The paired extension recently parked a job on this job's site because it has no access there yet."""
+    try:
+        return (_ext_health.paired(store) and
+                _ext_queue.host(_ext_queue.offer_url(job)) in _ext_health.need_access(store, clock()))
+    except Exception:
+        return False
 
 
 def _ext_down_note(store) -> str:
@@ -754,8 +770,12 @@ def ext_health(store) -> dict:
 
 
 def _reroute_ext(store, mode: str) -> List[int]:
+    """The job a fresh beat names, or one whose lease is live, stays: the extension is filling it right now."""
     ids: List[int] = []
+    working = _ext_health.working_job(store, clock())
     for jid in _ext_health.queued_ids(store):
+        if jid == working or _ext_guard.leased(store, jid):
+            continue
         job = store.get_job(jid)
         if not job or job.get("app_status") != "QUEUED" or ext_route(store, job) == "ext":
             continue
@@ -1610,7 +1630,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     later = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW,
                                                    retry_before=datetime.now().isoformat(timespec="seconds"),
                                                    max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
-                    retrying = len(later) - len(seen)
+                    retrying = len({r["id"] for r in later} - seen)
                 except Exception:
                     retrying = 0
                 if retrying > 0:

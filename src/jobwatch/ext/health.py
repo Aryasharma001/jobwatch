@@ -5,12 +5,15 @@
   ext_beat_since  epoch seconds when that beat last changed
   ext_grace_until epoch seconds: after a start of jobwatch the extension has until then to show up before its jobs are rerouted
   ext_routing     False turns routing of automatic jobs to the extension off (default on)
+  ext_need_access {host: epoch seconds}: sites the extension parked a job for because it has no access there yet; kept
+                  NEED_ACCESS_S, cleared when the extension is seen working on the site
 
 `alive` says whether automatic jobs may be handed to the extension, `health` is the one sentence the pages show."""
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+import threading
+from typing import Any, Dict, Iterable, Optional
 
 from . import pairing, queue
 
@@ -19,12 +22,16 @@ BEAT_KEY = "ext_beat"
 SINCE_KEY = "ext_beat_since"
 GRACE_KEY = "ext_grace_until"
 ROUTING_KEY = "ext_routing"
+NEED_ACCESS_KEY = "ext_need_access"
 PHASES = ("idle", "permission", "running", "paused")
 SILENT_S = 300.0       # paired, but nothing heard for this long: its jobs go back to the server runner
 WAITING_S = 90.0       # three missed 30 s heartbeats: the pages say "open your browser"
 GRACE_S = SILENT_S
 STUCK_S = 180.0        # the extension has reported "needs site access" for this long: it is not taking jobs
+NEED_ACCESS_S = 24 * 3600.0
+NEED_ACCESS_MAX = 100
 _JOB = re.compile(r"[0-9]{1,12}")
+_need_lock = threading.Lock()
 
 
 def clean_beat(query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -89,6 +96,69 @@ def stalled(store, now: float) -> str:
         except (TypeError, ValueError):
             return ""
     return ""
+
+
+def working_job(store, now: float) -> int:
+    """The job a fresh beat (within WAITING_S) says the extension is filling or waiting on, else 0."""
+    seen = seen_at(store)
+    if seen is None or now - seen > WAITING_S:
+        return 0
+    beat = store.get_setting(BEAT_KEY)
+    if not isinstance(beat, dict) or beat.get("phase") not in ("running", "permission"):
+        return 0
+    try:
+        return max(0, int(beat.get("job") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _plain_host(h: Any) -> str:
+    if not isinstance(h, str):
+        return ""
+    h = re.sub(r"^www\.", "", h.strip().lower())
+    return h if queue._DNS_NAME.fullmatch(h) else ""
+
+
+def _need_table(store, now: float) -> Dict[str, float]:
+    raw = store.get_setting(NEED_ACCESS_KEY)
+    out: Dict[str, float] = {}
+    for h, t in (raw.items() if isinstance(raw, dict) else ()):
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            continue
+        if _plain_host(h) == h and now - t <= NEED_ACCESS_S:
+            out[h] = t
+    return out
+
+
+def need_access(store, now: float) -> Dict[str, float]:
+    """{host: when} of the sites the extension still needs access for, entries older than NEED_ACCESS_S left out."""
+    try:
+        return _need_table(store, now)
+    except Exception:
+        return {}
+
+
+def mark_need_access(store, hosts: Iterable[Any], now: float) -> None:
+    with _need_lock:
+        table = _need_table(store, now)
+        for h in hosts:
+            h = _plain_host(h)
+            if h:
+                table[h] = now
+        newest = sorted(table.items(), key=lambda kv: kv[1])[-NEED_ACCESS_MAX:]
+        store.set_setting(NEED_ACCESS_KEY, dict(newest))
+
+
+def clear_need_access(store, host: Any) -> None:
+    h = _plain_host(host)
+    if not h:
+        return
+    with _need_lock:
+        raw = store.get_setting(NEED_ACCESS_KEY)
+        if isinstance(raw, dict) and h in raw:
+            store.set_setting(NEED_ACCESS_KEY, {k: v for k, v in raw.items() if k != h})
 
 
 def mark_grace(store, now: float) -> None:

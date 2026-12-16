@@ -4,10 +4,11 @@ submitted anywhere."""
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from jobwatch import engine
-from jobwatch.ext import health, queue
+from jobwatch.ext import guard, health, queue
 from jobwatch.models import Profile
 from jobwatch.scheduler import Scheduler
 
@@ -53,12 +54,49 @@ class Fallback(RoutingBase):
         self.assertEqual(sorted(self.rec.order()), sorted(ids))
 
     def test_a_site_access_wait_that_lasts_hands_the_queue_to_the_server(self):
+        pair_store(self.store, seen_ago=0)
+        ids = [self.strong(i, n) for i, n in enumerate(("Acme Corp", "Globex", "Initech"), 1)]
+        self.assertEqual(self.kick()["queued"], 3)
+        working = queue.list(self.store)[0]
+        others = sorted(set(ids) - {working})
+        self.beat("permission", since_ago=10, job=working)
+        self.assertEqual(engine.ext_route(self.store, {"id": others[0]}), "ext")
+        self.assertEqual(engine.reroute_ext_jobs(self.store), [])
+        self.beat("permission", since_ago=health.STUCK_S + 5, job=working)
+        self.assertEqual(engine.ext_route(self.store, {"id": others[0]}), "silent")
+        self.assertEqual(sorted(engine.reroute_ext_jobs(self.store)), others)
+        engine.APPLY.wait_idle(10)
+        self.assertEqual(queue.list(self.store), [working], "the job the extension is filling stays with it")
+        self.assertEqual(sorted(self.rec.order()), others)
+        self.assertEqual(self.status_of(working), "QUEUED")
+
+    def test_the_job_the_extension_is_filling_is_never_run_by_the_server_too(self):
         jid = self.strong(1, "Acme Corp")
         pair_store(self.store, seen_ago=0)
-        self.beat("permission", since_ago=health.STUCK_S + 5, job=jid)
-        self.assertEqual(engine.ext_route(self.store, {"id": jid}), "silent")
-        self.beat("permission", since_ago=10, job=jid)
-        self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
+        self.assertEqual(self.kick()["queued"], 1)
+        self.beat("permission", since_ago=health.STUCK_S + 1, job=jid, host="www.google.com")
+        self.assertEqual(engine.reroute_ext_jobs(self.store), [])
+        self.kick()
+        self.assertEqual(self.rec.order(), [])
+        self.assertEqual((queue.list(self.store), self.status_of(jid)), ([jid], "QUEUED"))
+
+    def test_a_job_the_extension_holds_a_lease_on_is_not_taken_back(self):
+        jid = self.strong(1, "Acme Corp")
+        pair_store(self.store, seen_ago=0)
+        self.assertEqual(self.kick()["queued"], 1)
+        self.assertTrue(guard.state_for(SimpleNamespace(store=self.store)).lease(jid))
+        self.beat("paused")
+        self.assertEqual(engine.reroute_ext_jobs(self.store), [])
+        self.assertEqual(self.rec.order(), [])
+        self.assertEqual(queue.list(self.store), [jid])
+
+    def test_the_working_job_comes_from_a_fresh_running_or_waiting_beat_only(self):
+        pair_store(self.store, seen_ago=0)
+        now = engine.clock()
+        for phase, ago, want in (("running", 0, 7), ("permission", 0, 7), ("paused", 0, 0), ("idle", 0, 0),
+                                 ("running", health.WAITING_S + 5, 0)):
+            self.beat(phase, ago=ago, job=7)
+            self.assertEqual(health.working_job(self.store, now), want, (phase, ago))
 
     def test_a_working_extension_keeps_its_jobs(self):
         jid = self.strong(1, "Acme Corp")
@@ -157,6 +195,68 @@ class Offering(ExtBase):
         self.assertNotIn(bad, queue.list(self.store))
 
 
+class NeedAccess(ExtBase):
+    queued, next_id, result = Offering.queued, Offering.next_id, Offering.result
+
+    def setUp(self):
+        super().setUp()
+        self.pair()
+        self.set_mode("auto")
+
+    def host_of(self, jid):
+        return queue.host(queue.offer_url(self.store.get_job(jid)))
+
+    def test_a_parked_job_records_the_sites_that_need_access(self):
+        jid = self.queued(1)
+        self.assertEqual(self.next_id(), jid)
+        self.result(jid, "needs_human", "Needs site access", hosts=["www.boards.example.net", "not a host", "jobs.example.org",
+                                                                   "four.example.com"])
+        want = ["boards.example.net", "jobs.example.org"]
+        self.assertEqual(sorted(self.store.get_setting(health.NEED_ACCESS_KEY)), want)
+        other = self.queued(2, "Globex")
+        self.result(other, "needs_human", "Needs site access", hosts="five.example.com")
+        self.assertEqual(sorted(self.store.get_setting(health.NEED_ACCESS_KEY)), want)
+
+    def test_a_running_beat_or_an_opened_job_on_the_site_clears_it(self):
+        a, b = self.queued(1), self.queued(2, "Globex")
+        site = self.host_of(a)
+        health.mark_need_access(self.store, [site, "boards.example.net"], engine.clock())
+        self.ext("GET", "/api/ext/ping?phase=running&host=boards.example.net&job=%d" % a)
+        self.assertEqual(list(health.need_access(self.store, engine.clock())), [site])
+        self.result(b, "opened")
+        self.assertEqual(health.need_access(self.store, engine.clock()), {})
+
+    def test_a_record_older_than_a_day_is_dropped(self):
+        now = engine.clock()
+        health.mark_need_access(self.store, ["old.example.com"], now - health.NEED_ACCESS_S - 1)
+        health.mark_need_access(self.store, ["new.example.com"], now)
+        self.assertEqual(list(health.need_access(self.store, now)), ["new.example.com"])
+
+
+class NeedAccessRouting(RoutingBase):
+    def test_jobs_on_a_site_that_needs_access_use_the_server_browser(self):
+        jid, other = self.strong(1, "Acme Corp"), self.strong(2, "Globex", source="ashby")
+        pair_store(self.store, seen_ago=0)
+        site = queue.host(queue.offer_url(self.store.get_job(jid)))
+        health.mark_need_access(self.store, [site], engine.clock())
+        self.assertEqual(engine.ext_route(self.store, {"id": jid}), "")
+        self.assertEqual(engine.ext_route(self.store, {"id": other}), "ext")
+        self.kick()
+        self.assertEqual((self.rec.order(), queue.list(self.store)), ([jid], [other]))
+        health.clear_need_access(self.store, site)
+        self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
+
+    def test_without_a_browser_such_a_job_waits_in_needs_you_saying_what_to_do(self):
+        jid = self.strong(1, "Acme Corp")
+        pair_store(self.store, seen_ago=0)
+        health.mark_need_access(self.store, [queue.host(queue.offer_url(self.store.get_job(jid)))], engine.clock())
+        with mock.patch.object(engine, "browser_missing", return_value=True):
+            self.kick()
+        self.assertEqual((self.status_of(jid), self.rec.order(), queue.list(self.store)), ("NEEDS_HUMAN", [], []))
+        self.assertEqual(self.note_of(jid), engine.EXT_NO_ACCESS_NOTE)
+        self.assertIn("Send to extension", engine.EXT_NO_ACCESS_NOTE)
+
+
 class Cap(ExtBase):
     def setUp(self):
         super().setUp()
@@ -250,6 +350,17 @@ class Window(RoutingBase):
         with mock.patch.object(engine, "CANDIDATE_WINDOW", 3):
             self.assertEqual(self.kick()["queued"], 1)
         self.assertEqual(self.rec.order(), [ready])
+
+    def test_jobs_due_for_a_retry_are_named_when_the_window_is_full_of_waiting_ones(self):
+        for i, name in ((1, "Acme Corp"), (2, "Globex")):
+            self.assertTrue(queue.add(self.store, self.strong(i, name)))
+        retry = self.strong(3, "Initech", score=99)
+        self.store.set_application(retry, "QUEUED", "x")
+        self.store.set_application(retry, "ERROR", "the page did not load")
+        with mock.patch.object(engine, "CANDIDATE_WINDOW", 2):
+            r = self.kick()
+        self.assertEqual(r["queued"], 0)
+        self.assertIn("1 job(s) that stopped earlier will be tried again", r["reason"])
 
 
 class Tick(RoutingBase):

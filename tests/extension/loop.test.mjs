@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_TIMEOUT_MS, SET_ASIDE_MAX, createTasks } from "../../extension/src/background/tasks.js";
-import { ServerError } from "../../extension/src/background/server.js";
+import { EMPTY_TIMEOUT_MS, LOCK_MS, SET_ASIDE_MAX, createTasks } from "../../extension/src/background/tasks.js";
+import { MAX_WAIT_S, ServerError } from "../../extension/src/background/server.js";
 import { describe, pendingOrigins } from "../../extension/src/ui/view.js";
 import { clock, fakeBrowser, fakeServer, fakeStorage } from "./_fakes.mjs";
 import { ns } from "./_ns.mjs";
@@ -33,19 +33,19 @@ test("a job that needs site access is set aside and the next job starts in the s
   assert.equal(w.storage.session.data.task.job.id, 41);
   assert.equal(w.storage.session.data.task.phase, "running");
   assert.equal(w.server.callsOf("next").length, 2);
-  assert.deepEqual(w.storage.session.data.parked.map((p) => [p.job.id, p.origins]), [[51, [OTHER]]]);
+  assert.deepEqual(w.storage.local.data.parked.map((p) => [p.job.id, p.origins]), [[51, [OTHER]]]);
 });
 
 test("allowing the site runs the set-aside job again before new jobs are asked for", async () => {
   const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
   await w.boot().tick();
-  assert.equal(w.storage.session.data.parked.length, 1);
+  assert.equal(w.storage.local.data.parked.length, 1);
   const asked = w.server.callsOf("next").length;
   assert.equal(await w.boot().tick(), "idle", "still not allowed: nothing to run");
   w.browser.grant(OTHER);
   assert.equal(await w.boot().tick(), "resumed");
   assert.equal(w.storage.session.data.task.job.id, 51);
-  assert.equal(w.storage.session.data.parked.length, 0);
+  assert.equal(w.storage.local.data.parked.length, 0);
   assert.equal(w.server.callsOf("next").length, asked + 1, "only the earlier idle tick asked for a job");
   assert.deepEqual(results(w).at(-1).stage, "opened");
 });
@@ -57,7 +57,7 @@ test("a paused helper does not run set-aside jobs", async () => {
   const tasks = w.boot();
   await tasks.setPaused(true);
   assert.equal(await tasks.tick(), "paused");
-  assert.equal(w.storage.session.data.parked.length, 1);
+  assert.equal(w.storage.local.data.parked.length, 1);
 });
 
 test("a task left in the old waiting-for-access phase is set aside, not waited for", async () => {
@@ -66,7 +66,7 @@ test("a task left in the old waiting-for-access phase is set aside, not waited f
   await w.boot().tick();
   assert.equal(w.storage.session.data.task, undefined);
   assert.equal(results(w)[0].stage, "needs_human");
-  assert.equal(w.storage.session.data.parked[0].job.id, 41);
+  assert.equal(w.storage.local.data.parked[0].job.id, 41);
 });
 
 test("a refused job does not end the tick: the next one still starts", async () => {
@@ -79,7 +79,7 @@ test("a long run of jobs without access is set aside in one tick, within a bound
   const w = world({ jobs: Array.from({ length: SET_ASIDE_MAX + 5 }, (_v, i) => job(100 + i, "careers.globex.example")), granted: [] });
   assert.equal(await w.boot().tick(), "parked");
   assert.equal(w.server.callsOf("next").length, SET_ASIDE_MAX);
-  assert.equal(w.storage.session.data.parked.length, SET_ASIDE_MAX);
+  assert.equal(w.storage.local.data.parked.length, SET_ASIDE_MAX);
   assert.equal(w.queue.length, 5);
 });
 
@@ -97,7 +97,7 @@ test("a form inside a frame the helper cannot read is set aside with that site n
   const last = results(w).at(-1);
   assert.deepEqual([last.job_id, last.stage], [41, "needs_human"]);
   assert.match(last.note, /Needs site access for boards\.example\.net/);
-  assert.deepEqual(w.storage.session.data.parked[0].origins, [frameOrigin]);
+  assert.deepEqual(w.storage.local.data.parked[0].origins, [frameOrigin]);
 });
 
 test("a page where the helper never started is handed back after the grace period", async () => {
@@ -165,4 +165,75 @@ test("a set-aside job whose result was refused does not come back as a task", as
   await w.boot().tick();
   assert.deepEqual(w.storage.session.data.outbox ?? [], []);
   assert.equal(w.storage.session.data.task, undefined);
+});
+
+test("a set-aside job names its sites to jobwatch and says how to run it again", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
+  await w.boot().tick();
+  const sent = results(w)[0];
+  assert.deepEqual(sent.hosts, ["careers.globex.example"]);
+  assert.match(sent.note, /click Allow in the helper's popup or side panel to run it again, or press Send to extension on the job\./);
+});
+
+test("the set-aside jobs survive a browser restart and still run once the site is allowed", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
+  await w.boot().tick();
+  for (const k of Object.keys(w.storage.session.data)) delete w.storage.session.data[k];
+  w.browser.grant(OTHER);
+  assert.equal(await w.boot().tick(), "resumed");
+  assert.equal(w.storage.session.data.task.job.id, 51);
+  assert.equal(w.storage.local.data.parked.length, 0);
+});
+
+test("a tick never long-polls past its own lock, so a second tick cannot start while the first still polls", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example"), job(52, "careers.globex.example"), job(41)], granted: [ORIGIN] });
+  const rival = w.boot();
+  const rivals = [];
+  let polling = false;
+  w.server.next = async (wait) => {
+    w.server.calls.push(["next", wait]);
+    w.c.advance(wait * 1000);
+    if (!polling) {
+      polling = true;
+      rivals.push(await rival.tick());
+      polling = false;
+    }
+    return w.queue.shift() ?? null;
+  };
+  const res = await w.boot().tick();
+  assert.deepEqual(rivals, ["busy", "busy", "busy"]);
+  assert.equal(res, "claimed");
+  const waits = w.server.callsOf("next").map(([wait]) => wait);
+  assert.equal(waits[0], MAX_WAIT_S);
+  assert.ok(waits.reduce((a, b) => a + b, 0) * 1000 < LOCK_MS, `waits ${waits}`);
+  assert.equal(w.storage.session.data.task.job.id, 41);
+});
+
+test("a tick with too little lock left for another request ends and a fresh tick takes the next job", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example"), job(41)] });
+  w.server.next = async (wait) => {
+    w.server.calls.push(["next", wait]);
+    w.c.advance(LOCK_MS - 4000);
+    return w.queue.shift() ?? null;
+  };
+  assert.equal(await w.boot().tick(), "parked");
+  assert.equal(w.server.callsOf("next").length, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(w.storage.session.data.task.job.id, 41);
+});
+
+test("a job run again after an allow click tells the plan it was resumed, and a fresh one does not", async () => {
+  const w = world({ jobs: [job(51, "careers.globex.example")], granted: [] });
+  await w.boot().tick();
+  w.browser.grant(OTHER);
+  const tasks = w.boot();
+  assert.equal(await tasks.tick(), "resumed");
+  await tasks.onPlan(sender(w.storage.session.data.task.tabId), { url: "https://careers.globex.example/apply" });
+  assert.equal(w.server.callsOf("plan").at(-1)[0].resumed, true);
+
+  const fresh = world({ jobs: [job(41)] });
+  const t2 = fresh.boot();
+  await t2.tick();
+  await t2.onPlan(sender(fresh.storage.session.data.task.tabId), { url: "https://jobs.example.com/apply" });
+  assert.equal("resumed" in fresh.server.callsOf("plan").at(-1)[0], false);
 });

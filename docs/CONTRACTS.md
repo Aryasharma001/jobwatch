@@ -470,23 +470,33 @@ APPLY.request_refill(store)
   changed phase at once), `ext_beat` (`{phase, host, job}` of the last ping), `ext_beat_since` (when that beat last changed),
   `ext_grace_until` (set at the start of jobwatch:
   the extension has `SILENT_S` to show up), `ext_routing` (default on; false keeps automatic jobs on the server's browser),
-  `ext_queue` (job ids).
+  `ext_queue` (job ids), `ext_need_access` (`{host: epoch seconds}`: sites the extension parked a job for because it has no access
+  there yet; names from the `hosts` list of a `needs_human` result, at most 3, each a plain DNS name (`ext.queue._DNS_NAME`, `www.`
+  dropped); an entry is cleared by a ping with phase `running` on that host or an `opened` result for a job on it, and dropped after
+  `NEED_ACCESS_S` = 24 h; at most 100 kept).
 * `engine.ext_route(store, row)` -> `"ext"` (paired, `ext_routing` on, the job's page passes `ext.queue.site_url` and is not
   off-limits, and `ext_seen_at` is within `EXT_SILENT_S` = 300 s or the start grace is running), `"silent"` (same, but the extension
-  has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, or a site the extension may not take). `engine._send` uses it:
+  has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, a site the extension may not take, or a job whose
+  page host is in `ext_need_access`). `engine._send` uses it:
   `"ext"` -> `ext.queue.add` and `set_application(QUEUED, "waiting for the extension")` (not when the daily cap, counting what
   waits in the queue, is used up); `"silent"` -> the server runner, or NEEDS_HUMAN "the browser extension has not responded: open
-  Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner as before. Jobs in the extension queue count in `_room`,
+  Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner as before, except a job on an `ext_need_access` site of the paired extension when
+  `browser_missing()`: NEEDS_HUMAN "the browser extension has no access to this job's site yet: click Allow in its popup, then press Send
+  to extension on the job". Jobs in the extension queue count in `_room`,
   `_remaining_today`, `apply_stats` and `journey` (`waiting`), and in `queuesets` (a QUEUED row with a queue entry is Queued, one
   whose entry is gone is Stalled and released by `recover_interrupted`).
 * `engine.reroute_ext_jobs(store, wait=True)` (scheduler tick every 60 s, every queueing pass, start, revoke and switching routing off)
   takes QUEUED jobs out of the extension queue once `ext_route` is no longer `"ext"` and sends them again through `_send`. Jobs
-  you sent yourself (latest row not QUEUED) stay. `engine.ext_refill(store)` asks for a queueing pass (`kick_auto_apply`) when a
+  you sent yourself (latest row not QUEUED) stay, and so do the job a beat heard within `WAITING_S` names with phase `running` or
+  `permission` (`ext.health.working_job`) and any job whose lease is live (`ext.guard.leased`): the extension is filling it. `engine.ext_refill(store)` asks for a queueing pass (`kick_auto_apply`) when a
   routed job reaches a final or filled stage, at most once per 60 s. `engine.apply_tick(store)` (the scheduler's minute tick, which
   also runs while a long watch cycle or market sweep is going) asks for one too while applying is on and today's cap is not used up,
   so a lane that ran dry fills again without waiting for the next cycle.
 * A routed job never holds the helper: the extension hands a job that needs a click on Allow straight back (`needs_human`, "Needs
-  site access for <host>"), keeps it in its own list and starts the next job; the click on Allow runs the kept jobs again, and
+  site access for <host>: click Allow in the helper's popup or side panel to run it again, or press Send to extension on the job", with
+  `hosts`, the site names), keeps it in its own list (`chrome.storage.local`, so it survives a browser restart; the newest
+  `PARKED_MAX` = 50) and starts the next job; the click on Allow runs the kept jobs again (they are NEEDS_HUMAN, so they are filled and
+  left in Needs you for you to submit, see the plan rule below), and
   `ext.outcome.record` starts a fresh stage memory when a job that ended (`needs_human` / `failed`) reports `opened` again. In Auto
   mode the `filled` stage of a run is only logged (`record(auto=True)`): the job stays QUEUED, outside the daily cap, until the
   run ends in a submit or in Needs you; in Review mode it is the FILLED row and counts. A final result gives the job's lease back.
@@ -840,3 +850,9 @@ logs the reason, releases the slot and the lane refills as after any finished jo
 `{"verdict": "alert", "submit_allowed": false, "reason": <reason>, "fills": [], "missing": []}`, so the extension stops without filling and
 reports the reason; that row is NEEDS_HUMAN through the extension's normal result report, not SKIPPED. Known gap: the extension does not send
 the page text, so a closed posting is not detected on the extension path.
+
+Extension plan, who may submit: a plan request carrying `resumed: true` (the extension sets it for a set-aside job it runs again after a click on Allow) is filled and left for you:
+`submit_allowed` false and the reason "this job waits for you to finish it: check the form and click Submit yourself"; the re-check
+above still runs. A job you sent yourself, or one jobwatch queued, is submitted as before when every check passes. A QUEUED job is not submitted either once today's applications of other jobs (`applications_today`, minus this job's
+own FILLED, SUBMITTED or UNCONFIRMED row of today) reach `engine.daily_cap`: reason "today's application limit is reached: check the
+form and click Submit yourself". Review mode never submits, as before.

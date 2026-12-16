@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+import weakref
 from collections import deque
 from typing import Any, Callable, Deque, Dict, Optional, Tuple
 
@@ -24,6 +25,7 @@ BEAT_WRITE_S = 30.0    # the last-heard-from time reaches the settings at most t
 MAX_CLIENTS = 1024
 
 _create_lock = threading.Lock()
+_by_store: "weakref.WeakKeyDictionary[Any, State]" = weakref.WeakKeyDictionary()
 
 
 class State:
@@ -152,7 +154,20 @@ def state_for(app: Any) -> State:
             if st is None:
                 st = State(store=getattr(app, "store", None))
                 app.ext_state = st
+                try:
+                    _by_store[app.store] = st
+                except (AttributeError, TypeError):
+                    pass
     return st
+
+
+def leased(store: Any, job_id: int) -> bool:
+    """True when the bridge serving `store` handed `job_id` to the extension and its lease is still live."""
+    try:
+        st = _by_store.get(store)
+    except TypeError:
+        return False
+    return st is not None and st.leased(job_id)
 
 
 def client_key(addr: Tuple[Any, ...], origin: str = "") -> str:

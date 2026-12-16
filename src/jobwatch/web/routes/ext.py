@@ -6,6 +6,7 @@ must never be reachable through the app router, where the UI's CSRF token (not t
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ... import engine, guards
@@ -21,6 +22,8 @@ from ..routing import Resp
 
 MAX_EXT_BODY = 256 * 1024
 MAX_WAIT_S = 20
+WAITS_FOR_YOU_REASON = "this job waits for you to finish it: check the form and click Submit yourself"
+CAP_REASON = "today's application limit is reached: check the form and click Submit yourself"
 ALLOW_METHODS = "GET, POST, OPTIONS"
 ALLOW_HEADERS = "Authorization, Content-Type"
 
@@ -65,6 +68,8 @@ def ping(app: Any, st: State, req: "_ExtReq") -> Resp:
     st.heartbeat(app.store, beat or None)
     if beat.get("job") and beat["job"] in ext_queue.list(app.store):
         st.renew(beat["job"])
+    if beat.get("phase") == "running" and beat.get("host"):
+        health.clear_need_access(app.store, beat["host"])
     return _json({"ok": True, "version": VERSION, "paired": True, "mode": _mode()})
 
 
@@ -124,6 +129,14 @@ def next_job(app: Any, st: State, req: "_ExtReq") -> Resp:
     return _json({"job": None})
 
 
+def _cap_used_by_others(store: Any, job_id: int) -> bool:
+    """Today's applications other than this job's own already reach the daily cap."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    own = any(r.get("status") in ("FILLED", "SUBMITTED", "UNCONFIRMED") and str(r.get("time") or "") >= today
+              for r in store.application_history(job_id))
+    return int(store.applications_today()) - int(own) >= engine.daily_cap(store)
+
+
 def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     job = _job(app, req.json.get("job_id"))
     if job is None:
@@ -133,13 +146,20 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
         return _err(409, why)
     mode = _mode()
     answers = _answers()
-    again = guards.recheck(job, guards.fresh_profile(), answers, engine.clock(), store=app.store,
-                           auto=job.get("app_status") == "QUEUED", live=False)
+    queued = job.get("app_status") == "QUEUED"
+    again = guards.recheck(job, guards.fresh_profile(), answers, engine.clock(), store=app.store, auto=queued, live=False)
     try:
         response = (ext_plan.build(job, req.json, answers, mode) if again.ok else
                     {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False, "reason": again.reason})
     except ext_plan.BadPlan as e:
         return _err(400, str(e))
+    hold = ""
+    if response.get("submit_allowed") and req.json.get("resumed") is True:
+        hold = WAITS_FOR_YOU_REASON
+    elif response.get("submit_allowed") and queued and _cap_used_by_others(app.store, job["id"]):
+        hold = CAP_REASON
+    if hold:
+        response.update(submit_allowed=False, reason="; ".join(r for r in (response.get("reason"), hold) if r))
     ext_reasons.observe(st, job, req.json, response, mode)
     return _json(response)
 
@@ -170,6 +190,11 @@ def result(app: Any, st: State, req: "_ExtReq") -> Resp:
                              {"text": req.json.get("confirmation_text"), "url": req.json.get("final_url")}, auto=_mode() == "auto")
     except outcome.BadRequest as e:
         return _err(400, str(e))
+    hosts = req.json.get("hosts")
+    if req.json.get("stage") == "needs_human" and isinstance(hosts, list):
+        health.mark_need_access(app.store, hosts[:3], engine.clock())
+    elif req.json.get("stage") == "opened":
+        health.clear_need_access(app.store, ext_queue.host(ext_queue.offer_url(job)))
     if sent_by_jobwatch and req.json.get("stage") != "opened" and not res.get("ignored"):
         engine.ext_refill(app.store)
     return _json(res)

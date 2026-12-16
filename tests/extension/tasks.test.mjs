@@ -77,11 +77,11 @@ test("without site access the job is handed to Needs you at once and the helper 
   const result = w.server.callsOf("result")[0][0];
   assert.deepEqual([result.job_id, result.stage], [41, "needs_human"]);
   assert.match(result.note, /Needs site access for jobs\.example\.com/);
-  assert.deepEqual(w.storage.session.data.parked.map((p) => [p.job.id, p.origins]), [[41, [ORIGIN]]]);
+  assert.deepEqual(w.storage.local.data.parked.map((p) => [p.job.id, p.origins]), [[41, [ORIGIN]]]);
   w.browser.grant(ORIGIN);
   assert.equal(await w.boot().tick(), "resumed");
   assert.equal(w.storage.session.data.task.phase, "running");
-  assert.equal(w.storage.session.data.parked.length, 0);
+  assert.equal(w.storage.local.data.parked.length, 0);
   assert.equal((await w.boot().status()).task.phase, "running");
 });
 

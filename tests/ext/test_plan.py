@@ -5,7 +5,10 @@ import json
 import os
 import unittest
 
+from jobwatch import engine
 from jobwatch.ext import plan as ext_plan
+from jobwatch.models import Profile
+from jobwatch.web.routes import ext as ext_routes
 
 from tests.ext.base import ExtBase
 from tests.ext.fields import fixture_fields
@@ -289,6 +292,65 @@ class NotAnApplicationPage(PlanBase):
     def test_the_job_site_itself_is_not_second_guessed(self):
         b = self.plan("greenhouse", fields=self.CAREERS_FIELDS)
         self.assertNotEqual(b["reason"], ext_plan.NOT_APPLICATION_REASON)
+
+
+class SubmitGate(PlanBase):
+    """A job resumed after an Allow click is never submitted for you, and a queued job is held once the day's cap is used up."""
+    def cap(self, n):
+        p = Profile(current_title="Engineer", max_apply_per_day=n)
+        engine.set_auto_mode(p, "auto")
+        engine.save_profile(p)
+
+    def test_a_job_resumed_after_an_allow_click_is_filled_and_left_for_you(self):
+        jid = self.jobs["ashby"]
+        self.store.set_application(jid, "NEEDS_HUMAN", "Needs site access for example.com")
+        b = self.plan("ashby", resumed=True)
+        self.assertFalse(b["submit_allowed"])
+        self.assertTrue(b["fills"])
+        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
+
+    def test_a_job_you_sent_yourself_is_still_submitted_in_auto_mode(self):
+        b = self.plan("ashby")
+        self.assertEqual((b["verdict"], b["submit_allowed"]), ("auto", True))
+
+    def test_the_submit_time_check_still_runs_for_a_job_that_waits_for_you(self):
+        jid = self.jobs["ashby"]
+        self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        with self.store._tx() as db:
+            db.execute("UPDATE jobs SET state='applied_manually' WHERE id=?", (jid,))
+        b = self.plan("ashby", resumed=True)
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["fills"]), ("alert", False, []))
+
+    def test_a_queued_job_is_submitted_while_the_cap_has_room(self):
+        self.cap(1)
+        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
+        b = self.plan("ashby")
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", True, ""))
+
+    def test_a_queued_job_is_not_submitted_once_other_applications_used_up_the_cap(self):
+        self.cap(1)
+        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
+        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
+        b = self.plan("ashby")
+        self.assertFalse(b["submit_allowed"])
+        self.assertTrue(b["fills"])
+        self.assertIn(ext_routes.CAP_REASON, b["reason"])
+
+    def test_the_job_itself_does_not_count_against_the_cap(self):
+        self.cap(1)
+        jid = self.jobs["ashby"]
+        self.store.set_application(jid, "FILLED", "filled earlier today")
+        self.store.set_application(jid, "QUEUED", "waiting for the extension")
+        self.assertTrue(self.plan("ashby")["submit_allowed"])
+
+    def test_review_mode_is_unchanged_by_the_cap(self):
+        p = Profile(current_title="Engineer", max_apply_per_day=1)
+        engine.set_auto_mode(p, "review")
+        engine.save_profile(p)
+        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
+        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
+        b = self.plan("ashby")
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", False, ext_plan.REVIEW_REASON))
 
 
 class SourceLabelTests(unittest.TestCase):

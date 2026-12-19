@@ -1,6 +1,7 @@
-"""Work authorisation and sponsorship asked the other way round ("Do you not require sponsorship?"). A bare Yes / No answers the
-question as asked, so the declared fact is flipped; a statement option ("I do not require sponsorship") says the fact itself, so
-it is matched against the unflipped fact; anything that cannot be decided goes to the person."""
+"""Work authorisation and sponsorship asked the other way round ("Do you not require sponsorship?"). A bare Yes / No (or a
+checkbox) to such a question goes to the person: which way it is meant is too easy to misread. A statement option ("I do not
+require sponsorship") says the fact itself, so it is matched against the unflipped fact; anything that cannot be decided goes to
+the person."""
 from __future__ import annotations
 
 from jobwatch.apply import options as _opt
@@ -19,33 +20,33 @@ BOTH_S = ["I am authorised to work without sponsorship", "I will need sponsorshi
 ROWS = [
     ("Do you require sponsorship?", YN, "No", "Yes"),
     ("Do you require sponsorship?", NEED_S, "I do not require sponsorship", "I require sponsorship"),
-    ("Do you not require sponsorship?", YN, "Yes", "No"),
+    ("Do you not require sponsorship?", YN, None, None),
     ("Do you not require sponsorship?", ["I do not require sponsorship", "I will require sponsorship"],
      "I do not require sponsorship", "I will require sponsorship"),
-    ("Will you not need visa sponsorship?", YN, "Yes", "No"),
+    ("Will you not need visa sponsorship?", YN, None, None),
     ("Will you not need visa sponsorship?", ["I will not need sponsorship", "I will need sponsorship"],
      "I will not need sponsorship", "I will need sponsorship"),
     ("Will you require sponsorship now or in the future?", YN, "No", "Yes"),
     ("Will you require sponsorship now or in the future?", WILL_S, "I will not require sponsorship", "I will require sponsorship"),
-    ("Will you not require sponsorship now or in the future?", YN, "Yes", "No"),
+    ("Will you not require sponsorship now or in the future?", YN, None, None),
     ("Will you not require sponsorship now or in the future?", WILL_S, "I will not require sponsorship",
      "I will require sponsorship"),
     ("Do you require visa sponsorship to work in India?", YN, "No", "Yes"),
     ("Do you require visa sponsorship to work in India?", NEED_S, "I do not require sponsorship", "I require sponsorship"),
-    ("Do you not require visa sponsorship to work in India?", YN, "Yes", "No"),
+    ("Do you not require visa sponsorship to work in India?", YN, None, None),
     ("Do you not require visa sponsorship to work in India?", NEED_S, "I do not require sponsorship", "I require sponsorship"),
-    ("Don't you need visa sponsorship?", YN, "Yes", "No"),
+    ("Don't you need visa sponsorship?", YN, None, None),
     ("Don't you need visa sponsorship?", NEED_V, "I do not need visa sponsorship", "I need visa sponsorship"),
-    ("Won't you require sponsorship now or in the future?", YN, "Yes", "No"),
+    ("Won't you require sponsorship now or in the future?", YN, None, None),
     ("Won't you require sponsorship now or in the future?", WILL_S, "I will not require sponsorship",
      "I will require sponsorship"),
     ("Don't you need a visa?", YN, None, None),
     ("Don't you need a visa?", ["I need a visa", "I do not need a visa"], None, None),
     ("Are you authorised to work in India?", YN, "Yes", "No"),
     ("Are you authorised to work in India?", AUTH_S, AUTH_S[0], AUTH_S[1]),
-    ("Are you not authorised to work in India?", YN, "No", "Yes"),
+    ("Are you not authorised to work in India?", YN, None, None),
     ("Are you not authorised to work in India?", AUTH_S, AUTH_S[0], AUTH_S[1]),
-    ("Aren't you authorised to work in India?", YN, "No", "Yes"),
+    ("Aren't you authorised to work in India?", YN, None, None),
     ("Aren't you authorised to work in India?", AUTH_S, AUTH_S[0], AUTH_S[1]),
     ("Are you authorised to work in India without sponsorship?", YN, "Yes", "No"),
     ("Are you authorised to work in India without sponsorship?", BOTH_S, None, None),
@@ -57,7 +58,7 @@ ROWS = [
     ("Can't you work in India without sponsorship?", BOTH_S, None, None),
     ("Do you not require sponsorship?", ["Yes, I do not require sponsorship", "No, I require sponsorship"], None, None),
     ("Do you not require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"], None, None),
-    ("Do you not require sponsorship?", ["Yes", "No", "Prefer not to say"], "Yes", "No"),
+    ("Do you not require sponsorship?", ["Yes", "No", "Prefer not to say"], None, None),
 ]
 
 
@@ -81,10 +82,11 @@ class NegatedWorkAuthTests(HomeTestCase):
                     got = None if f is None or _opt.band(f.confidence) != "high" else f.option
                     self.assertEqual(got, want)
 
-    def test_a_checkbox_asked_the_other_way_round_is_flipped(self):
-        q = Question(label="Do you not require sponsorship?", required=True, kind="bool", name="q")
-        self.assertIs(resolve_scored(q, self.free()).value, True)
-        self.assertIs(resolve_scored(q, self.needs()).value, False)
+    def test_a_checkbox_asked_the_other_way_round_goes_to_the_person(self):
+        for kind in ("bool", "checkbox"):
+            q = Question(label="Do you not require sponsorship?", required=True, kind=kind, name="q")
+            self.assertIsNone(resolve_scored(q, self.free()))
+            self.assertIsNone(resolve_scored(q, self.needs()))
 
     def test_a_saved_yes_never_picks_a_statement_for_a_question_asked_the_other_way_round(self):
         rule = {"match": "sponsorship", "answer": "Yes"}
@@ -141,11 +143,11 @@ REGRESSION = [
     ("Authorized to work here without requiring sponsorship?", YN, "select", "Yes", "No"),
     ("Authorized to work here without requiring sponsorship?", [], "bool", True, False),
     ("Authorized to work here without requiring sponsorship?", BOTH_S, "select", None, None),
-    ("Do you not require sponsorship?", YN, "select", "Yes", "No"),
-    ("Do you not require sponsorship?", [], "bool", True, False),
+    ("Do you not require sponsorship?", YN, "select", None, None),
+    ("Do you not require sponsorship?", [], "bool", None, None),
     ("Do you not require sponsorship?", ["I do not require sponsorship", "I will require sponsorship"], "select",
      "I do not require sponsorship", "I will require sponsorship"),
-    ("Will you not need visa sponsorship?", YN, "select", "Yes", "No"),
+    ("Will you not need visa sponsorship?", YN, "select", None, None),
     ("Will you not need visa sponsorship?", ["I will not need sponsorship", "I will need sponsorship"], "select",
      "I will not need sponsorship", "I will need sponsorship"),
 ]
@@ -182,7 +184,7 @@ class WorkAuthFailsClosed(HomeTestCase):
                     self.assertIsNone(self.got(label, opts, answers))
                     plan = build_plan({"company": "Acme Corp"}, answers, questions=[_q(label, opts)])
                     self.assertEqual(([f.value for f in plan.fills], [q.name for q in plan.missing]), ([], ["q"]))
-        self.assertEqual(self.got("Would you not require a work permit for India?", YN, self.free()), "Yes")
+        self.assertIsNone(self.got("Would you not require a work permit for India?", YN, self.free()))
 
     def test_a_saved_yes_or_no_never_lands_on_a_statement_it_could_contradict(self):
         exact = {"match": r"do\ you\ not\ require\ sponsorship\?", "answer": "Yes", "exact": True}
@@ -200,7 +202,9 @@ class WorkAuthFailsClosed(HomeTestCase):
         self.assertIsNone(self.got("Is sponsorship not required for you?", YN, self.answers(rules=[pattern])))
         self.assertIsNone(self.got("Do you not require sponsorship?", YN, self.answers(rules=[pattern])))
         self.assertEqual(self.got("Do you require sponsorship?", YN, self.answers(rules=[pattern])), "No")
-        self.assertIsNone(self.got("Do you require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"],
+        self.assertEqual(self.got("Do you require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"],
+                                  self.answers(rules=[pattern])), "No, I do not require sponsorship")
+        self.assertIsNone(self.got("Do you require sponsorship?", ["Yes, I do not require sponsorship", "No, I require sponsorship"],
                                    self.answers(rules=[pattern])))
 
     def test_clean_wordings_are_still_answered(self):

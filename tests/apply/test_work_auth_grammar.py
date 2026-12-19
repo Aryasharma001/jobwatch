@@ -1,0 +1,211 @@
+"""Work authorisation and sponsorship are answered only when the WHOLE question is one known wording (resolver._wa_read): a
+place other than a country the person declared, a word the grammar does not know, two facts in one question, a Yes / No with a
+statement after it that says otherwise, or a question asked the other way round with a bare Yes / No all go to the person."""
+from __future__ import annotations
+
+import time
+
+from jobwatch.apply import options as _opt
+from jobwatch.apply import resolver
+from jobwatch.apply.answers import label_regex
+from jobwatch.apply.forms import Question
+from jobwatch.apply.resolver import build_plan, resolve_scored
+from jobwatch.ext import questions as asked_mod
+from tests.apply._common import HomeTestCase
+
+YN, TF = ["Yes", "No"], ["True", "False"]
+SPONSOR_S = ["I will require sponsorship", "I will not require sponsorship"]
+STYLES = ((YN, "select"), (TF, "select"), ([], "bool"), ([], "checkbox"), (SPONSOR_S, "select"),
+          (["Yes - I require sponsorship", "No - sponsorship is not required"], "select"),
+          (["I am authorized to work in this country", "I am not authorized to work in this country"], "select"))
+
+# Not the declared fact, two facts, or a place the declared facts do not cover: never answered on their own.
+NEVER = [
+    "Are you authorized to work in California?", "Are you authorized to work in London?",
+    "Do you require sponsorship to work in Toronto?", "Are you authorized to work in Springfield?",
+    "Is your work authorization temporary?", "Does your work authorization expire?",
+    "Are you only authorized to work for a specific employer?", "Has your employer sponsored your visa before?",
+    "Have you previously required sponsorship?", "Do you know whether you will require sponsorship?",
+    "Do you require relocation sponsorship?", "Will you refrain from requiring sponsorship?",
+    "Would you decline sponsorship if offered?", "Are you a US citizen, green card holder, or do you require sponsorship?",
+    "Are you authorized to work in India or require sponsorship?", "Will you require sponsorship, or are you authorized to work?",
+    "Are you eligible to work from our Seattle office?", "Do you have work authorization for our Seattle office?",
+    "Are you authorized to work in India without restrictions or sponsorship?",
+    "Are you authorised to work in India and do not require sponsorship?",
+    "Are you authorized to work in India? Note: we do not offer sponsorship.",
+    "Will you now or in the future require immigration sponsorship to work in India? Please select No if you are a citizen.",
+    "Are you eligible to work in India? If no, please explain.",
+    "Are you authorized to work in India without sponsorship and without sponsorship?",
+    "Do you not require sponsorship? Do you not require a visa?",
+    "Do you n\u043et require sponsorship?", "Are you auth\u043erized to work in India?",
+    "Do you not require sponsorship (\u043d\u0435\u0442)?", "Do you not not require sponsorship?", "Do you require no sponsorship?",
+    "Do you need visa sponsorship? Now, or in the future?",
+    "Are you authorized to work in India" + " really" * 60 + "?",
+]
+# (label, options, kind, free to work in India, needs sponsorship in the United States); None: the person decides.
+REGRESSION = [
+    ("Are you legally authorized to work in India?", YN, "select", "Yes", None),
+    ("Are you legally authorized to work in India?", [], "bool", True, None),
+    ("Are you legally authorized to work in the United States?", YN, "select", None, "No"),
+    ("Are you authorised to work in the United States?", YN, "select", None, "No"),
+    ("Are you authorised to work in the United States?", ["I am authorised to work in the United States",
+                                                          "I am not authorised to work in the United States"], "select",
+     None, "I am not authorised to work in the United States"),
+    ("Do you require sponsorship?", YN, "select", "No", "Yes"),
+    ("Do you require sponsorship?", [], "bool", False, True),
+    ("Do you require sponsorship?", ["I require sponsorship", "I do not require sponsorship"], "select",
+     "I do not require sponsorship", "I require sponsorship"),
+    ("Do you require sponsorship?", ["Yes - I require sponsorship", "No - sponsorship is not required"], "select",
+     "No - sponsorship is not required", "Yes - I require sponsorship"),
+    ("Will you now or in the future require visa sponsorship?", YN, "select", "No", "Yes"),
+    ("Will you now or in the future require visa sponsorship?", SPONSOR_S, "select", "I will not require sponsorship",
+     "I will require sponsorship"),
+    ("Do you need visa sponsorship to work in India?", YN, "select", "No", None),
+    ("Do you need visa sponsorship to work in the United States?", YN, "select", None, "Yes"),
+    ("Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", YN, "select",
+     "No", "Yes"),
+    ("Do you have the legal right to work in India?", YN, "select", "Yes", None),
+    ("Are you legally eligible to work in India?", YN, "select", "Yes", None),
+    ("Are you legally eligible to work in the United States?", [], "bool", None, False),
+    ("Are you authorized to work in the United States? (Yes/No)", YN, "select", None, "No"),
+    ("Are you authorized to work in India? (Yes/No)", YN, "select", "Yes", None),
+    ("Are you authorized to work in the States?", YN, "select", None, "No"),
+    ("Authorized to work here without requiring sponsorship?", YN, "select", "Yes", "No"),
+    ("Authorized to work here without requiring sponsorship?", [], "bool", True, False),
+    ("Are you authorized to work in India without needing a work visa?", YN, "select", "Yes", None),
+    ("Are you legally able to work in India without a visa?", YN, "select", "Yes", None),
+    ("Are you authorized to work in the United States without sponsorship?", YN, "select", None, "No"),
+    ("Do you not require sponsorship?", ["I do not require sponsorship", "I will require sponsorship"], "select",
+     "I do not require sponsorship", "I will require sponsorship"),
+    ("Don&#39;t you need sponsorship?", ["I need sponsorship", "I do not need sponsorship"], "select",
+     "I do not need sponsorship", "I need sponsorship"),
+    ("Don\u2019t you need sponsorship?", ["I need sponsorship", "I do not need sponsorship"], "select",
+     "I do not need sponsorship", "I need sponsorship"),
+]
+
+
+class Profiles(HomeTestCase):
+    def free(self, **over):
+        return self.answers(**dict(dict(country="India", authorized_to_work=True, needs_sponsorship=False,
+                                        work_authorised_in="India"), **over))
+
+    def needs(self, **over):
+        return self.answers(**dict(dict(country="United States", city="Seattle", authorized_to_work=False,
+                                        needs_sponsorship=True, work_authorised_in=""), **over))
+
+    def got(self, label, opts, answers, kind="select"):
+        f = resolve_scored(Question(label=label, required=True, kind=kind, name="q", options=list(opts)), answers)
+        if f is None or _opt.band(f.confidence) != "high":
+            return None
+        return f.option if kind == "select" else f.value
+
+    def assert_person_decides(self, label, opts, answers, kind="select"):
+        self.assertIsNone(self.got(label, opts, answers, kind))
+        q = Question(label=label, required=True, kind=kind, name="q", options=list(opts))
+        plan = build_plan({"company": "Acme Corp"}, answers, questions=[q])
+        self.assertEqual(([f.value for f in plan.fills], [m.name for m in plan.missing]), ([], ["q"]))
+
+
+class WholeQuestionGrammar(Profiles):
+    def test_the_regression_table_is_answered_for_both_profiles(self):
+        for label, opts, kind, free, needs in REGRESSION:
+            for answers, want in ((self.free(), free), (self.needs(), needs)):
+                with self.subTest(label=label, options=opts, kind=kind, want=want):
+                    self.assertEqual(self.got(label, opts, answers, kind), want)
+
+    def test_everything_else_goes_to_the_person(self):
+        for label in NEVER:
+            for opts, kind in STYLES:
+                for answers in (self.free(), self.needs()):
+                    with self.subTest(label=label, options=opts, kind=kind):
+                        self.assert_person_decides(label, opts, answers, kind)
+
+    def test_a_question_asked_the_other_way_round_with_a_bare_yes_or_no_goes_to_the_person(self):
+        for label in ("Do you not require sponsorship?", "Will you not need visa sponsorship?", "Don't you need sponsorship?",
+                      "Are you not authorised to work in India?", "DO YOU NOT REQUIRE SPONSORSHIP?"):
+            for opts, kind in ((YN, "select"), (TF, "select"), ([], "bool"), ([], "checkbox"), (["Yes", "No", "Not sure"], "select")):
+                for answers in (self.free(), self.needs()):
+                    with self.subTest(label=label, options=opts, kind=kind):
+                        self.assert_person_decides(label, opts, answers, kind)
+
+    def test_the_same_sentence_in_another_encoding_gets_the_same_answer(self):
+        opts = ["I need sponsorship", "I do not need sponsorship"]
+        for answers in (self.free(), self.needs()):
+            got = {self.got(label, opts, answers) for label in
+                   ("Don't you need sponsorship?", "Don&#39;t you need sponsorship?", "Don\u2019t you need sponsorship?",
+                    "Don\u2018t you need sponsorship?")}
+            self.assertEqual(len(got), 1, got)
+            self.assertIsNotNone(got.pop())
+
+    def test_a_yes_or_no_lead_must_agree_with_the_statement_after_it(self):
+        for answers in (self.free(), self.needs()):
+            self.assert_person_decides("Will you require sponsorship?", ["Yes, I do not need it", "No, I need it"], answers)
+            self.assert_person_decides("Without requiring sponsorship, are you authorized to work in India?",
+                                       ["Yes - I require sponsorship", "No - sponsorship is not required"], answers)
+            self.assert_person_decides("Authorized to work here without requiring sponsorship?",
+                                       ["Yes - I require sponsorship", "No - sponsorship is not required"], answers)
+        self.assertEqual(self.got("Will you require sponsorship?", ["Yes, I will", "No, I will not"], self.needs()), "Yes, I will")
+
+    def test_a_city_in_a_status_question_or_a_question_asked_the_other_way_round_with_statuses_goes_to_the_person(self):
+        statuses = ["I am a citizen", "I am a permanent resident", "I require sponsorship"]
+        a = self.answers(country="Canada", work_status="Canada: citizen", authorized_to_work=True, needs_sponsorship=False)
+        self.assertEqual(self.got("What is your work authorization status in Canada?", statuses, a), "I am a citizen")
+        self.assert_person_decides("Are you not authorised to work in Canada?", statuses, a)
+        self.assert_person_decides("What is your work authorization status in Toronto?", statuses, a)
+
+    def test_a_place_that_may_be_a_region_or_a_country_goes_to_the_person(self):
+        a = self.answers(country="Georgia", authorized_to_work=True, needs_sponsorship=False)
+        self.assertEqual(self.got("Are you authorized to work here?", YN, a), "Yes")
+        self.assert_person_decides("Are you authorized to work in Georgia?", YN, a)
+
+    def test_a_long_or_hostile_label_is_read_quickly(self):
+        for label in ("do you not" + " ?" * 10000, "Are you authorized " + "to work " * 2500 + "?", "(" * 20000,
+                      "without sponsorship " * 1000, "(yes/no) " * 2300, "Do you require sponsorship" + " " * 20000 + "?",
+                      "in the " * 3000 + "States", "e.g. (" * 4000):
+            with self.subTest(label=label[:20], size=len(label)):
+                start = time.perf_counter()
+                resolver._wa_read(label)
+                resolver._tail_conflict("No, " + label, "needs_sponsorship")
+                resolve_scored(Question(label=label, required=True, kind="select", name="q", options=YN), self.free())
+                self.assertLess(time.perf_counter() - start, 0.05)
+
+
+class LocationAndReuse(Profiles):
+    def test_an_office_question_about_eligibility_is_never_answered_from_where_the_person_lives(self):
+        for label in ("Are you eligible to work from our Seattle office?", "Do you have work authorization for our Seattle office?",
+                      "Are you permitted to work onsite in Seattle?", "Are you allowed to work in our Seattle office?",
+                      "Are you entitled to work in-office in Seattle?"):
+            for opts, kind in ((YN, "select"), ([], "bool")):
+                with self.subTest(label=label, kind=kind):
+                    self.assert_person_decides(label, opts, self.needs(), kind)
+                    q = Question(label=label, required=True, kind=kind, name="q", options=list(opts))
+                    self.assertEqual(resolver._location_rule(q, resolver._norm_label(label), self.needs()), (False, None))
+                    self.assertEqual(resolver._reuse_class(q, resolver._norm_label(label)), "")
+        for label in ("Are you located in Seattle with a valid residency status?", "Are you eligible for our Seattle office?"):
+            q = Question(label=label, required=True, kind="bool", name="q")
+            self.assertEqual(resolver._location_rule(q, resolver._norm_label(label), self.needs()), (False, None))
+
+
+class SavedAnswers(Profiles):
+    def rule(self, label, answer):
+        return {"match": label_regex(label), "answer": answer, "kind": "select", "exact": True}
+
+    def test_a_saved_yes_or_no_that_is_one_of_the_options_or_leads_one_without_contradicting_it_is_used(self):
+        rows = [("Have you ever been terminated from a job?", ["Yes (please explain below)", "No"], "No", "No"),
+                ("Have you ever been terminated from a job?", ["Yes, please explain", "No"], "Yes", "Yes, please explain"),
+                ("Do you require sponsorship?", ["Yes", "No - I am a citizen"], "No", "No - I am a citizen"),
+                ("Are you authorized to work in India?", ["Yes", "No, I will need sponsorship"], "Yes", "Yes"),
+                ("Are you not subject to a non-compete?", ["Yes", "No, I have one"], "Yes", "Yes")]
+        for label, opts, saved, want in rows:
+            with self.subTest(label=label, options=opts):
+                a = self.free(rules=[self.rule(label, saved)])
+                self.assertEqual(self.got(label, opts, a), want)
+                self.assertTrue(asked_mod.answerable({"label": label, "kind": "select", "options": opts}, a, "Acme Corp"))
+
+    def test_a_saved_yes_or_no_never_lands_on_a_statement_that_contradicts_it(self):
+        rows = [("Do you not require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"], "Yes"),
+                ("Will you require sponsorship?", ["Yes, I do not need it", "No, I need it"], "No"),
+                ("Will you require sponsorship?", ["Yes, I do not need it", "No, I need it"], "Yes")]
+        for label, opts, saved in rows:
+            with self.subTest(label=label, saved=saved):
+                self.assertIsNone(self.got(label, opts, self.free(rules=[self.rule(label, saved)])))

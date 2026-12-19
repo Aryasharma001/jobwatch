@@ -16,6 +16,7 @@ import datetime
 import html
 import os
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -490,11 +491,26 @@ def _options_fit(rule: Dict[str, Any], options: Sequence[str], wanted: List[str]
         DECLINE_RE.search(o) or _OTHER_RE.search(o) or _NONE_OPTION_RE.search(o) for o in extra)
 
 
-def _yes_no_guarded(label: str) -> bool:
-    """A question whose saved Yes / No is never mapped onto statement options: work authorisation, sponsorship, legal, or any
-    wording with a negation in it."""
-    low = _norm_label(label)
-    return _work_auth_q(low) or _LEGAL_RE.search(low) is not None or _NEGLIKE_RE.search(low.replace("\u2019", "'")) is not None
+def _guarded_yes_no(q: Question, said: bool, how: str) -> Tuple[bool, Optional[Fill]]:
+    """(decided, fill) for a saved Yes / No on a question whose options are not a bare Yes / No and none of them is the saved
+    word itself. A wording with a negation in it never maps it onto a statement. A work-authorisation, sponsorship or legal
+    question maps it only onto the one option leading with that word whose statement does not say otherwise (_tail_conflict)."""
+    low = _norm_label(html.unescape(q.label)).replace("\u2019", "'")
+    if _NEGLIKE_RE.search(low) or _opt.question_negated(low):
+        return True, None
+    if _work_auth_q(low):
+        read = _wa_read(q.label)
+        if read is None or read[0] not in ("plain", "combined"):
+            return True, None
+        key = read[1] or "combined"
+    elif _LEGAL_RE.search(low):
+        key = ""
+    else:
+        return False, None
+    led = [o for o in q.options if _opt.leads_yes_no(o) and _opt.polarity(o) == ("yes" if said else "no")]
+    if len(led) != 1 or _tail_conflict(led[0], key, low):
+        return True, None
+    return True, _fill(q, led[0], how, option=led[0])
 
 
 def _rule_fill(q: Question, rule: Dict[str, Any], how: str, weight: Optional[float] = None) -> Optional[Fill]:
@@ -502,9 +518,14 @@ def _rule_fill(q: Question, rule: Dict[str, Any], how: str, weight: Optional[flo
     raw = rule.get("answer")
     if q.kind == "file":
         return _file_fill(q, raw, how)
-    if q.kind in ("select", "multiselect") and (isinstance(raw, bool) or (isinstance(raw, str) and _bool_of(raw) is not None)) \
-            and not _opt.bare_yes_no(q.options) and _yes_no_guarded(q.label):
-        return None              # a saved Yes / No says nothing about which statement it meant here
+    said = _bool_of(raw) if isinstance(raw, (bool, str)) else None
+    if q.kind in ("select", "multiselect") and said is not None and not _opt.bare_yes_no(q.options) \
+            and not any(_opt.norm(o) == ("yes" if said else "no") or _opt.norm(o) == _opt.norm(raw) for o in q.options):
+        decided, f = _guarded_yes_no(q, said, how)
+        if decided:
+            if f is not None:
+                f.confidence = round(0.95 * (RULE_WEIGHT if weight is None else weight), 4)
+            return f
     f = _choose(q, raw, how)
     if f is None and q.kind == "select" and isinstance(raw, str) and _bool_of(raw) is not None \
             and (_opt.bare_yes_no(q.options) or not _opt.question_negated(q.label)):
@@ -836,7 +857,7 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if rule is not None:
         if rule.get("answer") == SKIP:
             return Fill(q.label, kind, q.name, None, None, "you chose to skip (conditional question)", q.required, skip=True)
-        if not _whole_label(rule) and _work_auth_q(label) and _wa_shape(label) != "plain":
+        if not _whole_label(rule) and _work_auth_q(label) and (_wa_read(q.label) or ("",))[0] != "plain":
             return None          # a pattern rule's Yes / No cannot tell which way a negated wording asks
         return _rule_fill(q, rule, "saved rule")
 
@@ -867,35 +888,16 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if _DIAL_RE.search(label) and kind in ("text", "select"):
         return _dial_answer(q, answers)
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
-    shape = _wa_shape(label) if key in _WA_KEYS or _STATUS_Q_RE.search(label) else "plain"
-    if not shape:
-        return None
+    if key in _WA_KEYS or _STATUS_Q_RE.search(label):
+        return _work_auth_answer(q, label, answers)
     decided, hinted = _hint_rule(q, label, key, answers)
     if decided:
         return hinted
     decided, placed = _location_rule(q, label, answers)
     if decided:
         return placed
-    if kind == "select" and shape == "plain" and (key in _WA_KEYS or _STATUS_Q_RE.search(label)):
-        engaged, status_fill = _status_option(q, label, key, answers)
-        if engaged:
-            return status_fill
     if key is None:
         return None
-    auth: Tuple[Optional[bool], Optional[bool]] = (None, None)
-    basis = ""
-    if key in ("authorized_to_work", "needs_sponsorship"):
-        auth, basis, _ = _auth_detail(label, answers)
-        if kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
-            return None          # a notice about the right to work is an acknowledgement, not the yes/no question
-        if _REQUIRE_VISA_RE.search(label):
-            if _AUTHORISED_RE.search(label):
-                return _combined_work_auth(q, label, auth, basis)
-            key = "needs_sponsorship"
-    if key == "authorized_to_work" and re.search(r"sponsor", label):
-        return _combined_work_auth(q, label, auth, basis)
-    if key == "needs_sponsorship" and (_AUTHORISED_RE.search(label) or _WITHOUT_SPONSOR_RE.search(label)):
-        return _combined_work_auth(q, label, auth, basis)     # "able to work here without sponsorship" asks both
     if key == "worked_here_before" and (_NOT_ME_RE.search(label) or _EMPLOYER_OTHER_RE.search(label)):
         return None              # "employed by a partner / affiliate, do relatives work here": not about you and this company
     if key == "__resume":
@@ -918,8 +920,6 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
             if not answers.get("consent") or kind == "text" or kind == "textarea" or _SUBSTANTIVE_CONSENT_RE.search(label):
                 return None
             return _choose(q, True, "consent: you allowed ticking consent boxes", key="consent")
-        if key in ("authorized_to_work", "needs_sponsorship"):
-            return _bool_answer(q, auth[0] if key == "authorized_to_work" else auth[1], f"profile: {basis or key}", key)
         if key == "worked_here_before":
             return _bool_answer(q, _employment_value(q, label, answers, company), "profile: employers you listed", key)
         return _bool_answer(q, answers.get(key), f"profile: {key}", key)
@@ -1013,34 +1013,103 @@ _NEGLIKE_RE = re.compile(
     r"without|absent|absence|unless|except|excepting|excluding|exempt\w*|free (?:of|from)|other than|restrict\w*|prohibit\w*|"
     r"barred|deny|denied|refuse|refused|non|unauthori[sz]ed|unsponsored|longer|yet|dont|wont|cant|isnt|arent|doesnt|didnt|"
     r"wouldnt|couldnt|havent|hasnt|shouldnt)\b|n't\b|\bnon-|\bun(?:able|authori|eligib|sponsor|permit)\w*|\bin(?:eligib|capab)\w*")
-_NEG_SHAPE_RE = re.compile(r"(?:(?:do|does|did|will|would|are|is|can|could|have|has) you not|"
-                           r"(?:don't|won't|aren't|can't|haven't|didn't|wouldn't|doesn't|isn't) you) ")
-_WITHOUT_SHAPE_RE = re.compile(r"\bwithout (?:(?:requiring|needing|the need for|need for|any) )?"
-                               r"(?:(?:visa|employer|employment|company|work|immigration) )*sponsorship\b")
-_YES_NO_HINT_RE = re.compile(r"\(?\b(?:yes|y)\s*(?:/|or)\s*(?:no|n)\b\)?")
 _SPONSOR_TOPIC_RE = re.compile(r"sponsor|visa|\bpermits?\b|petition|immigration", re.I)
 _AUTH_TOPIC_RE = re.compile(r"authori[sz]|eligib|right to work|legally|(?:entitled|permitted|allowed) to work", re.I)
+_WA_MAX = 300
+_WA_FILLER = frozenset("do does did will would can could shall should are is am be you your yourself the a an to in for at here now "
+                       "or and future currently presently any time".split())
+_WA_NEG_AUX = frozenset("do does did will would are is can could have has".split())
+_WA_NEG_SHORT = frozenset("don't won't aren't can't haven't didn't wouldn't doesn't isn't".split())
+_WA_US_RE = re.compile(r"\bthe us\b(?!-)|\(us\)|\bin us\b(?=\s*(?:[?(]|$))")
+_WA_EG_RE = re.compile(r"\((?:e\.g\.|i\.e\.|eg\b|ie\b|for example|such as)[^()]*\)")
+_WA_HINT_RE = re.compile(r"\((?:(?:yes|y) ?(?:/|or) ?(?:no|n)|answer yes or no|required|optional)\)$")
+_WA_WITHOUT = r"without (?:requiring |needing |need )?(?:(?:visa|immigration|employer|employment|company|work) )*(?:sponsorship|visa)"
+_WA_AUTH_RE = re.compile(r"(?:(?:legally|lawfully) )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work|legally able work|"
+                         r"(?:have|hold) (?:current )?(?:legal )?right work|have work authori[sz]ation")
+_WA_SPONSOR_RE = re.compile(r"(?:require|need) (?:(?:visa|immigration|employer|employment|work|company) )*sponsorship"
+                            r"(?: (?:employment |work )?visa(?: status)?)?(?: work)?|(?:require|need) (?:work permit|visa)(?: work)?|"
+                            r"require (?:company |employer )?sponsor (?:work )?visa")
+_WA_COMBINED_RE = re.compile(rf"(?:(?:legally|lawfully) )?(?:(?:authori[sz]ed|eligible|permitted|allowed|entitled|able) )?work {_WA_WITHOUT}|"
+                             r"(?:(?:legally|lawfully) )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work anyemployer|"
+                             rf"have (?:legal )?right work {_WA_WITHOUT}|"
+                             rf"{_WA_WITHOUT} (?:legally )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work")
+_WA_STATUS_RE = re.compile(r"(?:what )?(?:current )?(?:work authori[sz]ation(?: status)?|"
+                           r"(?:work|visa|immigration|residency|residence|employment eligibility) status)")
 
 
-def _wa_shape(label: str) -> str:
-    """How a work-authorisation or sponsorship question is worded: "plain" (no negation-like word at all), "negated" (one
-    sentence that starts "Do / Are / Will ... you not" or "Don't / Aren't ... you" and has no other negation), "combined"
-    ("... without (requiring) sponsorship" and no other negation), or "" for anything else: the person decides."""
-    s = re.sub(r"\s+", " ", str(label).lower().replace("\u2019", "'").replace("\u2018", "'")).strip()
-    s = _YES_NO_HINT_RE.sub(" ", s).strip()
-    if not _NEGLIKE_RE.search(s):
-        return "plain"
-    one = re.sub(r"[\s?.!:*]+$", "", s)
-    m = _NEG_SHAPE_RE.match(one)
-    if m and not re.search(r"[?.!;]", one) and not _NEGLIKE_RE.search(one[m.end():]):
-        return "negated"
-    rest, n = _WITHOUT_SHAPE_RE.subn(" ", s)
-    return "combined" if n == 1 and not _NEGLIKE_RE.search(rest) else ""
+def _one_country(meanings: Sequence[places.Place]) -> bool:
+    """A place that is one country (a city-state's city counts as the country)."""
+    cs = {p.id for p in meanings if p.kind == "country"}
+    return len(cs) == 1 and all(p.kind == "country" or (p.kind == "city" and places.CITIES[p.id].country in cs) for p in meanings)
+
+
+def _wa_read(label: str) -> Optional[Tuple[str, str, str]]:
+    """(shape, fact, text) when the WHOLE question is one wording this grammar knows, else None (the person decides). See
+    docs/AUTOFILL.md for the grammar. shape: "plain", "negated" ("Do you not ...", "Don't you ..."), "combined" (authorised
+    AND no sponsorship, one "without ..." phrase) or "status" ("What is your visa status?"); fact: the profile key a plain or
+    negated wording asks; text: the label lowercased and normalised, for the country lookup."""
+    s = unicodedata.normalize("NFKC", html.unescape(str(label))).replace("\u2019", "'").replace("\u2018", "'")
+    if len(s) > _WA_MAX or any(c.isalpha() and not c.isascii() and not unicodedata.name(c, "").startswith("LATIN") for c in s):
+        return None
+    s = re.sub(r"\bthe states\b", "the United States", " ".join(s.split()), flags=re.I)
+    s = re.sub(r"\bin (?:this country|the country (?:you are|you're) applying(?: (?:for|to|in))?)(?=\W|$)", "here", s, flags=re.I)
+    low = s.lower()
+    if len(low) != len(s):
+        return None
+    blank = _WA_US_RE.sub(lambda m: " " * len(m.group()), low)
+    found = places.mentions("".join(" " if b == " " else c for b, c in zip(blank, s)))
+    if found is None or not all(_one_country(meanings) for meanings in found):
+        return None              # a city, a region, or a place the table does not know
+    text = _WA_EG_RE.sub(" ", low)
+    rest = _WA_US_RE.sub(" ", places.strip_countries(text))
+    for _ in range(4):
+        rest = _WA_HINT_RE.sub("", rest.rstrip(" ?.!:*"))
+    rest = re.sub(r"\bfor us\b", " ", re.sub(r"\bfor any employer\b", " anyemployer ", rest.rstrip(" ?.!:*")))
+    if re.search(r"[?!;:.]", rest):
+        return None              # more than one sentence
+    words = re.findall(r"[a-z0-9']+", rest)
+    shape = "plain"
+    if len(words) > 2 and words[0] in _WA_NEG_AUX and words[1:3] == ["you", "not"]:
+        shape, words = "negated", words[3:]
+    elif len(words) > 1 and words[0] in _WA_NEG_SHORT and words[1] == "you":
+        shape, words = "negated", words[2:]
+    core = " ".join(w for w in words if w not in _WA_FILLER)
+    if _WA_AUTH_RE.fullmatch(core):
+        return shape, "authorized_to_work", text
+    if _WA_SPONSOR_RE.fullmatch(core):
+        return shape, "needs_sponsorship", text
+    if shape == "plain" and _WA_COMBINED_RE.fullmatch(core):
+        return "combined", "", text
+    if shape == "plain" and _WA_STATUS_RE.fullmatch(core):
+        return "status", "", text
+    return None
 
 
 def _work_auth_q(label: str) -> bool:
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
     return key in _WA_KEYS or _STATUS_Q_RE.search(label) is not None
+
+
+def _work_auth_answer(q: Question, label: str, answers: Dict[str, Any]) -> Optional[Fill]:
+    """A work-authorisation, sponsorship or work-status question, answered only when _wa_read knows the whole wording."""
+    read = _wa_read(q.label)
+    if read is None or q.kind in ("file", "other"):
+        return None
+    shape, fact, text = read
+    if q.kind == "select" and shape in ("plain", "status"):
+        engaged, status_fill = _status_option(q, text, fact, answers)
+        if engaged:
+            return status_fill
+    if shape == "status":
+        return None
+    if q.kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
+        return None              # a notice about the right to work is an acknowledgement, not the yes/no question
+    auth, basis, _ = _auth_detail(text, answers)
+    if shape == "combined":
+        return _combined_work_auth(q, auth, basis)
+    if q.kind in ("text", "textarea") and (_DETAIL_RE.search(label) or not _QUESTION_FORM_RE.match(label)):
+        return None
+    return _bool_answer(q, auth[0] if fact == "authorized_to_work" else auth[1], f"profile: {basis or fact}", fact)
 
 
 def _topic_fits(key: str, options: Sequence[str]) -> bool:
@@ -1055,37 +1124,70 @@ def _topic_fits(key: str, options: Sequence[str]) -> bool:
     return True
 
 
+_LEAD_RE = re.compile(r"(yes|y|yeah|yep|true|correct|no|n|nope|false)\b[\s,.;:()/\-\u2013\u2014]*")
+_TAIL_NEG_RE = re.compile(r"\b(?:not|never|no|none|cannot|unable|without|neither|nor)\b|n't\b")
+_TAIL_OWN = {"needs_sponsorship": re.compile(r"sponsor|visa|\bpermits?\b|petition|immigration|\bneed|\brequir", re.I),
+             "authorized_to_work": re.compile(r"authori[sz]|eligib|right|legal|entitled|permitted|allowed|citizen|resident", re.I)}
+
+
+def _tail_conflict(option: str, key: str, label: str = "") -> bool:
+    """The statement after an option's leading Yes / No says otherwise ("Yes, I do not need it", "No, I need it") or is about
+    another fact. key: a work-authorisation fact, "combined" (any statement about either fact conflicts), or "" (the question's
+    own words, from label)."""
+    s = " ".join(str(option).replace("\u2019", "'").lower().split())
+    m = _LEAD_RE.match(s)
+    tail = s[m.end():].strip() if m else ""
+    if not tail:
+        return False
+    if key == "combined":
+        return bool(_SPONSOR_TOPIC_RE.search(tail) or _TAIL_OWN["authorized_to_work"].search(tail))
+    if key in _WA_KEYS:
+        other = _AUTH_TOPIC_RE if key == "needs_sponsorship" else _SPONSOR_TOPIC_RE
+        if other.search(tail):
+            return True
+        own = _TAIL_OWN[key].search(tail) is not None
+    else:
+        own = bool((concept_tokens(label) - {"yes", "no", "not"}) & concept_tokens(tail))
+    neg = _TAIL_NEG_RE.search(tail) is not None
+    return neg if m.group(1) in ("yes", "y", "yeah", "yep", "true", "correct") else (own and not neg)
+
+
 def _asked_value(q: Question, fact: bool, statements: bool = True, key: str = "") -> Optional[bool]:
     """The value to match against this question's options, or None when the person decides. A bare Yes / No (and a checkbox or
-    a text box) answers the question as asked, so one asked the other way round ("Do you not require sponsorship?") flips the
+    a text box) answers the question as asked, so one asked the other way round ("Are you not willing to relocate?") flips the
     fact. A statement option ("I do not require sponsorship") says the fact itself and is matched unflipped. A Yes / No with a
     statement after it, to a question asked the other way round, can be read either way. statements=False: statement options
     never decide (a question about two facts). key: a work-authorisation key answers only a "plain" or "negated" wording
-    (_wa_shape), and statement options must be about its fact (_topic_fits)."""
+    (_wa_read); a negated one only through statement options; statement options must be about its fact (_topic_fits) and a
+    leading Yes / No must agree with the statement after it (_tail_conflict)."""
     negated = _opt.question_negated(q.label)
+    bare = q.kind not in ("select", "multiselect") or _opt.bare_yes_no(q.options)
     if key in _WA_KEYS:
-        shape = _wa_shape(q.label)
-        if shape not in ("plain", "negated"):
+        read = _wa_read(q.label)
+        if read is None or read[0] not in ("plain", "negated"):
             return None
-        negated = shape == "negated"
-    if q.kind not in ("select", "multiselect") or _opt.bare_yes_no(q.options):
+        negated = read[0] == "negated"
+        if negated and bare:
+            return None
+        if not bare and (not _topic_fits(key, q.options) or any(_tail_conflict(o, key) for o in q.options)):
+            return None
+    if bare:
         return not fact if negated else fact
-    if key in _WA_KEYS and not _topic_fits(key, q.options):
-        return None
     led = [_opt.leads_yes_no(o) for o in q.options if _opt.polarity(o) in ("yes", "no")]
     if negated:
         return fact if statements and not any(led) else None
     return fact if statements or all(led) else None
 
 
-def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Optional[bool]], basis: str = "") -> Optional[Fill]:
+def _combined_work_auth(q: Question, auth: Tuple[Optional[bool], Optional[bool]], basis: str = "") -> Optional[Fill]:
     """'Authorized to work here without requiring sponsorship?' -> yes only when authorized and no sponsorship is needed.
-    Any other mix of the two questions in one label is ambiguous, so it is left for the human. Statement options ("I am
-    authorized to work without sponsorship") cannot be read as one yes or no, so they are left for the human too."""
-    if not re.search(r"without|not (?:\w+ )?(?:require|need)|no (?:visa )?sponsor", label) or _wa_shape(label) != "combined":
-        return None
+    Statement options ("I am authorized to work without sponsorship") cannot be read as one yes or no, and a Yes / No with a
+    statement about either fact after it can contradict itself, so both are left for the human."""
     authorised, spons = auth
     if authorised is None or spons is None:
+        return None
+    if q.kind in ("select", "multiselect") and not _opt.bare_yes_no(q.options) and (
+            not _topic_fits("authorized_to_work", q.options) or any(_tail_conflict(o, "combined") for o in q.options)):
         return None
     value = _asked_value(q, authorised and not spons, statements=False)
     if value is None:
@@ -1154,9 +1256,8 @@ def _auth_detail(label: str, answers: Dict[str, Any]) -> Tuple[Tuple[Optional[bo
     return auth, basis, conflict
 
 
-_WITHOUT_SPONSOR_RE = re.compile(r"\bwithout\b(?:\s+\S+){0,4}?\s+sponsor", re.I)
 _STATUS_Q_RE = re.compile(r"\b(?:work|visa|immigration|residency|residence|employment eligibility) status\b|\bwork authori[sz]ation\b|"
-                          r"\bstatus\b[^?]*\b(?:visa|right to work)\b", re.I)
+                          r"\bstatus\b[^?]{0,120}?\b(?:visa|right to work)\b", re.I)
 
 
 def _status_country(label: str, answers: Dict[str, Any]) -> Optional[str]:
@@ -1254,7 +1355,7 @@ def _location_rule(q: Question, label: str, answers: Dict[str, Any]) -> Tuple[bo
     low = text.lower()
     res = _LOC_RES_RE.search(_OFFICE_BASED_RE.sub(" ", low))
     office = _OFFICE_RE.search(low)
-    if not (res or office) or _TRUTH_RE.search(label) or _ORIGIN_RE.search(label) or re.search(r"relocat", low) and not res:
+    if not (res or office) or _work_auth_q(label) or _TRUTH_RE.search(label) or _ORIGIN_RE.search(label) or re.search(r"relocat", low) and not res:
         return False, None
     asks = _ASKS_YOU_RE.search(low) is not None and not _WH_RE.match(low)
     situations = [_situation(o) for o in q.options] if q.kind == "select" else []
@@ -1796,7 +1897,8 @@ def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None, po
     return "unknown question"
 
 
-_TRUTH_RE = re.compile(r"authori[sz]ed|sponsor|\bvisa\b|work permit|right to work|citizen|nationality|immigration|legally|criminal|convict|"
+_TRUTH_RE = re.compile(r"authori[sz]ed|sponsor|\bvisa\b|work permit|right to work|eligib|work authori[sz]ation|"
+                       r"(?:permitted|allowed|entitled) to work|citizen|nationality|immigration|legally|criminal|convict|"
                        r"felony|arrest|misdemeanou?r|security clearance|\bcharges? (pending|against)|\b(pending|criminal) charges?|"
                        r"\bcharged (with|for)\b", re.I)
 _IDENTITY_RE = re.compile(r"date of birth|\bdob\b|birth|\bssn\b|social security|national id|passport|aadhaar|\bpan\b|tax id|password|"

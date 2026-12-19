@@ -154,11 +154,12 @@ class ResolverPolarity(HomeTestCase):
         f = resolver.resolve(self.q("Can you work without visa sponsorship?", kind="bool", opts=()), self.us(needs_sponsorship=True))
         self.assertIs(f.value, False)
 
-    def test_a_question_asked_the_other_way_round_flips_the_answer(self):
-        f = resolver.resolve(self.q("Do you not require sponsorship?"), self.us(needs_sponsorship=True))
-        self.assertEqual(f.option, "No")
-        f = resolver.resolve(self.q("Do you not require sponsorship?"), self.us(needs_sponsorship=False))
-        self.assertEqual(f.option, "Yes")
+    def test_a_sponsorship_question_asked_the_other_way_round_with_a_bare_yes_or_no_goes_to_the_person(self):
+        for needs in (True, False):
+            self.assertIsNone(resolver.resolve(self.q("Do you not require sponsorship?"), self.us(needs_sponsorship=needs)))
+        opts = ["I do not require sponsorship", "I will require sponsorship"]
+        f = resolver.resolve(self.q("Do you not require sponsorship?", opts=opts), self.us(needs_sponsorship=True))
+        self.assertEqual(f.option, "I will require sponsorship")
 
     def test_a_country_list_is_never_answered_with_an_ethnicity(self):
         self.assertIsNone(resolver.resolve(self.q("Country", opts=["Indian", "Asian", "White"]), self.answers()))

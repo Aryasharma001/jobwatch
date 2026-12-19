@@ -143,8 +143,10 @@ class WorkAuthorisationTests(SeattleCase):
     def test_per_country_lists(self):
         a = self.us(work_authorised_in="United States, Canada", needs_sponsorship_in="United Kingdom")
         self.assertEqual(opt(resolve(Q("Are you legally entitled to work in Canada?", options=["Yes", "No", "Other"]), a)), "Yes")
-        self.assertEqual(opt(resolve(Q("Do you now, or will you in the future, require immigration sponsorship to work for "
-                                       "Acme Corp in Canada?"), a)), "No")
+        self.assertEqual(opt(resolve(Q("Do you now, or will you in the future, require immigration sponsorship to work in "
+                                       "Canada?"), a)), "No")
+        self.assertIsNone(resolve(Q("Do you now, or will you in the future, require immigration sponsorship to work for "
+                                    "Acme Corp in Canada?"), a))                                     # a word the grammar does not know
         self.assertEqual(opt(resolve(Q("Are you authorized to work in the UK?"), a)), "No")
         self.assertEqual(opt(resolve(Q("Will you require sponsorship to work in the UK?"), a)), "Yes")
         self.assertEqual(opt(resolve(Q("Do you have the right to work in the UK without sponsorship?"), a)), "No")
@@ -169,10 +171,10 @@ class WorkAuthorisationTests(SeattleCase):
         a = self.us()
         q = Q("Do you now or in the future require sponsorship for employment visa status? (Write \"Yes\" if you require any "
               "work permit application sponsored by an employer, university or otherwise)")
-        self.assertEqual(opt(resolve(q, a)), "No")
+        self.assertIsNone(resolve(q, a))                                     # an instruction after the question: the person reads it
         petition = Q("Will you now or in the future require our company to file a petition or application for employment-based "
                      "immigration status on your behalf?")
-        self.assertEqual(opt(resolve(petition, a)), "No")
+        self.assertIsNone(resolve(petition, a))                              # not one of the known wordings
         status = Q("Do you now or will you in the future require immigration sponsorship to work in Singapore?",
                    options=["Yes", "No, I'm a Singapore Citizen.", "No, I'm a Permanent resident."])
         self.assertIsNone(resolve(status, self.us(work_authorised_in="Singapore")))                  # never claims a status

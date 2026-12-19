@@ -126,7 +126,7 @@ class UnitedStatesNamedInCapitals(HomeTestCase):
         self.assertEqual(resolver.resolve(q("Are you legally authorized to work in India?"), a).option, "Yes")
         us = self.answers(country="United States", authorized_to_work=True, needs_sponsorship=False)
         self.assertEqual(resolver.resolve(q("Are you legally authorized to work in the US?"), us).option, "Yes")
-        self.assertEqual(resolver.resolve(q("Can you tell us if you are legally authorized to work?"), a).option, "Yes")
+        self.assertIsNone(resolver.resolve(q("Can you tell us if you are legally authorized to work?"), a))   # not a known wording
 
 
 if __name__ == "__main__":

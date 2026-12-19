@@ -46,6 +46,13 @@ def countries_in(text: str) -> Set[str]:
     return {k for k, rx in _COUNTRY_RXS if rx.search(text or "")}
 
 
+def strip_countries(text: str) -> str:
+    """`text` with every country name, alias and code replaced by a space."""
+    for _k, rx in _COUNTRY_RXS:
+        text = rx.sub(" ", text)
+    return text
+
+
 def country_key(text: str) -> Optional[str]:
     """The one country a user-typed name means ("USA" -> "us"), or None."""
     keys = countries_in(text)

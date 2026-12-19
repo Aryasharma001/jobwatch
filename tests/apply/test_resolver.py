@@ -380,10 +380,12 @@ class WrongFillGuardTests(HomeTestCase):
         self.a = self.answers()
 
     def test_requiring_a_visa_is_the_sponsorship_answer_not_authorisation(self):
-        q = Q("Do you require a work permit, visa or additional right to work support?", "select", options=YN)
+        q = Q("Do you require a work permit to work in India?", "select", options=YN)
         self.assertEqual(resolve(q, self.a).option, "No")
         self.assertEqual(resolve(q, self.answers(needs_sponsorship=True)).option, "Yes")
         self.assertIsNone(resolve(q, self.answers(needs_sponsorship=None)))
+        self.assertIsNone(resolve(Q("Do you require a work permit, visa or additional right to work support?", "select", options=YN),
+                                  self.a))                                                             # several things in one
 
     def test_work_authorisation_for_another_country_is_not_answered_from_the_profile(self):
         for label in ("Are you legally authorized to work in the United States?", "Are you authorized to work in Canada?",

@@ -71,37 +71,71 @@ The best option must be the only one with its score (a tie is capped at 0.55) an
 Yes / no questions use **polarity**: decline wording is its own class and is checked first; then a leading Yes / No; then
 negation words ("I do not require sponsorship" is a No); then a first-person statement ("I will require sponsorship" is a Yes).
 A statement option must share a content word with the question, so "I will need sponsorship" never answers "Are you
-authorised to work?". A question asked the other way round ("Do you not require sponsorship?", "Don't you need a visa?") flips
-the answer only when its options are a bare Yes / No (or True / False, a checkbox, a text box); statement options ("I do not
-require sponsorship") say the fact itself and are matched unflipped, and a Yes / No with a statement after it ("Yes, I require
-sponsorship") goes to the person. "Can you work without sponsorship?" is answered as "authorised and needs no sponsorship",
+authorised to work?". A question asked the other way round ("Are you not willing to relocate?") flips the answer only when its
+options are a bare Yes / No (or True / False, a checkbox, a text box); statement options ("I am not willing to relocate") say the
+fact itself and are matched unflipped, and a Yes / No with a statement after it goes to the person. Work authorisation and
+sponsorship asked the other way round are stricter (below). "Can you work without sponsorship?" is answered as "authorised and needs no sponsorship",
 but statement options without a leading Yes / No for that two-fact question go to the person. A leading No with a "but" ("No, but I will in
 the future") is mixed and answers neither way. A work-status question ("What is your work authorisation status?") whose options
-are statuses gets only the option naming the person's declared status for that country; with a plain Yes / No list it is
-answered as the yes / no question. Numeric options ("2-3 years", "6+", pay bands)
+are statuses gets only the option naming the person's declared status for that country. Numeric options ("2-3 years", "6+", pay bands)
 pick the one range that holds the number. Vocabularies: country names, aliases and codes (`synonyms.py`, `places.py`), the
 degree ladder, notice period units, month names, phone dialling codes (`places.DIAL_CODES`).
 
-**Work authorisation and sponsorship fail closed** (`resolver._wa_shape`). A question that resolves to `authorized_to_work` or
-`needs_sponsorship` (any country), or asks for a work or visa status, is answered on its own only in one of these shapes; any
-other wording goes to the person (no fill, listed as missing):
+**Work authorisation and sponsorship fail closed** (`resolver._wa_read`). A question that resolves to `authorized_to_work` or
+`needs_sponsorship` (any country), or asks for a work or visa status, is answered on its own only when the WHOLE question is one
+wording of this grammar; anything else goes to the person (no fill, listed as missing).
 
-| shape | rule | examples |
+1. Normalise: HTML-unescape, NFKC, curly apostrophes to straight, whitespace folded. A label over 300 characters, or with a
+   letter outside ASCII and accented Latin (another script), is never answered. "the States" means the United States; "in this
+   country" and "in the country you are applying (for)" mean "here".
+2. Places: every place named must be a country (a city-state's city counts as the country). A city, a region, or a capitalised
+   name the place table does not know ("in Springfield") means no fill. A country the person declared nothing about gets no
+   answer from the profile (`_auth_detail`).
+3. Remove the country names, a parenthetical starting "e.g." / "i.e." / "for example" / "such as", and trailing hints: "(Yes/No)",
+   "(Y/N)", "(answer yes or no)", "(required)", "(optional)", "*", and the final "?", "." or ":". Anything left of `? ! ; : .`
+   means a second sentence (a note, "If no, please explain", "Please select No if ...") and no fill. Commas, brackets, hyphens
+   and slashes become spaces; any other character means no fill.
+4. Asked the other way round: the question may start "Do / Does / Did / Will / Would / Are / Is / Can / Could / Have / Has you
+   not" or "Don't / Won't / Aren't / Can't / Haven't / Didn't / Wouldn't / Doesn't / Isn't you". No other negation is allowed
+   anywhere.
+5. Drop the filler words: do does did will would can could shall should are is am be you your yourself the a an to in for at here
+   now or and future currently presently any time ("for us" too). What is left must be exactly one of:
+
+| shape | what is left (after filler) | examples |
 |---|---|---|
-| plain | no negation-like word anywhere in the label, in any sentence ("(Yes/No)" aside) | "Are you legally authorized to work in India?", "Will you now or in the future require visa sponsorship?", "Do you need visa sponsorship to work in India?" |
-| negated | one sentence that starts "Do / Does / Did / Will / Would / Are / Is / Can / Could / Have / Has you not" or "Don't / Won't / Aren't / Can't / Haven't / Didn't / Wouldn't / Doesn't / Isn't you", with no other negation-like word | "Do you not require sponsorship?", "Will you not need visa sponsorship?", "Don't you need visa sponsorship?" |
-| combined | "without (requiring / needing / the need for / any) (visa / employer / work ...) sponsorship" once, and no other negation-like word | "Authorized to work here without requiring sponsorship?", "Can you work in India without sponsorship?" |
+| authorised | [legally / lawfully] authorized / eligible / permitted / allowed / entitled work; legally able work; have / hold [current] [legal] right work; have work authorization | "Are you legally authorized to work in India?", "Do you have the legal right to work in India?" |
+| sponsorship | require / need [visa / immigration / employer / employment / work / company ...] sponsorship [[employment / work] visa [status]] [work]; require / need work permit / visa [work]; require [company / employer] sponsor [work] visa | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
+| combined | [legally] [authorized / eligible / permitted / allowed / entitled / able] work without [requiring / needing / need] [visa / employer ...] sponsorship / visa; have [legal] right work without ...; without ... (authorized / eligible ...) work; authorized work for any employer | "Authorized to work here without requiring sponsorship?", "Are you legally able to work in India without a visa?", "Without requiring sponsorship, are you authorized to work in India?" |
+| status | [what] [current] work authorization [status]; work / visa / immigration / residency / residence / employment eligibility status | "What is your work authorization status in Canada?" |
 
-Negation-like words (`resolver._NEGLIKE_RE`): not, no, never, none, nor, neither, n't (and "dont", "cant" ...), cannot, unable,
-ineligible, incapable, lack, without, absent, unless, except, excluding, exempt, free of / from, other than, restricted,
-prohibited, barred, denied, refused, non, unauthorised, unsponsored, "no longer", "not yet". So "Is sponsorship not required for
-you?", "Do you currently not require sponsorship?", "Are you ineligible to work in India?", "Can't you work in India without
-sponsorship?" and "No sponsorship is offered. Can you start without it?" all go to the person. Statement options must be about
-the fact asked (`resolver._topic_fits`): a sponsorship or permit question never picks an option about being authorised or having
-the right to work, and an authorisation question never picks one about sponsorship, a visa or a permit. A work-status option list
-is used only for a plain wording. A saved Yes / No is never mapped onto statement options or a Yes / No with a statement after it
-for a work-authorisation, legal or negated question, and a hand-written pattern rule answers a work-authorisation question only
-in the plain shape; a rule the person saved for that exact wording still answers it.
+Any other word left over means no fill: "temporary", "expire", "only", "specific", "previously", "ever", "relocation",
+"citizen", "green card", "refrain", "decline", "whether", "know", "before", "sponsored", a company name, "on a full-time basis",
+"without restrictions or sponsorship", "and do not require sponsorship". Two facts joined by "or" ("Are you authorized to work in
+India or require sponsorship?") are left over too; only the combined shape asks two facts at once. The combined and status
+shapes are never asked the other way round.
+
+How each shape is answered:
+
+- authorised / sponsorship, plain: the fact for the country named (or the profile country); a bare Yes / No, True / False, a
+  checkbox or a text box gets the fact, statement options are matched on the fact itself.
+- asked the other way round: a bare Yes / No, True / False, checkbox or text box goes to the person (which way it is meant is too
+  easy to misread); statement options without a leading Yes / No ("I do not require sponsorship") are matched on the fact.
+- combined: yes only when authorised and needing no sponsorship; Yes / No options only (statements go to the person).
+- status: only a status option list (`_status_option`); a Yes / No list goes to the person. A status option list is also used
+  for a plain authorised / sponsorship wording, never for one asked the other way round.
+
+Statement options must be about the fact asked (`resolver._topic_fits`): a sponsorship question never picks an option about being
+authorised, and an authorisation question never picks one about sponsorship, a visa or a permit. A Yes / No in front of a
+statement must agree with it (`resolver._tail_conflict`): under Yes the statement may not be negative ("Yes, I do not need it"),
+under No it may not affirm the fact ("No, I need it"), and it may never be about the other fact; for the combined shape any
+statement about either fact goes to the person.
+
+A saved Yes / No is used as is when it is one of the options. Otherwise, on a question with a negation in it, it is never mapped
+onto statement options; on a work-authorisation (plain or combined) or legal question it maps only onto the one option leading
+with that word whose statement does not say otherwise ("No - I am a citizen" for a saved No to "Do you require sponsorship?").
+A hand-written pattern rule answers a work-authorisation question only in the plain shape; a rule the person saved for that
+exact wording still answers it. An office or location question about eligibility or work authorisation ("Are you eligible to
+work from our Seattle office?") is never answered from where the person lives.
 
 **Final confidence** = field classification (profile or rule 1.0, saved rule 0.95, similar question 0.95 or 0.9, resume 0.85)
 x option score.

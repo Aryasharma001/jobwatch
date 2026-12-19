@@ -325,7 +325,16 @@ def needs_questions(app: Any, req: Req) -> Resp:
         parts.append("Not remembered for later jobs because you skipped a job for it: %s. Used only for the other jobs."
                      % "; ".join(not_kept))
     if skipped:
-        parts.append("%d job(s) you skipped stay in Needs you." % len(skipped))
+        names = []
+        for jid in sorted(skipped)[:5]:
+            j = app.store.get_job(jid) or {}
+            names.append("%s (%s)" % (j.get("company") or "job %d" % jid, j.get("title") or "untitled"))
+        more = " and %d more" % (len(skipped) - 5) if len(skipped) > 5 else ""
+        one = len(skipped) == 1
+        parts.append("You skipped %s, so %s in Needs you: %s%s. The answers on this form that were not remembered were not "
+                     "applied to %s either: answer %s on its own form."
+                     % ("1 job" if one else "%d jobs" % len(skipped), "it stays" if one else "they stay", "; ".join(names), more,
+                        "it" if one else "them", "it" if one else "each"))
     if unsaved:
         parts.append("Could not save: %s." % "; ".join(unsaved))
     if bad:

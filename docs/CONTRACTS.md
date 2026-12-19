@@ -125,6 +125,10 @@ Applyable (browser auto-fill supported by apply agent) = greenhouse, ashby; ever
 ```python
 # apply/answers.py
 def load_answers() -> dict; def save_answers(a: dict) -> None; def add_rule(match_regex: str, answer, kind_hint=None) -> None
+# save_answers: unique temp file in the same folder, flush + fsync, os.replace tried REPLACE_TRIES (8) times REPLACE_WAIT_S
+#   (0.05 s) apart on PermissionError (the error is raised after the last try, the temp file removed, the old file intact);
+#   temp files older than STALE_TMP_S (a day) are removed. LOCK: hold it around any load_answers -> save_answers sequence
+#   (profile form, resume suggestions, cli.setup_cli; the CLI is a separate process and is not covered by this in-process lock).
 def default_answers() -> dict       # all keys with empty/safe defaults, incl. rules: []
 # apply/forms.py
 def read_form(job: Job | dict) -> list[Question]        # greenhouse: jobs/{id}?questions=true ; ashby: non-user-graphql ApiJobPosting
@@ -911,7 +915,8 @@ ignores one), and its answer goes with that job's next run only. Sorted by jobs 
 ignored); an answer that is not one of the choices is refused and named. Remembered: `add_rule(label_regex(first wording), answer,
 kind, exact=True)`, then one more rule for each other wording the resolver does not answer with it, but only when no job is
 skipped for that question: with a skip the answer is not remembered (the flash says "Not remembered for later jobs because you
-skipped a job for it") and goes to the other jobs as extra rules; a failed save is named in the flash ("Could
+skipped a job for it") and goes to the other jobs as extra rules, and the flash names each skipped job and says the
+not-remembered answers of that form were not applied to it either; a failed save is named in the flash ("Could
 not save: ...") and the answer is kept for those jobs' next run instead. Not remembered (or a consent): `{match, answer, kind, exact: true}`
 extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every job of the answered groups, except a job
 skipped for any question of this POST (it stays in Needs you, named in the flash), whose stored questions

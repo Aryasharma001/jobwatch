@@ -310,7 +310,8 @@ class SkippingAJob(QuestionQueueBase):
         self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [b])])
         self.assertIn("Not remembered for later jobs because you skipped a job for it: " + NIGHT[0], msg)
-        self.assertIn("1 job(s) you skipped stay in Needs you", msg)
+        self.assertIn("You skipped 1 job, so it stays in Needs you: Globex (Backend Engineer). The answers on this form that "
+                      "were not remembered were not applied to it either: answer it on its own form.", msg)
         self.assertEqual(kind, "warn")
 
     def test_skipping_the_other_job_sends_the_one_that_is_fully_answered(self):
@@ -323,6 +324,19 @@ class SkippingAJob(QuestionQueueBase):
         self.assertEqual(self.status_of(a), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [a])])
         self.assertIn("because you skipped a job", msg)
+
+    def test_a_job_skipped_for_one_question_gets_none_of_the_answers_not_remembered_and_the_flash_says_so(self):
+        a = self.park(1, "Acme Corp", [NIGHT, TRAVEL])
+        b = self.park(2, "Globex", [NIGHT, TRAVEL], title="Platform Engineer")
+        night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
+        msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"]})
+        self.assertEqual(self.apply.rules_added, [])
+        self.assertEqual([j for j, _kw in self.sent], [a])
+        self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
+        self.assertEqual(sorted((tuple(g.labels), tuple(g.job_ids)) for g in self.groups()),
+                         sorted([((NIGHT[0],), (b,)), ((TRAVEL[0],), (b,))]), "its travel answer was not applied either")
+        self.assertIn("You skipped 1 job, so it stays in Needs you: Globex (Platform Engineer).", msg)
+        self.assertIn("were not applied to it either", msg)
 
     def test_a_group_without_a_skip_is_remembered_as_before(self):
         a = self.park(1, "Acme Corp", [NIGHT])

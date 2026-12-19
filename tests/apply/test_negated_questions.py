@@ -49,11 +49,11 @@ ROWS = [
     ("Aren't you authorised to work in India?", AUTH_S, AUTH_S[0], AUTH_S[1]),
     ("Are you authorised to work in India without sponsorship?", YN, "Yes", "No"),
     ("Are you authorised to work in India without sponsorship?", BOTH_S, None, None),
-    ("Are you not authorised to work in India without sponsorship?", YN, "No", "Yes"),
+    ("Are you not authorised to work in India without sponsorship?", YN, None, None),
     ("Are you not authorised to work in India without sponsorship?", BOTH_S, None, None),
     ("Can you work in India without sponsorship?", YN, "Yes", "No"),
     ("Can you work in India without sponsorship?", BOTH_S, None, None),
-    ("Can't you work in India without sponsorship?", YN, "No", "Yes"),
+    ("Can't you work in India without sponsorship?", YN, None, None),
     ("Can't you work in India without sponsorship?", BOTH_S, None, None),
     ("Do you not require sponsorship?", ["Yes, I do not require sponsorship", "No, I require sponsorship"], None, None),
     ("Do you not require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"], None, None),
@@ -90,7 +90,8 @@ class NegatedWorkAuthTests(HomeTestCase):
         rule = {"match": "sponsorship", "answer": "Yes"}
         q = _q("Do you not require sponsorship?", ["I do not require sponsorship", "I will require sponsorship"])
         self.assertIsNone(resolve_scored(q, self.answers(rules=[rule])))
-        self.assertEqual(resolve_scored(_q("Do you not require sponsorship?", YN), self.answers(rules=[rule])).option, "Yes")
+        self.assertIsNone(resolve_scored(_q("Do you not require sponsorship?", YN), self.answers(rules=[rule])),
+                          "a hand-written pattern cannot tell which way a negated wording asks")
 
     def test_a_wrong_statement_never_reaches_the_plan_as_a_high_confidence_fill(self):
         for answers, col in ((self.free(), 2), (self.needs(), 3)):
@@ -106,3 +107,104 @@ class NegatedWorkAuthTests(HomeTestCase):
                     else:
                         self.assertEqual(f.option, row[col])
                         self.assertNotIn(f"q{i}", missing)
+
+
+# Wordings with a negation the narrow shapes do not cover: the person decides, whatever the option style.
+OTHER_NEGATIONS = [
+    "Is sponsorship not required for you?", "Is visa sponsorship not needed for this role?",
+    "Is it correct that you do not require sponsorship?", "Can you confirm you will not require sponsorship?",
+    "Do you currently not require sponsorship?", "Do you require no sponsorship?",
+    "Are you unable to work in India without sponsorship?", "Are you ineligible to work in India?",
+    "Do you lack the right to work in India?", "Are you without the right to work in India?",
+    "No sponsorship is offered. Can you start without it?", "Have you never needed sponsorship?",
+    "Do you not require sponsorship, unless you relocate?", "Are you exempt from needing a work permit in India?",
+]
+SPONSOR_STATEMENTS = ["I will require sponsorship", "I will not require sponsorship"]
+# (label, options, kind, free to work, needs sponsorship): clean wordings that must stay answered.
+REGRESSION = [
+    ("Are you legally authorized to work in India?", YN, "select", "Yes", "No"),
+    ("Are you legally authorized to work in India?", [], "bool", True, False),
+    ("Are you legally authorized to work in India?", ["I am legally authorized to work in India",
+                                                       "I am not legally authorized to work in India"], "select",
+     "I am legally authorized to work in India", "I am not legally authorized to work in India"),
+    ("Are you authorised to work in the United States?", YN, "select", None, None),
+    ("Are you authorised to work in the United States?", AUTH_S, "select", None, None),
+    ("Do you require sponsorship?", YN, "select", "No", "Yes"),
+    ("Do you require sponsorship?", [], "bool", False, True),
+    ("Do you require sponsorship?", NEED_S, "select", "I do not require sponsorship", "I require sponsorship"),
+    ("Will you now or in the future require visa sponsorship?", YN, "select", "No", "Yes"),
+    ("Will you now or in the future require visa sponsorship?", WILL_S, "select", "I will not require sponsorship",
+     "I will require sponsorship"),
+    ("Do you need visa sponsorship to work in India?", YN, "select", "No", "Yes"),
+    ("Do you need visa sponsorship to work in India?", NEED_V, "select", "I do not need visa sponsorship",
+     "I need visa sponsorship"),
+    ("Authorized to work here without requiring sponsorship?", YN, "select", "Yes", "No"),
+    ("Authorized to work here without requiring sponsorship?", [], "bool", True, False),
+    ("Authorized to work here without requiring sponsorship?", BOTH_S, "select", None, None),
+    ("Do you not require sponsorship?", YN, "select", "Yes", "No"),
+    ("Do you not require sponsorship?", [], "bool", True, False),
+    ("Do you not require sponsorship?", ["I do not require sponsorship", "I will require sponsorship"], "select",
+     "I do not require sponsorship", "I will require sponsorship"),
+    ("Will you not need visa sponsorship?", YN, "select", "Yes", "No"),
+    ("Will you not need visa sponsorship?", ["I will not need sponsorship", "I will need sponsorship"], "select",
+     "I will not need sponsorship", "I will need sponsorship"),
+]
+
+
+class WorkAuthFailsClosed(HomeTestCase):
+    free, needs = NegatedWorkAuthTests.free, NegatedWorkAuthTests.needs
+
+    def got(self, label, opts, answers, kind="select"):
+        q = Question(label=label, required=True, kind=kind, name="q", options=list(opts))
+        f = resolve_scored(q, answers)
+        if f is None or _opt.band(f.confidence) != "high":
+            return None
+        return f.option if kind == "select" else f.value
+
+    def test_other_negated_wordings_go_to_the_person(self):
+        for label in OTHER_NEGATIONS:
+            for opts, kind in ((YN, "select"), (["True", "False"], "select"), ([], "bool"), ([], "checkbox")):
+                for answers in (self.free(), self.needs()):
+                    with self.subTest(label=label, options=opts, kind=kind):
+                        self.assertIsNone(self.got(label, opts, answers, kind))
+                        plan = build_plan({"company": "Acme Corp"}, answers,
+                                          questions=[Question(label=label, required=True, kind=kind, name="q", options=list(opts))])
+                        self.assertEqual(([f.value for f in plan.fills], [q.name for q in plan.missing]), ([], ["q"]))
+
+    def test_a_sponsorship_fact_never_picks_an_authorisation_statement_and_the_other_way_round(self):
+        rows = [("Would you not require a work permit for India?", AUTH_S), ("Do you require sponsorship to work in India?", AUTH_S),
+                ("Do you need a work permit to work in India?", AUTH_S), ("Do you require sponsorship?", AUTH_S),
+                ("Are you authorised to work in India?", SPONSOR_STATEMENTS),
+                ("Are you legally authorized to work in India?", NEED_V)]
+        for label, opts in rows:
+            for answers in (self.free(), self.needs()):
+                with self.subTest(label=label, options=opts):
+                    self.assertIsNone(self.got(label, opts, answers))
+                    plan = build_plan({"company": "Acme Corp"}, answers, questions=[_q(label, opts)])
+                    self.assertEqual(([f.value for f in plan.fills], [q.name for q in plan.missing]), ([], ["q"]))
+        self.assertEqual(self.got("Would you not require a work permit for India?", YN, self.free()), "Yes")
+
+    def test_a_saved_yes_or_no_never_lands_on_a_statement_it_could_contradict(self):
+        exact = {"match": r"do\ you\ not\ require\ sponsorship\?", "answer": "Yes", "exact": True}
+        label = "Do you not require sponsorship?"
+        for opts in (["Yes, I require sponsorship", "No, I do not require sponsorship"],
+                     ["Yes, I do not require sponsorship", "No, I require sponsorship"],
+                     ["I do not require sponsorship", "I will require sponsorship"]):
+            with self.subTest(options=opts):
+                self.assertIsNone(self.got(label, opts, self.answers(rules=[exact])))
+        self.assertEqual(self.got(label, YN, self.answers(rules=[exact])), "Yes")
+        picked = dict(exact, answer="No, I do not require sponsorship")
+        self.assertEqual(self.got(label, ["Yes, I require sponsorship", "No, I do not require sponsorship"],
+                                  self.answers(rules=[picked])), "No, I do not require sponsorship")
+        pattern = {"match": "sponsorship", "answer": "No"}
+        self.assertIsNone(self.got("Is sponsorship not required for you?", YN, self.answers(rules=[pattern])))
+        self.assertIsNone(self.got("Do you not require sponsorship?", YN, self.answers(rules=[pattern])))
+        self.assertEqual(self.got("Do you require sponsorship?", YN, self.answers(rules=[pattern])), "No")
+        self.assertIsNone(self.got("Do you require sponsorship?", ["Yes, I require sponsorship", "No, I do not require sponsorship"],
+                                   self.answers(rules=[pattern])))
+
+    def test_clean_wordings_are_still_answered(self):
+        for label, opts, kind, free, needs in REGRESSION:
+            for answers, want in ((self.free(), free), (self.needs(), needs)):
+                with self.subTest(label=label, options=opts, kind=kind, want=want):
+                    self.assertEqual(self.got(label, opts, answers, kind), want)

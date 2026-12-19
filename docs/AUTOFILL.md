@@ -82,6 +82,27 @@ answered as the yes / no question. Numeric options ("2-3 years", "6+", pay bands
 pick the one range that holds the number. Vocabularies: country names, aliases and codes (`synonyms.py`, `places.py`), the
 degree ladder, notice period units, month names, phone dialling codes (`places.DIAL_CODES`).
 
+**Work authorisation and sponsorship fail closed** (`resolver._wa_shape`). A question that resolves to `authorized_to_work` or
+`needs_sponsorship` (any country), or asks for a work or visa status, is answered on its own only in one of these shapes; any
+other wording goes to the person (no fill, listed as missing):
+
+| shape | rule | examples |
+|---|---|---|
+| plain | no negation-like word anywhere in the label, in any sentence ("(Yes/No)" aside) | "Are you legally authorized to work in India?", "Will you now or in the future require visa sponsorship?", "Do you need visa sponsorship to work in India?" |
+| negated | one sentence that starts "Do / Does / Did / Will / Would / Are / Is / Can / Could / Have / Has you not" or "Don't / Won't / Aren't / Can't / Haven't / Didn't / Wouldn't / Doesn't / Isn't you", with no other negation-like word | "Do you not require sponsorship?", "Will you not need visa sponsorship?", "Don't you need visa sponsorship?" |
+| combined | "without (requiring / needing / the need for / any) (visa / employer / work ...) sponsorship" once, and no other negation-like word | "Authorized to work here without requiring sponsorship?", "Can you work in India without sponsorship?" |
+
+Negation-like words (`resolver._NEGLIKE_RE`): not, no, never, none, nor, neither, n't (and "dont", "cant" ...), cannot, unable,
+ineligible, incapable, lack, without, absent, unless, except, excluding, exempt, free of / from, other than, restricted,
+prohibited, barred, denied, refused, non, unauthorised, unsponsored, "no longer", "not yet". So "Is sponsorship not required for
+you?", "Do you currently not require sponsorship?", "Are you ineligible to work in India?", "Can't you work in India without
+sponsorship?" and "No sponsorship is offered. Can you start without it?" all go to the person. Statement options must be about
+the fact asked (`resolver._topic_fits`): a sponsorship or permit question never picks an option about being authorised or having
+the right to work, and an authorisation question never picks one about sponsorship, a visa or a permit. A work-status option list
+is used only for a plain wording. A saved Yes / No is never mapped onto statement options or a Yes / No with a statement after it
+for a work-authorisation, legal or negated question, and a hand-written pattern rule answers a work-authorisation question only
+in the plain shape; a rule the person saved for that exact wording still answers it.
+
 **Final confidence** = field classification (profile or rule 1.0, saved rule 0.95, similar question 0.95 or 0.9, resume 0.85)
 x option score.
 
@@ -245,7 +266,13 @@ Essays and self-ratings keep their own narrower rule (the same concept words onl
    itself (strong, at or above the minimum score, on a board it applies on); any other job goes out as the per-job form sends it
    (never submitted unattended: sent to the extension it is marked fill only, `ext_fill_only`, and its plan holds Submit), or
    stays in Needs you when the queue has no room. Skipping a job for a grouped question keeps that answer off the job: the
-   answer is then not remembered for later jobs, the other jobs get it for their next run only, and the skipped job stays. The same opening on two boards goes out once.
+   answer is then not remembered for later jobs, the other jobs get it for their next run only, and the skipped job stays
+   with none of that form's not-remembered answers (the flash names it). The same opening on two boards goes out once.
+
+The answers bank (`answers.json`) is written through a temporary file of its own, flushed to disk, then replaced at once
+(retried briefly when another program holds the file open); every read-modify-write in jobwatch holds `answers.LOCK`. The
+command-line setup (`cli.setup_cli`) is a separate process, so that in-process lock does not cover it: run it while jobwatch
+is not running.
 
 ## Safety lines (never crossed)
 

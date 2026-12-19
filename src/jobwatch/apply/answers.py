@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unicodedata
 from typing import Any, Dict, List, Optional
 
@@ -149,15 +150,44 @@ def load_answers() -> Dict[str, Any]:
     return a
 
 
+REPLACE_TRIES = 8
+REPLACE_WAIT_S = 0.05
+STALE_TMP_S = 86400
+
+
+def _clean_stale_temps(p: Any) -> None:
+    """Temporary files of writes that were killed before their replace, older than a day (a fresh one may be in flight)."""
+    cutoff = time.time() - STALE_TMP_S
+    for old in p.parent.glob(p.name + ".*.tmp"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            continue
+
+
 def save_answers(a: Dict[str, Any]) -> None:
-    """Write the whole bank through a temporary file of its own in the same folder, then replace answers.json at once."""
+    """Write the whole bank through a temporary file of its own in the same folder, flushed to disk, then replace answers.json
+    at once. The replace is tried REPLACE_TRIES times REPLACE_WAIT_S apart while another program holds the file open
+    (PermissionError on Windows); when it still fails the old file stays as it was, the temporary file is removed and the error
+    is raised."""
     p = paths.answers_path()
     data = json.dumps(a, indent=2, ensure_ascii=False)
+    _clean_stale_temps(p)
     fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(data)
-        os.replace(tmp, str(p))
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, str(p))
+                break
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(REPLACE_WAIT_S)
     except BaseException:
         try:
             os.unlink(tmp)

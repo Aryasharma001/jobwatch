@@ -3,6 +3,7 @@ answers.LOCK, so no saved rule or place is lost and the file is always valid JSO
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -112,3 +113,71 @@ class ConcurrentWriters(HomeTestCase):
                 mock.patch.object(engine, "apply_api", return_value=api):
             engine.accept_resume_suggestions(mock.Mock(), ["city"])
         self.assertEqual(seen, [("load", True), ("save", True)])
+
+
+class SaveRetry(HomeTestCase):
+    """os.replace can fail for a moment on Windows while another program holds answers.json open: a few short retries, and a
+    write that still fails leaves the old file as it was and no temporary file behind."""
+
+    def setUp(self):
+        super().setUp()
+        answers.save_answers(dict(answers.default_answers(), city="Old Town"))
+        self.real_replace = os.replace
+        self.sleeps = []
+        p = mock.patch.object(answers.time, "sleep", side_effect=self.sleeps.append)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def temps(self):
+        return list(paths.answers_path().parent.glob("answers.json.*.tmp"))
+
+    def test_a_replace_that_fails_twice_then_works_saves_the_file(self):
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) <= 2:
+                raise PermissionError(13, "in use")
+            return self.real_replace(src, dst)
+        with mock.patch.object(answers.os, "replace", side_effect=flaky):
+            answers.save_answers(dict(answers.default_answers(), city="New Town"))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(self.sleeps), 2)
+        self.assertEqual(answers.load_answers()["city"], "New Town")
+        self.assertEqual(self.temps(), [])
+
+    def test_a_replace_that_always_fails_raises_the_error_keeps_the_old_file_and_no_temporary_file(self):
+        before = paths.answers_path().read_bytes()
+        err = PermissionError(13, "in use")
+        calls = []
+
+        def stuck(src, dst):
+            calls.append(src)
+            raise err
+        with mock.patch.object(answers.os, "replace", side_effect=stuck):
+            with self.assertRaises(PermissionError) as cm:
+                answers.save_answers(dict(answers.default_answers(), city="New Town"))
+        self.assertIs(cm.exception, err)
+        self.assertEqual(len(calls), 8)
+        self.assertLessEqual(sum(self.sleeps), 0.5)
+        self.assertEqual(paths.answers_path().read_bytes(), before)
+        self.assertEqual(self.temps(), [])
+
+    def test_the_temporary_file_is_flushed_to_disk_before_it_replaces_the_bank(self):
+        events = []
+        real_fsync = os.fsync
+        with mock.patch.object(answers.os, "fsync", side_effect=lambda fd: (events.append("fsync"), real_fsync(fd))), \
+                mock.patch.object(answers.os, "replace", side_effect=lambda s, d: (events.append("replace"), self.real_replace(s, d))):
+            answers.save_answers(dict(answers.default_answers(), city="New Town"))
+        self.assertEqual(events, ["fsync", "replace"])
+
+    def test_temporary_files_left_by_a_killed_write_are_cleaned_after_a_day(self):
+        folder = paths.answers_path().parent
+        old, fresh, other = folder / "answers.json.dead1.tmp", folder / "answers.json.live1.tmp", folder / "notes.tmp"
+        for f in (old, fresh, other):
+            f.write_text("{", encoding="utf-8")
+        two_days = time.time() - 2 * 86400
+        os.utime(old, (two_days, two_days))
+        os.utime(other, (two_days, two_days))
+        answers.save_answers(dict(answers.default_answers(), city="New Town"))
+        self.assertEqual((old.exists(), fresh.exists(), other.exists()), (False, True, True))

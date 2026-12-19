@@ -97,6 +97,13 @@ wording of this grammar; anything else goes to the person (no fill, listed as mi
    "(Y/N)", "(answer yes or no)", "(required)", "(optional)", "*", a bare "Yes/No" or "yes or no" as the very last words, and the
    final "?", "." or ":". Any other parenthetical ("(i.e. without any visa sponsorship)", "(e.g. in the United States or
    Canada)", "(now or in the future)") means no fill; one holding only the country ("Visa status (Canada)") is the country.
+   H-1B, TN, OPT, CPT, L-1, E-3, F-1, J-1 and O-1 exist only in the United States, so a parenthetical naming one makes the
+   question about the United States as well: it is answered only when the person's facts for the United States give the same
+   answer. A visa type outside a parenthetical ("Do you require H-1B sponsorship?") is not answered.
+   "US" in capitals is the country when it follows "in", "the", "for" or "(" ("Sponsorship required for US?" is about the
+   United States); anywhere else ("Will you require US to sponsor your visa?"), or in a label written all in capitals, it may
+   be the pronoun and the question goes to the person. Only "us" in lower case or capitalised is the pronoun ("for us",
+   "require us to sponsor").
    Anything left of `? ! ; : .` means a second sentence (a note, "If no, please explain", "Please select No if ...") and no
    fill. Other punctuation is ignored.
 4. Asked the other way round: the question may start "Do / Does / Will / Would / Are / Is / Can / Could / Have / Has you not"
@@ -108,7 +115,7 @@ wording of this grammar; anything else goes to the person (no fill, listed as mi
 | shape | what is left (after filler) | examples |
 |---|---|---|
 | authorised | [legally / lawfully] authorized / eligible / permitted / allowed / entitled work [legally / lawfully]; legally able work; have / hold [current] [legal] right work; have work authorization | "Are you legally authorized to work in India?", "Do you have the legal right to work in India?" |
-| sponsorship | require / need [visa / immigration / employer / employment / work / company / H-1B ...] sponsorship [[employment / work] visa [status] / work permit] [work]; require / need work permit / visa [work]; require [company / employer / us] sponsor [work] visa; require us sponsor (you); [visa] sponsorship required | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
+| sponsorship | require / need [visa / immigration / employer / employment / work / company ...] sponsorship [[employment / work] visa [status] / work permit] [work]; require / need work permit / visa [work]; require [company / employer / us] sponsor [work] visa; require us sponsor (you); [visa] sponsorship required | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
 | combined | [legally] authorized / eligible / permitted / allowed / entitled / able work without [requiring / needing / need] [visa / employer ...] sponsorship / visa; have [legal] right work without ...; without ... (authorized / eligible ...) work; authorized work for any employer | "Authorized to work here without requiring sponsorship?", "Are you legally able to work in India without a visa?", "Without requiring sponsorship, are you authorized to work in India?" |
 | status | [what] [current] work authorization [status]; work / visa / immigration / residency / residence / employment eligibility status | "What is your work authorization status in Canada?" |
 
@@ -134,6 +141,11 @@ holder, H-1B, TN, OPT, EAD, refugee, asylum, dependent, spouse) on a question th
 "Yes, I am a U.S. citizen" or "No, I have a green card" is not the yes / no fact. Every country an option names must be the
 country the fact is for (the question's country, else the profile country), and an option naming a city or a region goes to the
 person: "Yes, I am authorized to work in the US" never answers "Are you legally authorized to work?" for a profile in India.
+A statement option, or the words after an option's leading Yes / No, may use only a small vocabulary (`resolver._STATEMENT_WORDS`:
+I, am, is, are, do, does, will, would, not, no, never, need, require(d), sponsorship, visa, authorized, authorization, work,
+legally, legal, right, have, has, in, the, a, an, to, this, country, now, currently, employment), country names and a "(please
+explain ...)" note; any other word ("Yes, temporarily", "Yes, under DACA", "Yes, in the future", "Yes, O-1 visa") sends the
+question to the person.
 
 Statement options must be about the fact asked (`resolver._topic_fits`): a sponsorship question never picks an option about being
 authorised, and an authorisation question never picks one about sponsorship, a visa or a permit. A Yes / No in front of a

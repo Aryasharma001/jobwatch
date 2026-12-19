@@ -99,6 +99,21 @@ def question_negated(label: Any) -> bool:
     return _NEG_Q_RE.search(_low(label)) is not None
 
 
+_BARE_RE = re.compile(r"yes|y|yeah|yep|true|correct|no|n|nope|false")
+
+
+def bare_yes_no(options: Sequence[str]) -> bool:
+    """Every option that says yes or no is a bare word ("Yes", "No", "True"): its meaning comes from the question as asked."""
+    said = [o for o in options if polarity(o) in ("yes", "no")]
+    return bool(said) and all(_BARE_RE.fullmatch(norm(o)) for o in said)
+
+
+def leads_yes_no(text: Any) -> bool:
+    """The option starts with a Yes / No word ("Yes, I do not require sponsorship")."""
+    s = _low(text)
+    return bool(_LEAD_YES_RE.match(s) or _LEAD_NO_RE.match(s))
+
+
 def pick_bool(value: bool, options: Sequence[str], label: str = "") -> Tuple[Optional[str], float]:
     """The option that says Yes (value True) or No, with its score; decline options are never chosen for a yes/no. An option
     that is a statement without a leading Yes / No ("I will require sponsorship") must share a content word with the question

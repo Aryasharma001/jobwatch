@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from jobwatch import engine
+from jobwatch.ext import health, queue
 from jobwatch.ext import plan as ext_plan
 from jobwatch.models import Profile
 from jobwatch.web.routes import ext as ext_routes
@@ -382,6 +383,55 @@ class SubmitGate(PlanBase):
         self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
         b = self.plan("ashby")
         self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", False, ext_plan.REVIEW_REASON))
+
+
+class FillOnly(PlanBase):
+    """A job auto mode would not apply to by itself, answered on Needs you and handed to the extension, is filled and left for
+    the person (ext.queue fill_only); a job the person sent with the per-job button, or one the engine queued, is not held."""
+
+    def plan_job(self, jid):
+        body = {"job_id": jid, "url": "https://example.com/acme/ashby/apply", "captcha": False, "code_gate": False,
+                "fields": fixture_fields("ashby")}
+        s, _h, b = self.ext("POST", "/api/ext/plan", body)
+        self.assertEqual(s, 200, b)
+        return b
+
+    def test_a_marked_job_is_filled_and_left_for_you_where_the_same_job_sent_by_hand_is_submitted(self):
+        jid = self.jobs["ashby"]
+        self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        queue.add(self.store, jid, fill_only=True)
+        b = self.plan("ashby")
+        self.assertFalse(b["submit_allowed"])
+        self.assertTrue(b["fills"])
+        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
+        queue.add(self.store, jid)
+        self.assertEqual((self.plan("ashby")["verdict"], self.plan("ashby")["submit_allowed"]), ("auto", True))
+
+    def test_a_stale_mark_never_holds_a_job_the_engine_queued(self):
+        jid = self.jobs["ashby"]
+        self.store.set_setting(queue.FILL_ONLY_KEY, [jid])
+        self.store.set_application(jid, "QUEUED", "waiting for the extension")
+        self.assertTrue(self.plan("ashby")["submit_allowed"])
+        self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        self.assertEqual(engine._send_ext(self.store, self.store.get_job(jid)), "queued")
+        self.assertEqual(queue.fill_only(self.store), [])
+        self.assertTrue(self.plan("ashby")["submit_allowed"])
+
+    def test_a_job_below_the_fit_answered_on_needs_you_is_never_submitted_by_the_extension(self):
+        self.store.set_setting(health.SEEN_KEY, engine.clock())
+        answered = self.add_job(20, "Platform Engineer", source="ashby")
+        by_hand = self.add_job(21, "Platform Engineer", source="ashby", token="globex", company="Globex")
+        self.assertNotEqual(self.store.get_job(answered)["tier"], "strong")
+        for jid in (answered, by_hand):
+            self.store.set_application(jid, "NEEDS_HUMAN", "browser extension: Needs your answer: Night shifts?")
+        res = engine.requeue_answered(self.store, [(answered, [])])
+        self.assertEqual(res["queued"], [answered])
+        self.assertEqual((queue.fill_only(self.store), self.store.get_job(answered)["app_status"]), ([answered], "NEEDS_HUMAN"))
+        b = self.plan_job(answered)
+        self.assertFalse(b["submit_allowed"])
+        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
+        queue.add(self.store, by_hand)
+        self.assertTrue(self.plan_job(by_hand)["submit_allowed"])
 
 
 class ConfidenceBands(PlanBase):

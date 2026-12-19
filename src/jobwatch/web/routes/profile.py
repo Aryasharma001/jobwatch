@@ -11,6 +11,7 @@ import re
 from typing import Any, List, Tuple
 
 from ... import engine
+from ...apply import answers as answers_mod
 from ...apply import pay, places, workauth
 from ...models import AUTO_MIN_SCORE_LIMITS, MAX_APPLY_PER_DAY
 from .. import app as webapp
@@ -150,34 +151,35 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
     warn = ""
     if req.f("ans_present"):
         api = engine.apply_api()
-        a = api.load_answers() or {}
-        for key, _l, _p in ANSWER_TEXT:
-            if "ans_" + key in req.form:
-                a[key] = req.f("ans_" + key).strip()[:300]
-        if "ans_resume_path" in req.form:
-            a["resume_path"] = clean_path(req.f("ans_resume_path"))
-            if a["resume_path"] and not os.path.isfile(os.path.expanduser(a["resume_path"])):
-                warn = " Your resume file was not found at that path, so applications cannot upload it yet."
-        if "ans_cover_letter_path" in req.form:
-            a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
-        dropped: List[str] = []
-        for key, _l, _p, _h in ANSWER_MORE:
-            if "ans_" + key in req.form:
-                a[key], bad = clean_more(key, req.f("ans_" + key))
-                dropped += bad
-        if dropped:
-            warn += " Not saved (not recognised): " + "; ".join(dropped[:5]) + "."
-        warn += _low_pay_warning(a)
-        if "ans_authorized_to_work" in req.form:   # full form (not the short onboarding one)
-            for key, _l in ANSWER_BOOL:
-                v = req.f("ans_" + key)
-                a[key] = True if v == "yes" else False if v == "no" else None
-            a["consent"] = bool(req.f("ans_consent"))
-            picked = req.fl("ans_preferred_work_mode")
-            a["preferred_work_mode"] = [c.value for c in WORK_MODES if c.value in picked]
-        a["yoe"] = yoe
-        a["current_title"] = profile.current_title
-        api.save_answers(a)
+        with answers_mod.LOCK:
+            a = api.load_answers() or {}
+            for key, _l, _p in ANSWER_TEXT:
+                if "ans_" + key in req.form:
+                    a[key] = req.f("ans_" + key).strip()[:300]
+            if "ans_resume_path" in req.form:
+                a["resume_path"] = clean_path(req.f("ans_resume_path"))
+                if a["resume_path"] and not os.path.isfile(os.path.expanduser(a["resume_path"])):
+                    warn = " Your resume file was not found at that path, so applications cannot upload it yet."
+            if "ans_cover_letter_path" in req.form:
+                a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
+            dropped: List[str] = []
+            for key, _l, _p, _h in ANSWER_MORE:
+                if "ans_" + key in req.form:
+                    a[key], bad = clean_more(key, req.f("ans_" + key))
+                    dropped += bad
+            if dropped:
+                warn += " Not saved (not recognised): " + "; ".join(dropped[:5]) + "."
+            warn += _low_pay_warning(a)
+            if "ans_authorized_to_work" in req.form:   # full form (not the short onboarding one)
+                for key, _l in ANSWER_BOOL:
+                    v = req.f("ans_" + key)
+                    a[key] = True if v == "yes" else False if v == "no" else None
+                a["consent"] = bool(req.f("ans_consent"))
+                picked = req.fl("ans_preferred_work_mode")
+                a["preferred_work_mode"] = [c.value for c in WORK_MODES if c.value in picked]
+            a["yoe"] = yoe
+            a["current_title"] = profile.current_title
+            api.save_answers(a)
         app.plan_cache.clear()
     if onboarding and app.scheduler:
         app.scheduler.run_now("watch")

@@ -44,6 +44,21 @@ class Queue(NextBase):
                 self.assertFalse(queue.add(self.store, self.add_url_job(i, url)))
         self.assertEqual(queue.list(self.store), [])
 
+    def test_a_fill_only_mark_is_set_cleared_by_a_normal_add_and_by_remove(self):
+        a, b = self.add_job(1, "Backend Engineer"), self.add_job(2, "Platform Engineer")
+        self.assertTrue(queue.add(self.store, a, fill_only=True))
+        self.assertTrue(queue.add(self.store, b))
+        self.assertEqual((queue.list(self.store), queue.fill_only(self.store)), ([a, b], [a]))
+        self.assertTrue(queue.add(self.store, a))
+        self.assertEqual((queue.list(self.store), queue.fill_only(self.store)), ([a, b], []))
+        queue.add(self.store, b, fill_only=True)
+        queue.remove(self.store, b)
+        self.assertEqual((queue.list(self.store), queue.fill_only(self.store)), ([a], []))
+        self.assertFalse(queue.add(self.store, 9999, fill_only=True))
+        self.assertEqual(queue.fill_only(self.store), [])
+        self.store.set_setting(queue.FILL_ONLY_KEY, ["x", None, a, a, -3])
+        self.assertEqual(queue.fill_only(self.store), [a])
+
     def test_garbage_in_the_setting_is_ignored(self):
         a = self.add_job(1, "Backend Engineer")
         self.store.set_setting(queue.QUEUE_KEY, ["x", None, a, a, -3])

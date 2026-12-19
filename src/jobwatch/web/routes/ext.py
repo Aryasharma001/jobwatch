@@ -155,7 +155,8 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     except ext_plan.BadPlan as e:
         return _err(400, str(e))
     hold = ""
-    if response.get("submit_allowed") and req.json.get("resumed") is True:
+    if response.get("submit_allowed") and (req.json.get("resumed") is True or
+                                           (not queued and job["id"] in ext_queue.fill_only(app.store))):
         hold = WAITS_FOR_YOU_REASON
     elif response.get("submit_allowed") and queued and _cap_used_by_others(app.store, job["id"]):
         hold = CAP_REASON

@@ -63,7 +63,7 @@ The token Jobwatch returns is kept in `chrome.storage.local` and only the servic
 * It never clicks in or near a CAPTCHA, never solves one, and never enters an emailed or texted code.
 * It never fills hidden trap fields (honeypots), never overwrites something you typed, and never makes up an answer.
 * It never reads or types into password fields, and never sends a form that asks for a password (that would create an account). A sign-in page goes to Needs you.
-* It never picks the first of several suggestions: a location it cannot narrow to one place by city, region and country (after typing "City, Region" too), or whose suggestions name another country's state, province, country or code, goes to Needs you with the suggestions it saw. When your profile has a region, even a single suggestion is taken only when it names your region or country.
+* It never picks the first of several suggestions: a location it cannot narrow to one place by city, region and country (after typing "City, Region" too), or whose suggestions name another country's state, province, country or code, goes to Needs you with the suggestions it saw. When your profile has a region, even a single suggestion is taken only when it names your region or country. A location pick remembered from an earlier run on the same site is used only by Jobwatch's own browser: the extension does not use those picks and does not remember the suggestions it picks.
 * It never acts on the job boards in the deny list (`src/shared/denylist.js`), on any of their subdomains or country domains.
 * It never loads code from anywhere. All logic ships in this folder; Jobwatch sends data only.
 * It never talks to any server other than Jobwatch on `127.0.0.1:8765`, and only the service worker makes those requests.

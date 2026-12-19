@@ -54,17 +54,22 @@ def setup_cli() -> None:
     try:
         api = engine.apply_api()
         a = api.load_answers() or {}
+        typed = {}
         for key, label in (("first_name", "First name"), ("last_name", "Last name"), ("email", "Email"),
                            ("phone", "Phone with country code"), ("city", "Current city")):
-            a[key] = _ask(label, str(a.get(key) or ""))
+            typed[key] = _ask(label, str(a.get(key) or ""))
         while True:
             r = _ask("Full path to your resume (PDF), or press Enter to skip", str(a.get("resume_path") or "")).strip('"').strip("'")
             if not r or os.path.isfile(os.path.expanduser(r)):
-                a["resume_path"] = r
+                typed["resume_path"] = r
                 break
             print("   That file was not found. Drag the file into this window to paste its path.")
-        a["yoe"], a["current_title"] = p.yoe, p.current_title
-        api.save_answers(a)
+        typed["yoe"], typed["current_title"] = p.yoe, p.current_title
+        from .apply import answers as answers_mod
+        with answers_mod.LOCK:
+            a = api.load_answers() or {}
+            a.update(typed)
+            api.save_answers(a)
     except Exception as e:
         print(f"(could not save application answers: {type(e).__name__}. Use the Profile page in the app.)")
     print(f"\nSaved in {paths.home()}. Start the app with: python run.py\n")

@@ -261,12 +261,13 @@ def _remember(app: Any, api: Any, g: Any, answer: Any) -> None:
 
 def needs_questions(app: Any, req: Req) -> Resp:
     """POST /needs-you/questions: one answer per grouped question (fields g, a_<key>, rem_<key>, skip_<key> = job ids). Saved
-    through add_rule when remember is ticked, else kept for those jobs' next run only; then every job whose stored questions are
-    all answered now goes out again through engine.requeue_answered."""
+    through add_rule when remember is ticked and no job is skipped for it, else kept for the jobs not skipped, for their next run
+    only; then every job not skipped for any question whose stored questions are all answered now goes out again through
+    engine.requeue_answered."""
     api = engine.apply_api()
     plans = _fresh_plans(app)
     groups = {g.key: g for g in engine.question_groups(app.store, app._answers(), plans)}
-    saved, unsaved, bad, touched = 0, [], [], set()
+    saved, unsaved, bad, touched, not_kept, skipped = 0, [], [], set(), [], set()
     extra: dict = {}
     for key in dict.fromkeys(req.fl("g")):
         g = groups.get(key)
@@ -277,9 +278,13 @@ def needs_questions(app: Any, req: Req) -> Resp:
         if answer is None:
             bad.append(g.label)
             continue
-        skip = {int(x) for x in req.fl("skip_" + key) if x.isdigit()}
+        skip = {int(x) for x in req.fl("skip_" + key) if x.isdigit()} & set(g.job_ids)
         jobs = [j for j in g.job_ids if j not in skip]
+        skipped |= skip
         keep = bool(req.f("rem_" + key)) and not g.consent
+        if keep and skip:
+            keep = False         # a remembered rule would answer the skipped job too
+            not_kept.append(g.label)
         if keep:
             try:
                 _remember(app, api, g, answer)
@@ -294,7 +299,7 @@ def needs_questions(app: Any, req: Req) -> Resp:
         touched.update(jobs)
     app.plan_cache.clear()
     fresh, ready, left = app._answers(), [], 0
-    for jid in sorted(touched):
+    for jid in sorted(touched - skipped):
         job = app.store.get_job(jid)
         if not job:
             continue
@@ -316,13 +321,18 @@ def needs_questions(app: Any, req: Req) -> Resp:
                      "answers)." % len(res["kept"]))
     if left:
         parts.append("%d job(s) still miss an answer and stay in Needs you." % left)
+    if not_kept:
+        parts.append("Not remembered for later jobs because you skipped a job for it: %s. Used only for the other jobs."
+                     % "; ".join(not_kept))
+    if skipped:
+        parts.append("%d job(s) you skipped stay in Needs you." % len(skipped))
     if unsaved:
         parts.append("Could not save: %s." % "; ".join(unsaved))
     if bad:
         parts.append("Not one of the choices, not saved: %s." % "; ".join(bad))
     if not parts:
         parts.append("Nothing was answered.")
-    app.flash(" ".join(parts), "warn" if unsaved or bad or res["kept"] else "ok" if saved or res["queued"] else "info")
+    app.flash(" ".join(parts), "warn" if unsaved or bad or res["kept"] or not_kept else "ok" if saved or res["queued"] else "info")
     return redirect("/needs-you")
 
 

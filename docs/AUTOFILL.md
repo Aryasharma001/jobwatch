@@ -71,8 +71,11 @@ The best option must be the only one with its score (a tie is capped at 0.55) an
 Yes / no questions use **polarity**: decline wording is its own class and is checked first; then a leading Yes / No; then
 negation words ("I do not require sponsorship" is a No); then a first-person statement ("I will require sponsorship" is a Yes).
 A statement option must share a content word with the question, so "I will need sponsorship" never answers "Are you
-authorised to work?". A question asked the other way round ("Do you not require sponsorship?") flips the answer, and "Can you
-work without sponsorship?" is answered as "authorised and needs no sponsorship". A leading No with a "but" ("No, but I will in
+authorised to work?". A question asked the other way round ("Do you not require sponsorship?", "Don't you need a visa?") flips
+the answer only when its options are a bare Yes / No (or True / False, a checkbox, a text box); statement options ("I do not
+require sponsorship") say the fact itself and are matched unflipped, and a Yes / No with a statement after it ("Yes, I require
+sponsorship") goes to the person. "Can you work without sponsorship?" is answered as "authorised and needs no sponsorship",
+but statement options without a leading Yes / No for that two-fact question go to the person. A leading No with a "but" ("No, but I will in
 the future") is mixed and answers neither way. A work-status question ("What is your work authorisation status?") whose options
 are statuses gets only the option naming the person's declared status for that country; with a plain Yes / No list it is
 answered as the yes / no question. Numeric options ("2-3 years", "6+", pay bands)
@@ -111,8 +114,10 @@ x option score.
    England". "Frankfurt am Main" (and "Frankfurt a.M.") is the profile's "Frankfurt" when region and country agree;
    "Frankfurt (Oder)" never is. The extension applies the same filter to a single suggestion as to several.
 5. A suggestion chosen before on the same site for the same query is reused (`answers.json` `place_choices`) only when it names
-   no other region or country than the profile's (the person may have moved): the runner (`location.pick`) and the extension
-   plan (`context.remembered`, `ext/plan.py`) apply the same check. A pick the runner made among several is remembered there.
+   no other region or country than the profile's (the person may have moved): the runner (`location.pick`) applies that check,
+   and the extension plan applies it before it sends `context.remembered` (`ext/plan.py`). The extension does not read
+   `context.remembered` yet (`content/fill.js`) and never stores a pick, so remembered picks are used and saved by the server
+   runner only. A pick the runner made among several is remembered there.
 6. Still several left: the field is parked ("several places match your city: add your region"). Never the first suggestion,
    never Enter.
 
@@ -238,7 +243,9 @@ Essays and self-ratings keep their own narrower rule (the same concept words onl
    matches inside a longer question, and so does an older unmarked one-word rule, which cannot be told apart from one.
 5. A job answered through the grouped questions goes out again by the queueing path only when Auto mode would pick it up by
    itself (strong, at or above the minimum score, on a board it applies on); any other job goes out as the per-job form sends it
-   (never submitted unattended), or stays in Needs you when the queue has no room. The same opening on two boards goes out once.
+   (never submitted unattended: sent to the extension it is marked fill only, `ext_fill_only`, and its plan holds Submit), or
+   stays in Needs you when the queue has no room. Skipping a job for a grouped question keeps that answer off the job: the
+   answer is then not remembered for later jobs, the other jobs get it for their next run only, and the skipped job stays. The same opening on two boards goes out once.
 
 ## Safety lines (never crossed)
 

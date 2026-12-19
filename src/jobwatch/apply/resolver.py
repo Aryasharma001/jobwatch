@@ -496,7 +496,8 @@ def _rule_fill(q: Question, rule: Dict[str, Any], how: str, weight: Optional[flo
     if q.kind == "file":
         return _file_fill(q, raw, how)
     f = _choose(q, raw, how)
-    if f is None and q.kind == "select" and isinstance(raw, str) and _bool_of(raw) is not None:
+    if f is None and q.kind == "select" and isinstance(raw, str) and _bool_of(raw) is not None \
+            and (_opt.bare_yes_no(q.options) or not _opt.question_negated(q.label)):
         o, sc = _opt.pick_bool(bool(_bool_of(raw)), q.options, q.label)
         f = _fill(q, o, how, option=o) if o else None
         if f is not None:
@@ -987,21 +988,38 @@ def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
     b = _bool_of(raw)
     if b is None:
         return None
-    if _opt.question_negated(q.label):
-        b = not b                # "Do you not require sponsorship?": Yes means no sponsorship is needed
-    return _choose(q, b, how, key=key)
+    b = _asked_value(q, b)
+    return None if b is None else _choose(q, b, how, key=key)
+
+
+def _asked_value(q: Question, fact: bool, statements: bool = True) -> Optional[bool]:
+    """The value to match against this question's options, or None when the person decides. A bare Yes / No (and a checkbox or
+    a text box) answers the question as asked, so one asked the other way round ("Do you not require sponsorship?") flips the
+    fact. A statement option ("I do not require sponsorship") says the fact itself and is matched unflipped. A Yes / No with a
+    statement after it, to a question asked the other way round, can be read either way. statements=False: statement options
+    never decide (a question about two facts)."""
+    negated = _opt.question_negated(q.label)
+    if q.kind not in ("select", "multiselect") or _opt.bare_yes_no(q.options):
+        return not fact if negated else fact
+    led = [_opt.leads_yes_no(o) for o in q.options if _opt.polarity(o) in ("yes", "no")]
+    if negated:
+        return fact if statements and not any(led) else None
+    return fact if statements or all(led) else None
 
 
 def _combined_work_auth(q: Question, label: str, auth: Tuple[Optional[bool], Optional[bool]], basis: str = "") -> Optional[Fill]:
     """'Authorized to work here without requiring sponsorship?' -> yes only when authorized and no sponsorship is needed.
-    Any other mix of the two questions in one label is ambiguous, so it is left for the human."""
+    Any other mix of the two questions in one label is ambiguous, so it is left for the human. Statement options ("I am
+    authorized to work without sponsorship") cannot be read as one yes or no, so they are left for the human too."""
     if not re.search(r"without|not (?:\w+ )?(?:require|need)|no (?:visa )?sponsor", label):
         return None
     authorised, spons = auth
     if authorised is None or spons is None:
         return None
-    return _choose(q, authorised and not spons, f"profile: {basis}" if basis else "profile: authorized and sponsorship",
-                   key="authorized_to_work")
+    value = _asked_value(q, authorised and not spons, statements=False)
+    if value is None:
+        return None
+    return _choose(q, value, f"profile: {basis}" if basis else "profile: authorized and sponsorship", key="authorized_to_work")
 
 
 def _agree(a: Optional[bool], b: Optional[bool]) -> Optional[bool]:

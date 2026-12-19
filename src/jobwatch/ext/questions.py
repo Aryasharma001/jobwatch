@@ -26,7 +26,6 @@ MAX_PER_JOB = 40
 MAX_JOBS = 200
 QUESTION_CATEGORIES = ("question", "essay")
 _ASKED_RE = re.compile(r"Needs your answer: (.+?)(\.(?= Not submitted because)|\.\s*$|$)", re.S)
-_MISSING_RE = re.compile(r"^\s*missing:\s*(.*?)\s*(?:\[([^\]]*)\])?\s*$", re.I | re.S)
 _FAMILY = {"text": "text", "textarea": "text", "select": "choice", "bool": "choice", "checkbox": "choice", "radio": "choice",
            "multiselect": "multi"}
 CONSENT = "consent or declaration"
@@ -98,8 +97,14 @@ def _note_labels(note: str) -> List[str]:
             return []
         labels = [x.strip() for x in m.group(1).split("; ")]
         return labels if m.group(2) else labels[:-1]
-    m = _MISSING_RE.match(note) if note.lower().lstrip().startswith("missing:") else None
-    return [x.strip() for x in m.group(1).split("; ")] if m and m.group(2) else []
+    s = note.strip()
+    if s[:8].lower() != "missing:" or not s.endswith("]"):
+        return []
+    body = s[8:-1]
+    start = body.find("[", body.rfind("]") + 1)    # the reason is the last "[...]", read without a backtracking pattern
+    if start < 0 or start == len(body) - 1:
+        return []
+    return [x.strip() for x in body[:start].strip().split("; ")]
 
 
 def question(q: Dict[str, Any]) -> Question:

@@ -293,6 +293,64 @@ class Answering(QuestionQueueBase):
         self.assertEqual(len(self.apply.rules_added), 1)
 
 
+class SkippingAJob(QuestionQueueBase):
+    """"Skip this job" on a grouped question means the answer is not for that job: it is not remembered for later jobs (that
+    rule would answer the skipped job too), the other jobs get it for their next run only, and the skipped job stays."""
+
+    def night_rule(self):
+        return {"match": re.escape(NIGHT[0].lower()), "answer": "Yes", "kind": "select", "exact": True}
+
+    def test_a_skipped_job_stays_in_needs_you_and_the_answer_is_not_remembered(self):
+        a = self.park(1, "Acme Corp", [NIGHT])
+        b = self.park(2, "Globex", [NIGHT, TRAVEL])
+        night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
+        msg, kind = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
+        self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())], "no rule for the skipped group")
+        self.assertEqual(self.sent, [(a, {"auto_submit": True, "origin": "auto", "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
+        self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [b])])
+        self.assertIn("Not remembered for later jobs because you skipped a job for it: " + NIGHT[0], msg)
+        self.assertIn("1 job(s) you skipped stay in Needs you", msg)
+        self.assertEqual(kind, "warn")
+
+    def test_skipping_the_other_job_sends_the_one_that_is_fully_answered(self):
+        a = self.park(1, "Acme Corp", [NIGHT])
+        b = self.park(2, "Globex", [NIGHT, TRAVEL])
+        night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
+        msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(a)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
+        self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())])
+        self.assertEqual(self.sent, [(b, {"auto_submit": True, "origin": "auto", "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.status_of(a), "NEEDS_HUMAN")
+        self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [a])])
+        self.assertIn("because you skipped a job", msg)
+
+    def test_a_group_without_a_skip_is_remembered_as_before(self):
+        a = self.park(1, "Acme Corp", [NIGHT])
+        b = self.park(2, "Globex", [NIGHT, TRAVEL])
+        night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
+        msg, kind = self.answer({"a_" + night: ["Yes"], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
+        self.assertEqual(sorted(r[0] for r in self.apply.rules_added),
+                         sorted([re.escape(NIGHT[0].lower()), re.escape(TRAVEL[0].lower())]))
+        self.assertEqual(sorted(j for j, _kw in self.sent), sorted([a, b]))
+        self.assertNotIn("skipped", msg)
+        self.assertEqual(kind, "ok", msg)
+
+    def test_a_rule_saved_by_another_group_in_the_same_answer_never_sends_a_skipped_job(self):
+        a = self.park(1, "Acme Corp", [NIGHT])
+        b = self.park(2, "Globex", [NIGHT, TRAVEL])
+        night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
+        real = self.apply.add_rule
+
+        def also_night(match, answer, kind_hint=None, options=None, exact=False):
+            real(match, answer, kind_hint, options, exact)
+            self.apply.answers["rules"].append({"match": re.escape(NIGHT[0].lower()), "answer": "Yes", "exact": True})
+        with mock.patch.object(self.apply, "add_rule", side_effect=also_night):
+            self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
+        self.assertNotIn(b, [j for j, _kw in self.sent])
+        self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
+        self.assertIn(a, [j for j, _kw in self.sent])
+
+
 class StoredQuestions(QuestionQueueBase):
     def test_a_server_note_names_questions_the_rows_did_not(self):
         jid = self.park(1, "Acme Corp", [NIGHT], ext=False)

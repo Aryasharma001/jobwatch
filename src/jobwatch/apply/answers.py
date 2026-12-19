@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
 import unicodedata
 from typing import Any, Dict, List, Optional
@@ -18,6 +19,7 @@ SKIP = "__skip__"   # rule answer: leave a conditional question alone
 MAX_PENDING = 100
 MAX_LEARNED = 300   # rules learned from typing; the oldest go first, rules the person saved are never dropped
 _LOCK = threading.RLock()
+LOCK = _LOCK   # held around every load_answers -> save_answers sequence, here and in callers that edit the bank themselves
 
 
 def label_regex(label: str) -> str:
@@ -148,10 +150,20 @@ def load_answers() -> Dict[str, Any]:
 
 
 def save_answers(a: Dict[str, Any]) -> None:
+    """Write the whole bank through a temporary file of its own in the same folder, then replace answers.json at once."""
     p = paths.answers_path()
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(a, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(str(tmp), str(p))
+    data = json.dumps(a, indent=2, ensure_ascii=False)
+    fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp, str(p))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def add_rule(match_regex: str, answer: Any, kind_hint: Optional[str] = None, options: Optional[List[str]] = None,

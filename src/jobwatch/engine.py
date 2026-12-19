@@ -1418,23 +1418,26 @@ def resume_suggestions(store) -> dict:
 def accept_resume_suggestions(store, keys: list) -> str:
     """Save the chosen suggestions to the answers bank (never over a value that is already set). Returns a flash sentence."""
     try:
-        api = apply_api()
-        answers = api.load_answers() or {}
-        r = _resume_infer()
-        pending = r.pending_suggestions(answers)
-        known = {s.key for s in pending}
-        wanted = list(dict.fromkeys(str(k) for k in ([keys] if isinstance(keys, str) else keys or []) if str(k).strip()))
-        take = [k for k in wanted if k in known]
-        unknown = len(wanted) - len(take)
-        if not take:
-            msg = "Nothing was saved: choose at least one suggestion."
-        else:
-            new = r.apply_suggestions(answers, pending, take)
-            labels = [_suggestion_label(k) for k in take if k.startswith("rule:") or new.get(k) != answers.get(k)]
-            if new != answers:
-                api.save_answers(new)
-            msg = (f"Saved {len(labels)} answer(s) from your resume: {', '.join(labels)}." if labels else
-                   "Nothing was saved: those answers are already filled in.")
+        from .apply import answers as _bank
+        with _bank.LOCK:
+            api = apply_api()
+            answers = api.load_answers() or {}
+            r = _resume_infer()
+            pending = r.pending_suggestions(answers)
+            known = {s.key for s in pending}
+            wanted = list(dict.fromkeys(str(k) for k in ([keys] if isinstance(keys, str) else keys or [])
+                                        if str(k).strip()))
+            take = [k for k in wanted if k in known]
+            unknown = len(wanted) - len(take)
+            if not take:
+                msg = "Nothing was saved: choose at least one suggestion."
+            else:
+                new = r.apply_suggestions(answers, pending, take)
+                labels = [_suggestion_label(k) for k in take if k.startswith("rule:") or new.get(k) != answers.get(k)]
+                if new != answers:
+                    api.save_answers(new)
+                msg = (f"Saved {len(labels)} answer(s) from your resume: {', '.join(labels)}." if labels else
+                       "Nothing was saved: those answers are already filled in.")
         if unknown:
             msg += f" {unknown} unknown suggestion(s) ignored."
         try:
@@ -1750,8 +1753,9 @@ def requeue_answered(store, jobs) -> dict:
     re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
     that needs them and goes to the extension stays. With no room (or the extension's daily cap used up) a job waits in Needs
     you with ANSWERED_NOTE and the next queueing pass sends it. A job auto mode would not pick up by itself (not strong, below the
-    minimum score, a board it does not apply on) goes out as the per-job form sends it (the extension, else the assist lane, never
-    submitted unattended), and with no room stays in Needs you ("kept"). -> {"queued", "waiting", "kept"}: job id lists. Never
+    minimum score, a board it does not apply on) goes out as the per-job form sends it (the extension, marked fill only in
+    ext.queue so its plan never allows Submit, else the assist lane; never submitted unattended), and with no room stays in
+    Needs you ("kept"). -> {"queued", "waiting", "kept"}: job id lists. Never
     raises."""
     out: dict = {"queued": [], "waiting": [], "kept": []}
     try:
@@ -1778,7 +1782,7 @@ def requeue_answered(store, jobs) -> dict:
                 if not locked or _room(store, profile) <= 0:
                     sent = ""
                 elif own:
-                    sent = "queued" if (_ext_queue.add(store, int(jid)) if ext_route(store, row) == "ext" else
+                    sent = "queued" if (_ext_queue.add(store, int(jid), fill_only=True) if ext_route(store, row) == "ext" else
                                         APPLY.submit(store, int(jid), auto_submit=False, extra_rules=extra, origin="ui")) else "kept"
                 else:
                     sent = _send(store, row, mode, extra)

@@ -1,4 +1,5 @@
-"""The jobs the user explicitly sent to the extension (settings key `ext_queue`, a JSON list of job ids)."""
+"""The jobs the user explicitly sent to the extension (settings key `ext_queue`, a JSON list of job ids), and among them those
+the extension fills but never submits (`ext_fill_only`, the same shape)."""
 from __future__ import annotations
 
 import builtins
@@ -11,6 +12,7 @@ from ..apply import forms, runner
 from ..sources._common import off_limits_site
 
 QUEUE_KEY = "ext_queue"
+FILL_ONLY_KEY = "ext_fill_only"
 _NEVER_HOSTS = [rx for rx, _why in runner._ALERT_HOSTS if rx.search("linkedin.com")]
 _DNS_NAME = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}")
 
@@ -59,8 +61,8 @@ def off_limits(job: Dict[str, Any]) -> str:
     return ""
 
 
-def _ids(store) -> List[int]:
-    raw = store.get_setting(QUEUE_KEY) or []
+def _ids(store, key: str = QUEUE_KEY) -> List[int]:
+    raw = store.get_setting(key) or []
     out: List[int] = []
     for x in raw if isinstance(raw, builtins.list) else []:
         try:
@@ -72,8 +74,18 @@ def _ids(store) -> List[int]:
     return out
 
 
-def add(store, job_id: int) -> bool:
-    """Queue a job for the extension. False for an unknown job, an off-limits site or a page that is not one plain https site."""
+def _mark(store, job_id: int, on: bool) -> None:
+    marks = _ids(store, FILL_ONLY_KEY)
+    if on and job_id not in marks:
+        store.set_setting(FILL_ONLY_KEY, marks + [job_id])
+    elif not on and job_id in marks:
+        store.set_setting(FILL_ONLY_KEY, [i for i in marks if i != job_id])
+
+
+def add(store, job_id: int, fill_only: bool = False) -> bool:
+    """Queue a job for the extension. False for an unknown job, an off-limits site or a page that is not one plain https site.
+    fill_only: the extension fills the job and leaves Submit to the person (a job auto mode would not apply to by itself,
+    answered on Needs you); any other add clears that mark."""
     job = store.get_job(int(job_id))
     if not job or off_limits(job) or not site_url(offer_url(job)):
         return False
@@ -82,6 +94,7 @@ def add(store, job_id: int) -> bool:
         if job["id"] not in ids:
             ids.append(job["id"])
             store.set_setting(QUEUE_KEY, ids)
+        _mark(store, job["id"], fill_only)
     return True
 
 
@@ -90,6 +103,13 @@ def remove(store, job_id: int) -> None:
         ids = _ids(store)
         if int(job_id) in ids:
             store.set_setting(QUEUE_KEY, [i for i in ids if i != int(job_id)])
+        _mark(store, int(job_id), False)
+
+
+def fill_only(store) -> List[int]:
+    """The queued jobs the extension must fill and never submit."""
+    with _lock:
+        return _ids(store, FILL_ONLY_KEY)
 
 
 def list(store) -> List[int]:  # noqa: A001 (the contract's name)

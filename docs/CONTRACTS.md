@@ -137,7 +137,8 @@ def resolve(question, answers, company: str = "") -> Fill | None   # company: th
 # build_plan bands (options.band): high (>= 0.75) fill; review (0.55..0.75) required -> in fills AND missing, why
 #   "check the closest match (<option>)", listed in Plan.review; optional review or any blank (< 0.55) -> not filled
 #   (required -> missing, why "no option is a clear match"). See docs/AUTOFILL.md.
-# apply/options.py: polarity(text), question_negated(label), pick_bool(value, options, label), score(a, b), pick_text, band
+# apply/options.py: polarity(text), question_negated(label), bare_yes_no(options), leads_yes_no(text), pick_bool(value, options,
+#   label), score(a, b), pick_text, band
 # apply/location.py: target(answers), queries(target), score(option, target), pick(options, target, remembered)
 # apply/labels.py: split_name, common_tokens, from_name, example_placeholder, rationalise (plan and runner field labels)
 # apply/runner.py
@@ -479,7 +480,8 @@ APPLY.request_refill(store)
   changed phase at once), `ext_beat` (`{phase, host, job}` of the last ping), `ext_beat_since` (when that beat last changed),
   `ext_grace_until` (set at the start of jobwatch:
   the extension has `SILENT_S` to show up), `ext_routing` (default on; false keeps automatic jobs on the server's browser),
-  `ext_queue` (job ids), `ext_need_access` (`{host: epoch seconds}`: sites the extension parked a job for because it has no access
+  `ext_queue` (job ids), `ext_fill_only` (job ids among them the extension fills but never submits: `ext.queue.add(store, id,
+  fill_only=True)` sets it, any other `add` and every `remove` clear it, `ext.queue.fill_only(store)` reads it), `ext_need_access` (`{host: epoch seconds}`: sites the extension parked a job for because it has no access
   there yet; names from the `hosts` list of a `needs_human` result, at most 3, each a plain DNS name (`ext.queue._DNS_NAME`, `www.`
   dropped); an entry is cleared by a ping with phase `running` on that host or an `opened` result for a job on it, and dropped after
   `NEED_ACCESS_S` = 24 h; at most 100 kept).
@@ -768,6 +770,8 @@ codes, so "IL" matches "Illinois"). More than one left means no pick: "More than
 region to your answers." without a region, "More than one place matches your city and region." with one. Never the first one.
 That context also carries `queries` (location.queries: the city, then "City, Region", then "City, Country") and, when a
 suggestion was chosen before on the page's host for one of them, `remembered: {query: option text}` (answers `place_choices`).
+The extension does not read `context.remembered` yet (`content/fill.js`) and never stores a pick it makes, so remembered
+picks are used and saved by the server runner only.
 A suggestion of only two parts ("Springfield, IL") counts for the country when no suggestion names it, and is then kept only if
 it names the region. When the city alone leaves no single suggestion, the extension types again, each time afresh: first the
 optional `context.queries` (a list of strings, in order, at most 3 tried in all; absent unless the server sends it), then
@@ -905,9 +909,12 @@ ignores one), and its answer goes with that job's next run only. Sorted by jobs 
 "remember this answer for later jobs" (checked unless sensitive; absent for a consent), and "skip this job" per job. Fields `g`
 (group key: 12 hex of a sha1), `a_<key>`, `rem_<key>`, `skip_<key>` (job ids). The POST recomputes the groups (unknown keys
 ignored); an answer that is not one of the choices is refused and named. Remembered: `add_rule(label_regex(first wording), answer,
-kind, exact=True)`, then one more rule for each other wording the resolver does not answer with it; a failed save is named in the flash ("Could
+kind, exact=True)`, then one more rule for each other wording the resolver does not answer with it, but only when no job is
+skipped for that question: with a skip the answer is not remembered (the flash says "Not remembered for later jobs because you
+skipped a job for it") and goes to the other jobs as extra rules; a failed save is named in the flash ("Could
 not save: ...") and the answer is kept for those jobs' next run instead. Not remembered (or a consent): `{match, answer, kind, exact: true}`
-extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every job of the answered groups whose stored questions
+extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every job of the answered groups, except a job
+skipped for any question of this POST (it stays in Needs you, named in the flash), whose stored questions
 are all answered now goes to `engine.requeue_answered(store, [(job id, extra rules)])` under the queueing lock: kept when it is no
 longer NEEDS_HUMAN, not interested or applied by hand, applying is off, an assist verdict in Auto mode, or it needs extra rules and
 `ext_route` is "ext" (the extension only uses saved answers); else `_send` (caps, routing, guards at take time); with no room, or the
@@ -1093,6 +1100,8 @@ the page text, so a closed posting is not detected on the extension path.
 
 Extension plan, who may submit: a plan request carrying `resumed: true` (the extension sets it for a set-aside job it runs again after a click on Allow) is filled and left for you:
 `submit_allowed` false and the reason "this job waits for you to finish it: check the form and click Submit yourself"; the re-check
-above still runs. A job you sent yourself, or one jobwatch queued, is submitted as before when every check passes. A QUEUED job is not submitted either once today's applications of other jobs (`applications_today`, minus this job's
+above still runs. So is a job that is not QUEUED and is marked `ext_fill_only` (a job auto mode would not apply to by itself,
+answered on Needs you and handed to the extension by `requeue_answered`); a QUEUED job is never held by that mark. A job you
+sent yourself, or one jobwatch queued, is submitted as before when every check passes. A QUEUED job is not submitted either once today's applications of other jobs (`applications_today`, minus this job's
 own FILLED, SUBMITTED or UNCONFIRMED row of today) reach `engine.daily_cap`: reason "today's application limit is reached: check the
 form and click Submit yourself". Review mode never submits, as before.

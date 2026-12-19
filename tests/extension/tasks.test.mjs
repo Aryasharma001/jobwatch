@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_TIMEOUT_MS, LEARN_WINDOW_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
+import { EMPTY_TIMEOUT_MS, LEARN_CLOSE_GRACE_MS, LEARN_WINDOW_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
 import { clock, fakeBrowser, fakeServer, fakeStorage } from "./_fakes.mjs";
 import { ns } from "./_ns.mjs";
 
@@ -219,6 +219,110 @@ test("iframes on origins without access are recorded and injected once access is
   assert.deepEqual(w.storage.session.data.task.blocked, []);
 });
 
+test("an Apply click that lands on another site ends the task as needs_human naming it and never runs there", async () => {
+  for (const there of ["https://apply.other-hiring.example/form/1", "https://www.linkedin.com/jobs/view/1",
+    "https://jobs.example.com:8443/apply", "https://example.com.evil.example/apply"]) {
+    const w = world();
+    const tasks = w.boot();
+    await tasks.tick();
+    const before = w.browser.calls.filter((c) => c[0] === "injectFrames").length;
+    const res = await tasks.onNavigated(100, 0, there);
+    assert.deepEqual(res.injected, [], there);
+    assert.equal(w.browser.calls.filter((c) => c[0] === "injectFrames").length, before, "nothing is injected there");
+    const last = w.server.callsOf("result").at(-1)[0];
+    assert.deepEqual([last.job_id, last.stage], [41, "needs_human"]);
+    assert.match(last.note, new RegExp(new URL(there).hostname.replace(/\./g, "\\.")));
+    assert.equal(w.storage.session.data.task, undefined);
+    assert.deepEqual(await tasks.onHello(sender(100, 0, there)), { action: "none" });
+  }
+});
+
+test("the same site, a vendor host and a frame of another site keep the task running", async () => {
+  for (const [frameId, there] of [[0, "https://careers.example.com/acme/41"], [0, "https://jobs.lever.co/acme/41/apply"],
+    [0, "https://job-boards.greenhouse.io/acme/jobs/41"], [3, "https://captcha.example.org/frame"]]) {
+    const w = world();
+    const tasks = w.boot();
+    await tasks.tick();
+    await tasks.onNavigated(100, frameId, there);
+    assert.equal(w.storage.session.data.task?.phase, "running", there);
+  }
+  const w = world();
+  const tasks = w.boot();
+  await tasks.tick();
+  assert.equal((await tasks.onHello(sender(100, 0, "https://apply.other-hiring.example/1"))).action, "none");
+  assert.equal((await tasks.onHello(sender(100, 0, JOB.url))).action, "apply");
+});
+
+test("followable: shared hosts, downgrades and other ports are other sites", () => {
+  const { followable, siteOf } = ns.denylist;
+  assert.equal(followable("https://acme.github.io/jobs", "https://evil.github.io/apply"), false);
+  assert.equal(followable("https://acme.netlify.app/jobs", "https://phish.netlify.app/apply"), false);
+  assert.equal(followable("https://acme.firm.in/jobs", "https://evil.firm.in/apply"), false);
+  assert.equal(followable("https://acme.co.uk/jobs", "https://evil.co.uk/apply"), false);
+  assert.equal(followable("https://careers.acme.com/1", "http://apply.acme.com/1"), false);
+  assert.equal(followable("https://careers.acme.com/1", "https://apply.acme.com:8443/1"), false);
+  assert.equal(followable("https://careers.acme.com/1", "https://boards.greenhouse.io.evil.example/1"), false);
+  assert.equal(followable("https://careers.acme.com/1", "https://evilgreenhouse.io/1"), false);
+  assert.equal(followable("https://careers.acme.com/1", "https://apply.acme.com/1"), true);
+  assert.equal(followable("https://acme.github.io/jobs", "https://acme.github.io/jobs/apply"), true);
+  assert.equal(followable("https://careers.acme.co.uk/1", "https://apply.acme.co.uk/1"), true);
+  assert.equal(followable("https://careers.acme.com/1", "https://jobs.ashbyhq.com/acme/1"), true);
+  assert.equal(siteOf("a.b.acme.com"), "acme.com");
+});
+
+test("followable: two tenants of a multi-tenant job or site host are two sites; the supported vendors still follow", () => {
+  const { followable } = ns.denylist;
+  for (const host of ["myworkdayjobs.com", "sharepoint.com", "wordpress.com", "zohorecruit.com", "zohorecruit.in", "bamboohr.com",
+    "breezy.hr", "personio.de", "personio.com", "teamtailor.com", "smartrecruiters.com", "jobvite.com", "icims.com", "taleo.net",
+    "successfactors.com", "oraclecloud.com", "ultipro.com", "paylocity.com", "applytojob.com", "jazz.co"]) {
+    assert.equal(followable(`https://acme.${host}/jobs`, `https://evil.${host}/apply`), false, host);
+    assert.equal(followable(`https://acme.${host}/jobs`, `https://acme.${host}/jobs/apply`), true, host);
+  }
+  for (const to of ["https://boards.greenhouse.io/acme/jobs/1", "https://job-boards.greenhouse.io/acme/jobs/1", "https://jobs.lever.co/acme/1",
+    "https://jobs.ashbyhq.com/acme/1", "https://apply.workable.com/acme/j/1", "https://acme.recruitee.com/o/x"]) {
+    assert.equal(followable("https://acme.myworkdayjobs.com/jobs", to), true, to);
+  }
+});
+
+test("followable: every hosted name is its own site, and odd characters are refused before parsing", () => {
+  const { followable, siteOf } = ns.denylist;
+  for (const s of ["amazonaws.com", "s3.amazonaws.com", "s3.us-east-1.amazonaws.com", "notion.site", "webflow.io",
+    "cloudfront.net", "appspot.com", "uc.r.appspot.com", "azurestaticapps.net", "2.azurestaticapps.net", "vercel.app", "now.sh",
+    "ghost.io", "carrd.co", "glitch.me", "repl.co", "surge.sh", "fly.dev", "railway.app", "up.railway.app"]) {
+    assert.equal(followable(`https://acme.${s}/jobs`, `https://evil.${s}/apply`), false, s);
+    assert.equal(followable(`https://acme.${s}/jobs`, `https://acme.${s}/jobs/apply`), true, s);
+    assert.equal(siteOf(`acme.${s}`), `acme.${s}`, s);
+  }
+  const here = "https://boards.greenhouse.io/acme/jobs/1";
+  for (const there of ["https://evil.example\\@boards.greenhouse.io/", "https://boards.greenhouse.io\\evil",
+    "https://jobs.lever.co\n/acme/1", "https://jobs.lever.co/acme/1\t", "https://jobs.lever.co\r/acme",
+    "https://jobs.lever.co/\u0000acme", "https://jobs.lever.co/acme\u007f", "https://jobs.lever.co\u001b/acme"]) {
+    assert.equal(followable(here, there), false, JSON.stringify(there));
+  }
+  assert.equal(followable("https://careers.acme.com/1\n", "https://careers.acme.com/2"), false);
+  assert.equal(followable("https://careers.acme.co.uk/1", "https://apply.acme.co.uk/2"), true);
+});
+
+test("status says whether every https site is allowed, so the popup can offer that one click", async () => {
+  const w = world({ job: null });
+  const tasks = w.boot();
+  assert.equal((await tasks.status()).allSites, false);
+  w.browser.grant("https://*/*");
+  assert.equal((await tasks.status()).allSites, true);
+});
+
+test("a frame of another site is not offered for Allow while the page's own form is being filled", async () => {
+  const frameOrigin = "https://captcha.example.org/*";
+  const w = world({ frames: [{ frameId: 0, origin: ORIGIN }, { frameId: 3, origin: frameOrigin }] });
+  const tasks = w.boot();
+  await tasks.tick();
+  await tasks.onNavigated(100, 0, JOB.url);
+  await tasks.onHello(sender(100, 0));
+  assert.deepEqual((await tasks.status()).task.blocked, []);
+  await tasks.onReport(sender(100, 0), cleanReport({ stage: "empty" }));
+  assert.deepEqual((await tasks.status()).task.blocked, [frameOrigin], "with no form of its own the page may hold it in that frame");
+});
+
 test("results that fail to send are kept in an outbox and flushed on the next tick", async () => {
   let down = true;
   const w = world({ serverOverrides: { result: () => { if (down) throw Object.assign(new Error("offline"), { code: "offline" }); return { ok: true }; } } });
@@ -307,7 +411,7 @@ test("the learning window closes with time, with the tab, and never opens after 
   await t2.tick();
   await t2.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
   await t2.onTabRemoved(100);
-  assert.equal(w2.storage.session.data.learn, undefined);
+  w2.c.advance(LEARN_CLOSE_GRACE_MS + 1);
   assert.deepEqual(await t2.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
 
   const w3 = world();

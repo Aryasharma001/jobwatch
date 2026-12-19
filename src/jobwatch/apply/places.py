@@ -84,9 +84,16 @@ _REGION_TABLE = {
              "CH Chandigarh",
     "australia": "NSW New South Wales|VIC Victoria|QLD Queensland|WA Western Australia|SA South Australia|TAS Tasmania|"
                  "ACT Australian Capital Territory|NT Northern Territory",
+    "germany": "BW Baden-Württemberg|BY Bavaria|BE Berlin|BB Brandenburg|HB Bremen|HH Hamburg|HE Hesse|"
+               "MV Mecklenburg-Vorpommern|NI Lower Saxony|NW North Rhine-Westphalia|RP Rhineland-Palatinate|SL Saarland|"
+               "SN Saxony|ST Saxony-Anhalt|SH Schleswig-Holstein|TH Thuringia",
 }
 _REGION_ALIASES = {"quebec": ("québec",), "odisha": ("orissa",), "delhi": ("new delhi", "nct of delhi"),
-                   "district of columbia": ("washington d c", "washington dc")}
+                   "district of columbia": ("washington d c", "washington dc"),
+                   "bavaria": ("bayern",), "hesse": ("hessen",), "mecklenburg-vorpommern": ("mecklenburg-western pomerania",),
+                   "lower saxony": ("niedersachsen",), "north rhine-westphalia": ("nordrhein-westfalen",),
+                   "rhineland-palatinate": ("rheinland-pfalz",), "saxony": ("sachsen",), "saxony-anhalt": ("sachsen-anhalt",),
+                   "thuringia": ("thüringen",)}
 
 
 @dataclass(frozen=True)
@@ -101,7 +108,7 @@ REGIONS: Dict[str, Region] = {}
 for _c, _rows in _REGION_TABLE.items():
     for _row in _rows.split("|"):
         _code, _name = _row.split(" ", 1)
-        _id = ("in" if _c == "india" else "ca" if _c == "canada" else "au" if _c == "australia" else _c) + "-" + _code.lower()
+        _id = {"india": "in", "canada": "ca", "australia": "au", "germany": "de"}.get(_c, _c) + "-" + _code.lower()
         REGIONS[_id] = Region(_id, _name, _code, _c)
 
 
@@ -390,3 +397,12 @@ def pay_lines(text: object) -> Tuple[Dict[str, str], List[str]]:
         out[code] = amount
     return out, bad
 
+
+# ---------------------------------------------------------------------------------------------------------- dialling codes
+DIAL_CODES: Dict[str, str] = dict(x.split("=") for x in (
+    "us=1|canada=1|uk=44|india=91|germany=49|france=33|spain=34|italy=39|netherlands=31|ireland=353|poland=48|portugal=351|"
+    "sweden=46|switzerland=41|australia=61|new zealand=64|singapore=65|japan=81|korea=82|china=86|hong kong=852|israel=972|"
+    "uae=971|saudi arabia=966|brazil=55|mexico=52|argentina=54|colombia=57|chile=56|philippines=63|indonesia=62|malaysia=60|"
+    "vietnam=84|thailand=66|taiwan=886|turkey=90|romania=40|ukraine=380|egypt=20|nigeria=234|south africa=27|kenya=254|"
+    "pakistan=92|bangladesh=880|sri lanka=94|austria=43|belgium=32|denmark=45|finland=358|norway=47|greece=30|hungary=36|"
+    "czechia=420|nepal=977").split("|"))

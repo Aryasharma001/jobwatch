@@ -57,6 +57,10 @@ _LABELS = {
     "remoteok": "Remote OK", "workingnomads": "Working Nomads", "himalayas": "Himalayas", "jobicy": "Jobicy",
     "arbeitnow": "Arbeitnow", "remotive": "Remotive",
 }
+# The domains of the application pages (ext.queue.offer_url) of every vendor that applies or fills by itself. The extension
+# holds access to them from install (manifest host_permissions, kept equal to extension_host_patterns() by a test).
+EXTENSION_HOSTS = {"ashby": ("ashbyhq.com",), "greenhouse": ("greenhouse.io",), "lever": ("lever.co",),
+                   "recruitee": ("recruitee.com",), "workable": ("workable.com",)}
 
 
 @dataclass(frozen=True)
@@ -183,6 +187,13 @@ def site_levels() -> List[SiteRow]:
     rows += _stop_rows()
     rows.append(_never_row())
     return sorted(rows, key=lambda r: (LEVELS.index(r.level), r.label.lower()))
+
+
+def extension_host_patterns() -> List[str]:
+    """The extension's install-time host permissions after 127.0.0.1: `https://*.<domain>/*` for the vendors that apply or fill
+    by themselves. A KeyError means such a vendor has no EXTENSION_HOSTS entry yet."""
+    keys = sorted(k for r in site_levels() if r.level in (APPLIES, FILLS) for k in r.sources)
+    return ["https://*.%s/*" % d for k in keys for d in EXTENSION_HOSTS[k]]
 
 
 def level_counts(rows: Iterable[SiteRow]) -> Dict[str, int]:

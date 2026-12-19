@@ -25,6 +25,17 @@
   const LOCATION_LABEL = /^(?:current |your |preferred )?(?:location|city|town)\b/i;
   const LOCATION_KEY = /(?:^|[^a-z])(?:location|city)(?:[^a-z]|$)/i;
   const LOCATION_AUTOCOMPLETE = /\b(?:address-level[12]|street-address|address-line\d)\b/i;
+  const EXAMPLE_TEXT = /^\s*(?:e\.?\s?g\b\.?|ex(?:ample)?\s*[:.]|for example\b|i\.e\.)/i;
+  const AUTOCOMPLETE_LABELS = {
+    "given-name": "First name", "additional-name": "Middle name", "family-name": "Last name", name: "Full name", email: "Email",
+    tel: "Phone", "tel-national": "Phone", organization: "Company", "organization-title": "Job title", "street-address": "Address",
+    "address-line1": "Address", "address-level1": "State or region", "address-level2": "City", "postal-code": "Postal code",
+    country: "Country", "country-name": "Country", url: "Website",
+  };
+  const COMMON_TOKEN_SHARE = 0.85;
+  const COMMON_TOKEN_MIN_FIELDS = 4;
+  const MAX_TEXT_BEFORE = 80;
+  const MAX_SHADOW_ROOTS = 50;
   const probed = new WeakMap();
 
   const tag = (el) => String(el?.tagName ?? "").toLowerCase();
@@ -223,6 +234,57 @@
     return ok ? kids : null;
   }
 
+  const nameTokens = (s) => String(s ?? "").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").toLowerCase().split(/[^\p{L}]+/u).filter((t) => t.length > 1);
+
+  // Tokens that nearly every field's name or id carries ("applicant", "answers", "attributes") say nothing about any one field.
+  function commonTokens(order) {
+    const sets = order.filter(({ el }) => ["input", "select", "textarea"].includes(tag(el)) && !isHiddenInput(el) && (attr(el, "name") || attr(el, "id")))
+      .map(({ el }) => new Set([...nameTokens(attr(el, "name")), ...nameTokens(attr(el, "id"))]));
+    if (sets.length < COMMON_TOKEN_MIN_FIELDS) return new Set();
+    const counts = new Map();
+    for (const set of sets) for (const t of set) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return new Set([...counts].filter(([, n]) => n / sets.length >= COMMON_TOKEN_SHARE).map(([t]) => t));
+  }
+
+  function nameLabel(el, common) {
+    for (const source of [attr(el, "name"), attr(el, "id")]) {
+      const words = nameTokens(source).filter((t) => !common.has(t));
+      if (words.length) return `${words[0][0].toUpperCase()}${words.join(" ").slice(1)}`;
+    }
+    return "";
+  }
+
+  function autocompleteLabel(el) {
+    return AUTOCOMPLETE_LABELS[String(attr(el, "autocomplete")).toLowerCase().trim().split(/\s+/).pop()] ?? "";
+  }
+
+  const usefulPlaceholder = (text) => (EXAMPLE_TEXT.test(text) ? "" : text);
+
+  // Wording the page put right before the field with no label element: text in the same parent, or the table cell to its left.
+  function textBefore(el) {
+    const parent = el.parentElement;
+    if (!parent) return "";
+    const nodes = parent.childNodes;
+    let out = "";
+    for (let i = [...nodes].indexOf(el) - 1; i >= 0; i--) {
+      const n = nodes[i];
+      if (n.nodeType === 3) out = `${n.textContent} ${out}`;
+      else if (n.nodeType === 1) {
+        if (CONTROL_TAGS.has(tag(n)) || tag(n) === "br" || containsControl(n, new Set())) break;
+        out = `${textOf(n)} ${out}`;
+      }
+    }
+    let text = collapse(out);
+    if (!text) {
+      const cell = closest(parent, (n) => tag(n) === "td");
+      const row = cell?.parentElement;
+      const cells = row ? [...row.children] : [];
+      const prev = cells[cells.indexOf(cell) - 1];
+      if (prev && ["td", "th"].includes(tag(prev)) && !containsControl(prev, new Set()) && !containsControl(cell, new Set([el]))) text = textOf(prev);
+    }
+    return text.length <= MAX_TEXT_BEFORE ? text : "";
+  }
+
   function sectionOf(el) {
     for (let node = el; node.parentElement; node = node.parentElement) {
       const siblings = [...node.parentElement.children];
@@ -238,6 +300,7 @@
     const byId = new Map();
     const labelsFor = new Map();
     const order = [];
+    let shadows = 0;
     const visit = (el, path) => {
       const t = tag(el);
       const id = attr(el, "id");
@@ -246,6 +309,11 @@
       order.push({ el, path });
       if (SKIP_TEXT_TAGS.has(t)) return;
       [...el.children].forEach((child, i) => visit(child, path ? `${path}.${i}` : String(i)));
+      // Fields inside web components live in their open shadow roots, within the same bound the CAPTCHA check uses.
+      if (el.shadowRoot?.children && shadows < MAX_SHADOW_ROOTS) {
+        shadows++;
+        [...el.shadowRoot.children].forEach((child, i) => visit(child, `${path}.s${i}`));
+      }
     };
     visit(root, "");
     return { byId, labelsFor, order };
@@ -282,6 +350,7 @@
     const taken = new Set();
     const grouped = new Set();
     const groups = inputGroups(ctx.order);
+    const common = commonTokens(ctx.order);
 
     const push = (cls, info) => {
       const first = info.members[0];
@@ -332,7 +401,7 @@
       }
       if (!["input", "select", "textarea"].includes(t) || has(el, "disabled")) continue;
       const type = String(attr(el, "type") || "text").toLowerCase();
-      if (t === "input" && !isFillableInputType(type)) continue;
+      if (t === "input" && (!isFillableInputType(type) || type === "password")) continue;
 
       const members = (type === "radio" || type === "checkbox") && t === "input" && attr(el, "name") ? groups.get(`${type}:${attr(el, "name")}`) : null;
       if (members && (members.length > 1 || type === "radio")) {
@@ -365,8 +434,10 @@
       const cls = classify({ tag: t, type, role: typeahead ? "combobox" : attr(el, "role"), ariaAutocomplete: attr(el, "aria-autocomplete"), multiple, hasOptions: comboOptions.length > 0 });
       const labelText = s.for || s.wrap || s.labels;
       let options = t === "select" ? selectOptions(el) : comboOptions.map((x) => ({ value: x, text: x }));
-      let label = firstNonEmpty(labelText, s.labelledby, s.ariaLabel, s.nearby, s.placeholder, cls.kind === "checkbox" ? "" : s.legend, attr(el, "name"));
-      const questionTexts = [];
+      const pageLabel = firstNonEmpty(labelText, s.labelledby, s.ariaLabel, s.nearby, usefulPlaceholder(s.placeholder), cls.kind === "checkbox" ? "" : s.legend);
+      const before = pageLabel ? "" : textBefore(el);
+      let label = pageLabel || firstNonEmpty(before, autocompleteLabel(el), nameLabel(el, common));
+      const questionTexts = before ? [before] : [];
       if (cls.kind === "checkbox" && isGenericTick(label)) {
         questionTexts.push(ownLegend([el]), nearbyLabel(el));
         const question = firstNonEmpty(...questionTexts, sectionOf(el));

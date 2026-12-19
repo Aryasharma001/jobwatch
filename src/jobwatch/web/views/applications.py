@@ -45,6 +45,7 @@ class ApplicationsVM:
     submitted_week: int = 0
     next_url: str = "/applications"                 # where the row actions return to (this exact list)
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
+    status_line: str = ""           # why the apply queue is not moving (engine.queue_blockers), "" when nothing holds it
 
 
 def _fit(r: AppRow) -> Union[Markup, str]:
@@ -108,6 +109,7 @@ def _empty(vm: ApplicationsVM) -> Markup:
 def render(ctx: Ctx, vm: ApplicationsVM) -> Markup:
     csv = link_button("/applications.csv", "Download CSV", icon_name="download", palette="Download applications as CSV")
     table = ledger(COLUMNS, [_row(ctx, r, vm.next_url) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
+    status = el("p", vm.status_line, class_="note", id="apps-status") if vm.status_line else None
     body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]), health_banner(vm.ext_health),
-                 _filters(vm), el("div", table, class_="apps")])
+                 status, _filters(vm), el("div", table, class_="apps")])
     return shell.document(ctx, "Applications", body, active="/applications", heading=False)

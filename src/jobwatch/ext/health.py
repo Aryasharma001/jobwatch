@@ -202,6 +202,11 @@ def health(store, now: float) -> Dict[str, Any]:
                 "text": "Extension needs site access for %s: click Allow in its popup or side panel" % (host or "a job site")}
     if fresh and phase == "running":
         return {"state": "filling", "text": "Extension is filling %s" % (host or "a job form"), "banner": True}
+    hosts = sorted(need_access(store, now)) if fresh and phase in ("idle", "") else []
+    if hosts:
+        return {"state": "access", "banner": True,
+                "text": "Jobs on %s wait in Needs you for site access: click Allow all job sites (or Allow) in the extension's "
+                        "popup and it runs them again" % ", ".join(hosts[:3])}
     if waiting and fresh and phase == "paused":
         return {"state": "paused", "banner": True,
                 "text": "The extension is paused: open its popup and clear Pause to start the waiting jobs"}

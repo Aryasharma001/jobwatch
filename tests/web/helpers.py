@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -108,16 +109,21 @@ class FakeApply:
     def save_answers(self, a):
         self.answers = dict(a)
 
-    def add_rule(self, match, answer, kind_hint=None):
+    def add_rule(self, match, answer, kind_hint=None, options=None, exact=False):
         self.rules_added.append((match, answer, kind_hint))
-        self.answers.setdefault("rules", []).append({"match": match, "answer": answer})
+        self.answers.setdefault("rules", []).append(dict({"match": match, "answer": answer}, **({"exact": True} if exact else {})))
 
     def add_pending(self, candidates):
-        self.answers.setdefault("pending_rules", [])
-        seen = {(c["match"], c.get("kind"), tuple(c.get("options") or ())) for c in self.answers["pending_rules"]}
-        fresh = [c for c in candidates if (c["match"], c.get("kind"), tuple(c.get("options") or ())) not in seen]
-        self.answers["pending_rules"].extend(fresh)
-        return len(fresh)
+        pending, rules = self.answers.setdefault("pending_rules", []), self.answers.setdefault("rules", [])
+        sig = lambda c: (c.get("match"), c.get("kind"), tuple(c.get("options") or ()))  # noqa: E731
+        seen, ruled, taken = {sig(c) for c in pending}, {sig(r) for r in rules}, 0
+        for c in candidates:
+            if sig(c) in seen or (not c.get("pending") and sig(c) in ruled):
+                continue
+            seen.add(sig(c))
+            (pending if c.get("pending") else rules).append({k: v for k, v in c.items() if k != "pending"})
+            taken += 1
+        return taken
 
     def resolve_pending(self, index, approve):
         pending = self.answers.get("pending_rules") or []
@@ -157,6 +163,9 @@ class Base(unittest.TestCase):
         self.src, self.apply, self.match = FakeSources(), FakeApply(), FakeMatching()
         self._saved = (engine.sources, engine.matching, engine.apply_api)
         engine.sources, engine.matching, engine.apply_api = (lambda: self.src), (lambda: self.match), (lambda: self.apply)
+        browser = mock.patch.object(engine, "browser_missing", return_value=False)
+        browser.start()
+        self.addCleanup(browser.stop)
         engine.APPLY.wait_idle(5)
 
     def tearDown(self):

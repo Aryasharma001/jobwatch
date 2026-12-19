@@ -211,6 +211,8 @@ def learn(app: Any, st: State, req: "_ExtReq") -> Resp:
         return _err(400, str(e))
     add = getattr(engine.apply_api(), "add_pending", None)
     queued = add(found) if add is not None and found else 0
+    if queued:
+        app.plan_cache.clear()
     return _json({"queued": queued, "skipped": sum(skipped.values()) + len(found) - queued})
 
 

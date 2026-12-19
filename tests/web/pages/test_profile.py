@@ -227,5 +227,34 @@ class ProfileFlow(WebBase):
             self.assertEqual(self.post(path, {"yoe": "3", "action": "mode"}, token=False)[0], 403, path)
 
 
+class RememberedAnswers(WebBase):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(webapp, "domain_taxonomy", lambda: (tuple(LABELS), dict(LABELS)))
+        p.start()
+        self.addCleanup(p.stop)
+        self.apply.answers["rules"] = [
+            {"match": re.escape("do you have a valid driving licence?"), "answer": True, "kind": "bool"},
+            {"match": "shift", "answer": "Day"},
+            {"match": re.escape("github url"), "answer": "https://example.com/test-user", "kind": "text",
+             "label": "GitHub URL", "company": "Acme Corp", "learned": "2026-12-13"}]
+
+    def test_the_list_shows_each_question_in_words_and_can_forget_one(self):
+        body = self.get("/profile")[2]
+        assert_clean_page(body)
+        self.assertIn("do you have a valid driving licence?", body)
+        self.assertNotIn('rules__match">do\\ you', body)
+        self.assertIn('rules__match">shift<', body)
+        self.assertIn("learned from your typing at Acme Corp", body)
+        self.assertIn('action="/answers/rules/2/delete"', body)
+        s, h, _ = self.post("/answers/rules/2/delete", {"match": re.escape("github url"), "next": "/profile#rules"})
+        self.assertEqual((s, h["Location"]), (303, "/profile#rules"))
+        self.assertEqual([r["match"] for r in self.apply.answers["rules"]], [re.escape("do you have a valid driving licence?"), "shift"])
+        self.post("/answers/rules/0/delete", {"match": "shift"})
+        self.assertEqual(len(self.apply.answers["rules"]), 2)
+        self.assertEqual(self.app._flash[1], "info")
+        self.assertEqual(self.post("/answers/rules/0/delete", {"match": "x"}, token=False)[0], 403)
+
+
 if __name__ == "__main__":
     unittest.main()

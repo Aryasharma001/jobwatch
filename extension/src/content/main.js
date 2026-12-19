@@ -22,7 +22,7 @@
     },
     report: (r) => chrome.runtime.sendMessage({ type: MSG.REPORT, ...r }),
     harvestHits: (r) => chrome.runtime.sendMessage({ type: MSG.HARVEST_HITS, ...r }),
-    learn: (answers) => chrome.runtime.sendMessage({ type: MSG.LEARN, answers }),
+    learn: (answers, draft = false) => chrome.runtime.sendMessage({ type: MSG.LEARN, answers, ...(draft ? { draft: true } : {}) }),
   };
 
   let applying = false;

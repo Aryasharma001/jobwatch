@@ -13,7 +13,7 @@ from jobwatch.apply.forms import Question
 from jobwatch.apply.resolver import Fill
 from jobwatch.models import Job
 from tests.apply._common import HomeTestCase
-from tests.apply.fakes import FakeClock, FakePage, FakePlaywright, PWTimeout, StrictModeViolation
+from tests.apply.fakes import FakeClock, FakeLocator, FakePage, FakePlaywright, PWTimeout, StrictModeViolation
 
 SUCCESS_WORDS = r"(?i)thank you|application|submitted|received"
 YN = ["Yes", "No"]
@@ -129,7 +129,7 @@ class GreenhouseRunTests(RunnerBase):
         self.prepare()
         status, got = self.run_recorded(auto_submit=True)
         self.assertEqual(status, ("SUBMITTED", "auto-submitted"))
-        self.assertEqual([k for k, _ in got], ["opened", "answers", "confirmation"])
+        self.assertEqual([k for k, _ in got], ["opened", "answers", "submitting", "confirmation"])
         self.assertEqual(got[0][1], {"url": "http://local/job"})
         rows = {r["label"]: r for r in got[1][1]}
         self.assertEqual((rows["First Name"]["answer"], rows["First Name"]["filled"], rows["First Name"]["verified"]), ("Test", True, True))
@@ -137,7 +137,8 @@ class GreenhouseRunTests(RunnerBase):
         self.assertNotIn("/", rows["Resume/CV"]["answer"])
         self.assertTrue(rows["What do you identify as?"]["sensitive"])
         self.assertEqual(rows["What do you identify as?"]["answer"], "")
-        proof = got[2][1]
+        self.assertEqual(got[2][1], {"url": "http://local/job"})
+        proof = got[3][1]
         self.assertRegex(proof["text"], SUCCESS_WORDS)
         self.assertTrue(proof["url"])
 
@@ -151,9 +152,60 @@ class GreenhouseRunTests(RunnerBase):
         self.prepare()
 
         def boom(kind, data):
-            raise RuntimeError("log is down")
+            if kind != "submitting":
+                raise RuntimeError("log is down")
         self.assertEqual(runner.run_apply(self.job, self.ans, auto_submit=True, on_event=lambda *a: None, on_record=boom),
                          ("SUBMITTED", "auto-submitted"))
+
+    def test_a_feed_that_cannot_store_the_submitting_mark_stops_before_submit(self):
+        self.prepare()
+
+        def boom(kind, data):
+            raise RuntimeError("log is down")
+        status, _note = runner.run_apply(self.job, self.ans, auto_submit=True, on_event=lambda *a: None, on_record=boom)
+        self.assertEqual((status, self.page.submits), ("NEEDS_HUMAN", 0))
+
+    def covered_submit(self, error):
+        real = FakeLocator.click
+
+        def click(loc, **kw):
+            n = loc._one()
+            if n.tag == "button" and runner.SUBMIT_RE.search(n.text()):
+                raise error
+            return real(loc, **kw)
+        p = mock.patch.object(FakeLocator, "click", click)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_submit_button_that_cannot_be_clicked_goes_to_needs_you_and_says_nothing_was_sent(self):
+        self.prepare()
+        self.covered_submit(PWTimeout("element is covered by another element"))
+        status, got = self.run_recorded(auto_submit=True)
+        self.assertEqual(status, ("NEEDS_HUMAN", runner.SUBMIT_NOT_CLICKED_NOTE))
+        self.assertIn("Submit could not be clicked: finish it yourself", status[1])
+        self.assertEqual(self.page.submits, 0)
+        self.assertIn("submitting", [k for k, _ in got])
+
+    def test_any_other_click_error_is_judged_like_a_timeout_never_a_retryable_error(self):
+        self.prepare()
+        self.covered_submit(RuntimeError("Error: element is not attached to the DOM"))
+        status, _got = self.run_recorded(auto_submit=True)
+        self.assertEqual(status, ("NEEDS_HUMAN", runner.SUBMIT_NOT_CLICKED_NOTE))
+        self.assertEqual(self.page.submits, 0)
+
+    def test_a_stop_set_during_the_last_check_is_never_submitted(self):
+        self.prepare()
+        stop = []
+
+        def pre_submit(text):
+            stop.append(True)
+            return None
+        got = []
+        status = runner.run_apply(self.job, self.ans, auto_submit=True, on_event=lambda *a: None, should_stop=lambda: bool(stop),
+                                  on_record=lambda kind, data: got.append(kind), pre_submit=pre_submit)
+        self.assertEqual(status, ("ERROR", runner.STOPPED_NOTE))
+        self.assertEqual(self.page.submits, 0)
+        self.assertNotIn("submitting", got)
 
     def test_assisted_mode_never_clicks_submit_itself(self):
         self.prepare()
@@ -511,6 +563,58 @@ class AshbyFillOneTests(HomeTestCase):
         self.assertEqual(self.page.shown_value(sid), "1 month")
         with self.assertRaises(Exception):
             self.fill(kind="select", name=sid, value="Never", option="Never")
+
+
+class ActionTimeoutTests(RunnerBase):
+    ACTIONS = ("click", "fill", "press_sequentially", "check", "uncheck", "select_option", "set_input_files", "input_value",
+               "is_checked", "evaluate", "inner_text")
+
+    def record_timeouts(self):
+        seen = []
+        for name in self.ACTIONS:
+            real = getattr(FakeLocator, name)
+
+            def wrapped(loc, *a, _real=real, _name=name, **kw):
+                seen.append((_name, kw.get("timeout")))
+                return _real(loc, *a, **kw)
+
+            p = mock.patch.object(FakeLocator, name, wrapped)
+            p.start()
+            self.addCleanup(p.stop)
+        return seen
+
+    def test_the_default_is_one_short_constant(self):
+        self.assertEqual(runner.ACTION_TIMEOUT_MS, 8000)
+
+    def test_every_locator_action_gets_the_short_timeout(self):
+        for html, questions in (("greenhouse_form.html", gh_questions()), ("ashby_form.html", ashby_questions())):
+            with self.subTest(html=html):
+                self.html = html
+                self.prepare(questions=questions)
+                seen = self.record_timeouts()
+                with mock.patch.object(runner, "ACTION_TIMEOUT_MS", 1234):
+                    self.assertEqual(self.run_it(auto_submit=True), ("SUBMITTED", "auto-submitted"))
+                self.assertTrue(seen)
+                self.assertEqual({name for name, t in seen if t != 1234}, set(), seen)
+
+    def test_a_field_that_cannot_be_reached_fails_fast_and_keeps_its_two_attempts(self):
+        self.prepare()
+        waits = []
+        real = FakeLocator.fill
+
+        def stuck(loc, value, **kw):
+            if loc._one().attrs.get("id") == "first_name":
+                waits.append(kw.get("timeout", 30000) / 1000)
+                self.clock.sleep(waits[-1])
+                raise PWTimeout("element is not stable")
+            return real(loc, value, **kw)
+
+        with mock.patch.object(FakeLocator, "fill", stuck):
+            status, note = self.run_it(auto_submit=True)
+        self.assertEqual(status, "NEEDS_HUMAN")
+        self.assertIn("First Name", note)
+        self.assertEqual(waits, [8.0, 8.0])
+        self.assertEqual(self.page.submits, 0)
 
 
 class ShouldStopTests(RunnerBase):

@@ -222,6 +222,20 @@ class NeedsRoutesTest(WebBase):
         self.assertIs(added[re.escape("over 18")], True)
         self.assertEqual(self.app._flash[1], "ok")
 
+    def test_an_answer_that_could_not_be_remembered_is_said_so(self):
+        jid = self.need()
+
+        def broken(*_a, **_k):
+            raise OSError("disk full")
+        self.apply.add_rule = broken
+        s, _h, _ = self.post("/needs-you/%d" % jid, {"n": "1", "label_0": "Notice period?", "kind_0": "text", "q_0": "30 days",
+                                                     "remember_0": "1"})
+        self.assertEqual(s, 303)
+        engine.APPLY.wait_idle(10)
+        self.assertEqual(self.app._flash[1], "warn")
+        self.assertIn("1 answer(s) could not be saved for later jobs.", self.app._flash[0])
+        self.assertEqual(self.apply.runs[0]["rules"][0]["answer"], "30 days")
+
     def test_unknown_job_and_missing_token(self):
         self.assertEqual(self.post("/needs-you/99999")[0], 404)
         jid = self.need()
@@ -298,6 +312,27 @@ class LearnedAnswersTest(WebBase):
         assert_clean_page(body)
         assert_no_injection(body)
         self.assertNotIn(HOSTILE, body)
+
+
+class FollowUpsAreNeverRememberedTest(WebBase):
+    """A generic follow-up ("If yes, please explain") depends on the question before it: its answer goes with this job only."""
+
+    def test_the_form_offers_no_remember_box_and_a_ticked_one_saves_nothing(self):
+        jid = self.add_job(1, "Backend Engineer")
+        self.store.set_application(jid, "NEEDS_HUMAN", "missing: If yes, please explain [unknown question]")
+        self.apply.missing = [Q("If yes, please explain", "text"), Q("Notice period", "text")]
+        fields = form_fields(self.get("/needs-you")[2], "/needs-you/%d" % jid)
+        self.assertEqual([k for k in fields if k.startswith("remember_")], ["remember_1"])
+        self.apply.missing = []
+        s, _h, _ = self.post("/needs-you/%d" % jid, {"n": "2", "label_0": "If yes, please explain", "kind_0": "text",
+                                                     "q_0": "I was a contractor", "remember_0": "1", "label_1": "Notice period",
+                                                     "kind_1": "text", "q_1": "30 days", "remember_1": "1"})
+        self.assertEqual(s, 303)
+        engine.APPLY.wait_idle(10)
+        self.assertEqual([m for m, _a, _k in self.apply.rules_added], [re.escape("notice period")])
+        sent = [r for r in self.apply.runs[0]["rules"] if r.get("answer") == "I was a contractor"]
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["exact"])
 
 
 if __name__ == "__main__":

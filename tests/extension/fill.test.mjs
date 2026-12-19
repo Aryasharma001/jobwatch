@@ -577,3 +577,93 @@ test("applyAction routes by field kind", async () => {
   assert.equal(res.status, "filled");
   assert.equal(consent.doc.getElementById("gdpr").checked, true);
 });
+
+async function pickPlace(towns, context) {
+  const { doc, dom, entry } = townForm(towns);
+  const res = await fillCombobox(entry, context.city, makeEnv(doc), dom, context);
+  return res.status === "filled" ? comboDisplay(doc.getElementById("candidate-location")) : "";
+}
+
+test("location: a lone suggestion naming another country, its state, or nothing of the profile's region is never clicked", async () => {
+  const UK = { city: "London", region: "", country: "United Kingdom" };
+  for (const [towns, context] of [
+    [["London, ON, Canada"], UK],
+    [["London, Ontario"], { ...UK, region: "England" }],
+    [["Melbourne, FL"], { city: "Melbourne", region: "Victoria", country: "Australia" }],
+    [["Melbourne, FL, USA"], { city: "Melbourne", region: "Victoria", country: "Australia" }],
+    [["Newcastle, NSW", "Newcastle upon Tyne, England"], { city: "Newcastle", region: "", country: "United Kingdom" }],
+    [["Hyderabad, Sindh, Pakistan"], { city: "Hyderabad", region: "Telangana", country: "India" }],
+    [["Hyderabad, Sindh, PK"], { city: "Hyderabad", region: "", country: "India" }],
+    [["Hyderabad, Sindh"], { city: "Hyderabad", region: "Telangana", country: "India" }],
+    [["Newcastle, Tyne and Wear"], { city: "Newcastle", region: "New South Wales", country: "Australia" }],
+    [["Birmingham, West Midlands"], { city: "Birmingham", region: "Alabama", country: "United States" }],
+    [["Birmingham, AL", "Birmingham, West Midlands"], { city: "Birmingham", region: "Alabama", country: "United States" }],
+  ]) assert.equal(await pickPlace(towns, context), "", JSON.stringify([towns, context]));
+});
+
+test("location: a lone suggestion in the person's own country or region is still taken", async () => {
+  for (const [towns, context] of [
+    [["Toronto, ON, Canada"], { city: "Toronto", region: "", country: "Canada" }],
+    [["Toronto, ON, CA"], { city: "Toronto", region: "Ontario", country: "Canada" }],
+    [["Pune"], { city: "Pune", region: "Maharashtra", country: "India" }],
+    [["Belfast, Northern Ireland"], { city: "Belfast", region: "", country: "United Kingdom" }],
+    [["Birmingham, West Midlands"], { city: "Birmingham", region: "", country: "United Kingdom" }],
+    [["Hyderabad, Pakistan", "Hyderabad, Telangana, IN"], { city: "Hyderabad", region: "", country: "India" }],
+  ]) assert.equal(await pickPlace(towns, context), towns.at(-1), JSON.stringify([towns, context]));
+});
+
+test("location: with no region, a lone suggestion must name the country or one of its known regions", async () => {
+  for (const [towns, context] of [
+    [["Hyderabad, Sindh"], { city: "Hyderabad", region: "", country: "India" }],
+    [["Cambridge, Waikato"], { city: "Cambridge", region: "", country: "United Kingdom" }],
+    [["Hamilton, Waikato"], { city: "Hamilton", region: "", country: "Canada" }],
+    [["Hamilton, Bermuda"], { city: "Hamilton", region: "", country: "Canada" }],
+    [["Paris, Île-de-France"], { city: "Paris", region: "", country: "United States" }],
+    [["Kochi, Kochi"], { city: "Kochi", region: "", country: "India" }],
+    [["Glasgow, England"], { city: "Glasgow", region: "Scotland", country: "United Kingdom" }],
+    [["Cardiff, Scotland"], { city: "Cardiff", region: "Wales", country: "United Kingdom" }],
+    [["Frankfurt (Oder), Brandenburg, Germany"], { city: "Frankfurt", region: "", country: "Germany" }],
+    [["Frankfurt am Main, Brandenburg, Germany"], { city: "Frankfurt", region: "Hesse", country: "Germany" }],
+  ]) assert.equal(await pickPlace(towns, context), "", JSON.stringify([towns, context]));
+  for (const [towns, context] of [
+    [["Hyderabad, TS, IN"], { city: "Hyderabad", region: "", country: "India" }],
+    [["Portland, Oregon"], { city: "Portland", region: "", country: "United States" }],
+    [["Paris, Île-de-France, France"], { city: "Paris", region: "", country: "France" }],
+    [["Newport, Isle of Wight, England", "Newport, Wales"], { city: "Newport", region: "Wales", country: "United Kingdom" }],
+    [["Glasgow, Scotland"], { city: "Glasgow", region: "Scotland", country: "United Kingdom" }],
+    [["Frankfurt (Oder), Brandenburg, Germany", "Frankfurt am Main, Hessen, Germany"], { city: "Frankfurt", region: "Hesse", country: "Germany" }],
+    [["Frankfurt (Oder), Brandenburg, Germany", "Frankfurt am Main, Hessen, Germany"], { city: "Frankfurt", region: "", country: "Germany" }],
+    [["Frankfurt (Oder), BB, DE", "Frankfurt am Main, HE, DE"], { city: "Frankfurt", region: "Hessen", country: "Germany" }],
+    [["Halle, NW, Germany", "Halle, ST, Germany"], { city: "Halle", region: "Saxony-Anhalt", country: "Germany" }],
+    [["Munich, Bayern"], { city: "Munich", region: "Bavaria", country: "Germany" }],
+  ]) assert.equal(await pickPlace(towns, context), towns.at(-1), JSON.stringify([towns, context]));
+});
+
+test("options: the UK's nations are distinct places, and German states answer to their codes", () => {
+  const { samePlace, foreignPlace } = ns.options;
+  assert.equal(samePlace("England", "Scotland"), false);
+  assert.equal(samePlace("Wales", "Northern Ireland"), false);
+  assert.equal(samePlace("England", "United Kingdom"), true);
+  assert.equal(samePlace("SCT", "Scotland"), true);
+  for (const [a, b] of [["HE", "Hesse"], ["Hessen", "Hesse"], ["BY", "Bavaria"], ["BW", "Baden-Württemberg"], ["NI", "Niedersachsen"],
+    ["NW", "Nordrhein-Westfalen"], ["SN", "Sachsen"], ["ST", "Saxony-Anhalt"], ["Sachsen-Anhalt", "ST"], ["TH", "Thüringen"]]) {
+    assert.equal(samePlace(a, b), true, `${a} / ${b}`);
+  }
+  assert.equal(foreignPlace("England", "United Kingdom", "Scotland"), true);
+  assert.equal(foreignPlace("Scotland", "United Kingdom", "Scotland"), false);
+  assert.equal(foreignPlace("England", "United Kingdom", ""), false);
+});
+
+test("options: foreignPlace knows country names and ISO codes, and the profile country settles a shared code", () => {
+  const { foreignPlace, samePlace } = ns.options;
+  for (const [text, country, want] of [
+    [" PK", "India", true], [" Pakistan", "India", true], [" England", "Canada", true], [" Scotland", "Australia", true],
+    [" NSW", "United Kingdom", true], [" OH", "Canada", true], [" Bavaria", "United States", true],
+    [" West Midlands", "Australia", true], [" DEU", "India", true], [" CA", "India", true],
+    [" CA", "Canada", false], [" CA", "United States", false], [" DE", "Germany", false], [" IN", "India", false],
+    [" Northern Ireland", "United Kingdom", false], [" Bayern", "Germany", false], [" WA", "Australia", false],
+    [" ON", "Canada", false], [" Sindh", "India", false],
+  ]) assert.equal(foreignPlace(text, country), want, `${text} / ${country}`);
+  assert.equal(samePlace(" CA", "Canada"), true);
+  assert.equal(samePlace("Bayern", "Bavaria"), true);
+});

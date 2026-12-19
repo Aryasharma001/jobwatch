@@ -89,10 +89,11 @@ test("options: decline wording maps only within the decline family", () => {
 
 test("options: samePlace matches a state, province or territory to its code and keeps country groups", () => {
   for (const [a, b] of [["IL", "Illinois"], [" Ontario", "ON"], ["WA", "Washington"], ["WA", "Western Australia"], ["KA", "Karnataka"],
-    ["Québec", "QC"], ["NSW", "New South Wales"], ["United States", "USA"], ["Springfield", "springfield"]]) {
+    ["Québec", "QC"], ["NSW", "New South Wales"], ["United States", "USA"], ["Springfield", "springfield"], ["IN", "India"],
+    ["CA", "Canada"]]) {
     assert.equal(samePlace(a, b), true, `${a} / ${b}`);
   }
-  for (const [a, b] of [["Illinois", "Indiana"], ["IN", "India"], ["CA", "Canada"], ["Washington", "Western Australia"], ["", "IL"], ["IL", ""]]) {
+  for (const [a, b] of [["Illinois", "Indiana"], ["Indiana", "India"], ["California", "Canada"], ["Washington", "Western Australia"], ["", "IL"], ["IL", ""]]) {
     assert.equal(samePlace(a, b), false, `${a} / ${b}`);
   }
 });

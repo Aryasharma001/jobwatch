@@ -1,0 +1,268 @@
+# How jobwatch fills an application form
+
+Both lanes use the same decision layer. The server runner (`apply/runner.py`, Playwright) and the browser extension
+(`POST /api/ext/plan`, `ext/plan.py`) turn each form field into a `Question` and ask `apply/resolver.py` for an answer. No
+model or paid service runs at fill time: every answer comes from the person's own facts, their remembered answers, their
+resume, or a fixed rule.
+
+## 1. Know the page (runner)
+
+1. Open the application address and let the page settle (`SETTLE_MS`, then a quiet DOM).
+2. Sort the page (`runner.classify_page`):
+   - **captcha**: a visible challenge or "verify you are human". Unattended runs stop at once (Needs you, `[captcha]`).
+   - **login**: a password field without a file input, or "sign in to apply". Needs you, `[login]`. jobwatch never signs in.
+   - **form**: a file input, two or more required fields, or a name, email or resume field.
+   - **closed**: "no longer accepting applications" on a page that is not a form. Skipped.
+   - **none**: open the embedded form frame's address, else click the one Apply button or link (never "apply with" another
+     site), follow a new tab if one opens, and sort the page again. A frame, link or tab is followed only to the same
+     origin, or over https on the default port to the same registrable domain or to a vendor whose forms jobwatch fills
+     (`sites.EXTENSION_HOSTS`). Under shared hosting (`runner.HOSTING_SUFFIXES`: github.io, netlify.app, amazonaws.com,
+     notion.site, webflow.io, appspot.com, railway.app and the rest) the whole host name is the site; under a country second
+     level (`runner.SHARED_SUFFIXES`: co.uk, com.au, co.in, ...) the name one label below it is. An address holding a backslash
+     or a control character is never followed. The extension's copies in `shared/denylist.js` are kept equal by
+     `tests/apply/test_shared_hosts.py`. The extension
+     applies the same rule (`denylist.followable`) when an Apply click moves the tab: on another site the task ends as Needs
+     you naming the destination and nothing runs there; a link to a site that is never
+     automated (LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound, Cutshort) or to any other site is not clicked (a tab
+     that opened there is closed) and the job goes to Needs you naming the address (`[needs review]`).
+3. The fields come from the site's own form description (`apply/forms.py`). The extension reads them from the page.
+
+## 2. Name each field (extension plan, runner extras)
+
+1. The page's label, `aria-label` / `aria-labelledby`, the `legend`.
+2. The placeholder, unless it is an example ("e.g. Acme Corp", an address, a number).
+3. The field's `name` / `id` in words (`candidateFirstName` becomes "candidate first name"), without the words most of the
+   form's fields share ("applicant" in `applicant.firstName`) and words such as "field" or "input" (`apply/labels.py`).
+4. Rationalise: an unlabelled select right after the city is the state or province; two fields labelled "Name" become first
+   and last name when their own placeholder, name or `autocomplete` say which is which.
+5. The `autocomplete` attribute and automation ids are read separately as a second opinion; a hint that disagrees with the label
+   gives no answer.
+
+## 3. Find the answer: the source ladder
+
+The first rung that gives an answer wins. A conflict anywhere gives no answer.
+
+1. **Declared facts.** Demographic questions only ever get the "decline" option. Work authorisation and sponsorship come only
+   from the person's declared status and lists (`apply/workauth.py`); pay only from their own numbers in a currency they gave
+   (`apply/pay.py`). Consent boxes are ticked only when the person allowed it, and never marketing or substantive consents.
+2. **Exact remembered answer**: a saved rule whose pattern matches the question.
+3. **Profile rules**: name, email, phone, links, location, education, notice period, languages and the rest of the answers.
+4. **Similar remembered answer**, for allowlisted plain questions only (section 7): the same question in other words. Never for
+   any question off the allowlist, and never for demographics, legal, criminal, work authorisation, sponsorship, pay, consent,
+   declarations, identity numbers or questions naming the employer even when their wording touches an allowlisted concept.
+5. **Resume inference** for a required question the profile does not answer.
+6. Otherwise the question is **parked** for the person (Needs you) with the reason.
+
+## 4. Pick the option and score it
+
+`apply/options.py`. Each candidate option is scored against the answer:
+
+| score | when |
+|---|---|
+| 1.0 | same text, or the same known name ("USA" and "United States") |
+| 0.9 | the option starts with the answer as whole words |
+| 0.85 | the option contains the answer as whole words |
+| 0.8 | the answer contains the option as whole words |
+| 0.8 x overlap | otherwise, the share of words both have |
+| 0 | a different known name, decline wording on one side only, or a negation on one side only ("Remote" and "Not remote") |
+
+The best option must be the only one with its score (a tie is capped at 0.55) and must reach 0.6.
+
+Yes / no questions use **polarity**: decline wording is its own class and is checked first; then a leading Yes / No; then
+negation words ("I do not require sponsorship" is a No); then a first-person statement ("I will require sponsorship" is a Yes).
+A statement option must share a content word with the question, so "I will need sponsorship" never answers "Are you
+authorised to work?". A question asked the other way round ("Do you not require sponsorship?") flips the answer, and "Can you
+work without sponsorship?" is answered as "authorised and needs no sponsorship". A leading No with a "but" ("No, but I will in
+the future") is mixed and answers neither way. A work-status question ("What is your work authorisation status?") whose options
+are statuses gets only the option naming the person's declared status for that country; with a plain Yes / No list it is
+answered as the yes / no question. Numeric options ("2-3 years", "6+", pay bands)
+pick the one range that holds the number. Vocabularies: country names, aliases and codes (`synonyms.py`, `places.py`), the
+degree ladder, notice period units, month names, phone dialling codes (`places.DIAL_CODES`).
+
+**Final confidence** = field classification (profile or rule 1.0, saved rule 0.95, similar question 0.95 or 0.9, resume 0.85)
+x option score.
+
+| band | confidence | what happens |
+|---|---|---|
+| high | 0.75 and above | filled; an unattended run may submit |
+| review | 0.55 up to 0.75 | required: listed in `plan.missing` ("check the closest match (...)") in every mode. The server runner returns Needs you before opening a browser; the extension fills it (it does not read `review` and highlights nothing), never submits, and hands the job to the person naming the field. Optional: left blank |
+| blank | under 0.55 | not filled; required fields are parked |
+
+## 5. Location type-ahead
+
+`apply/location.py`. Many forms ask for the city in a box that offers suggestions, and several towns share a name.
+
+1. Type the city alone, key by key; then "City, Region"; then "City, Country".
+2. Poll the suggestions for up to about 6 seconds, until two reads agree.
+3. A suggestion counts only when its first comma part is the city (or another name of a listed city). It is dropped when it
+   names another country, another region of the person's country, or a state or province code of another country
+   ("London, ON" for a UK profile), a UK nation or county other than the person's ("Cambridge, Cambridgeshire" for a US
+   profile), or a code jobwatch does not know (an unknown code counts as another place). Naming their region or country adds
+   to its score; regions include US states, Canadian provinces, Indian and Australian states, German Länder and UK nations and
+   counties. A parenthetical stays part of the name: "Bengaluru (Bangalore)" counts only because both names are the city. In
+   the extension a "City, X" suggestion is taken without naming the country only when no suggestion for the city names another
+   country's state, province, country or ISO code; the profile country decides an ambiguous code ("IN" is India for an India
+   profile, Indiana otherwise). Otherwise the field is left unfilled naming the suggestions seen.
+4. Click only a unique winner. When the profile has a region, a lone suggestion must name that region or the country; a bare
+   city with nothing after it is taken only when it is the only suggestion. With no region in the profile, a suggestion must
+   name the profile's country or only regions jobwatch places in that country (or nothing after the city): a suffix jobwatch
+   does not know counts as another place ("Hyderabad, Sindh" for an India profile, "Cambridge, Waikato" for a UK one,
+   "Hamilton, Bermuda" for a Canada one). The UK's nations are distinct places: a Scotland profile never takes "Glasgow,
+   England". "Frankfurt am Main" (and "Frankfurt a.M.") is the profile's "Frankfurt" when region and country agree;
+   "Frankfurt (Oder)" never is. The extension applies the same filter to a single suggestion as to several.
+5. A suggestion chosen before on the same site for the same query is reused (`answers.json` `place_choices`) only when it names
+   no other region or country than the profile's (the person may have moved): the runner (`location.pick`) and the extension
+   plan (`context.remembered`, `ext/plan.py`) apply the same check. A pick the runner made among several is remembered there.
+6. Still several left: the field is parked ("several places match your city: add your region"). Never the first suggestion,
+   never Enter.
+
+## 6. Fill, read back, submit
+
+1. Upload the resume first, let the site re-read it, then fill the rest; the page may overwrite fields from the resume.
+2. Read every widget back (value, selected option text, checked state); a mismatch counts as unfilled.
+3. Let the DOM settle and read text fields again: a later field can reset an earlier one.
+4. Required controls still empty on the page and not in the plan stop the run (Lever, Workable, Recruitee after filling).
+   Right before Submit, on every vendor, the runner reads again every visible, enabled control marked `required` (input,
+   select, textarea) or aria-required="true" (a native control, or role radiogroup, combobox, textbox or checkbox). One that
+   is empty, unchosen ("Select...") or unticked (a field revealed by an earlier answer, a consent jobwatch never ticks) stops
+   the run and the job goes to Needs you naming the fields. Each required checkbox is read on its own, even when several share
+   a name; radios count as a group by name, or, without a name, by their closest fieldset or role=radiogroup (a lone nameless
+   radio is read alone). A role=combobox reads its value from inside it (a child input's value, a chosen chip or single value),
+   and a placeholder ("Search...", "Type to search", "Select...") counts as empty. Hidden, disabled and aria-disabled controls
+   are not read, and a field the page marks required only in its script or its wording is not seen.
+5. Submit only when nothing is missing, nothing is in review, nothing failed and no challenge is showing. The stop flag (job
+   marked not interested, watchdog) is checked once more, then the runner tells the application log "submitting" right before
+   the click; when that record cannot be stored, Submit is not clicked and the job goes to Needs you. The click does not wait
+   for a navigation (`no_wait_after`). The request watcher is attached before the "submitting" record and counts a request
+   only while the click is in progress (a flag set right before `click` and cleared when it returns or fails), and only one
+   that looks like the form going out (`runner._form_post`): method POST, PUT or PATCH; resource type document, xhr or fetch
+   (never beacon, ping or other); to the page's own registrable domain or a host of a supported vendor
+   (`sites.EXTENSION_HOSTS`); and not to a telemetry address (`runner._TELEMETRY_RE`: analytics, collect, beacon, sentry,
+   segment, hotjar, recaptcha, gtag, stats, track, logging). Any error the click raises (a timeout, the target closing, a
+   generic error; a page that can no longer be read counts as gone) is judged the same way. When such a request was sent, the address
+   changed or the form is gone, the job is unconfirmed ("Submit may have been sent: check before applying again") and is never
+   retried. An error with none of those and the Submit button still showing (something covers the button; background analytics, error reports, CAPTCHA reloads
+   and requests before the click do not count) sent nothing: the job goes to Needs you ("Submit could not be clicked: finish
+   it yourself").
+6. After Submit, watch for a confirmation address or text, a code step, a challenge, or (unattended) a form error with the
+   address unchanged. Only a confirmation counts as applied; otherwise the result is unconfirmed or Needs you. Submit is never
+   clicked twice and an unconfirmed submit is never retried.
+7. Each locator action (fill, select, click, typing, upload, read-back) waits at most `runner.ACTION_TIMEOUT_MS` (8 s) and is
+   tried twice, so a field the page never offers costs about 16 s, not a minute.
+
+## 7. Learning from what the person types
+
+Only allowlisted plain questions are learned from typing or reused on similar wording. Every other answer is remembered only
+when the person saves it on Needs you (the per-job form or the grouped questions), and then only for that exact wording. The
+check fails closed: a question is plain only when the WHOLE question is one concept below AND no sensitive classifier flags
+it, so a new kind of question is never learned until a concept is added here and in `resolver._PLAIN_CONCEPTS`.
+
+The whole question must be one concept (`resolver._plain_concept`). The label is HTML-unescaped, lowercased, curly quotes
+straightened, "(optional)" / "(required)" and trailing `*`, `?`, `.`, `:` dropped; a `?`, `;`, `:` or `!` left inside it, or
+"e.g." / "i.e." / "etc", means a second thing is asked and the question is not plain. `#` becomes "number", `&` "and", `/`
+"or", then punctuation goes (`answers.plain_label`), "'s" and apostrophes go, "on site", "full time", "part time" and "fixed
+term" become one word each, and these filler words are removed: please, kindly, your, the, a, an, what, which, is, are, do,
+does, did, you, have, has, can, will, would, for, this, our, about, to, of, in, at, on, with, as, if, any, enter, provide,
+select, choose, state, tell, us, me, my, i. What is left must be matched in full (`re.fullmatch`) by one concept's pattern,
+which lists its allowed words explicitly; any leftover content word fails. "and" / "or" are allowed only between the
+concept's own words ("full-time or part-time", "remote, hybrid or on-site", "city and country", "first and last name",
+"Portfolio/website"), never between two clauses, so a compound ("Your age and current city", "Pseudonym or maiden name",
+"Are you willing to relocate, and are you married?", "Earliest start date given your pregnancy", "Time zone and whether you
+have a green card") is never learned or reused in any order, and its group on Needs you is its exact wording. A question in
+another language is not plain. Identity numbers are never learned or reused: a question naming a licence, passport, permit,
+SSN, national ID, Aadhaar, PAN or tax ID together with `#`, "ID", "no", "number" (including "state and number") is an
+identity question, and its "id" / "#" words stay in its tokens so it never shares an answer or a group with "Do you have a
+driver's license?".
+
+| concept | example wordings | why reuse is safe |
+|---|---|---|
+| profile link | LinkedIn profile URL, GitHub URL, Portfolio/website, Link to your personal website | a public address the person publishes anyway |
+| name | Preferred name, Full legal name, Nickname, Pronunciation of your name | the person's own name, the same on every form |
+| current employer | Current company, Most recent employer | a fact of their resume, not a judgement |
+| current job title | Current title, Most recent role, Job title | a fact of their resume |
+| current location | Current location, City, Where are you based?, Time zone | where they live, already in the profile |
+| availability | Notice period, Notice period (in days), Earliest start date, When can you start? | the same answer for every opening at one time |
+| work arrangement | Are you willing to relocate?, Preferred work arrangement, Remote, hybrid or on-site?, Willing to travel up to 25%?, Weekends? | a working preference, not a legal statement |
+| how you heard | How did you hear about us?, How did you hear about this position/job/role/us?, Where did you hear about the job? | the same channel answer across forms |
+| languages | Which languages do you speak?, Languages spoken | a skill fact |
+| driving licence | Do you have a valid driving licence?, Driver's license class, Do you hold a Class B CDL? | a held document; any question about its number, points, endorsements or offences is not this concept |
+| education | Highest level of education, University, Field of study, Graduation year | a resume fact |
+| total experience | Total years of experience, Total experience, Overall work experience | a resume fact |
+| contact preference | Preferred method of contact, Do you prefer to be contacted by email or phone? | the person's own preference |
+| employment type | Open to contract roles?, Employment type, Full-time position? | a working preference |
+| skill experience | Experience with Kubernetes?, Proficiency in SQL, Have you used Ruby on Rails?, Which tools have you used? | a skill fact about ONE known tool or skill (`resolver._known_tool`); C++, C#, R and Go stay distinct words |
+
+The object of a skill experience question must be a known tool or skill, by construction: a name or alias from
+`apply/resume_infer.SKILLS` or the compact list `resolver._TOOLS_EXTRA` (languages, frameworks, databases, cloud, devops,
+testing, data and ML libraries, design tools, agile / scrum / kanban and similar methods), normalised like the question; a
+known tool with a version (python3, vue3, html5); a short code of letters and digits up to four characters (S3, EC2, ES6);
+or a C++ / C# style name written with its `+` or `#`. Any other word ("Have you used cocaine?", "Experience with depression",
+"Knowledge of Islam", "Proficiency in Hebrew") is not plain: it is answered only from its exact wording and never learned.
+Spoken languages are the languages concept only. A label longer than 160 characters or 16 content words is never plain, and
+the concept patterns have no ambiguous repetition, so a hostile page cannot stall the plan request with a long label.
+
+A generic follow-up whose meaning comes from the question before it (`resolver.follow_up`: "If yes, please explain", "If
+other, please specify", "Please provide details", "Other (please specify)", "Additional information", "Anything else?",
+"Comments") is never learned, never remembered (not even for its exact wording), never reused in other words and never
+grouped across jobs on Needs you: its answer goes with its own job only. "Cover letter" and "Why do you want to work here?"
+keep their own rules.
+
+Rarer plain wordings with words of their own ("Would you be open to relocating to Berlin?", "Experience in UX design",
+"Fluent in German?") are not plain: they are answered from their exact wording only. That over-blocking is deliberate.
+Learned rules are capped at `answers.MAX_LEARNED` (300); the oldest learned rules go first, and a rule the person saved on
+Needs you, or a learned answer they approved there (it becomes a saved rule), is never dropped. Rules the person saved come
+before learned ones: a learned rule never overrides or shadows them, and saving an answer on Needs you replaces a learned
+rule for the same wording whatever its options.
+
+Essays and self-ratings keep their own narrower rule (the same concept words only) and must also pass the not-sensitive check.
+
+1. The extension sends only the values of fields the person changed with a trusted input or change event outside the helper's
+   own actions (`content/learn.js`). A value the site or an autofill put into a field, even one they clicked into, is never sent.
+   An answer chosen by mouse in a custom widget (a react-select list, role=radio or role=option, Yes / No buttons) counts when a
+   trusted click landed inside that entry and its value now differs both from the value it had when the helper handed the form
+   over and from its value at the first click; the server still applies `learn_block`.
+2. On Submit (a trusted click or a form submit) every field they changed goes. Leaving the page and the draft the service worker keeps
+   for a closed tab carry only fields whose trusted `change` fired: text half typed in an abandoned tab never becomes a rule.
+3. `resolver.learn_block` refuses every question whose reuse class (`resolver._reuse_class`) is not "plain": every question
+   off the allowlist above, and among the rest legal questions,
+   attestations and certifications, e-signatures and "type your name to sign", termination or dismissal history, non-competes,
+   garden leave and notice restrictions, conflicts of interest, union membership, military service, public or government
+   officials, security clearance, criminal, pending charges and background questions, health and medical conditions, consents, demographics, disability, veteran status, work authorisation, sponsorship, pay, identity numbers,
+   relationships with the employer, questions about the employer or naming it, essays and self-ratings. Those are answered only
+   on Needs you (the per-job form or the grouped questions) with their exact wording, by the person's own action.
+4. A plain answer becomes a remembered rule at once (removable under Profile); one that changes a remembered answer waits for
+   approval on Needs you. A learned rule answers only its own wording and only a plain question; other wordings only through
+   the guarded similar-question path (`resolver._similar_rule`). A rule saved on Needs you is marked `exact` and answers only
+   that whole label (case, punctuation, `*` and "(optional)" aside), never a longer question that contains it: "Age" never
+   fills "Expected wage", "Travel" never answers "Have you travelled to Iran?". A hand-written pattern such as "pets" still
+   matches inside a longer question, and so does an older unmarked one-word rule, which cannot be told apart from one.
+5. A job answered through the grouped questions goes out again by the queueing path only when Auto mode would pick it up by
+   itself (strong, at or above the minimum score, on a board it applies on); any other job goes out as the per-job form sends it
+   (never submitted unattended), or stays in Needs you when the queue has no room. The same opening on two boards goes out once.
+
+## Safety lines (never crossed)
+
+- Salary and work authorisation only from the person's declared facts; no similarity reuse for legal, EEO, disability,
+  veteran, criminal, consent or attestation questions; consents never ticked on their own; marketing never.
+- Never submit with a required field blank or in review, and never click Submit unless the "submitting" record was stored.
+- Stop on a CAPTCHA or an emailed code; never solve, click or bypass one. Never log in or create an account. No stealth or
+  human-mimicking input.
+
+## Extending it
+
+- A new wording for yes / no: add it to `options._LEAD_YES_RE`, `_LEAD_NO_RE`, `_NEG_RE` or `_AFFIRM_RE` and a row to the tables
+  in `tests/apply/test_options.py`.
+- A new country alias: `synonyms.GROUPS` (mirrored in the extension) or `places._COUNTRIES`; a dialling code:
+  `places.DIAL_CODES`; a city: `places._CITY_TABLE`.
+- A new profile question: a regex in `resolver._STD` and a key in `answers.default_answers`.
+- A new learnable concept: a row in `resolver._PLAIN_CONCEPTS`, the table in section 7, and wordings both ways in
+  `tests/apply/test_reuse_allowlist.py`.
+- A new page kind: `runner.classify_page` and a fixture in `tests/apply/fixtures/html/` with a test in
+  `tests/apply/test_page_sense.py`.
+- Keep every new rule unambiguous: when two options fit equally well, the answer is no answer.
+
+## Not verified without a real browser
+
+The runner is tested against a fake page (`tests/apply/fakes.py`). Real-browser behaviour (`press_sequentially` timing on live
+type-aheads, the MutationObserver settle, popups opened by Apply buttons, frames, piercing shadow DOM) is covered only by the
+`JOBWATCH_BROWSER=1` tests in `tests/apply/test_browser.py`.

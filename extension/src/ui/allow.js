@@ -3,11 +3,15 @@ import { hostLabel, pendingOrigins } from "./view.js";
 export const ALL_SITES = "https://*/*";
 export const ALL_SITES_NOTE = "Allow all job sites lets the helper read and fill any https page it opens for a job, instead of asking once per site. It still never acts on the job boards on its deny list, never adds anything to a page, and talks only to Jobwatch on this computer. Remove it any time on the browser's extensions page under Site access.";
 
+// A paired helper that cannot reach every https site offers that one click from the start, so jobs on other sites never wait.
+const offerAll = (status) => status?.paired === true && status?.allSites === false;
+
 export function allowState(status) {
   const origins = pendingOrigins(status);
   return {
     origins,
     show: origins.length > 0,
+    all: origins.length > 0 || offerAll(status),
     label: origins.length ? `Allow ${origins.map(hostLabel).join(", ")}` : "Allow site",
   };
 }
@@ -16,9 +20,9 @@ export function renderAllow({ allow, allowAll, note }, status) {
   const state = allowState(status);
   allow.hidden = !state.show;
   allow.textContent = state.label;
-  allowAll.hidden = !state.show;
-  note.hidden = !state.show;
-  note.textContent = state.show ? ALL_SITES_NOTE : "";
+  allowAll.hidden = !state.all;
+  note.hidden = !state.all;
+  note.textContent = state.all ? ALL_SITES_NOTE : "";
   return state;
 }
 
@@ -31,5 +35,5 @@ export function bindAllow({ allow, allowAll, getStatus, permissions, onGranted }
     });
   };
   allow.addEventListener("click", () => ask(pendingOrigins(getStatus())));
-  allowAll.addEventListener("click", () => ask(pendingOrigins(getStatus()).length ? [ALL_SITES] : []));
+  allowAll.addEventListener("click", () => ask(allowState(getStatus()).all ? [ALL_SITES] : []));
 }

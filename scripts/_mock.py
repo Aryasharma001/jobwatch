@@ -271,7 +271,7 @@ def seed(store, scenario: str, rng: Optional[random.Random] = None) -> dict:
     store.set_setting("first_sweep_done", True)
     store.set_setting("initial_apply_started", True)
     rows = data.build_rows(rng, now)
-    counts = data.applications_plan(rows, rng)
+    counts = data.applications_plan(rows, rng, now)
     store.upsert_jobs([r.job for r in rows], [r.fit for r in rows])
     ids = {r.job.key: store.job_id_for_key(r.job.key) for r in rows}
     for r in rows:

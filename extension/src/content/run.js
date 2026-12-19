@@ -5,13 +5,19 @@
   const { collectResults } = ns.harvest;
   const { isEmpty, requiredEmpty, scanFields, scanForm } = ns.scan;
   const { applyAction } = ns.fill;
-  const { awaitOutcome, decideSubmit, findNext, findSubmit, formScope, hasSubmitControl, pageChallenge, snapshot } = ns.gate;
+  const { awaitOutcome, decideSubmit, findApply, findNext, findSubmit, formScope, hasSubmitControl, holdsFormFrame, pageChallenge, postingClosed, snapshot, stepSignature,
+    visiblePassword } = ns.gate;
 
   const MAX_ROUNDS = 3;
   const MAX_STEPS = 5;
   const USER_EVENTS = ["input", "change", "click"];
   const NO_FORM_NOTE = "No application form was found on the page. It may need you to click Apply first.";
   const REJECTED_FILL = "The page rejected the fill.";
+  const CLEARED = "The page cleared the value after it was filled.";
+  const LOGIN_NOTE = "No application form was found on the page: it asks you to sign in or create an account first.";
+  const CLOSED_NOTE = "No application form was found on the page: the posting says it is closed.";
+  const ACCOUNT_BLOCKER = "Not submitted because the form asks for a password, so sending it would create an account.";
+  const STUCK_STEP = "The form did not move past this step after Next.";
   const PAGE_CHROME = 'header, footer, nav, aside, [role="banner"], [role="contentinfo"], [role="navigation"], [role="complementary"], [role="search"]';
   const NOISE = /newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in|sign[\s_-]?(?:in|up)|password|username|promo/i;
   const RESUME = /resume|résumé|curriculum vitae|(?<![a-z])cv(?![a-z])/i;
@@ -43,7 +49,7 @@
 
   // A page counts as an application only when one form (or container) holds a resume input or two identity fields, outside the
   // page's header, footer and navigation, next to a control that sends it. Newsletter, search, cookie and login fields never count.
-  function hasApplicationForm(scan) {
+  function hasApplicationForm(scan, dom = null) {
     const groups = new Map();
     for (const record of scan.records) {
       const entry = scan.lookup.get(record.ref);
@@ -59,18 +65,44 @@
     for (const [form, g] of groups) {
       if (!g.resume && g.identity.size < 2) continue;
       const scope = form ?? formScope(g.els).scope;
+      // A form kept hidden behind an Apply button is not on show yet; a visible one with styled (hidden) file inputs is.
+      if (dom && scope && !dom.isVisible(scope) && !g.els.some((el) => dom.isVisible(el))) continue;
       if (scope && hasSubmitControl(scope)) return true;
     }
     return false;
   }
 
+  // A value the helper confirmed can still be undone by the page (a re-render, a later answer): it counts only if it is still there.
+  function recheck(results, scan) {
+    for (const [ref, r] of results) {
+      const entry = r.status === "filled" ? scan.lookup.get(ref) : null;
+      if (!entry || entry.record.kind === "file" || (entry.record.kind === "checkbox" && entry.members.length === 1)) continue;
+      if (isEmpty(entry)) results.set(ref, { ...r, status: "unconfirmed", reason: CLEARED });
+    }
+  }
+
+  // Only the top frame of a page without an embedded form frame speaks for the page: sign-in walls, closed postings, Apply links.
+  function understandPage({ root, dom, location, win }) {
+    if ((win && win.top !== win) || holdsFormFrame(root, dom)) return null;
+    if (visiblePassword(root, dom)) return { note: LOGIN_NOTE };
+    if (postingClosed(root, dom)) return { note: CLOSED_NOTE };
+    const apply = findApply(root, dom, location);
+    if (!apply) return null;
+    if (apply.kind === "in_page" || apply.kind === "follow") return { click: apply.el };
+    if (apply.kind === "new_tab") return { note: `${NO_FORM_NOTE.split(". ")[0]}. Its Apply button opens a new tab: ${apply.url}. Open it to apply.` };
+    if (isDeniedHost(apply.host)) return { note: `${NO_FORM_NOTE.split(". ")[0]}. Its Apply button leads to ${apply.host}, a site the helper never acts on.` };
+    return { note: `${NO_FORM_NOTE.split(". ")[0]}. Its Apply button leads to ${apply.url}: open it to apply.` };
+  }
+
   function summarize({ results, missing, empty, blockers }) {
     const all = [...results.values()];
     const filled = all.filter((r) => r.status === "filled").length;
-    const unconfirmed = all.filter((r) => r.status === "unconfirmed").map((r) => r.label || r.ref);
+    const stuck = all.filter((r) => r.status === "unconfirmed");
+    const unconfirmed = stuck.map((r) => r.label || r.ref);
+    const named = stuck.map((r) => (r.seen?.length ? `${r.label || r.ref} (suggestions: ${r.seen.slice(0, 5).join("; ")})` : r.label || r.ref));
     const missingLabels = [...new Set([...missing.values()].map((m) => m.label || m.ref).concat(empty.map((r) => r.label || r.ref)))];
     const parts = [`Filled ${filled} field(s).`];
-    if (unconfirmed.length) parts.push(`Did not stick: ${unconfirmed.join("; ")}.`);
+    if (unconfirmed.length) parts.push(`Did not stick: ${named.join("; ")}.`);
     if (missingLabels.length) parts.push(`Needs your answer: ${missingLabels.join("; ")}.`);
     if (blockers?.length) parts.push(`Not submitted because ${blockers.join(", ")}.`);
     return { note: parts.join(" ").slice(0, 2000), detail: { filled, unconfirmed, missing: missingLabels } };
@@ -113,14 +145,6 @@
     await wait.settle();
     let challenge = pageChallenge(root, dom);
     if (challenge.hit) return stopHuman(challenge.note);
-    let scan = scanFields(root, dom);
-    if (!scan.records.length) return stop("empty", "No form fields in this frame.");
-    if (!hasApplicationForm(scan)) return stop("empty", NO_FORM_NOTE);
-    scan = await scanForm(root, dom, { env, wait });
-
-    let filePromise = null;
-    const getFile = () => (filePromise ??= rpc.resumeFile().catch(() => null));
-    const planned = new Set();
     const act = async (fn) => {
       watch.acting = true;
       try {
@@ -129,6 +153,24 @@
         watch.acting = false;
       }
     };
+    let scan = scanFields(root, dom);
+    if (!scan.records.length || !hasApplicationForm(scan, dom)) {
+      const page = understandPage(ctx);
+      if (page?.note) return stop("needs_human", page.note);
+      if (!page?.click) return stop("empty", scan.records.length ? NO_FORM_NOTE : "No form fields in this frame.");
+      // Clicked once: a link to this posting's apply page reloads the tab and the helper starts again there.
+      await act(() => env.click(page.click));
+      await wait.settle();
+      challenge = pageChallenge(root, dom);
+      if (challenge.hit) return stopHuman(challenge.note);
+      scan = scanFields(root, dom);
+      if (!scan.records.length || !hasApplicationForm(scan, dom)) return stop("empty", NO_FORM_NOTE);
+    }
+    scan = await scanForm(root, dom, { env, wait });
+
+    let filePromise = null;
+    const getFile = () => (filePromise ??= rpc.resumeFile().catch(() => null));
+    const planned = new Set();
     // Each plan round covers only new fields, so permission to submit is the conjunction over every round of the run.
     let allowed = true;
     let verdict = "auto";
@@ -165,6 +207,7 @@
         challenge = pageChallenge(root, dom);
         if (challenge.hit) return stopHuman(challenge.note);
         scan = await scanForm(root, dom, { env, wait });
+        recheck(results, scan);
       }
 
       const empty = requiredEmpty(scan);
@@ -180,15 +223,18 @@
       const anchors = new Set([...scan.records.filter((r) => r.required).map((r) => r.ref), ...[...results.values()].filter((r) => r.status === "filled").map((r) => r.ref)]);
       const form = formScope([...anchors].flatMap((ref) => scan.lookup.get(ref)?.members ?? []));
       if (!form.scope) return stop("needs_human", `${summary.note} Not submitted because ${form.reason}.`, { detail: summary.detail });
+      if (visiblePassword(form.scope, dom)) return stop("needs_human", `${summary.note} ${ACCOUNT_BLOCKER}`, { detail: summary.detail });
       const submit = findSubmit(form.scope, dom);
       if (!submit) {
         const next = findNext(form.scope, dom);
         if (!next) return stop("needs_human", `${summary.note} No submit button was found.`, { detail: summary.detail });
+        const before = stepSignature(root, dom, location, scan.records);
         await act(() => env.click(next));
         await wait.settle();
         challenge = pageChallenge(root, dom);
         if (challenge.hit) return stopHuman(challenge.note);
         scan = await scanForm(root, dom, { env, wait });
+        if (stepSignature(root, dom, location, scan.records) === before) return stop("needs_human", `${summary.note} ${STUCK_STEP}`, { detail: summary.detail });
         continue;
       }
 

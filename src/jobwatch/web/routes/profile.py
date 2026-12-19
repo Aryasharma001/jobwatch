@@ -91,7 +91,8 @@ def profile_get(app: Any, req: Req) -> Resp:
         answers=answers_form(answers, resume_state(answers.get("resume_path"))),
         domains=domains_form(getattr(profile, "domains", None) or [], labels, getattr(profile, "domain_mode", "prefer"),
                              getattr(profile, "domains_auto", True)),
-        rules=profile_view.rules_from(rules), rules_total=len(rules))
+        rules=profile_view.rules_from(rules), rules_total=len(rules),
+        places=profile_view.places_from(answers.get("place_choices") or []))
     return Resp(200, profile_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 

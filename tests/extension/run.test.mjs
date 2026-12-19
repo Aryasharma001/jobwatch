@@ -46,7 +46,7 @@ function harness(doc, { plans, href = "https://acme.recruitee.com/o/backend-engi
     },
     resumeFile: async () => file ?? new FakeFile([new Uint8Array([1, 2, 3])], "Test_User_Resume.pdf", { type: "application/pdf" }),
     report: async (r) => reports.push(r),
-    learn: async (answers) => learned.push(answers),
+    learn: async (answers, draft = false) => draft || learned.push(answers),
   };
   const wait = { settle: env.settle, waitFor: (check, ms) => env.waitFor(check, Math.min(ms, 300)) };
   const location = new URL(href);

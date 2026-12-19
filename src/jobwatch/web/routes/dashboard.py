@@ -8,6 +8,7 @@ from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
 from ... import engine, notify
 from ...discovery import boards
+from ...ext import health as ext_health
 from .. import app as webapp
 from ..routing import Req, Resp, redirect
 from ...queuesets import QueueSets
@@ -103,6 +104,16 @@ def browser_missing() -> bool:
     return engine.browser_missing()
 
 
+def runner_notice(store: Any) -> str:
+    """"" when something here can fill forms (jobwatch's own browser, or a paired extension with routing on heard from lately),
+    else "playwright" (the package is missing) or "browser" (it is there, but no Edge, Chrome or Chromium was found)."""
+    if not browser_missing():
+        return ""
+    if _safe(lambda: ext_health.paired(store) and ext_health.routing_on(store) and ext_health.alive(store, engine.clock()), False):
+        return ""
+    return "browser" if engine.playwright_installed() else "playwright"
+
+
 def queue_line(store: Any) -> view.QueueLine:
     q = _shared.queue_counts(store)
     pending, fetched = _shared.unusual_counts(store)
@@ -130,11 +141,13 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     found = sum(_int(by_tier.get(t)) for t in ("strong", "stretch", "other"))
     needs_rows = sorted(sets.rows_for("NEEDS_HUMAN"), key=engine.apply_order_key)
     top = _safe(lambda: store.list_jobs(tiers=["strong", "stretch"], states=["new", "seen", "saved"], sort="score", limit=5), [])
+    runner = runner_notice(store)
     apply = view.ApplyState(
         mode=_safe(lambda: engine.auto_mode(profile), "off"),
         applying_now=_int(ja.get("applying_now", ap.get("running"))), waiting=_int(ja.get("waiting", ap.get("queued"))),
         parallel=_int(ja.get("parallel")), done_today=_int(counts.get("applied_today")), cap=_int(counts.get("cap")),
-        current=str(cur.get("label") or ""), browser_missing=browser_missing(), no_browser=_int(sets.chips.get("NO_BROWSER")))
+        current=str(cur.get("label") or ""), browser_missing=bool(runner), playwright_found=runner == "browser",
+        no_browser=_int(sets.chips.get("NO_BROWSER")))
     return view.DashboardVM(
         now=now,
         unseen_strong=_safe(lambda: int(store.count_jobs(tiers=["strong"], states=["new"])), 0),

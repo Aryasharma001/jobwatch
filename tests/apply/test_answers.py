@@ -48,9 +48,31 @@ class AnswersTests(HomeTestCase):
             answers.add_rule("(unclosed", "x")
         self.assertEqual(answers.load_answers()["rules"], [])
 
-    def cand(self, label="Preferred shift", answer="Day", options=("Day", "Evening")):
-        return {"match": answers.label_regex(label), "answer": answer, "kind": "select", "options": answers.option_key(options),
-                "label": label, "company": "Acme Corp", "learned": "2026-12-13"}
+    def cand(self, label="Preferred shift", answer="Day", options=("Day", "Evening"), pending=True):
+        c = {"match": answers.label_regex(label), "answer": answer, "kind": "select", "options": answers.option_key(options),
+             "label": label, "company": "Acme Corp", "learned": "2026-12-13"}
+        return dict(c, pending=True) if pending else c
+
+    def test_a_learned_plain_answer_is_remembered_at_once_and_a_correction_waits(self):
+        self.assertEqual(answers.add_pending([self.cand(pending=False), self.cand(pending=False)]), 1)
+        a = answers.load_answers()
+        self.assertEqual([(r["answer"], r["label"], r["learned"]) for r in a["rules"]], [("Day", "Preferred shift", "2026-12-13")])
+        self.assertEqual(a["pending_rules"], [])
+        self.assertEqual(answers.add_pending([self.cand(answer="Evening")]), 1)
+        a = answers.load_answers()
+        self.assertEqual([r["answer"] for r in a["rules"]], ["Day"])
+        self.assertEqual([c["answer"] for c in a["pending_rules"]], ["Evening"])
+        self.assertNotIn("pending", a["pending_rules"][0])
+        self.assertTrue(answers.resolve_pending(0, True))
+        self.assertEqual([r["answer"] for r in answers.load_answers()["rules"]], ["Evening"])
+
+    def test_delete_rule_needs_the_same_pattern_at_that_place(self):
+        answers.add_rule("shift", "Day")
+        answers.add_rule("travel", "Yes")
+        self.assertFalse(answers.delete_rule(0, "travel"))
+        self.assertFalse(answers.delete_rule(7, "shift"))
+        self.assertTrue(answers.delete_rule(1, "travel"))
+        self.assertEqual([r["match"] for r in answers.load_answers()["rules"]], ["shift"])
 
     def test_pending_is_queued_deduplicated_and_not_a_rule(self):
         self.assertEqual(answers.add_pending([self.cand(), self.cand()]), 1)
@@ -74,6 +96,19 @@ class AnswersTests(HomeTestCase):
     def test_pending_is_capped(self):
         answers.add_pending([self.cand(f"Question {i}") for i in range(answers.MAX_PENDING + 20)])
         self.assertEqual(len(answers.load_answers()["pending_rules"]), answers.MAX_PENDING)
+
+    def test_learned_rules_are_capped_oldest_first_and_saved_rules_are_never_dropped(self):
+        answers.add_rule("shift", "Day")
+        cap = answers.MAX_LEARNED
+        answers.add_pending([self.cand(f"Question {i}", pending=False) for i in range(cap)])
+        answers.add_rule("travel", "Yes")
+        self.assertEqual(answers.add_pending([self.cand(f"Later {i}", pending=False) for i in range(5)]), 5)
+        rules = answers.load_answers()["rules"]
+        learned = [r["label"] for r in rules if r.get("learned")]
+        self.assertEqual(len(learned), cap)
+        self.assertEqual(learned[:2], ["Question 5", "Question 6"])
+        self.assertEqual(learned[-1], "Later 4")
+        self.assertEqual([r["match"] for r in rules if not r.get("learned")], ["shift", "travel"])
 
     def test_a_rule_for_other_choices_is_kept_apart(self):
         answers.add_rule("shift", "Day", "select", options=["Day", "Evening"])

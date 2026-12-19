@@ -7,6 +7,18 @@
   const NEXT_TEXT = /^(?:next|continue|next step|save (?:and|&) continue|proceed)\b/i;
   const MAX_SHADOW_ROOTS = 50;
   const MAX_SHADOW_DEPTH = 4;
+  const APPLY_TEXT = /^(?:apply|apply now|apply here|apply online|apply today|apply for (?:this|the) (?:job|position|role|opening)|apply to (?:this )?(?:job|position|role)|start (?:your |my )?application|i(?:'|’)?m interested)!?$/i;
+  const APPLY_PATH = /^\/(?:apply|application|applications\/new|candidate\/apply)(?:[/?#]|$)/i;
+  const APPLY_CONTROLS = 'a[href], button, input[type="button"], [role="button"], [role="link"]';
+  const APPLY_CHROME = 'nav, footer, aside, [role="navigation"], [role="contentinfo"], [role="complementary"]';
+  const MAX_SAME_BUTTONS = 2;
+  const FORM_FRAME = { width: 300, height: 200 };
+  const CLOSED_TEXT = [
+    /no longer (?:accepting|taking) (?:applications|applicants|candidates)/i,
+    /(?:job|position|posting|role|vacancy|opening|requisition) (?:is|has been|was) (?:no longer (?:available|open|active)|closed|filled|removed|expired)\b/i,
+    /(?:job|position|posting|role|vacancy) (?:is )?(?:not found|has expired|no longer exists)/i,
+    /applications? (?:for this (?:job|position|role) )?(?:are|is|have been) (?:now )?closed/i,
+  ];
 
   // CAPTCHA widgets are often custom elements, so open shadow roots are searched too, within a bound that keeps each check cheap.
   function openShadowRoots(root) {
@@ -91,6 +103,68 @@
     });
   }
 
+  const isPassword = (el) => String(el.getAttribute?.("type") ?? "").toLowerCase() === "password";
+
+  function visiblePassword(scope, dom) {
+    return [...scope.querySelectorAll("input")].some((el) => isPassword(el) && dom.isVisible(el));
+  }
+
+  // A frame that may hold the application (an embedded ATS form) runs its own helper, so this page says nothing about it.
+  function holdsFormFrame(root, dom) {
+    return [...root.querySelectorAll("iframe")].some((f) => {
+      const r = dom.rect(f);
+      return dom.isVisible(f) && r.width >= FORM_FRAME.width && r.height >= FORM_FRAME.height;
+    });
+  }
+
+  function postingClosed(root, dom) {
+    const text = dom.visibleText(root);
+    return CLOSED_TEXT.some((re) => re.test(text));
+  }
+
+  function applyTarget(el, location) {
+    const tagName = String(el.tagName).toLowerCase();
+    const href = tagName === "a" ? el.getAttribute("href") ?? "" : "";
+    let url = null;
+    try {
+      url = href ? new URL(href, location.href) : null;
+    } catch {
+      return null;
+    }
+    const here = new URL(location.href);
+    if (!url || !/^https?:$/.test(url.protocol) || (url.origin === here.origin && url.pathname === here.pathname && url.search === here.search)) {
+      return { el, kind: "in_page", key: `button:${buttonText(el).toLowerCase()}` };
+    }
+    const key = `${url.origin}${url.pathname}${url.search}`;
+    const base = here.pathname.replace(/\/+$/, "");
+    const own = url.origin === here.origin && base !== "" && url.pathname.startsWith(base) && APPLY_PATH.test(url.pathname.slice(base.length) + url.search);
+    // Another page of this site (a list's link to some other job) is never this posting's Apply.
+    if (url.origin === here.origin && !own) return null;
+    if (String(el.getAttribute("target") ?? "").toLowerCase() === "_blank") return { el, kind: "new_tab", url: url.href, key };
+    return { el, kind: own ? "follow" : "elsewhere", url: url.href, host: url.hostname, key };
+  }
+
+  // The one Apply control of a posting page, outside navigation, footers and other forms; several different targets mean none.
+  function findApply(root, dom, location) {
+    const found = [];
+    for (const el of root.querySelectorAll(APPLY_CONTROLS)) {
+      if (!usable(el, dom) || !APPLY_TEXT.test(buttonText(el)) || el.closest(APPLY_CHROME)) continue;
+      const form = el.closest("form");
+      if (form && [...form.querySelectorAll("input, select, textarea")].some((c) => String(c.getAttribute("type") ?? "").toLowerCase() !== "hidden")) continue;
+      const target = applyTarget(el, location);
+      if (target) found.push(target);
+    }
+    const keys = new Set(found.map((t) => t.key));
+    if (keys.size !== 1) return null;
+    const first = found[0];
+    return first.kind === "in_page" && found.length > MAX_SAME_BUTTONS ? null : first;
+  }
+
+  function stepSignature(root, dom, location, records) {
+    const headings = [...root.querySelectorAll('h1, h2, h3, h4, legend, [role="heading"]')].filter((h) => dom.isVisible(h)).map((h) => collapse(h.textContent));
+    return JSON.stringify([String(location.href), headings, records.map((r) => r.ref)]);
+  }
+
   function snapshot(root, dom, location) {
     return { url: location.href, text: dom.visibleText(root) };
   }
@@ -106,5 +180,8 @@
     return outcome ?? { kind: "timeout" };
   }
 
-  ns.gate = Object.freeze({ pageChallenge, decideSubmit, formScope, findButton, findSubmit, findNext, hasSubmitControl, snapshot, awaitOutcome });
+  ns.gate = Object.freeze({
+    pageChallenge, decideSubmit, formScope, findButton, findSubmit, findNext, hasSubmitControl, snapshot, awaitOutcome, visiblePassword, holdsFormFrame,
+    postingClosed, findApply, stepSignature,
+  });
 })((globalThis.JobwatchHelper ??= {}));

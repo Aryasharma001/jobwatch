@@ -248,15 +248,16 @@ class NeedAccessRouting(RoutingBase):
         health.clear_need_access(self.store, site)
         self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
 
-    def test_without_a_browser_such_a_job_waits_in_needs_you_saying_what_to_do(self):
+    def test_without_a_browser_such_a_job_still_goes_to_the_extension_which_sets_it_aside_for_the_allow_click(self):
         jid = self.strong(1, "Acme Corp")
         pair_store(self.store, seen_ago=0)
         health.mark_need_access(self.store, [queue.host(queue.offer_url(self.store.get_job(jid)))], engine.clock())
         with mock.patch.object(engine, "browser_missing", return_value=True):
+            self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
             self.kick()
-        self.assertEqual((self.status_of(jid), self.rec.order(), queue.list(self.store)), ("NEEDS_HUMAN", [], []))
-        self.assertEqual(self.note_of(jid), engine.EXT_NO_ACCESS_NOTE)
-        self.assertIn("Send to extension", engine.EXT_NO_ACCESS_NOTE)
+            self.assertEqual(engine.reroute_ext_jobs(self.store), [])
+        self.assertEqual((self.status_of(jid), self.rec.order(), queue.list(self.store)), ("QUEUED", [], [jid]))
+        self.assertEqual(self.note_of(jid), engine.EXT_QUEUED_NOTE)
 
 
 class Cap(ExtBase):

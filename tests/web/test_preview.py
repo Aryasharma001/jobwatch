@@ -123,10 +123,23 @@ class Scenarios(unittest.TestCase):
 
     def test_data_is_deterministic(self):
         def snap():
-            rows = _mock_data.build_rows(random.Random(7), __import__("datetime").datetime(2026, 12, 13, 12, 0))
-            _mock_data.applications_plan(rows, random.Random(7))
+            at = __import__("datetime").datetime(2026, 12, 13, 12, 0)
+            rows = _mock_data.build_rows(random.Random(7), at)
+            _mock_data.applications_plan(rows, random.Random(7), at)
             return [(r.job.key, r.job.title, r.job.company, r.fit.score, r.state, r.verdict, r.history) for r in rows]
         self.assertEqual(snap(), snap())
+
+    def test_todays_applications_never_reach_back_past_local_midnight(self):
+        dt = __import__("datetime")
+        for at in (dt.datetime(2026, 12, 19, 0, 20), dt.datetime(2026, 12, 19, 0, 1, 30), dt.datetime(2026, 12, 19, 1, 25)):
+            rows = _mock_data.build_rows(random.Random(7), at)
+            _mock_data.applications_plan(rows, random.Random(7), at)
+            since_midnight = at.hour * 60.0 + at.minute + at.second / 60.0
+            ends = [r.history[-1][2] for r in rows if r.history]
+            self.assertTrue(ends)
+            today = [m for m in ends if m < 24 * 60]
+            self.assertTrue(today)
+            self.assertTrue(all(m < since_midnight for m in today), (at, since_midnight, sorted(today)))
 
     def test_empty_scenario(self):
         with Preview("empty") as p:

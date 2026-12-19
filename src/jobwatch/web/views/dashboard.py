@@ -51,7 +51,8 @@ class ApplyState:
     done_today: int = 0
     cap: int = 0
     current: str = ""                 # label of the job being applied right now
-    browser_missing: bool = False     # Playwright is not importable on this computer
+    browser_missing: bool = False     # nothing here can fill forms: no browser for jobwatch and no extension heard from lately
+    playwright_found: bool = False    # with browser_missing: the package is there, but no Edge, Chrome or Chromium was found
     no_browser: int = 0               # applications that stopped with NO_BROWSER
 
 
@@ -198,7 +199,12 @@ def _applying(vm: DashboardVM) -> Markup:
     parts = [el("p", MODE_TEXT.get(a.mode, MODE_TEXT["off"]), class_="dash-apply__mode"),
              el("p", line, class_="dash-apply__line"), el("p", today, class_="dash-apply__line"),
              el("p", "Now: ", a.current, class_="dash-apply__now") if a.current else None]
-    if a.browser_missing:
+    if a.browser_missing and a.playwright_found:
+        parts.append(notice(Markup("Playwright is installed, but no Edge or Chrome was found on this computer. Install Edge or "
+                                   "Chrome, or run ")
+                            + el("code", "python -m playwright install chromium")
+                            + Markup("; or pair the browser extension (Settings, Browser extension)."), "warn"))
+    elif a.browser_missing:
         parts.append(notice(Markup("Filling forms needs Playwright, which is not installed on this computer. Run ")
                             + el("code", "pip install playwright") + Markup("; jobwatch then drives your own Edge or Chrome "
                                                                              "(if you have neither, also run ")

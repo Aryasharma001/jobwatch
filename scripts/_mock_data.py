@@ -169,7 +169,7 @@ def _extremes(rows: List[Row]) -> None:
     strong[3].fit.score, other[5].fit.score = 100, 0
 
 
-def applications_plan(rows: List[Row], rng: random.Random) -> Dict[str, int]:
+def applications_plan(rows: List[Row], rng: random.Random, now: datetime = None) -> Dict[str, int]:
     """Attach application histories to strong/stretch rows on applyable sites: every status and every needs-you category
     (captcha, emailed code, essay, unanswered question, other). Returns how many rows got each status."""
     pool = [r for r in rows if r.fit.tier in ("strong", "stretch") and r.job.source in APPLYABLE and r.state != "dismissed"
@@ -189,8 +189,13 @@ def applications_plan(rows: List[Row], rng: random.Random) -> Dict[str, int]:
                                               "The form changed shape while filling; open it in your browser.")])
     before = {"SUBMITTED": ("QUEUED", "FILLED"), "FILLED": ("QUEUED",), "UNCONFIRMED": ("QUEUED", "FILLED"), "QUEUED": ()}
     counts: Dict[str, int] = {}
+    stamp = now or datetime.now()
+    since_midnight = stamp.hour * 60.0 + stamp.minute + stamp.second / 60.0
     for row, (status, note) in zip(pool, items):
-        end = 1.0 + rng.random() * 90 + rng.choice([0, 0, 1, 2, 4, 7, 12]) * 24 * 60.0      # minutes before now
+        days = rng.choice([0, 0, 1, 2, 4, 7, 12])
+        end = 1.0 + rng.random() * 90 + days * 24 * 60.0      # minutes before now
+        if not days:
+            end = min(end, max(0.5, since_midnight - 0.5))
         hist, at = [(status, note, end)], end
         for earlier in reversed(before.get(status, ("QUEUED",))):
             at += 5 + rng.random() * 40

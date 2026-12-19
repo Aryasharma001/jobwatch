@@ -5,6 +5,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTENT_ENTRY, CONTENT_FILES } from "../../extension/src/background/injector.js";
+import "../../extension/src/shared/denylist.js";
+
+const { isDeniedHost } = globalThis.JobwatchHelper.denylist;
 
 const ROOT = fileURLToPath(new URL("../../extension/", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf8"));
@@ -48,9 +51,19 @@ test("manifest is MV3 for Chrome and Edge with the expected identity", () => {
   assert.equal(manifest.key, undefined, "no invented key; the README explains how to add one");
 });
 
-test("permissions are minimal: local server only, job sites optional, no static content scripts", () => {
+test("permissions are minimal: local server and the application sites Jobwatch applies to, other sites optional, no static content scripts", () => {
   assert.deepEqual(manifest.permissions, ["storage", "scripting", "alarms", "webNavigation", "sidePanel", "activeTab"]);
-  assert.deepEqual(manifest.host_permissions, ["http://127.0.0.1:8765/*"]);
+  assert.deepEqual(manifest.host_permissions, [
+    "http://127.0.0.1:8765/*", "https://*.ashbyhq.com/*", "https://*.greenhouse.io/*", "https://*.lever.co/*", "https://*.recruitee.com/*",
+    "https://*.workable.com/*",
+  ]);
+  for (const p of manifest.host_permissions.slice(1)) {
+    assert.match(p, /^https:\/\/\*\.[a-z0-9-]+\.[a-z]{2,}\/\*$/);
+    const host = p.slice("https://*.".length, -2);
+    assert.equal(isDeniedHost(`jobs.${host}`), false, `${p} is on the deny list`);
+  }
+  assert.deepEqual(manifest.host_permissions.slice(1).map((p) => p.replace("https://*.", "").replace("/*", "")),
+    [...globalThis.JobwatchHelper.denylist.ATS_HOSTS], "the vendor hosts a run may follow are the manifest's");
   assert.deepEqual(manifest.optional_host_permissions, ["https://*/*"]);
   assert.equal(manifest.content_scripts, undefined);
   assert.equal(manifest.externally_connectable, undefined);
@@ -118,7 +131,7 @@ test("no remote code, eval, inline scripts or remote scripts anywhere in the pac
       assert.ok(!/\son[a-z]+=/i.test(src), `${name}: inline event handler`);
     }
     for (const m of src.matchAll(/https?:\/\/[^\s"'`)]+/g)) {
-      if (name.startsWith("src/shared/harvest.js") || name === "README.md") continue;
+      if (name.startsWith("src/shared/harvest.js") || name === "README.md" || name === "manifest.json") continue;
       assert.match(m[0], /^http:\/\/127\.0\.0\.1:8765|^https:\/\/\*\/\*$|^https:\/\/\$\{|^https:\/\/$/, `${name}: unexpected URL ${m[0]}`);
     }
   }

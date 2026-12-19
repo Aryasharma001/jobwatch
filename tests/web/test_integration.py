@@ -59,6 +59,7 @@ class RealModulesSmoke(unittest.TestCase):
             mock.patch.object(sources, "fetch_market_feeds", lambda p, on_error=None: []),
             mock.patch.object(resolver, "read_form", lambda j: [Question("Notice period (days)", True, "text", "notice")]),
             mock.patch.object(runner, "run_apply", self._run_apply),
+            mock.patch.object(engine, "browser_missing", return_value=False),
         ]
         for p in self.patches:
             p.start()

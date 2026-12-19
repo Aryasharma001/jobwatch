@@ -109,33 +109,83 @@
     return found && found.indexes.length === 1 ? { index: found.indexes[0], tier: found.tier } : null;
   }
 
-  // State, province and territory codes ("code:Name;..."): USPS for the United States, Canada Post, Australia, ISO 3166-2:IN for India.
-  // Mirrored in src/jobwatch/apply/resume_infer.py.
+  // State, province and territory codes ("code:Name=Other name;..."): USPS for the United States, Canada Post, Australia, ISO
+  // 3166-2:IN for India, ISO 3166-2:DE for Germany (Saxony-Anhalt's "ST" reads as "saint", so only a bare "St" part is it), and the UK's nations
+  // and main counties. Mirrored in src/jobwatch/apply/resume_infer.py (US, CA, AU, IN) and places.py / location.py (DE, UK).
   const REGIONS = [
     "AL:Alabama;AK:Alaska;AZ:Arizona;AR:Arkansas;CA:California;CO:Colorado;CT:Connecticut;DE:Delaware;FL:Florida;GA:Georgia;HI:Hawaii;ID:Idaho;IL:Illinois;IN:Indiana;IA:Iowa;KS:Kansas;KY:Kentucky;LA:Louisiana;ME:Maine;MD:Maryland;MA:Massachusetts;MI:Michigan;MN:Minnesota;MS:Mississippi;MO:Missouri;MT:Montana;NE:Nebraska;NV:Nevada;NH:New Hampshire;NJ:New Jersey;NM:New Mexico;NY:New York;NC:North Carolina;ND:North Dakota;OH:Ohio;OK:Oklahoma;OR:Oregon;PA:Pennsylvania;RI:Rhode Island;SC:South Carolina;SD:South Dakota;TN:Tennessee;TX:Texas;UT:Utah;VT:Vermont;VA:Virginia;WA:Washington;WV:West Virginia;WI:Wisconsin;WY:Wyoming;DC:District of Columbia",
     "AB:Alberta;BC:British Columbia;MB:Manitoba;NB:New Brunswick;NL:Newfoundland and Labrador;NS:Nova Scotia;NT:Northwest Territories;NU:Nunavut;ON:Ontario;PE:Prince Edward Island;QC:Quebec;SK:Saskatchewan;YT:Yukon",
     "NSW:New South Wales;VIC:Victoria;QLD:Queensland;SA:South Australia;WA:Western Australia;TAS:Tasmania;ACT:Australian Capital Territory;NT:Northern Territory",
     "AN:Andaman and Nicobar Islands;AP:Andhra Pradesh;AR:Arunachal Pradesh;AS:Assam;BR:Bihar;CH:Chandigarh;CG:Chhattisgarh;DH:Dadra and Nagar Haveli and Daman and Diu;DL:Delhi;GA:Goa;GJ:Gujarat;HR:Haryana;HP:Himachal Pradesh;JK:Jammu and Kashmir;JH:Jharkhand;KA:Karnataka;KL:Kerala;LA:Ladakh;LD:Lakshadweep;MP:Madhya Pradesh;MH:Maharashtra;MN:Manipur;ML:Meghalaya;MZ:Mizoram;NL:Nagaland;OD:Odisha;PB:Punjab;PY:Puducherry;RJ:Rajasthan;SK:Sikkim;TN:Tamil Nadu;TS:Telangana;TG:Telangana;TR:Tripura;UP:Uttar Pradesh;UK:Uttarakhand;WB:West Bengal",
+    "BW:Baden-Württemberg;BY:Bavaria=Bayern;BE:Berlin;BB:Brandenburg;HB:Bremen;HH:Hamburg;HE:Hesse=Hessen;MV:Mecklenburg-Vorpommern=Mecklenburg-Western Pomerania;NI:Lower Saxony=Niedersachsen;NW:North Rhine-Westphalia=Nordrhein-Westfalen;RP:Rhineland-Palatinate=Rheinland-Pfalz;SL:Saarland;SN:Saxony=Sachsen;ST:Saxony-Anhalt=Sachsen-Anhalt;SH:Schleswig-Holstein;TH:Thuringia=Thüringen",
+    "ENG:England;SCT:Scotland;WLS:Wales;NIR:Northern Ireland;:Greater London;:West Midlands;:East Midlands;:Greater Manchester;:Merseyside;:West Yorkshire;:South Yorkshire;:North Yorkshire;:Yorkshire;:Tyne and Wear;:Northumberland;:County Durham;:Cumbria;:Lancashire;:Cheshire;:Derbyshire;:Nottinghamshire;:Leicestershire;:Lincolnshire;:Staffordshire;:Warwickshire;:Gloucestershire;:Oxfordshire;:Buckinghamshire;:Hertfordshire;:Cambridgeshire;:Norfolk;:Suffolk;:Essex;:Kent;:Surrey;:East Sussex;:West Sussex;:Hampshire;:Berkshire;:Wiltshire;:Somerset;:Dorset;:Devon;:Cornwall;:Bristol;:Perth and Kinross;:City of Edinburgh;:Glasgow City;:Aberdeenshire;:Highland;:Fife;:Lothian;:Lanarkshire;:Gwynedd;:Powys;:Cardiff;:Swansea;:County Antrim;:County Down;:County Armagh;:County Tyrone",
   ];
+  const REGION_COUNTRIES = ["United States", "Canada", "Australia", "India", "Germany", "United Kingdom"];
   const REGION = new Map();
-  for (const table of REGIONS) {
+  const OWNERS = new Map();
+  REGIONS.forEach((table, t) => {
     for (const pair of table.split(";")) {
-      const [code, name] = pair.split(":");
-      for (const k of [plain(code), plain(name)]) REGION.set(k, [...(REGION.get(k) ?? []), plain(name)]);
+      const [code, names] = pair.split(":");
+      const all = names.split("=");
+      for (const k of [plain(code), ...all.map(plain)].filter(Boolean)) {
+        REGION.set(k, [...(REGION.get(k) ?? []), plain(all[0])]);
+        OWNERS.set(k, [...(OWNERS.get(k) ?? []), REGION_COUNTRIES[t]]);
+      }
     }
-  }
+  });
   const regionNames = (text) => REGION.get(plain(text)) ?? [];
 
-  // Same place: equal text, one country name group, or a state code and its name ("IL" and "Illinois").
+  // Countries by name and ISO 3166 code ("Name:CC:CCC"), and the UK's nations; a code that is also a state of the profile's own
+  // country ("CA", "IN", "DE") is read as that state by foreignPlace.
+  const NATIONS = new Map();
+  for (const row of ("Pakistan:PK:PAK;Bangladesh:BD:BGD;Sri Lanka:LK:LKA;Nepal:NP:NPL;India:IN:IND;China:CN:CHN;Japan:JP:JPN;" +
+    "Singapore:SG:SGP;Malaysia:MY:MYS;Philippines:PH:PHL;Indonesia:ID:IDN;Thailand:TH:THA;Vietnam:VN:VNM;" +
+    "United Arab Emirates:AE:ARE;Saudi Arabia:SA:SAU;Israel:IL:ISR;Turkey:TR:TUR;Germany:DE:DEU;France:FR:FRA;Spain:ES:ESP;" +
+    "Italy:IT:ITA;Netherlands:NL:NLD;Belgium:BE:BEL;Ireland:IE:IRL;Portugal:PT:PRT;Switzerland:CH:CHE;Austria:AT:AUT;" +
+    "Poland:PL:POL;Sweden:SE:SWE;Norway:NO:NOR;Denmark:DK:DNK;Finland:FI:FIN;United States:US:USA;Canada:CA:CAN;Mexico:MX:MEX;" +
+    "Brazil:BR:BRA;Argentina:AR:ARG;Australia:AU:AUS;New Zealand:NZ:NZL;United Kingdom:GB:GBR;South Africa:ZA:ZAF;" +
+    "Nigeria:NG:NGA;Kenya:KE:KEN;Egypt:EG:EGY;South Korea:KR:KOR;United Kingdom:England;United Kingdom:Scotland;" +
+    "United Kingdom:Wales;United Kingdom:Northern Ireland").split(";")) {
+    const [name, ...keys] = row.split(":");
+    for (const k of [name, ...keys]) NATIONS.set(plain(k), name);
+  }
+  const nationOf = (text) => NATIONS.get(plain(text)) ?? (groupOf(text) !== undefined ? GROUPS[groupOf(text)].split(";")[0] : undefined);
+
+  const HOME_NATIONS = new Set(["england", "scotland", "wales", "northern ireland"]);
+  const homeNation = (text) => regionNames(text).find((n) => HOME_NATIONS.has(n));
+
+  // Same place: equal text, one country name group, a country and its code, or a state code and its name ("IL" and "Illinois").
+  // Two of the UK's nations are never the same place, though each is the United Kingdom.
   function samePlace(a, b) {
     const x = plain(a);
     if (!x) return false;
     if (x === plain(b)) return true;
     const g = groupOf(a);
     if (g !== undefined && g === groupOf(b)) return true;
+    const na = nationOf(a);
+    if (na !== undefined && na === nationOf(b) && !(homeNation(a) && homeNation(b))) return true;
     const other = regionNames(b);
     return regionNames(a).some((n) => other.includes(n));
   }
 
-  ns.options = Object.freeze({ matchCandidates, matchOption, samePlace });
+  // The profile's country by name or code, or a state / province / nation this table places in it.
+  function homePlace(text, country) {
+    return samePlace(text, country) || (OWNERS.get(plain(text)) ?? []).some((c) => samePlace(c, country));
+  }
+
+  // A country, or a state / province (name or code) of a country, other than `country`: never the person's own place. A code
+  // shared by a state of `country` and something elsewhere ("CA": California, Canada) is read as the state of `country`. With
+  // `region` one of the UK's nations, another of them is foreign too.
+  function foreignPlace(text, country, region = "") {
+    const nation = homeNation(text);
+    if (nation && homeNation(region) && nation !== homeNation(region)) return true;
+    if (!plain(text) || !plain(country) || samePlace(text, country)) return false;
+    const owners = OWNERS.get(plain(text)) ?? [];
+    if (owners.some((c) => samePlace(c, country))) return false;
+    const g = groupOf(text);
+    if (g !== undefined) return g !== groupOf(country);
+    return owners.length > 0 || NATIONS.has(plain(text));
+  }
+
+  ns.options = Object.freeze({ matchCandidates, matchOption, samePlace, foreignPlace, homePlace });
 })((globalThis.JobwatchHelper ??= {}));

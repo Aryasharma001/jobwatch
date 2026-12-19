@@ -59,6 +59,8 @@ LOOKAHEAD = 12               # waiting jobs looked at (best first) to find one w
 CAP_POLL_S = 30.0            # how often a worker looks again while the daily cap or a vendor limit holds the queue
 CAP_REASON = "daily cap reached, resumes at midnight"
 VENDOR_REASON = "waiting for other applications to the same site to finish"
+SUBMIT_CLICKED_NOTE = ("Submit was clicked but jobwatch stopped before the result was seen: check the employer's confirmation "
+                       "email before applying again")
 STATE_POLL_S = 0.2           # how often a running application looks again at whether the job was marked not interested
 CANCEL_POLL_S = 0.1          # how often the watchdog loop looks for a cancel
 CANCEL_GRACE_S = 2.0         # how long a cancelled application gets to end by itself before its thread is left behind
@@ -535,6 +537,8 @@ class ApplyWorker:
         took = f"{mins} min" if mins else f"{limit:g} s"
         try:
             note = f"stopped after {took} without finishing (the page did not respond)"
+            if _clicked(store, job_id):
+                return
             store.set_application(job_id, "ERROR", note)
             _reasons.run_attempt(store, store.get_job(job_id) or {"id": job_id}, "ERROR", note)
             store.log_event("warn", f"apply watchdog: job {job_id} took longer than {took}, its slot goes to the next job")
@@ -586,6 +590,8 @@ class ApplyWorker:
                 _event(store, job_id, "opened", f"opened {url}" if url else "opened the application page", {"url": url})
             else:
                 proof[kind] = data
+                if kind == "submitting":
+                    store.set_application(job_id, "UNCONFIRMED", SUBMIT_CLICKED_NOTE)
 
         api = eng.apply_api()
         verdict, why = eng._preflight(api, job)
@@ -666,6 +672,8 @@ class ApplyWorker:
             status, note = api.run_apply(job, answers, **kw)
             if held:
                 return              # pre_submit stopped the run before the Submit click and recorded why
+            if "submitting" in proof and status in ("ERROR", "NO_BROWSER"):
+                status, note = "UNCONFIRMED", SUBMIT_CLICKED_NOTE
             if status == "ERROR" and stopped():
                 return              # the watchdog already recorded this job as ERROR, or you are not interested in it any more
         if status not in FINAL_APP_STATUSES and _rejected(store, job_id):
@@ -756,8 +764,17 @@ def _event(store, job_id: int, kind: str, text: str, data: Optional[dict] = None
 def _planned_rows(plan) -> List[dict]:
     """The log lines of a plan that stopped before the browser: each planned answer (not filled) and each unanswered question."""
     return (_record.fill_rows(getattr(plan, "fills", None) or [])
-            + [_record.missing_row(getattr(q, "label", q), (getattr(plan, "why", None) or {}).get(getattr(q, "label", q), ""))
+            + [dict(_record.missing_row(getattr(q, "label", q), (getattr(plan, "why", None) or {}).get(getattr(q, "label", q), "")),
+                    **_asked(q))
                for q in getattr(plan, "missing", None) or []])
+
+
+def _asked(q) -> dict:
+    """The kind and choices of an unanswered question, so Needs you can ask it again as the form did (ext.questions)."""
+    kind = getattr(q, "kind", "")
+    if not isinstance(kind, str) or not kind:
+        return {}
+    return {"kind": kind, "options": [str(o)[:120] for o in list(getattr(q, "options", None) or [])[:60]]}
 
 
 def _log_answers(store, job_id: int, make: Callable[[], List[dict]]) -> None:
@@ -782,8 +799,16 @@ def _log(store, message: str) -> None:
         pass
 
 
+def _clicked(store, job_id: int) -> bool:
+    """The latest row is the mark written right before the Submit click: an ERROR now would be retried and could apply twice."""
+    last = (store.application_history(job_id, 1) or [{}])[0]
+    return last.get("status") == "UNCONFIRMED" and last.get("note") == SUBMIT_CLICKED_NOTE
+
+
 def _record_error(store, job_id: int, e: Exception) -> None:
     try:
+        if _clicked(store, job_id):
+            return
         store.set_application(job_id, "ERROR", f"{type(e).__name__}: {str(e)[:120]}")
         store.log_event("error", f"apply failed: {type(e).__name__}")
     except Exception:

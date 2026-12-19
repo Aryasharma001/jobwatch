@@ -4,8 +4,10 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Tuple
 
-from ..apply import resolver, runner
+from ..apply import answers as answers_mod
+from ..apply import labels, location, resolver, runner
 from ..apply.forms import Question
+from ..apply.options import band
 from . import files
 from .queue import host, off_limits, off_limits_url, offer_url
 
@@ -57,12 +59,28 @@ def _options(f: Dict[str, Any]) -> List[Tuple[str, str]]:
 
 
 def _label(f: Dict[str, Any], sig: Dict[str, str], opts: List[Tuple[str, str]]) -> str:
-    for v in (_s(f.get("label")).strip(), sig["label"], sig["aria"], sig["legend"], sig["placeholder"]):
+    """The page's own question text; "" when it gives none (then _relabel reads the field's name / id)."""
+    for v in (_s(f.get("label")).strip(), sig["label"], sig["aria"], sig["legend"]):
         if v:
             return re.sub(r"\s+", " ", v)
+    if sig["placeholder"] and not labels.example_placeholder(sig["placeholder"]):
+        return re.sub(r"\s+", " ", sig["placeholder"])
     if f.get("kind") == "checkbox" and len(opts) == 1:
         return opts[0][1]
-    return sig["name"] or sig["id"]
+    return ""
+
+
+def _relabel(fds: List[Dict[str, Any]]) -> None:
+    """Fields without question text: their name / id as words, minus the words most of this form's fields share; then the
+    rationalise step (labels.rationalise). A field with no usable words keeps its raw name / id and counts as unlabelled."""
+    common = labels.common_tokens([fd["signals"]["name"] or fd["signals"]["id"] for fd in fds])
+    for fd in fds:
+        if fd["label"]:
+            continue
+        sig = fd["signals"]
+        words = labels.from_name(sig["name"], common) or labels.from_name(sig["id"], common)
+        fd["label"], fd["weak"] = (words, False) if words else (sig["name"] or sig["id"], True)
+    labels.rationalise(fds)
 
 
 def _field(raw: Any) -> Dict[str, Any]:
@@ -135,11 +153,13 @@ class _Out(dict):
     how = ""
 
 
-def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any]) -> Dict[str, Any]:
+def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any], site: str = "") -> Dict[str, Any]:
     value_of = {t: v for v, t in reversed(fd["options"])}
     src = _source(fill.how)
-    out = _Out({"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src,
-                "confidence": _confidence(fill.how, src)})
+    conf = round(min(_confidence(fill.how, src), float(getattr(fill, "confidence", 1.0))), 2)
+    out = _Out({"ref": fd["ref"], "action": "fill", "value": "", "option_value": "", "source": src, "confidence": conf})
+    if band(conf) == "review":
+        out["review"] = True            # filled, but a person checks it: never submitted unattended (it is also in missing)
     out.how = fill.how
     kind = fd["kind"]
     if kind in ("multiselect",) or (kind == "checkbox" and len(fd["options"]) > 1):
@@ -158,6 +178,12 @@ def _out_fill(fill: resolver.Fill, fd: Dict[str, Any], answers: Dict[str, Any]) 
         if kind == "text" and _CITY_HOW_RE.match(fill.how) and place["city"] and place["country"]:
             # a suggestion list offering several towns of this name is narrowed to the profile country, then its region
             out["context"] = {k: v for k, v in place.items() if v}
+            qs = location.queries(dict(place))
+            out["context"]["queries"] = qs
+            chosen = {q: c for q in qs for c in [answers_mod.remembered_place(answers, site, q)]
+                      if c and location.score(c, dict(place), city=False) > 0}
+            if chosen:
+                out["context"]["remembered"] = chosen
     return out
 
 
@@ -192,6 +218,7 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     if not isinstance(raw, list) or len(raw) > MAX_FIELDS:
         raise BadPlan(f"fields must be a list of at most {MAX_FIELDS}")
     fds = [_field(f) for f in raw]
+    _relabel(fds)
     captcha, code_gate = body.get("captcha") is True, body.get("code_gate") is True
     site = off_limits_url(url) or off_limits(job)
     if site:
@@ -202,7 +229,7 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     by_ref = {fd["ref"]: fd for fd in fds}
     plain = [fd for fd in fds if fd["kind"] != "file"]
     plan = resolver.build_plan(job, answers, questions=[to_question(fd) for fd in plain])
-    fills = [_out_fill(f, by_ref[f.name], answers) for f in plan.fills if f.name in by_ref]
+    fills = [_out_fill(f, by_ref[f.name], answers, host(url)) for f in plan.fills if f.name in by_ref]
     file_fills, file_missing = _file_plan([fd for fd in fds if fd["kind"] == "file"], answers)
     fills += file_fills
     for q, why in file_missing:

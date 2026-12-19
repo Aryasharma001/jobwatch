@@ -90,15 +90,34 @@ class Mapping(PlanBase):
     def test_city_fill_carries_the_profile_place_for_suggestion_lists(self):
         fills = by_ref(self.plan("lever")["fills"])
         loc = fills["location-input"]
-        self.assertEqual((loc["action"], loc["value"], loc["context"]), ("fill", "Bengaluru", {"city": "Bengaluru", "country": "India"}))
+        self.assertEqual((loc["action"], loc["value"], loc["context"]), ("fill", "Bengaluru", {
+            "city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bengaluru, India"]}))
         self.assertEqual([r for r, f in fills.items() if "context" in f], ["location-input"])
         self.assertEqual(by_ref(self.plan("greenhouse")["fills"])["candidate-location"]["context"],
-                         {"city": "Bengaluru", "country": "India"})
+                         {"city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bengaluru, India"]})
         self.apply.answers["region"] = " Karnataka "
         self.assertEqual(by_ref(self.plan("lever")["fills"])["location-input"]["context"],
-                         {"city": "Bengaluru", "country": "India", "region": "Karnataka"})
+                         {"city": "Bengaluru", "country": "India", "region": "Karnataka",
+                          "queries": ["Bengaluru", "Bengaluru, Karnataka", "Bengaluru, India"]})
         self.apply.answers["country"] = ""
         self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])   # a region alone is not enough
+
+    def test_a_place_chosen_before_on_this_site_travels_with_the_city_fill(self):
+        self.apply.answers["place_choices"] = [{"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Karnataka, India"},
+                                               {"host": "other.example.com", "query": "Bengaluru", "option": "Bengaluru Rural"}]
+        ctx = by_ref(self.plan("lever")["fills"])["location-input"]["context"]
+        self.assertEqual(ctx["remembered"], {"Bengaluru": "Bengaluru, Karnataka, India"})
+
+    def test_a_remembered_place_naming_another_region_or_country_is_not_reused(self):
+        self.apply.answers["region"] = "Karnataka"
+        self.apply.answers["place_choices"] = [
+            {"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Maharashtra, India"},
+            {"host": "example.com", "query": "Bengaluru, Karnataka", "option": "Bengaluru, Karnataka, India"},
+            {"host": "example.com", "query": "Bengaluru, India", "option": "Bengaluru, Ontario, Canada"}]
+        ctx = by_ref(self.plan("lever")["fills"])["location-input"]["context"]
+        self.assertEqual(ctx["remembered"], {"Bengaluru, Karnataka": "Bengaluru, Karnataka, India"})
+        self.apply.answers["place_choices"] = [{"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Ontario, Canada"}]
+        self.assertNotIn("remembered", by_ref(self.plan("lever")["fills"])["location-input"]["context"])
 
     def test_recruitee_radio_option_values_and_text(self):
         fills = by_ref(self.plan("recruitee")["fills"])
@@ -363,6 +382,39 @@ class SubmitGate(PlanBase):
         self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
         b = self.plan("ashby")
         self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", False, ext_plan.REVIEW_REASON))
+
+
+class ConfidenceBands(PlanBase):
+    def field(self, ref, label, texts, required=True, kind="select"):
+        return {"ref": ref, "label": label, "kind": kind, "required": required,
+                "options": [{"value": str(i), "text": t} for i, t in enumerate(texts)]}
+
+    def test_a_closest_match_is_filled_marked_review_and_holds_submit(self):
+        self.apply.answers["field_of_study"] = "Computer Science Engineering"
+        b = self.plan("greenhouse", fields=[self.field("fos", "Field of study", ["Engineering in Computer Science Technology", "Design"])])
+        fill = by_ref(b["fills"])["fos"]
+        self.assertEqual((fill["value"], fill["option_value"], fill.get("review")), ("Engineering in Computer Science Technology", "0", True))
+        self.assertAlmostEqual(fill["confidence"], 0.6)
+        miss = by_ref(b["missing"])["fos"]
+        self.assertTrue(miss["category"].startswith("check the closest match"))
+        self.assertFalse(b["submit_allowed"])
+        self.assertIn("Field of study", b["reason"])
+
+    def test_a_clear_match_has_no_review_key(self):
+        self.apply.answers["field_of_study"] = "Computer Science"
+        b = self.plan("greenhouse", fields=[self.field("fos", "Field of study", ["Computer Science", "Design"])])
+        fill = by_ref(b["fills"])["fos"]
+        self.assertNotIn("review", fill)
+        self.assertEqual(fill["confidence"], 1.0)
+        self.assertEqual(b["missing"], [])
+
+    def test_an_optional_closest_match_is_left_alone(self):
+        self.apply.answers["field_of_study"] = "Computer Science Engineering"
+        b = self.plan("greenhouse", fields=[self.field("fos", "Field of study", ["Engineering in Computer Science Technology", "Design"],
+                                                       required=False),
+                                            {"ref": "em", "label": "Email", "kind": "text", "required": True, "options": []}])
+        self.assertNotIn("fos", by_ref(b["fills"]))
+        self.assertEqual(b["missing"], [])
 
 
 class SourceLabelTests(unittest.TestCase):

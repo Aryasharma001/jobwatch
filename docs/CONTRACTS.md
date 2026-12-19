@@ -131,6 +131,15 @@ def read_form(job: Job | dict) -> list[Question]        # greenhouse: jobs/{id}?
 # apply/resolver.py
 def build_plan(job, answers: dict) -> Plan   # Plan(fills=[Fill], missing=[Question], questions=[Question]); read-only network
 def resolve(question, answers, company: str = "") -> Fill | None   # company: the hiring company (build_plan passes job.company)
+    # only a confident answer (Fill.confidence >= options.HIGH); resolve_scored(...) also returns review-band answers
+# Fill.confidence = field classification x option score (profile / rule 1.0, saved rule 0.95, same question in other words
+#   0.95 / 0.9, resume FILL_CONFIDENCE) x (apply/options.py ladder); Fill.context = location.target(answers) on a city text fill.
+# build_plan bands (options.band): high (>= 0.75) fill; review (0.55..0.75) required -> in fills AND missing, why
+#   "check the closest match (<option>)", listed in Plan.review; optional review or any blank (< 0.55) -> not filled
+#   (required -> missing, why "no option is a clear match"). See docs/AUTOFILL.md.
+# apply/options.py: polarity(text), question_negated(label), pick_bool(value, options, label), score(a, b), pick_text, band
+# apply/location.py: target(answers), queries(target), score(option, target), pick(options, target, remembered)
+# apply/labels.py: split_name, common_tokens, from_name, example_placeholder, rationalise (plan and runner field labels)
 # apply/runner.py
 def run_apply(job, answers, *, auto_submit: bool, on_event=lambda level, msg: None, headless: bool=False) -> tuple[str, str]
     # returns (APP_STATUS, note). Never submits when plan.missing. Uses Playwright with the user's Edge/Chrome (channel msedge ->
@@ -476,13 +485,15 @@ APPLY.request_refill(store)
   `NEED_ACCESS_S` = 24 h; at most 100 kept).
 * `engine.ext_route(store, row)` -> `"ext"` (paired, `ext_routing` on, the job's page passes `ext.queue.site_url` and is not
   off-limits, and `ext_seen_at` is within `EXT_SILENT_S` = 300 s or the start grace is running), `"silent"` (same, but the extension
-  has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, a site the extension may not take, or a job whose
-  page host is in `ext_need_access`). `engine._send` uses it:
+  has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, a site the extension may not take, or, while
+  `browser_missing()` is false, a job whose page host is in `ext_need_access`; without a browser such a job is `"ext"`, so the
+  extension sets it aside in its own list and runs it again after the Allow click). `engine._send` uses it:
   `"ext"` -> `ext.queue.add` and `set_application(QUEUED, "waiting for the extension")` (not when the daily cap, counting what
   waits in the queue, is used up); `"silent"` -> the server runner, or NEEDS_HUMAN "the browser extension has not responded: open
-  Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner as before, except a job on an `ext_need_access` site of the paired extension when
-  `browser_missing()`: NEEDS_HUMAN "the browser extension has no access to this job's site yet: click Allow in its popup, then press Send
-  to extension on the job". Jobs in the extension queue count in `_room`,
+  Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner,
+  or, when `browser_missing()`, NEEDS_HUMAN with `NO_RUNNER_NOTE` "Pair the browser extension (Settings, Browser extension) or install
+  Playwright" (`NO_RUNNER_PAGE_NOTE` when paired with routing on but the extension cannot take the page), recorded as a `no_browser`
+  attempt, no server run and no NO_BROWSER retries; such jobs count toward `NEEDS_QUEUE_CAP` in both modes. Jobs in the extension queue count in `_room`,
   `_remaining_today`, `apply_stats` and `journey` (`waiting`), and in `queuesets` (a QUEUED row with a queue entry is Queued, one
   whose entry is gone is Stalled and released by `recover_interrupted`).
 * `engine.reroute_ext_jobs(store, wait=True)` (scheduler tick every 60 s, every queueing pass, start, revoke and switching routing off)
@@ -501,10 +512,27 @@ APPLY.request_refill(store)
   mode the `filled` stage of a run is only logged (`record(auto=True)`): the job stays QUEUED, outside the daily cap, until the
   run ends in a submit or in Needs you; in Review mode it is the FILLED row and counts. A final result gives the job's lease back.
   A queued job whose page the extension cannot open (`ext.queue.site_url`) leaves the queue and waits in Needs you.
+* `engine.browser_missing()`: Playwright is not importable, or none of the browsers `runner.launch_browser` starts is on disk:
+  Edge or Chrome where Playwright looks for its `msedge` / `chrome` channels (`engine._browser_paths()`: `/Applications/... .app`
+  on macOS, `/opt/microsoft/msedge/msedge` and `/opt/google/chrome/chrome` on Linux, `%LOCALAPPDATA%` / `%PROGRAMFILES%` /
+  `%PROGRAMFILES(X86)%` `\Microsoft\Edge\Application\msedge.exe` and `\Google\Chrome\Application\chrome.exe` on Windows), or a
+  `chromium*` folder in Playwright's browsers folder (`PLAYWRIGHT_BROWSERS_PATH`, `0` = inside the package, else the per-OS
+  `ms-playwright` cache). Filesystem only: nothing is launched or downloaded. `engine.playwright_installed()`: the package alone is
+  importable. The dashboard's Applying block (`routes/dashboard.runner_notice`) says nothing while a browser is found or a paired
+  extension with routing on was heard within `EXT_SILENT_S` (or the start grace runs); else "Filling forms needs Playwright, which
+  is not installed..." when the package is missing, or "Playwright is installed, but no Edge or Chrome was found on this
+  computer..." (install Edge or Chrome, `python -m playwright install chromium`, or pair the extension) when only the browser is.
+* Release (`engine._released`, at the top of every queueing pass, so the minute tick picks them up): jobs whose latest row is
+  NEEDS_HUMAN with `NO_RUNNER_NOTE`, `NO_RUNNER_PAGE_NOTE`, `ANSWERED_NOTE` or one of the silent / paused / access notes above, or
+  NO_BROWSER with a note starting "Playwright is not installed", go back among the candidates (same eligibility as
+  `apply_candidates`; not dismissed or applied by hand, strong, applyable, at least `auto_min_score`; not an assist verdict in Auto
+  mode) once something can run them: a browser for jobwatch, or `ext_route` "ext". They pass the alert-verdict and
+  `company_block` tests (their own row does not cool their company), not the Needs you cap, and keep the queue's room limit.
 * `engine.ext_health(store)` -> `{"state", "text", "banner"}`: `unpaired` "Not paired", `permission` "Extension needs site access for
   <host>: click Allow in its popup or side panel", `filling` "Extension is filling <host>", `paused`, `waiting` "Waiting for the
-  extension: open your browser" (queue not empty, nothing heard for 90 s), `quiet` "Extension last seen N min ago", `unseen`, `ok`
-  "Extension connected". `banner` is true for the states shown at the top of Applications, Needs you and the dashboard; the
+  extension: open your browser" (queue not empty, nothing heard for 90 s), `access` "Jobs on <hosts> wait in Needs you for site
+  access: click Allow all job sites (or Allow) in the extension's popup and it runs them again" (an idle beat within 90 s while
+  `ext_need_access` holds a site), `quiet` "Extension last seen N min ago", `unseen`, `ok` "Extension connected". `banner` is true for the states shown at the top of Applications, Needs you and the dashboard; the
   QUEUED row of a routed job carries the text as its note while it is a banner state.
 * `POST /settings/extension/routing` (`enabled` = 1 or 0).
 
@@ -540,9 +568,38 @@ APPLY.request_refill(store)
   was closed or restarted" (so the bounded retry may queue them again); at startup with 0 s, at the top of every queueing pass with
   `ORPHAN_GRACE_S` (15 min); `--once` does not (`RECOVER_ORPHANS`). `cli.py` calls `APPLY.stop()` on exit. The extension's own queue is
   not touched, and a QUEUED row whose job waits in it is not an orphan.
+* **Before the Submit click.** When the server runner reports `on_record("submitting")`, `applyqueue` writes UNCONFIRMED
+  `SUBMIT_CLICKED_NOTE` ("Submit was clicked but jobwatch stopped before the result was seen: check the employer's confirmation
+  email before applying again"), so a crash or kill after the click leaves a final row: recovery (QUEUED only) and the bounded
+  retry (ERROR / NO_BROWSER only) never pick the job again, it shows as Not confirmed, and `applications_today` counts it once
+  (distinct jobs). The run's result then overwrites it (SUBMITTED, UNCONFIRMED, NEEDS_HUMAN); a Submit click that timed out
+  with no form request sent during the click (`runner._form_post`: POST / PUT / PATCH, resource type document / xhr / fetch,
+  to the page's registrable domain or a `sites.EXTENSION_HOSTS` vendor, not matching `runner._TELEMETRY_RE`; beacons, pings,
+  analytics, error reports, CAPTCHA reloads, other sites and requests before the click never count), the address unchanged
+  and the form still there (`runner.SUBMIT_NOT_CLICKED_NOTE`: something covered the button) comes back as NEEDS_HUMAN and is
+  stored over the mark, so the job is in Needs you; any other error the click raises (the target closed, a generic error) is
+  judged the same way, never re-raised as a retryable ERROR, and a page that can no longer be read counts as gone; a timeout or
+  error after such a request, an address change or the form going away
+  comes back as UNCONFIRMED `runner.SUBMIT_MAYBE_SENT_NOTE`
+  ("Submit may have been sent: check before applying again ...") and is never retried; an ERROR or NO_BROWSER result after the click is stored as UNCONFIRMED with that note, and neither the watchdog nor an exception writes ERROR over it
+  (`applyqueue._clicked`). The extension reports no stage before its Submit click (`ext.outcome.STAGES`), so its lane has no such
+  row.
+  Known benign window: the runner checks `should_stop` and then emits "submitting" (`runner._emit`), while the watchdog sets the
+  stop flag, reads `_clicked` and writes ERROR. When the watchdog fires between the runner's check and its mark, the watchdog's
+  ERROR can land just after the mark. The runner still clicks; its wait then stops at once and returns UNCONFIRMED, which `_do`
+  stores last, and while the thread runs the job sits in `_abandoned`, so no queueing pass retries it. Only a process crash in
+  that gap of a few milliseconds would leave the ERROR row. This is not guarded further.
 * **Status line.** `engine.queue_blockers(store, profile=None) -> {"code", "text", "resume_at"?} | None`: applying off, checklist
   incomplete, no browser, daily cap reached (with the resume time), Needs you full, pacing until HH:MM, waiting for the extension,
-  else the last queueing pass (settings key `last_kick`). Shown on Needs you and the dashboard Queues.
+  else the last queueing pass (settings key `last_kick`). Shown on Needs you and the dashboard Queues. "No browser" is said only
+  when the extension cannot stand in: not paired or routing off ("pair the browser extension (Settings, Browser extension) or
+  install Playwright"), or paired but not heard within `EXT_SILENT_S` ("...the browser extension has not responded: open your
+  browser"). With jobs in the extension queue the line is the `paused` / `permission` / `access` health text, "The browser
+  extension has N job(s) to work through, one at a time." while it is heard from, else "Waiting for the browser extension to pick
+  up N job(s): open your browser." With the extension queue empty, a paired extension in health state `permission` or `access`
+  still gives that health text (code `extension`). Then code `questions` when jobs in Needs you wait on grouped questions
+  (`engine.question_blockers`): "N job(s) in Needs you wait for your answer to M question(s): answer each once there and jobwatch
+  applies to all of them." Shown on Applications (`#apps-status`), Needs you and the dashboard Queues.
 * **Needs you page.** Ten to a page (`page`, `category` query), form plans only for the rows shown; below them "Apply yourself":
   `Store.alert_jobs(limit=50)` = strong jobs with verdict "alert", no application row, state new / seen / saved, best fit first, each
   with a link (`engine._deep_link`). Nothing is written for them and they are not in the badge or the caps.
@@ -557,6 +614,32 @@ def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, 
     # CAPTCHA / human-verification page, emailed security code step (also after our Submit click: stop, no retry, no second
     # click), or any unfilled field -> NEEDS_HUMAN at once. No mode ever clicks or solves a CAPTCHA widget.
     # NEEDS_HUMAN notes: "missing: <what> [<category>]" (captcha | code | unfilled field | needs review | question categories).
+    # Page sense after load (classify_page): captcha -> NEEDS_HUMAN [captcha]; account wall (password field or "sign in to
+    # apply" without a file input) -> NEEDS_HUMAN [login]; "no longer accepting applications" on a page that is not a form ->
+    # SKIPPED (CLOSED_NOTE); no form -> an embedded form frame's address is opened, else the one Apply button / link
+    # (APPLY_BUTTON_RE, never "apply with" another site; a new tab is followed; _may_follow: the same origin, else https on
+    # the default port to the same registrable domain, the whole host under shared hosting (runner.HOSTING_SUFFIXES: github.io,
+    # amazonaws.com, notion.site, ...) and one label below a country second level (runner.SHARED_SUFFIXES: co.uk, ...) being
+    # the site, or a vendor host in sites.EXTENSION_HOSTS; an address holding a backslash or a control character is never
+    # followed; extension/src/shared/denylist.js carries the same two lists, tests/apply/test_shared_hosts.py keeps them
+    # equal). Files are filled first, then the DOM is let
+    # settle (MutationObserver quiet 400 ms, at most 4 s; a fixed wait without script support) and every text field is read back.
+    # A city text fill on a type-ahead (Fill.context) types each location.queries entry key by key (press_sequentially),
+    # polls the suggestions up to PLACE_WAIT_MS, clicks only location.pick's unique winner (or the place_choices entry for this
+    # host and query) and remembers a pick made among several (answers.remember_place); otherwise FillError naming why
+    # ("several places match your city: add your region") -> NEEDS_HUMAN "missing: Location (City) (...) [unfilled field]".
+    # Right before Submit, _empty_required(before_submit=True) reads every visible, enabled control marked `required` or
+    # aria-required="true" (native input / select / textarea, role radiogroup / combobox / textbox / checkbox); one that is
+    # empty, unchosen or unticked -> NEEDS_HUMAN "missing: ... [unfilled field]". Each required checkbox counts alone; radios
+    # by name, or without one by their closest fieldset / role=radiogroup; a role=combobox by its descendants' value, a
+    # placeholder ("Search...") being empty. should_stop is checked once more, then
+    # on_record("submitting", {url}) is emitted right before the Submit click (the caller may mark the row so a crash never
+    # applies twice). The click uses no_wait_after=True; while it runs (and only then) it records form requests (_form_post:
+    # POST/PUT/PATCH as document/xhr/fetch to the page's site or a vendor host, never telemetry, beacons or pings). A click that
+    # times out after such a request, an address change or the form going away -> UNCONFIRMED SUBMIT_MAYBE_SENT_NOTE; otherwise ->
+    # NEEDS_HUMAN SUBMIT_NOT_CLICKED_NOTE; any other click error is judged the same way (a page that can no longer be read
+    # counts as gone -> UNCONFIRMED). Unattended: a form error that appears after Submit with the address unchanged ends the wait at once ->
+    # NEEDS_HUMAN "submit not confirmed: the form shows an error after Submit (...)"; Submit is never clicked twice.
     # should_stop: () -> bool, checked between steps and in every wait loop; True -> browser closed, ("ERROR", STOPPED_NOTE);
     # after our own Submit click -> UNCONFIRMED (never ERROR, which would be retried). Default None: unchanged behaviour.
 ```
@@ -618,19 +701,44 @@ location suggestion stays under the fill threshold, so it waits for the user's O
 region, postal code or country the user typed, none of its parts is suggested.
 
 ## Extension API (web/routes/ext.py + ext/)
+Site access: `extension/manifest.json` `host_permissions` is `http://127.0.0.1:8765/*` followed by
+`sites.extension_host_patterns()` (`https://*.<domain>/*` from `sites.EXTENSION_HOSTS` for every vendor whose `site_levels` row
+applies or fills by itself: Ashby, Greenhouse, Lever, Recruitee, Workable), so those application pages need no Allow click
+(`tests/ext/test_hosts.py` fails when the two drift or a pattern is a never-automated site). Every other https site stays
+`optional_host_permissions` (`https://*/*`): the popup and side panel offer **Allow all job sites** from the first run while it is
+not granted (`status().allSites`), and **Allow** per site for a job set aside.
 `/api/ext/*` is JSON only, bearer token (`ext.pairing`: one-time code -> token, pinned `chrome-extension://` Origin), no
 cookies or CSRF token, rate limited (`ext.guard.State`). Endpoints: `POST pair`, `GET ping` (optional query `phase` =
 `idle|permission|running|paused`, `host` = a lower-case DNS name, `job` = a job number: the heartbeat; any value that is not one of
-those is a 400 and records nothing; a ping naming a job in the queue renews its lease), `GET next` (long poll on the
+those is a 400 and records nothing; a ping naming a job in the queue renews its lease; the extension says `permission` while
+it waits for an Allow click on the job's site, or on a frame of another site when no frame it may reach holds a form
+(`tasks.waitingFrames`: a CAPTCHA widget beside a form being filled is not a wait)), `GET next` (long poll on the
 extension queue `ext.queue`, leased per job for `guard.LEASE_S` = 120 s: four 30 s heartbeats; the queue holds the jobs you sent
 and the ones routed by `engine._send`), `POST plan` (`ext.plan.build`: page fields -> fills with the same resolver
 rules), `GET resume` (`ext.files`), `POST result` (`ext.outcome.record`: stages only move forward), `POST harvest`
-(`ext.outcome.harvest`: result-page links -> `engine.add_leads`), `POST learn` (`ext.learn.candidates`: answers the user typed
-into a handed-back form -> `answers.pending_rules`). A pending rule is `{match, answer, kind, options, label, company, learned}`;
-it becomes a saved rule only through `POST /needs-you/learned/<i>/approve`, and a saved rule with `options` matches only a
-question offering exactly those choices (`answers.option_key`). `resolver.learn_block` lists what is never learned (demographics,
-work authorisation, pay, consent, identity numbers, employer relationships, essays, self-ratings, questions naming the employer).
+(`ext.outcome.harvest`: result-page links -> `engine.add_leads`), `POST learn` (`ext.learn.candidates` -> `answers.add_pending`:
+answers the user typed into a handed-back form). A learned answer is `{match, answer, kind, options, label, company, learned}`
+and becomes a saved rule at once (listed under Profile, Remembered answers, with "learned from your typing at <company> <date>",
+and removable there; anything taken clears `app.plan_cache`, so Needs you stops asking it); one that would change the answer a saved rule already gives carries `pending: true` and waits in
+`answers.pending_rules` until `POST /needs-you/learned/<i>/approve` (the same answer again is dropped; approving makes it a
+rule the person saved: `exact: true`, no `learned`, so the `MAX_LEARNED` cap never drops it). See "Remembered answers"
+below for how a saved rule with `options` matches. `resolver.learn_block` lists what is never learned (demographics,
+work authorisation, pay, consent, identity numbers, employer relationships, essays, self-ratings, questions naming the employer,
+legal questions, attestations and e-signatures, signing with a typed name, pending charges, health conditions, public officials,
+military service, union membership, conflicts of interest, garden leave, and every question whose reuse class (`resolver._reuse_class`) is not "plain",
+which includes every question off the allowlist `resolver._PLAIN_CONCEPTS`). The extension also sends an answer chosen by
+mouse in a custom widget (react-select, role=radio / option, Yes / No buttons) when a trusted click landed inside the entry and
+its value differs from both its hand-off value and its value at the first click (`content/learn.js`).
 Off-limits hosts are never offered or harvested.
+What the extension sends (`content/learn.js`, `background/tasks.js`): after a hand-off, only the values of fields the person
+touched with a trusted input, change or click outside the helper's own actions (a value the site or an autofill put into an
+untouched field is never sent; never a password, file or hidden field, never a private autocomplete token), as a final report on
+a trusted Submit click or a form submit. On `pagehide` and as a draft (`{answers, draft: true}`, on each trusted `change`) only
+the fields whose trusted `change` fired are sent, so text half typed in an abandoned tab never becomes a rule. The service worker keeps one slot per handed-back tab in session key `learn`
+(`{<tabId>: {jobId, until, draft, sent, closed}}`, the newest `LEARN_SLOTS_MAX` = 10, each `LEARN_WINDOW_MS` = 30 min) and handles
+every slot change one at a time: a draft is only kept; a final report is sent unless it equals what that slot already sent (a
+failed send is kept as the draft); closing the tab sends a kept draft first, then keeps the slot `LEARN_CLOSE_GRACE_MS` = 5 s for
+the page's last report. A tab closed while the helper was still filling opens no slot.
 A `POST plan` field is `{ref, label, kind, type, required, options: [{value, text}], accept, multiple, signals}` with `signals` =
 `{label, aria, placeholder, name, id, autocomplete, legend, section, automation}` (strings; `automation` is the value of the first
 present `data-automation-id` / `data-qa` / `data-testid` / `data-test` / `data-field`, at most 80 characters). Only
@@ -642,7 +750,15 @@ no answer. Saved rules, demographic, consent, legal and pay rules always come fi
 The extension sends at most 300 options per field, each option `text` cut to 120 characters (a combobox option keeps its full
 text as `value`), and halves the longest lists until the field list is under 200 KB; a field whose list was cut carries the
 optional key `truncated: true` (absent otherwise), meaning the wanted answer may be missing from `options`.
-A `POST plan` fill is `{ref, action, value, option_value, source, confidence}`. A text fill answered with the profile city also
+A `POST plan` fill is `{ref, action, value, option_value, source, confidence}`; `confidence` is the lower of the source's score
+and the resolver's `Fill.confidence`. A fill in the review band (0.55 up to 0.75) also carries `review: true` (absent otherwise)
+and its field is listed in `missing` with category "check the closest match (<option>)", so `submit_allowed` is false and the
+reason names it: in every mode the extension fills it (it does not read `review` and highlights nothing) and hands the job to
+the person (Needs you); the server runner (`run_apply`) returns NEEDS_HUMAN before opening a browser whenever `plan.missing`
+is non-empty. An optional field below 0.75 gets no fill. A field the page does not label is named from its placeholder (not an "e.g." example), else its name / id in words
+without the words most of the form's fields share (`labels.common_tokens`); an unlabelled select right after the city is the
+state / province, and two fields labelled "Name" become first / last name when their own signals say so (`labels.rationalise`).
+A text fill answered with the profile city also
 carries the optional key `context: {city, country, region?}` (from the profile; absent unless city and country are set; `region`,
 the profile state or region, only when set). The extension uses it only when a location type-ahead offers several suggestions
 for that city: it keeps those whose first comma part is the city and whose other parts name the country (the name groups of
@@ -650,6 +766,28 @@ for that city: it keeps those whose first comma part is the city and whose other
 keeps those whose other parts name the region, by name or by its state code (USPS, Canada Post, Australian and ISO 3166-2:IN
 codes, so "IL" matches "Illinois"). More than one left means no pick: "More than one place matches your city: add your state or
 region to your answers." without a region, "More than one place matches your city and region." with one. Never the first one.
+That context also carries `queries` (location.queries: the city, then "City, Region", then "City, Country") and, when a
+suggestion was chosen before on the page's host for one of them, `remembered: {query: option text}` (answers `place_choices`).
+A suggestion of only two parts ("Springfield, IL") counts for the country when no suggestion names it, and is then kept only if
+it names the region. When the city alone leaves no single suggestion, the extension types again, each time afresh: first the
+optional `context.queries` (a list of strings, in order, at most 3 tried in all; absent unless the server sends it), then
+"City, Region" when `region` is set; the first query with one fitting suggestion wins, otherwise the first reason stands.
+A custom dropdown whose choice does not show after the click is tried once more, then reported "The choice did not stick.".
+Extension side only (not in the plan protocol): a fill result may carry `seen` (up to 10 suggestion texts) for an ambiguous
+choice, and the needs_human note then reads "Did not stick: <label> (suggestions: a; b; ...)." (at most 5 named;
+`detail.unconfirmed` keeps the bare label). A filled value the page empties later in the run counts as unconfirmed ("The page
+cleared the value after it was filled."). Field labels fall back, when the page gives no label, aria text, nearby label or
+descriptive placeholder (an "e.g." example is skipped), to the text just before the field or the table cell to its left, then
+the `autocomplete` token's name, then the name or id split into words without the tokens at least 85% of the form's fields share
+(forms of 4 or more named fields); fields in open shadow roots are scanned (refs keep the `path:` form with an `s<i>` step).
+Password inputs are never fields. In the top frame of a page without an embedded form frame (an iframe of 300x200 or more), a
+page with no application form ends `needs_human` with "No application form was found on the page: it asks you to sign in or
+create an account first." (a visible password field), "...: the posting says it is closed.", or "No application form was found
+on the page. Its Apply button leads to <url>: open it to apply." / "...opens a new tab: <url>. Open it to apply." / "...leads
+to <host>, a site the helper never acts on."; the one Apply button of the page (or a link to this posting's own `/apply` or
+`/application` path) is clicked once and the page read again. A form showing a password field is never submitted ("Not
+submitted because the form asks for a password, so sending it would create an account."), and a Next that leaves the field
+set, headings and URL unchanged ends with "The form did not move past this step after Next.".
 
 ## Failure reasons and fill coverage (ext/reasons.py)
 Every apply attempt that ends is counted so the user can see which fixes would raise the share jobwatch completes on its own.
@@ -682,6 +820,108 @@ UI: Needs you (`views/needs.py`, `why_section`, id `needs-why`, CSS `pages/needs
 30 days: attempts tried and finished without the user, average required-field and all-field coverage, top reasons with counts,
 the per-site split (tried, finished, most common reason) and the most frequent unrecognised questions, with an empty state.
 `reasons.summarize(rows)` builds the aggregate; the route passes it as `NeedsVM.why`.
+
+## Remembered answers (apply/answers.py, apply/resolver.py, web/routes/needs.py, ext/learn.py)
+A saved rule is `{match, answer, kind?, options?, exact?, label?, company?, learned?}` in `answers.json` `rules`. Needs you saves
+`match = answers.label_regex(label)` (the lowercased label without `*` and `:`, escaped) through `add_rule(match, answer, kind,
+exact=True)`, which marks the rule `exact: true` (so do approved learned answers and the per-job `{match, answer, kind, exact}`
+extra rules; `add_rule` then also drops a learned rule for the same wording whatever its options, and never saves a generic
+follow-up, `resolver.follow_up`), the answer as given (a yes/no control as
+`true` / `false`, a choice as the chosen option text, a multi-select as a list, `__skip__` for "leave blank"), and the question's
+kind (none when the kind is not known). Matching, in `resolver.resolve` (saved rules still come before every profile rule):
+- Reuse class (`resolver._reuse_class`) fails closed: "plain" only for a question whose WHOLE wording, after normalising and
+  removing filler words (`resolver._plain_concept`, `_PLAIN_FILLER`), is fully matched by one entry of the allowlist
+  `resolver._PLAIN_CONCEPTS` (profile link, name, current employer, current job title, current location, availability, work
+  arrangement, how you heard, languages, driving licence, education, total experience, contact preference, employment type,
+  skill experience, whose object must be a known tool or skill, `resolver._known_tool`; table and rules in docs/AUTOFILL.md
+  section 7) and that no sensitive classifier flags; a label over 160 characters or 16 content words is never plain; a compound
+  question (a second clause, a leftover word, a `?` / `;` / `:` inside it) and an identity-number question (`_IDENTITY_RE`:
+  licence / passport / permit / SSN / national ID / Aadhaar / PAN / tax ID with `#`, ID, no or number) are never plain.
+  `learn_block`, `_rule_for`, `_similar_rule` and `ext.questions.signature` all use this one class; "essay" for essays, self-ratings
+  and text follow-up details that pass the same not-sensitive check; "" for everything else. Only "plain" questions are learned
+  (`learn_block`) or reached by a learned rule; a "" question takes only a rule saved through Needs you, by its exact wording.
+- Pattern (`_rule_for`): the rules the person saved are tried before the learned ones, so a learned rule never overrides or
+  shadows one the person saved (also in `_similar_rule`). A rule saved for a label (`_whole_label`: marked `exact`, or an older
+  unmarked multi-word `label_regex` pattern, one that holds an escaped space) answers only when `plain_label` of its wording
+  equals the question's: "Age" never answers "Expected wage", "Travel" never "Have you travelled to Iran...?", "Full-time" never
+  "Are you a full-time student on an F-1 visa?", "Name" never "Name of any relative employed by us". A hand-written pattern
+  ("pets", "notice period" with a plain space) is searched in the normalised label and still matches inside a longer question;
+  an older unmarked one-word rule cannot be told apart from one and keeps that behaviour until it is saved again. A rule learned
+  from typing (it carries `learned`, or `label` without `exact`) answers at this step only its own wording after `answers.plain_label`, and only when the
+  question being asked is plain (`_reuse_class`): "Full legal name" never answers "Electronic signature: type your full legal
+  name", "Do you have any conflicts of interest" never answers "... including relatives at Acme Corp?". Other wordings reach it
+  only through `_similar_rule` below. The kind must be of the same family (`text`/`textarea`;
+  `select`/`bool`/`checkbox`; others only themselves), so a yes/no saved from a checkbox-style question answers a radio one. A
+  rule with `options` fits the same choices, any yes/no wording of a yes/no question ("Yes, I do" / "No, I do not"; decline
+  options aside), or the same choices with some left out or with only decline / other / none options added when its answer is
+  still one of them; a real new choice ("Night" beside "Day" / "Evening") is another question. A text answer "Yes" / "No" picks
+  the yes/no option.
+- Same question in other words, only when nothing else answered (`_similar_rule`; the rule's wording is its `label`, else the
+  literal text of a `label_regex` pattern, `answers.rule_label`): by class of the question (`_reuse_class`). Plain factual or
+  preference questions match on the same wording after `answers.plain_label` (case, accents, curly quotes, punctuation, `*`,
+  "(optional)" / "required"), on the same `answers.concept_tokens` (stop words, "please provide", "are you willing / open /
+  able", url / link / profile / handle dropped; plurals and -ing folded; licence = license, driver = driving; numbers and
+  negations kept; single letters kept except the articles "a" / "an" (a capital "A" after a word such as class or grade is a
+  grade), so "Class B CDL" and "Class A CDL", "R" and "Go", are distinct; C++ and C# are two words (`plain_label` too), and
+  U.S. / USA / United States and U.K. / UK / United Kingdom each fold to one country, also in the Needs you question groups), or for questions of four or more concept words on all but one of them with the same numbers and negations and
+  no "and" / "or". Essays, self-ratings ("years of experience with X") and "if yes, please explain" details match only on the same
+  concept words. Never by similarity: demographics, legal and criminal wording, work authorisation, sponsorship, visa, pay,
+  consent and declarations (including background checks, non-compete, attestation), signatures and "type your name to sign",
+  pending charges, health and medical conditions, public or government officials, military or armed forces service, union
+  membership, conflicts of interest, garden leave and notice restrictions, security clearance, identity numbers, marketing,
+  accommodation, age, relationships with the employer, questions about "this role" / "our company" / "joining us" or naming the
+  employer, single checkboxes and files: those keep only the pattern match above (and the declared facts). A `__skip__` rule never
+  travels to another wording, an answer that does not fit the question's kind or choices is no answer, and two matching rules that
+  disagree give no answer. Provenance: "saved rule for the same question: <label>".
+- Work authorisation: "the US", "(US)", "in US?" and "US citizen / resident / based / work / visa..." name the United States, so
+  a home-country yes/no never answers a US question for someone living elsewhere.
+
+Needs you for a job the extension ended as needs_human (`app_note` starting "browser extension"): the questions are the "needs
+you" rows of the latest `answer_summary` event since the last `opened` (`ext.reasons.Observed` adds each missing question's
+`kind` and at most 60 `options` of 120 characters to its row), then any other label in the note's "Needs your answer: a; b."
+(kind unknown, so its rule has no kind), minus what the answers bank answers now; the same answer-and-remember form. Saving
+re-queues the job to the extension when it is paired (`ext.queue.add`; button "Save answers and send to the extension"); answers
+not marked remember are named in the flash, as the extension only uses saved answers. Without a pairing, or for a job the
+server ran, the server lane runs as before. A rule that could not be saved is named in the flash.
+
+Remembered places: `answers.json` `place_choices` = `[{host, query, option, learned?}]` (at most 200; `remember_place(host, query,
+option)` replaces the entry for the same host and query; `remembered_place(answers, host, query)`; `forget_place(index, host,
+query)` removes it only when the entry at that place is still for that host and query; `place_choice_label(entry)` for display).
+
+Grouped questions (`ext/questions.py`, `engine.question_groups` / `requeue_answered`, `POST /needs-you/questions`): Needs you opens
+with "Questions blocking N jobs" (`views/needs.asked_section`, id `needs-asked`) when jobs whose category is question or essay
+(`ext.questions.category`, the old `needs_category`) have open questions. A job's questions come only from what its last run
+stored, never a fetched page: the "needs you" rows of its latest `answer_summary` since the last `opened` / `started` (the server
+runner's planned stop keeps `kind` and at most 60 `options` too, `applyqueue._planned_rows`), the fresh plan-cache questions of the
+jobs on the page, then the labels of its note ("missing: a; b [...]" or the extension's "Needs your answer: a; b."; a cut label that
+starts a known one is dropped), minus what the resolver answers now (results remembered per answers fingerprint). Grouping key: the
+resolver's `_reuse_class` "plain" / "essay" -> (class, control family, `concept_tokens`, `option_key`); everything else -> ("exact",
+family, `plain_label`, `option_key`) and the group is `sensitive`; `learn_block` "consent or declaration" (judged as a text
+question) marks it `consent`. A file, a question naming the employer and an essay about "this role" / "our company" stay on their
+job's own form, and so does a generic follow-up whose meaning comes from the question before it (`resolver.follow_up`: "If yes,
+please explain", "If other, please specify", "Please provide details", "Other (please specify)", "Additional information",
+"Anything else?", "Comments"): it is never grouped, learned or remembered (the per-job form shows no remember box for it and
+ignores one), and its answer goes with that job's next run only. Sorted by jobs unblocked, then wording. Each entry: the question as the form had it, "Blocks N jobs: <companies>",
+"remember this answer for later jobs" (checked unless sensitive; absent for a consent), and "skip this job" per job. Fields `g`
+(group key: 12 hex of a sha1), `a_<key>`, `rem_<key>`, `skip_<key>` (job ids). The POST recomputes the groups (unknown keys
+ignored); an answer that is not one of the choices is refused and named. Remembered: `add_rule(label_regex(first wording), answer,
+kind, exact=True)`, then one more rule for each other wording the resolver does not answer with it; a failed save is named in the flash ("Could
+not save: ...") and the answer is kept for those jobs' next run instead. Not remembered (or a consent): `{match, answer, kind, exact: true}`
+extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every job of the answered groups whose stored questions
+are all answered now goes to `engine.requeue_answered(store, [(job id, extra rules)])` under the queueing lock: kept when it is no
+longer NEEDS_HUMAN, not interested or applied by hand, applying is off, an assist verdict in Auto mode, or it needs extra rules and
+`ext_route` is "ext" (the extension only uses saved answers); else `_send` (caps, routing, guards at take time); with no room, or the
+extension's daily cap used up, NEEDS_HUMAN `ANSWERED_NOTE` "Your answers are saved: this job waits for room in the apply queue"
+(released by the next queueing pass). Jobs still missing something stay in Needs you with what is left. jobwatch never ticks a
+consent on its own: a consent answer comes only from this explicit answer, for the jobs listed.
+
+Profile, Remembered answers: each rule as its question in words (`rule_label`, the pattern for a hand-written one), its
+answer, where it was learned, and Forget: `POST /answers/rules/<i>/delete` with `match` (the pattern shown; nothing is removed
+when the rule at that place has another pattern; `answers.delete_rule`), back to `/profile#rules`. Below them "Location picks (N)"
+(`views/profile.places_from`, id `places`, at most 50): each `place_choices` entry as `"<query>" on <host>` becomes `<option>`,
+with Forget: `POST /answers/places/<i>/delete` with `host` and `query` (`answers.forget_place`; nothing is removed when the entry
+at that place is for another host or query), CSRF checked like every POST, back to `/profile#rules`. With no rules but some
+picks the section shows the picks instead of the empty state.
 
 ## Optional answers and the rules that use them (apply/answers.py, apply/places.py, apply/resolver.py, apply/pay.py, apply/workauth.py)
 Answers keys (strings in `answers.json`, empty = "ask me", never guessed; `default_answers()` adds them, so an older file gains

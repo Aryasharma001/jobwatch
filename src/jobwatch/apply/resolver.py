@@ -13,16 +13,17 @@ Principles
 from __future__ import annotations
 
 import datetime
+import html
 import os
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import pay, places, workauth
-from .answers import SKIP, option_key
+from . import options as _opt
+from . import location, pay, places, workauth
+from .answers import SKIP, concept_tokens, label_regex, negated, option_key, plain_label, rule_label
 from .forms import Question, read_form
-from .places import countries_in as _countries_in
-from .synonyms import crosses, pick_synonym
+from .places import countries_in
 
 # --------------------------------------------------------------------------------------------------------------- dataclasses
 
@@ -39,6 +40,8 @@ class Fill:
     options: List[str] = field(default_factory=list)   # multiselect: every option to choose
     skip: bool = False               # only ever returned by resolve() for `__skip__` rules; build_plan drops these
     widget: str = ""                 # how the runner finds the control (forms.WIDGETS), copied from the Question
+    confidence: float = 1.0          # field classification x option score (options.band: high / review / blank)
+    context: Dict[str, Any] = field(default_factory=dict)   # a city text fill: the profile place (location.target)
 
     def asdict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -52,6 +55,7 @@ class Plan:
     skipped: List[Question] = field(default_factory=list)      # dropped by a `__skip__` rule
     why: Dict[str, str] = field(default_factory=dict)          # missing question label -> category (see missing_reason)
     captcha: str = ""                                          # forms.captcha_from_html() verdict for the page, when known
+    review: List[Fill] = field(default_factory=list)           # required fills in the review band (also in missing)
 
     def categories(self) -> Dict[str, List[str]]:
         """Missing questions grouped by why they could not be answered (category -> labels)."""
@@ -122,66 +126,43 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
-def pick_option(value: Any, options: Sequence[str], unit: Optional[str] = None) -> Optional[str]:
-    """Choose the option that means `value`, or None when nothing (or more than one thing) fits. unit: "days" | "years" | None.
-
-    bool -> Yes/No style options; numbers -> exact text or the single numeric range that contains them ("1-3 years", "30+ days",
-    "Less than 30 days"); text -> exact, then synonym group, then prefix, then whole-word containment (each stage must be unambiguous;
-    prefix and containment never reach a different known name or cross between decline and non-decline wording).
-    """
+def pick_scored(value: Any, options: Sequence[str], unit: Optional[str] = None, label: str = "") -> Tuple[Optional[str], float]:
+    """(option, score) for the option that means `value` (apply/options.py ladder); (None, score) when nothing is a clear match.
+    unit: "days" | "years" | None. bool -> the option of that polarity (label: the question, so a statement option must be
+    about it); numbers -> exact text or the single numeric range that holds them ("1-3 years", "30+ days", "Less than 30 days");
+    text -> exact, synonym group, then the scored ladder (never a different known name, decline on one side only, or a
+    negation on one side only). Scores under options.ACCEPT and ties give no option."""
     options = [o for o in options if o is not None]
     if not options or value is None:
-        return None
+        return None, 0.0
     if isinstance(value, bool):
-        return pick_bool_option(value, options)
+        return _opt.pick_bool(value, options, label)
     s = str(value).strip()
     if not s:
-        return None
+        return None, 0.0
     for o in options:                                  # exact (case/space/punctuation-insensitive)
         if _norm_text(o) == _norm_text(s):
-            return o
+            return o, 1.0
     num = _to_float(s)
     if num is not None:
         ranges = [(o, _range(o, unit)) for o in options]
         pts = [o for o, r in ranges if r is not None and r[0] == r[1] == num]
         if len(pts) == 1:
-            return pts[0]
+            return pts[0], 1.0
         cont = [o for o, r in ranges if r is not None and _in(num, r)]
-        return cont[0] if len(cont) == 1 else None
-    syn = pick_synonym(s, options)
-    if syn is not None:
-        return syn
-    ns = _norm_text(s)
-    if len(ns) < 3:
-        return None
-    for stage in (lambda no: no.startswith(ns) or (len(no) >= 3 and ns.startswith(no)),
-                  lambda no: re.search(r"\b" + re.escape(ns) + r"\b", no) is not None or
-                  (len(no) >= 3 and re.search(r"\b" + re.escape(no) + r"\b", ns) is not None)):
-        hits = [o for o in options if stage(_norm_text(o)) and not crosses(s, o)]
-        if len(hits) == 1:
-            return hits[0]
-        if len(hits) > 1:
-            return None
-    return None
+        return (cont[0], 1.0) if len(cont) == 1 else (None, 0.0)
+    return _opt.pick_text(s, options)
 
 
-_YES_RX = re.compile(r"^\s*(yes|y|true|i do|i am|i will|i have|i can|i agree|i accept|i consent|i acknowledge|i confirm|i certify|i understand|i have read|agree|accept|consent|acknowledge|confirm)\b", re.I)
-_NO_RX = re.compile(r"^\s*(no|n|false|i do not|i am not|i don.t|i will not|i have not|i have never|i never|never|not|none)\b", re.I)
+def pick_option(value: Any, options: Sequence[str], unit: Optional[str] = None) -> Optional[str]:
+    """The option that means `value` when it is a confident match (score options.HIGH or more), else None."""
+    o, sc = pick_scored(value, options, unit)
+    return o if sc >= _opt.HIGH else None
 
 
 def pick_bool_option(value: bool, options: Sequence[str]) -> Optional[str]:
     """Yes/No style option for a boolean. Long labels work ("I have never been employed by Acme..."); ambiguity -> None."""
-    word = "yes" if value else "no"
-    exact = [o for o in options if _norm_text(o) == word]
-    if len(exact) == 1:
-        return exact[0]
-    no = [o for o in options if _NO_RX.search(o)]
-    if value:
-        hits = [o for o in options if o not in no and not re.search(r"\bnever\b|\bnot\b", o, re.I)
-                and (_YES_RX.search(o) or re.search(r"\b(currently|previously|formerly)\b", o, re.I))]
-    else:
-        hits = no or [o for o in options if re.search(r"\bnever\b|\bnot\b", o, re.I)]
-    return hits[0] if len(hits) == 1 else None
+    return _opt.pick_bool(value, options)[0]
 
 
 def _bool_of(raw: Any) -> Optional[bool]:
@@ -226,7 +207,8 @@ _ESSAY_RE = re.compile(r"\b(why|describe|tell us|explain|share|introduce yoursel
                        r"how would you|walk us through|give an example)\b", re.I)
 _ACCOMMODATION_RE = re.compile(r"accommodat", re.I)
 _SUBSTANTIVE_CONSENT_RE = re.compile(r"record(ed|ing|s)?\b|\bai\b|artificial intelligence|note[- ]?tak\w*|transcri|background (check|screen)|"
-                                     r"credit check|drug|biometric|fingerprint|polygraph|monitor|screen(ed|ing) |genetic|medical", re.I)
+                                     r"credit check|drug|biometric|fingerprint|polygraph|monitor|screen(ed|ing) |genetic|medical|\bhealth\b|illness|"
+                                     r"impairment", re.I)
 _DETAIL_RE = re.compile(r"\b(explain|details?|describe|elaborate|specify|please provide|if yes|if so|if you (answered|selected)|"
                         r"full name|name of)\b", re.I)
 _RESIDENCE_RE = re.compile(r"\b(reside|resides|resident|residing|live|living|located|based)\b", re.I)
@@ -235,6 +217,15 @@ _AUTHORISED_RE = re.compile(r"authori[sz]ed|eligible|legally (able|entitled|perm
                             r"(entitled|permitted|allowed) to work", re.I)
 _GERUND_EXP_RE = re.compile(r"experience\s+(?:do you have\s+|you have\s+|you've had\s+)?\w+ing\b", re.I)
 _EMPLOYER_RE = re.compile(r"\b(employer|employers|company|companies|position|title|role|employment history|describe)\b", re.I)
+_US_RE = re.compile(r"\bthe us\b(?!-)|\(us\)|\bin us\s*(?:\?|$)|\bus[- ](?:citizen\w*|residen\w*|persons?|based|work\w*|employ\w*|visa|"
+                    r"green card|nationals?|government)\b")
+
+
+def _countries_in(label: str) -> set:
+    """The countries a lowercased work-authorisation question names; "the US" / "(US)" count, "tell us" does not."""
+    return countries_in(label) | ({"us"} if _US_RE.search(label) else set())
+
+
 _FOREIGN_PAY_RE = re.compile(r"[$€£]|\b(usd|eur|gbp|cad|aud|sgd|dollars?|euros?|pounds?)\b", re.I)
 _PAY_PART_RE = re.compile(r"\b(variable|bonus|equity|stock|esop|incentive|fixed|base)\b", re.I)
 _FORMAT_RE = re.compile(r"\b(mm|dd|yyyy)\b|\d{1,2}/\d{1,2}", re.I)
@@ -403,18 +394,28 @@ def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: st
     kind, opts = q.kind, q.options
     if kind == "multiselect":
         raws = raw if isinstance(raw, (list, tuple)) else [raw]
-        chosen = [pick_option(r, opts, unit) for r in raws]
-        if not chosen or any(c is None for c in chosen):
+        picks = [pick_scored(r, opts, unit, q.label) for r in raws]
+        if not picks or any(c is None for c, _sc in picks):
             return None
-        return _fill(q, list(chosen), how, option=chosen[0], options=list(chosen))
+        chosen = [c for c, _sc in picks]
+        f = _fill(q, list(chosen), how, option=chosen[0], options=list(chosen))
+        f.confidence = min(sc for _c, sc in picks)
+        return f
     if kind == "select":
         if key in ("expected_ctc", "current_ctc") and any(_LPA_RE.search(x) for x in opts):
             o = _pick_lpa(raw, opts)                 # rupees must never be compared with lakh bands ("> 25 LPA")
+            sc = 1.0
         else:
-            o = pick_option(raw, opts, unit)
+            o, sc = pick_scored(raw, opts, unit, q.label)
         if o is None and key == "degree":
-            o = _pick_degree(raw, opts)
-        return _fill(q, o, how, option=o) if o is not None else None
+            o, sc = _pick_degree(raw, opts), 1.0
+        if o is not None and key in ("country", "city") and _DEMOGRAPHIC_LIST_RE.search(" | ".join(opts)):
+            o = None                                 # a country answer never lands in a list of ethnicities or nationalities
+        if o is None:
+            return None
+        f = _fill(q, o, how, option=o)
+        f.confidence = sc
+        return f
     if kind in ("bool", "checkbox"):
         b = _bool_of(raw)
         return _fill(q, b, how) if b is not None else None
@@ -426,6 +427,12 @@ def _choose(q: Question, raw: Any, how: str, unit: Optional[str] = None, key: st
 
 
 _LPA_RE = re.compile(r"\b(lpa|lakhs?|lacs?)\b", re.I)
+_DEMOGRAPHIC_LIST_RE = re.compile(r"\b(asian|black|white|hispanic|latin[oax]|caucasian|ethnic\w*|races?|indigenous|pacific islander|"
+                                  r"african american|native american|alaska native|multiracial|two or more)\b|"
+                                  r"(?:^|\|)\s*(indian|american|british|canadian|german|french|chinese|australian|irish|mexican|"
+                                  r"filipino|japanese|korean|brazilian|nigerian|pakistani)\s*(?:\||$)", re.I)
+REVIEW_CATEGORY = "check the closest match"
+CLEAR_MATCH_CATEGORY = "no option is a clear match"
 
 
 def _pick_lpa(raw: Any, options: Sequence[str]) -> Optional[str]:
@@ -454,29 +461,354 @@ def _threshold(label: str, q: Question) -> Optional[int]:
     return None
 
 
-def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
+_FAMILY = {"textarea": "text", "bool": "choice", "checkbox": "choice", "select": "choice"}
+_YES_NO_RE = re.compile(r"^\s*(yes|no)\b", re.I)
+
+
+def _kind_fits(rule_kind: Any, kind: str) -> bool:
+    """A remembered answer fits the same kind of control: a yes/no saved from a checkbox-style question answers a radio-style one."""
+    return not rule_kind or rule_kind == kind or _FAMILY.get(str(rule_kind), rule_kind) == _FAMILY.get(kind, kind)
+
+
+def _yes_no(options: Sequence[str]) -> bool:
+    opts = [o for o in options if not DECLINE_RE.search(o)]
+    return len(opts) == 2 and {m.group(1).lower() for m in (_YES_NO_RE.match(o) for o in opts) if m} == {"yes", "no"}
+
+
+def _options_fit(rule: Dict[str, Any], options: Sequence[str], wanted: List[str]) -> bool:
+    """A rule learned with its question's choices fits the same choices, any yes/no wording of a yes/no question, or the same
+    choices with some left out or with only decline / other / none options added, as long as its answer is still one of them."""
+    saved = list(rule.get("options") or [])
+    if not saved or saved == wanted:
+        return True
+    if _yes_no(saved) and _yes_no(options):
+        return True
+    raw = rule.get("answer")
+    picked = option_key(raw if isinstance(raw, list) else [raw])
+    extra = [o for o in options if option_key([o]) and option_key([o])[0] not in saved]
+    return bool(picked) and set(picked) <= set(wanted) and all(
+        DECLINE_RE.search(o) or _OTHER_RE.search(o) or _NONE_OPTION_RE.search(o) for o in extra)
+
+
+def _rule_fill(q: Question, rule: Dict[str, Any], how: str, weight: Optional[float] = None) -> Optional[Fill]:
+    """A remembered answer as a Fill; weight: how sure the question is the one it was saved for (x the option score)."""
+    raw = rule.get("answer")
+    if q.kind == "file":
+        return _file_fill(q, raw, how)
+    f = _choose(q, raw, how)
+    if f is None and q.kind == "select" and isinstance(raw, str) and _bool_of(raw) is not None:
+        o, sc = _opt.pick_bool(bool(_bool_of(raw)), q.options, q.label)
+        f = _fill(q, o, how, option=o) if o else None
+        if f is not None:
+            f.confidence = sc
+    if f is not None:
+        f.confidence = round(f.confidence * (RULE_WEIGHT if weight is None else weight), 4)
+    return f
+
+
+RULE_WEIGHT = 0.95
+_SIMILAR_WEIGHT = {3: 0.95, 2: 0.95, 1: 0.9}
+
+
+def _learned(rule: Dict[str, Any]) -> bool:
+    """A rule taken from the person's typing (it keeps the question's label), not one the person saved (Needs you, approval)."""
+    return bool(rule.get("learned") or (rule.get("label") and not rule.get("exact")))
+
+
+def _whole_label(rule: Dict[str, Any]) -> bool:
+    """A rule saved for one question's wording: marked `exact`, or an older unmarked `label_regex` pattern of several words."""
+    m = str(rule.get("match") or "")
+    return bool(rule.get("exact")) or ("\\ " in m and bool(rule_label(rule)) and label_regex(rule_label(rule)) == m)
+
+
+def _saved_wording(rule: Dict[str, Any]) -> str:
+    return rule_label(rule) or re.sub(r"\\(.)", r"\1", str(rule.get("match") or ""))
+
+
+def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: Sequence[str] = (), q: Optional[Question] = None,
+              company: str = "") -> Optional[Dict[str, Any]]:
+    """The first saved rule for this question, the rules the person saved before the learned ones. A rule learned from typing
+    answers only its own wording (after normalising) and only a plain question (_reuse_class); other wordings go through
+    _similar_rule and its guards. A rule saved for a label (_whole_label) answers only that whole label (answers.plain_label:
+    case, punctuation, `*`, "(optional)" aside); a hand-written pattern ("pets") still matches inside a longer question."""
     wanted = option_key(options)
-    for r in rules or []:
-        if r.get("kind") and r.get("kind") != kind:
-            continue
-        if r.get("options") and list(r["options"]) != wanted:
-            continue          # learned for a question offering other choices
-        try:
-            if re.search(str(r.get("match", "")), label, re.I):
-                return r
-        except re.error:
-            continue
+    for learned_pass in (False, True):
+        for r in rules or []:
+            if not isinstance(r, dict) or _learned(r) != learned_pass:
+                continue
+            if not _kind_fits(r.get("kind"), kind):
+                continue
+            if not _options_fit(r, options, wanted):
+                continue          # learned for a question offering other choices
+            if learned_pass:
+                if q is not None and plain_label(rule_label(r)) == plain_label(label) and _reuse_class(q, label, company) == "plain":
+                    return r
+                continue
+            if _whole_label(r):
+                if plain_label(_saved_wording(r)) == plain_label(label):
+                    return r
+                continue
+            try:
+                if re.search(str(r.get("match", "")), label, re.I):
+                    return r
+            except re.error:
+                continue
     return None
 
 
 def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_pay: str = "") -> Optional[Fill]:
     """Question (+ answers bank) -> Fill, or None when no confident answer exists. Never guesses.
     company: the hiring company, when known (answers "have you worked for us before?" from the employers the user listed).
-    posting_pay: the posting's own pay text; a range that tops out under the user's minimum pay leaves pay questions to the human."""
+    posting_pay: the posting's own pay text; a range that tops out under the user's minimum pay leaves pay questions to the human.
+    Last of all, a remembered answer to the same plain question in other words (see _similar_rule).
+    Only a confident answer (options.HIGH or more) is returned; build_plan also sees the ones a person should check."""
+    f = resolve_scored(question, answers, company, posting_pay)
+    return f if f is None or f.skip or f.confidence >= _opt.HIGH else None
+
+
+def resolve_scored(question: Any, answers: Dict[str, Any], company: str = "", posting_pay: str = "") -> Optional[Fill]:
+    """resolve() with every answer that reached options.ACCEPT, whatever its band (Fill.confidence)."""
     q = _as_question(question)
+    f = _resolve(q, answers, company, posting_pay)
+    return f if f is not None else _similar_rule(q, answers.get("rules") or [], company)
+
+
+_LEGAL_RE = re.compile(r"non-?compete|non-?solicit|restrictive covenant|litigation|lawsuit|\bsued\b|terminat|dismiss|debar|disciplin|"
+                       r"attest|declar|signature|\bswear\b|penalty|licen[cs]e (number|no)|clearance|\bsign(ed|ing)?\b|\be-?sign|"
+                       r"conflicts? of interest|garden leave|notice (period )?restriction|\bunions?\b|collective bargaining|"
+                       r"(government|public|state) (official|officer|servant)|civil servant|public office|\bpep\b|military|"
+                       r"armed (forces|services)|national service|\bservice ?(wo)?m[ae]n\b|\bprobation|\bparole|prison|\bjail|"
+                       r"incarcerat|correctional|cannabis|marijuana|firearms?|weapons?|\bguns?\b|explosives?|politic|communis",
+                       re.I)
+_ABOUT_EMPLOYER_RE = re.compile(r"\b(here|our (company|organi[sz]ation|team|mission|products?|values|culture)|this (company|"
+                                r"organi[sz]ation|role|position|job|team|opportunity)|the (company|role|position)|join(ing)? us|"
+                                r"with us|for us)\b", re.I)
+_NO_REUSE_KEYS = ("consent", "authorized_to_work", "needs_sponsorship", "expected_ctc", "current_ctc", "worked_here_before", "adult")
+# The only questions whose answer is learned from typing and reused for other wordings: the person's own non-sensitive facts that
+# stay the same from one employer to the next (docs/AUTOFILL.md, section 7). A concept is added here on purpose, with a row in
+# that table and in tests/apply/test_reuse_allowlist.py; anything not listed is answered only from its exact wording.
+# Each pattern must consume the WHOLE question (re.fullmatch) once it is lowercased, its punctuation dropped and _PLAIN_FILLER
+# words removed; "or" / "and" appear only between the concept's own words.
+_PLAIN_FILLER = frozenset("please kindly your the a an what which is are do does did you have has can will would for this our "
+                          "about to of in at on with as if any enter provide select choose state tell us me my i".split())
+_WILL = r"(?:(?:be )?(?:willing|open|able|prepared|comfortable|happy|ready|interested|looking|seeking) )?"
+_LINK = (r"(?:linkedin|github|gitlab|stack overflow|stackoverflow|dribbble|behance|kaggle|twitter|twitter or x|mastodon|"
+         r"(?:design |online )?portfolio(?: website| site)?|(?:personal )?(?:website|web site|blog|homepage))(?: (?:profile|url|link|handle|username|page))*")
+_ARR = r"(?:remote(?:ly)?|hybrid|onsite|from home|from office)"
+_JOB_KIND = r"(?:fulltime|parttime|contract|freelance|permanent|temporary|fixedterm)"
+_HEARD_OBJ = r"(?:position|job|role|opening|vacancy|opportunity|company|posting|ad|advert|it)\b"
+_PLAIN_CONCEPTS = (
+    ("profile link", rf"(?:link |personal )?{_LINK}(?: (?:or|and) {_LINK})*|x (?:handle|profile|url)"),
+    ("name", r"(?:preferred |first |given |last |family |middle |full |legal |full legal |preferred first )?name|first and last name|"
+             r"nickname|nick name|pseudonyme?|(?:preferred )?(?:name )?pronunciation(?: name)?(?: (?:link|url))?|"
+             r"personal pronunciation (?:link|url)|"
+             r"name (?:go by|prefer)|known as"),
+    ("current employer", r"(?:name |who )?(?:current|present|most recent|latest) (?:company|employer|organization|organisation)"
+                         r"(?: name)?"),
+    ("current job title", r"(?:current|present|most recent|latest) (?:job )?(?:title|role|position|designation)|job title"),
+    ("current location", r"(?:current )?(?:location|city)(?: (?:and|or) country)?|location city(?: and country)?|city and country|"
+                         r"where (?:currently )?(?:based|located|living)|where live(?: currently)?|time ?zones?(?: overlap)?|timezones?"),
+    ("availability", r"notice period(?: days| weeks| months| length| duration)?|(?:earliest |preferred |desired |expected |possible |"
+                     r"proposed )?(?:start|starting|joining) date|(?:when|how soon)(?: be able)? (?:start|join)|"
+                     r"(?:availability|available) (?:start|join)(?: date)?"),
+    ("work arrangement", rf"{_WILL}(?:relocate|relocating|relocation)|(?:preferred )?work(?:ing)? (?:arrangement|mode|model|setup|style)"
+                         rf"(?: preference)?|{_WILL}(?:start )?(?:work(?:ing)? )?{_ARR}(?: (?:or |and )?{_ARR})*"
+                         rf"(?: (?:work|working|role|roles|position|basis|setup|environment|job|jobs))?|{_WILL}work(?:ing)? (?:from )?office|"
+                         rf"{_WILL}travel(?:ling|ing)?(?: internationally| domestically| frequently| regularly)?(?: up)?(?: \d{{1,3}} ?%)?"
+                         rf"(?: time)?|{_WILL}(?:work(?:ing)? )?(?:(?:night|day|evening|morning|rotating|rotational|weekend|late|early|"
+                         rf"split|overnight) )?(?:shifts?|weekends?|nights?|overtime)|(?:preferred )?shift(?: preference)?|night work"),
+    ("how you heard", rf"(?:how|where) (?:first )?(?:hear|heard|find out|found out|learn|learned|learnt|come across|came across|see|saw|"
+                      rf"find|found|discover|discovered)(?:(?: or)? {_HEARD_OBJ})*(?: or)?"),
+    ("languages", r"languages?|spoken languages?|languages? (?:spoken|known|know|speak|proficiency)(?: fluently)?"),
+    ("driving licence", r"(?:hold |possess |own )?(?:(?:valid|current|full|clean|uk|us|eu) )*(?:driving|driver|drivers) "
+                        r"(?:licence|license)(?: (?:class|category|type))?|(?:hold |possess )?(?:valid )?(?:class (?:[b-e] )?)?cdl"
+                        r"(?: [b-e]| class [b-e])?|(?:licence|license) (?:class|category)"),
+    ("education", r"highest (?:level )?(?:education|degree|qualification)(?: level| completed| attained| obtained)?|"
+                  r"education(?: level)?|level education|(?:highest )?degree(?: obtained| completed)?|"
+                  r"(?:university|college|alma mater|university or college|college or university)(?: attended| attend| name)?|"
+                  r"graduation (?:year|date)|year graduation|(?:field|area) study|major"),
+    ("total experience", r"(?:total|overall)(?: work| professional| industry)? (?:years )?experience(?: years)?|"
+                         r"(?:total|overall) years(?: work| professional)? experience|years(?: total| overall| professional| work)? "
+                         r"experience"),
+    ("contact preference", r"(?:preferred )?(?:method|mode|way|means) (?:contact|communication)|(?:preferred )?contact "
+                           r"(?:method|preference|mode)|(?:how )?prefer(?: be)? contacted(?: (?:by|via))?(?: (?:email|phone|text|call|"
+                           r"mobile)(?: or (?:email|phone|text|call|mobile))*)?"),
+    ("employment type", rf"(?:preferred )?(?:employment|job|contract|work) type(?: preferred| preference| sought)?|type (?:employment|"
+                        rf"contract)(?: preferred| sought)?|{_WILL}{_JOB_KIND}(?: (?:or|and) {_JOB_KIND})*(?: (?:role|roles|position|"
+                        rf"positions|work|employment|basis|opportunity|opportunities|job|jobs))?"),
+    ("skill experience", r"(?:(?:experience|familiar|familiarity|proficient|proficiency|expertise|knowledge)(?: using)?|used) "
+                         r"(?P<tool>[a-z0-9]+(?: [a-z0-9]+){0,3})|"
+                         r"(?:tools|technologies|frameworks|software|platforms|programming languages) (?:use|used|know)"),
+)
+_PLAIN_RXS = tuple((concept, re.compile(rx)) for concept, rx in _PLAIN_CONCEPTS)
+_MAX_PLAIN_CHARS = 160
+_MAX_PLAIN_WORDS = 16
+# Tools and skills a "skill experience" question may name, besides apply/resume_infer.SKILLS (its names and aliases). Spoken
+# languages are not here: they are the "languages" concept only.
+_TOOLS_EXTRA = (
+    "julia fortran cobol groovy clojure erlang ocaml solidity powershell shell vba html css sass scss less json yaml xml nuxt nestjs "
+    "symfony aspnet blazor jquery bootstrap xamarin ionic electron qt unity unreal scipy jax pyspark hive dbt databricks redshift "
+    "tableau powerbi looker excel opencv nltk spacy huggingface langchain mlflow xgboost lightgbm matplotlib couchbase firebase "
+    "supabase puppet chef travis datadog splunk unix windows macos ios android serverless lambda cloudformation openshift vagrant "
+    "playwright puppeteer mocha junit testng postman jmeter cucumber figma sketch photoshop illustrator indesign invision zeplin "
+    "canva blender autocad solidworks agile scrum kanban lean devops tdd bdd cicd microservices rest restful soap oop salesforce "
+    "sap servicenow hubspot shopify wordpress webflow zapier vite babel npm yarn maven gradle s3 ec2 rds ecs eks").split() + [
+    "machine learning", "deep learning", "data analysis", "data science", "computer vision", "natural language processing",
+    "power bi", "google analytics", "unit testing", "test automation", "ci cd", "version control", "object oriented programming",
+    "rest apis", "microsoft excel", "microsoft office", "adobe photoshop", "adobe illustrator", "adobe xd", "amazon web services"]
+_TOOLS: Optional[frozenset] = None
+
+
+def _plain_words(s: str) -> str:
+    return " ".join(w for w in plain_label(s).split() if w not in _PLAIN_FILLER)
+
+
+def _tools() -> frozenset:
+    global _TOOLS
+    if _TOOLS is None:
+        from .resume_infer import SKILLS
+        names = [n for canon, (loose, strict) in SKILLS.items() for n in (canon,) + tuple(loose) + tuple(strict)]
+        _TOOLS = frozenset(w for w in (_plain_words(n.lower()) for n in names + _TOOLS_EXTRA) if w)
+    return _TOOLS
+
+
+def _known_tool(tool: str, text: str) -> bool:
+    """A known tool or skill (_tools), a known tool with a version (python3, vue3), a short code of letters and digits (S3, EC2,
+    ES6), or a C++ / C# style name that the question wrote with its + or #."""
+    if tool in _tools():
+        return True
+    if " " in tool or not re.search(r"[a-z]", tool):
+        return False
+    if re.search(r"\d", tool):
+        return len(tool) <= 4 or re.sub(r"\d+$", "", tool) in _tools()
+    return (bool(re.fullmatch(r"[a-z]{1,3}plusplus", tool)) and "+" in text) or \
+        (bool(re.fullmatch(r"[a-z]{1,3}sharp", tool)) and "#" in text)
+
+
+def _plain_concept(text: str) -> str:
+    """The one allowlisted concept the whole question is, or "" when a content word is left over or it asks a second thing (a
+    '?', ';', ':' or '!' inside it, 'e.g.', or any word no single concept pattern takes). A "skill experience" question must
+    name a known tool or skill (_known_tool). More than _MAX_PLAIN_CHARS / _MAX_PLAIN_WORDS is never plain."""
+    if not isinstance(text, str) or len(text) > 4 * _MAX_PLAIN_CHARS:
+        return ""
+    s = html.unescape(text).lower().replace("\u2019", "'").replace("\u2018", "'")
+    s = re.sub(r"\((?:optional|required)\)", " ", s.replace("(s)", "s"))
+    s = re.sub(r"[\s*?.!:]+$", "", s)
+    if re.search(r"[?;:!]|\b(?:e\.?g|i\.?e|etc)\b", s):
+        return ""
+    s = re.sub(r"(?<!\b[a-z])#", " number ", s).replace("&", " and ").replace("/", " or ")
+    s = re.sub(r"'s\b", "", plain_label(s)).replace("'", "")
+    for rx, to in ((r"\bon site\b", "onsite"), (r"\bfull time\b", "fulltime"), (r"\bpart time\b", "parttime"),
+                   (r"\bfixed term\b", "fixedterm")):
+        s = re.sub(rx, to, s)
+    words = " ".join(w for w in s.split() if w not in _PLAIN_FILLER)
+    if len(words) > _MAX_PLAIN_CHARS or words.count(" ") >= _MAX_PLAIN_WORDS:
+        return ""
+    for concept, rx in _PLAIN_RXS:
+        m = rx.fullmatch(words)
+        if m and (m.re.groupindex.get("tool") is None or m.group("tool") is None or _known_tool(m.group("tool"), text)):
+            return concept
+    return ""
+
+
+_MAX_REUSE_CHARS = 160
+_FOLLOW_UP_WORDS = frozenset("if yes no so not other others applicable please kindly explain explanation specify elaborate describe "
+                             "provide give share add list enter detail details further more additional information info comment "
+                             "comments remark remarks note notes anything else here below above briefly the a an any your you "
+                             "answered selected chose checked is there would like us to know we should that or and why how what of "
+                             "in on for with this it".split())
+_FOLLOW_UP_HEADS = frozenset("explain explanation specify elaborate describe detail details information info comment comments remark "
+                             "remarks note notes else other others".split())
+
+
+def follow_up(label: Any) -> bool:
+    """A generic follow-up whose meaning comes from the question before it ("If yes, please explain", "Other (please specify)",
+    "Additional information", "Comments"): never grouped across jobs, never remembered or learned, never reused."""
+    if not isinstance(label, str) or len(label) > _MAX_REUSE_CHARS:
+        return False
+    words = plain_label(label).replace("'", " ").split()
+    return bool(words) and all(w in _FOLLOW_UP_WORDS for w in words) and (words[0] == "if" or any(w in _FOLLOW_UP_HEADS
+                                                                                                 for w in words))
+
+
+def _reuse_class(q: Question, label: str, company: str = "") -> str:
+    """How far a remembered answer may travel to this question: "plain" (same concept in other words: an allowlisted concept,
+    _PLAIN_CONCEPTS), "essay" (same concept words only: essays, self-ratings, follow-up details) or "" (only its exact wording,
+    through the saved pattern: every question not on the allowlist, and whatever a sensitive classifier flags even when it is on
+    it: demographics, legal, work authorisation, pay, consent and declarations, identity, relationships with the employer, a
+    question naming the employer, single checkboxes and files)."""
+    if q.kind not in ("text", "textarea", "select", "multiselect", "bool") or not isinstance(label, str) \
+            or not isinstance(q.label, str) or len(label) > _MAX_REUSE_CHARS or follow_up(q.label):
+        return ""
+    everything = label + " " + " ".join(str(o) for o in q.options)[:2000]
+    concept = _plain_concept(q.label)
+    if (_EEO_RE.search(everything) or _TRUTH_RE.search(everything) or _IDENTITY_RE.search(label) or _MARKETING_RE.search(everything)
+            or _ACCOMMODATION_RE.search(everything) or _SUBSTANTIVE_CONSENT_RE.search(label) or _SANCTIONS_RE.search(label)
+            or _PAY_RE.search(label) or _FOREIGN_PAY_RE.search(label) or _RELATION_RE.search(label) or _NOT_ME_RE.search(label)
+            or _LEGAL_RE.search(label) or _ADULT_RE.search(label) or (_ABOUT_EMPLOYER_RE.search(label) and concept != "how you heard")
+            or next((k for rx, k in _STD_RX if rx.search(label)), None) in _NO_REUSE_KEYS):
+        return ""
+    name = re.sub(r"[^a-z0-9 ]+", " ", str(company).lower()).strip()
+    if len(name) >= 3 and re.search(r"\b" + re.escape(name) + r"\b", re.sub(r"[^a-z0-9 ]+", " ", label)):
+        return ""
+    if concept and q.kind != "textarea":
+        return "plain"
+    if q.kind == "textarea" or _ESSAY_RE.search(label) or _SELF_RATING_RE.search(label) \
+            or (q.kind == "text" and _DETAIL_RE.search(label)) or _threshold(label, q) is not None:
+        return "essay"
+    return ""
+
+
+def _close(a: frozenset, b: frozenset, text_a: str, text_b: str) -> bool:
+    """Long plain questions that differ by one minor word ("... night shifts in the warehouse"); never across a conjunction."""
+    small = min(len(a), len(b))
+    if small < 4 or re.search(r"\b(and|or)\b", plain_label(text_a) + " " + plain_label(text_b)):
+        return False
+    return len(a & b) / len(a | b) >= 0.8 and {t for t in a if t.isdigit()} == {t for t in b if t.isdigit()} \
+        and negated(a) == negated(b)
+
+
+def _similar_rule(q: Question, rules: Sequence[Any], company: str = "") -> Optional[Fill]:
+    """A remembered answer for the same question asked in other words. Plain questions match on the same wording after
+    normalising, on the same concept words, or (long ones) on all but one of them; essays and self-ratings only on the same concept
+    words; everything else never (see _reuse_class). A skip rule never travels, the answer must fit this question's kind and
+    choices, and two remembered answers that disagree give no answer."""
+    label = _norm_label(q.label)
+    cls = _reuse_class(q, label, company)
+    tokens = concept_tokens(q.label)
+    if not cls or not tokens:
+        return None
+    plain, wanted = plain_label(q.label), option_key(q.options)
+    found: Dict[bool, Dict[int, List[Fill]]] = {True: {}, False: {}}
+    for r in rules:
+        if not isinstance(r, dict) or r.get("answer") == SKIP or not _kind_fits(r.get("kind"), q.kind) \
+                or not _options_fit(r, q.options, wanted) or (_learned(r) and cls != "plain"):
+            continue
+        text = rule_label(r)
+        if not text or not _reuse_class(_as_question({"label": text, "kind": q.kind, "options": q.options}), _norm_label(text),
+                                        company):
+            continue
+        theirs = concept_tokens(text)
+        if plain_label(text) == plain:
+            score = 3
+        elif theirs == tokens:
+            score = 2
+        else:
+            score = 1 if cls == "plain" and _close(theirs, tokens, text, q.label) else 0
+        f = _rule_fill(q, r, "saved rule for the same question: " + text[:80], _SIMILAR_WEIGHT[score]) if score else None
+        if f is not None:
+            found[not _learned(r)].setdefault(score, []).append(f)
+    tier = found[True] or found[False]          # what the person saved comes before anything learned
+    if not tier:
+        return None
+    best = tier[max(tier)]
+    return best[0] if len({repr((f.option, f.value, f.options)) for f in best}) == 1 else None
+
+
+def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pay: str = "") -> Optional[Fill]:
     label = _norm_label(q.label)
     kind, opts = q.kind, q.options
-    rule = _rule_for(answers.get("rules") or [], label, kind, opts)
+    rule = _rule_for(answers.get("rules") or [], label, kind, opts, q, company)
 
     # 1. Demographic / EEO: only ever "decline to self-identify".
     if _EEO_RE.search(label):
@@ -493,9 +825,7 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_p
     if rule is not None:
         if rule.get("answer") == SKIP:
             return Fill(q.label, kind, q.name, None, None, "you chose to skip (conditional question)", q.required, skip=True)
-        if kind == "file":
-            return _file_fill(q, rule.get("answer"), "saved rule")
-        return _choose(q, rule.get("answer"), "saved rule")
+        return _rule_fill(q, rule, "saved rule")
 
     # 3. Never auto-opt-in to marketing / future-contact / SMS, and never answer an accommodation (disability-adjacent) question.
     if _MARKETING_RE.search(label) or _ACCOMMODATION_RE.search(label):
@@ -520,7 +850,9 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_p
         o = next((o for o in opts if _NONE_OPTION_RE.search(o)), None)
         return _fill(q, [o], "declaration: none of the above", option=o, options=[o]) if o else None
 
-    # 7. Profile-backed label rules.
+    # 7. Profile-backed label rules ("country code" next to a phone number is the dialling code, not the country).
+    if _DIAL_RE.search(label) and kind in ("text", "select"):
+        return _dial_answer(q, answers)
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
     decided, hinted = _hint_rule(q, label, key, answers)
     if decided:
@@ -546,8 +878,8 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_p
             key = "needs_sponsorship"
     if key == "authorized_to_work" and re.search(r"sponsor", label):
         return _combined_work_auth(q, label, auth, basis)
-    if key == "needs_sponsorship" and _AUTHORISED_RE.search(label):
-        return _combined_work_auth(q, label, auth, basis)
+    if key == "needs_sponsorship" and (_AUTHORISED_RE.search(label) or _WITHOUT_SPONSOR_RE.search(label)):
+        return _combined_work_auth(q, label, auth, basis)     # "able to work here without sponsorship" asks both
     if key == "worked_here_before" and (_NOT_ME_RE.search(label) or _EMPLOYER_OTHER_RE.search(label)):
         return None              # "employed by a partner / affiliate, do relatives work here": not about you and this company
     if key == "__resume":
@@ -622,7 +954,31 @@ def resolve(question: Any, answers: Dict[str, Any], company: str = "", posting_p
         return _fill(q, o, "profile: region", option=o) if o else _choose(q, raw, "profile: region", key=key)
     if key in ("city", "country") and kind in ("select", "multiselect"):
         return _choose(q, raw, f"profile: {key}", key=key) or (_place_option(q, key, answers) if kind == "select" else None)
-    return _choose(q, raw, f"profile: {key}", unit=_UNITS.get(key), key=key)
+    f = _choose(q, raw, f"profile: {key}", unit=_UNITS.get(key), key=key)
+    if f is not None and key == "city" and kind == "text":
+        f.context = location.target(answers) or {}
+    return f
+
+
+_DIAL_RE = re.compile(r"\bcountry (calling |dial(l?ing)? |phone )?code\b|\bdial(l?ing)? code\b|\bcalling code\b|"
+                      r"\bphone (country )?(code|prefix)\b|\bisd code\b", re.I)
+
+
+def _dial_answer(q: Question, answers: Dict[str, Any]) -> Optional[Fill]:
+    """The profile country's dialling code: "+91" in a text box, or the one option showing it (several countries sharing a
+    code, such as +1, are told apart by the country name)."""
+    ck = places.country_key(str(answers.get("country") or ""))
+    code = places.DIAL_CODES.get(ck or "")
+    if not code:
+        return None
+    how = "profile: dialling code of your country"
+    if q.kind == "text":
+        return _fill(q, "+" + code, how)
+    rx = re.compile(r"(?:\+\s?|\(\s*)" + code + r"(?![\d-])")
+    hits = [o for o in q.options if rx.search(o)]
+    if len(hits) > 1:
+        hits = [o for o in hits if places.country_key(re.sub(r"\(.*?\)|\+\d+", " ", o)) == ck]
+    return _fill(q, hits[0], how, option=hits[0]) if len(hits) == 1 else None
 
 
 def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
@@ -631,6 +987,8 @@ def _bool_answer(q: Question, raw: Any, how: str, key: str) -> Optional[Fill]:
     b = _bool_of(raw)
     if b is None:
         return None
+    if _opt.question_negated(q.label):
+        b = not b                # "Do you not require sponsorship?": Yes means no sponsorship is needed
     return _choose(q, b, how, key=key)
 
 
@@ -667,7 +1025,7 @@ def _auth_detail(label: str, answers: Dict[str, Any]) -> Tuple[Tuple[Optional[bo
     profile country (or a question naming none). Disagreement, or a country the user said nothing about, gives None (conflict is
     True for a disagreement). basis names the declared status an answer rests on."""
     named = _countries_in(label)
-    home = _countries_in(str(answers.get("country") or ""))
+    home = countries_in(str(answers.get("country") or ""))
     allowed = set(places.country_list(answers.get("work_authorised_in")))
     sponsor = set(places.country_list(answers.get("needs_sponsorship_in")))
     statuses = workauth.parse_lines(answers.get("work_status"))[0]
@@ -707,6 +1065,7 @@ def _auth_detail(label: str, answers: Dict[str, Any]) -> Tuple[Tuple[Optional[bo
     return auth, basis, conflict
 
 
+_WITHOUT_SPONSOR_RE = re.compile(r"\bwithout\b(?:\s+\S+){0,4}?\s+sponsor", re.I)
 _STATUS_Q_RE = re.compile(r"\b(?:work|visa|immigration|residency|residence|employment eligibility) status\b|\bwork authori[sz]ation\b|"
                           r"\bstatus\b[^?]*\b(?:visa|right to work)\b", re.I)
 
@@ -735,8 +1094,8 @@ def _status_option(q: Question, label: str, key: Optional[str], answers: Dict[st
     both = _REQUIRE_VISA_RE.search(label) is not None and _AUTHORISED_RE.search(label) is not None
     answer = None if both else authorised if key == "authorized_to_work" else spons if key == "needs_sponsorship" else None
     option = workauth.pick_option(q.options, country or "", status, answer)
-    if option is None:
-        return True, None
+    if option is None:      # a plain yes / no list ("No, I do not require sponsorship") is answered as a yes / no question
+        return not all(_YES_NO_RE.match(o) or _opt.polarity(o) == "decline" for o in q.options), None
     return True, _fill(q, option, f"profile: your declared status in {places.country_name(country or '')}: {status}", option=option)
 
 
@@ -1262,12 +1621,27 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
     for q in qs:
         if re.fullmatch(r"\s*(latitude|longitude)\s*", q.label, re.I):
             continue   # hidden fields the Location picker fills in by itself
-        f = resolve(q, answers, company, posting_pay)
+        f = resolve_scored(q, answers, company, posting_pay)
         if f is None and q.required and not _profile_has(q, answers):
             from . import resume_infer   # here, not at the top: resume_infer imports this module
             if not facts:
                 facts.append(resume_infer.facts_for_answers(answers))
             f = resume_infer.resolve_from_resume(q, facts[0])
+            if f is not None:
+                f.confidence = round(f.confidence * resume_infer.FILL_CONFIDENCE, 4)
+        b = _opt.band(f.confidence) if f is not None and not f.skip else "high"
+        if b != "high" and (b == "blank" or not q.required):
+            f = None             # an optional field is left blank rather than guessed; a weak match is no answer
+            if q.required:
+                plan.missing.append(q)
+                plan.why[q.label] = CLEAR_MATCH_CATEGORY
+            continue
+        if b == "review":
+            plan.fills.append(f)
+            plan.review.append(f)
+            plan.missing.append(q)
+            plan.why[q.label] = f"{REVIEW_CATEGORY} ({str(f.option or f.value)[:60]})"
+            continue
         if f is not None and f.skip:
             plan.skipped.append(q)
         elif f is None:
@@ -1334,9 +1708,13 @@ def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None, po
 
 
 _TRUTH_RE = re.compile(r"authori[sz]ed|sponsor|\bvisa\b|work permit|right to work|citizen|nationality|immigration|legally|criminal|convict|"
-                       r"felony|arrest|misdemeanou?r|security clearance", re.I)
+                       r"felony|arrest|misdemeanou?r|security clearance|\bcharges? (pending|against)|\b(pending|criminal) charges?|"
+                       r"\bcharged (with|for)\b", re.I)
 _IDENTITY_RE = re.compile(r"date of birth|\bdob\b|birth|\bssn\b|social security|national id|passport|aadhaar|\bpan\b|tax id|password|"
-                          r"bank|account number|driver.?s licen[sc]e number", re.I)
+                          r"bank|account number|driver.?s licen[sc]e number|"
+                          r"\b(licen[cs]es?|passports?|permits?|ssn|national id|aadhaa?r|pan|tax id|dl)\b.*(#|\b(id|nr|num|number)\b|"
+                          r"(?<!yes)(?<!yes )(?<!yes/)(?<!yes or )\bno\b)|(#|\b(id|no|number)\b).*\b(licen[cs]es?|passports?|permits?)\b",
+                          re.I)
 _PAY_RE = re.compile(r"salary|compensation|\bctc\b|\bpay\b|hourly|\brate\b|\bbonus\b|equity", re.I)
 _RELATION_RE = re.compile(r"\bworked (for|at|with)|\bemployed|\bemployees?\b|\brelatives?\b|\brelated to|\bfamily|\breferred|\breferral|\bfriend", re.I)
 _SELF_RATING_RE = re.compile(r"years?\b.*experience|experience.*\byears?|how (many|much)\b.*\b(years?|months?)", re.I)
@@ -1364,9 +1742,15 @@ def learn_block(question: Any, company: str = "") -> str:
         return "pay question"
     if _RELATION_RE.search(label) or _NOT_ME_RE.search(label):
         return "question about relationships with the employer"
-    if _ESSAY_RE.search(label) or _SELF_RATING_RE.search(label):
+    if follow_up(q.label):
+        return "follow-up to another question"
+    if (_ESSAY_RE.search(label) or _SELF_RATING_RE.search(label)) and _reuse_class(q, label, company) != "plain":
         return "essay or self-rating"
     name = re.sub(r"[^a-z0-9 ]+", " ", str(company).lower()).strip()
     if len(name) >= 3 and re.search(r"\b" + re.escape(name) + r"\b", re.sub(r"[^a-z0-9 ]+", " ", label)):
         return "names the employer"
+    if _LEGAL_RE.search(label):
+        return "legal question, attestation or signature"
+    if _reuse_class(q, label, company) != "plain":
+        return "answered only with its exact wording"
     return ""

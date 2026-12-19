@@ -1,0 +1,214 @@
+"""The open questions of the jobs waiting in Needs you, grouped so that one answer unblocks every job that asks the same thing.
+
+A job's questions are what its last run stored, never a fetched page: the "needs you" rows of its latest answer summary since it
+was last opened (with the kind and choices when the run kept them), then the other labels its note names ("missing: a; b [...]"
+from jobwatch's browser, "Needs your answer: a; b." from the extension), minus what the answers bank answers now. Questions are
+grouped by the resolver's own reuse classes (apply.resolver._reuse_class): plain and essay questions by their concept words
+(answers.concept_tokens), everything the resolver answers only by its exact wording (demographics, legal, work authorisation,
+sponsorship, pay, consent, single checkboxes) by its plain wording, and always by the kind of control and the same choices.
+Questions that belong to one job (a file, a question naming the employer, an essay about "this role", a generic follow-up
+such as "If yes, please explain") are not grouped.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from ..apply import answers as answers_mod
+from ..apply import resolver
+from ..apply.forms import Question
+
+EXT_NOTE = "browser extension"
+MAX_PER_JOB = 40
+MAX_JOBS = 200
+QUESTION_CATEGORIES = ("question", "essay")
+_ASKED_RE = re.compile(r"Needs your answer: (.+?)(\.(?= Not submitted because)|\.\s*$|$)", re.S)
+_MISSING_RE = re.compile(r"^\s*missing:\s*(.*?)\s*(?:\[([^\]]*)\])?\s*$", re.I | re.S)
+_FAMILY = {"text": "text", "textarea": "text", "select": "choice", "bool": "choice", "checkbox": "choice", "radio": "choice",
+           "multiselect": "multi"}
+CONSENT = "consent or declaration"
+
+
+def category(note: object, reason: object = "") -> str:
+    """Needs you's group key for a waiting job, from its note and stored preflight reason: captcha, code, essay, question, other."""
+    t = ("%s %s" % (note or "", reason or "")).lower()
+    if "captcha" in t or ("human" in t and "verify" in t):
+        return "captcha"
+    if re.search(r"security code|verification code|emailed code|code step", t):
+        return "code"
+    if "essay" in t or "free text" in t or "free-text" in t:
+        return "essay"
+    if "missing:" in t or "question" in t or "unknown" in t or "answer" in t:
+        return "question"
+    return "other"
+
+
+@dataclass
+class Group:
+    key: str
+    label: str
+    kind: str
+    options: Tuple[str, ...]
+    sensitive: bool             # answered only by its exact wording: remembered only when the person ticks remember
+    consent: bool               # a consent or declaration: never remembered, used only for the jobs listed
+    members: List[Tuple[int, str]] = field(default_factory=list)    # (job id, the job's own wording)
+
+    @property
+    def job_ids(self) -> List[int]:
+        return list(dict.fromkeys(j for j, _l in self.members))
+
+    @property
+    def labels(self) -> List[str]:
+        return list(dict.fromkeys(label for _j, label in self.members))
+
+
+def asked(store: Any, job: Dict[str, Any], cached: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Every question the job's last run could not answer: [{label, kind, options}] (kind "" when the run did not say)."""
+    try:
+        events = store.application_events(int(job["id"]))
+    except Exception:
+        events = []
+    opened = max((i for i, e in enumerate(events) if e.get("kind") in ("opened", "started")), default=-1)
+    rows = next((e["data"].get("rows") or [] for e in reversed(events[opened + 1:])
+                 if e.get("kind") == "answer_summary" and isinstance(e.get("data"), dict)), [])
+    out = [{"label": str(q.get("label")), "kind": str(q.get("kind") or ""), "options": [str(o) for o in q.get("options") or []]}
+           for q in cached or [] if isinstance(q, dict) and q.get("label")]
+    out += [{"label": str(r["label"]), "kind": str(r.get("kind") or ""), "options": [str(o) for o in r.get("options") or []]}
+            for r in rows if isinstance(r, dict) and r.get("source") == "needs you" and r.get("label")]
+    known = [q["label"] for q in out]
+    for label in _note_labels(str(job.get("app_note") or "")):
+        if label and not any(k == label or k.startswith(label) for k in known):
+            out.append({"label": label, "kind": "", "options": []})
+            known.append(label)
+    seen, unique = set(), []
+    for q in out:
+        if q["label"] not in seen:
+            seen.add(q["label"])
+            unique.append(q)
+    return unique[:MAX_PER_JOB]
+
+
+def _note_labels(note: str) -> List[str]:
+    if note.startswith(EXT_NOTE):
+        m = _ASKED_RE.search(note)
+        if not m:
+            return []
+        labels = [x.strip() for x in m.group(1).split("; ")]
+        return labels if m.group(2) else labels[:-1]
+    m = _MISSING_RE.match(note) if note.lower().lstrip().startswith("missing:") else None
+    return [x.strip() for x in m.group(1).split("; ")] if m and m.group(2) else []
+
+
+def question(q: Dict[str, Any]) -> Question:
+    return Question(label=q["label"], required=True, kind=q.get("kind") or "text", name=q["label"],
+                    options=list(q.get("options") or []))
+
+
+_SEEN: Dict[tuple, bool] = {}
+_SEEN_MAX = 5000
+
+
+def fingerprint(answers: Dict[str, Any]) -> str:
+    return hashlib.sha1(json.dumps(answers or {}, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def answerable(q: Dict[str, Any], answers: Dict[str, Any], company: str, fp: str = "") -> bool:
+    """The resolver answers this question now. Remembered per answers bank (`fp`, fingerprint), so a page that lists the same
+    jobs again does not resolve every question again."""
+    key = (fp or fingerprint(answers), q["label"], q.get("kind") or "", tuple(q.get("options") or ()), company)
+    if key not in _SEEN:
+        try:
+            ok = resolver.resolve(question(q), answers or {}, company) is not None
+        except Exception:
+            ok = False
+        if len(_SEEN) >= _SEEN_MAX:
+            _SEEN.clear()
+        _SEEN[key] = ok
+    return _SEEN[key]
+
+
+def open_questions(store: Any, job: Dict[str, Any], answers: Dict[str, Any],
+                   cached: Optional[Sequence[Dict[str, Any]]] = None, fp: str = "") -> List[Dict[str, Any]]:
+    """The job's stored questions the answers bank does not answer now."""
+    company, fp = str(job.get("company") or ""), fp or fingerprint(answers)
+    return [q for q in asked(store, job, cached) if not answerable(q, answers, company, fp)]
+
+
+def with_rules(answers: Dict[str, Any], rules: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """The answers bank with answers for one run first (as the apply queue applies extra rules)."""
+    extra = list(rules or [])
+    return dict(answers or {}, rules=extra + list((answers or {}).get("rules") or [])) if extra else dict(answers or {})
+
+
+def _employer_bound(label: str, kind: str, company: str) -> bool:
+    if kind == "file":
+        return True
+    norm = re.sub(r"[^a-z0-9 ]+", " ", label.lower())
+    name = re.sub(r"[^a-z0-9 ]+", " ", company.lower()).strip()
+    if len(name) >= 3 and re.search(r"\b" + re.escape(name) + r"\b", norm):
+        return True
+    about, essay = getattr(resolver, "_ABOUT_EMPLOYER_RE", None), getattr(resolver, "_ESSAY_RE", None)
+    return bool(about is not None and about.search(label.lower())
+                and (kind == "textarea" or (essay is not None and essay.search(label.lower()))))
+
+
+def signature(q: Dict[str, Any], company: str) -> Optional[Tuple[tuple, bool, bool]]:
+    """(group key, sensitive, consent) of one question; None for a question that belongs to its job alone."""
+    label, kind, options = q.get("label"), q.get("kind") or "", list(q.get("options") or [])
+    label = label if isinstance(label, str) else "" if label is None else str(label)
+    if not label.strip() or resolver.follow_up(label) or _employer_bound(label, kind, company):
+        return None
+    qq = question(q)
+    try:
+        cls = resolver._reuse_class(qq, resolver._norm_label(label), company)
+    except Exception:
+        cls = ""
+    try:
+        consent = resolver.learn_block(Question(label=label, required=True, kind="text", options=options), company) == CONSENT
+    except Exception:
+        consent = False
+    family, opts = _FAMILY.get(kind, kind or "any"), tuple(answers_mod.option_key(options))
+    if cls and not consent:
+        return (cls, family, tuple(sorted(answers_mod.concept_tokens(label))), opts), False, False
+    return ("exact", family, answers_mod.plain_label(label), opts), True, consent
+
+
+def _key(sig: tuple) -> str:
+    return hashlib.sha1(repr(sig).encode("utf-8")).hexdigest()[:12]
+
+
+def groups(store: Any, jobs: Sequence[Dict[str, Any]], answers: Dict[str, Any],
+           cached: Optional[Dict[int, Sequence[Dict[str, Any]]]] = None) -> List[Group]:
+    """The open questions of `jobs` grouped, the group that unblocks the most jobs first (then the question text)."""
+    found: Dict[tuple, Group] = {}
+    fp = fingerprint(answers)
+    for job in list(jobs)[:MAX_JOBS]:
+        jid, company = int(job["id"]), str(job.get("company") or "")
+        for q in open_questions(store, job, answers, (cached or {}).get(jid), fp):
+            sig = signature(q, company)
+            if sig is None:
+                continue
+            g = found.get(sig[0])
+            if g is None:
+                g = found[sig[0]] = Group(_key(sig[0]), q["label"], q.get("kind") or "", tuple(q.get("options") or ()),
+                                          sig[1], sig[2])
+            if (jid, q["label"]) not in g.members:
+                g.members.append((jid, q["label"]))
+    return sorted(found.values(), key=lambda g: (-len(g.job_ids), g.label.lower()))
+
+
+def waiting_jobs(store: Any, sets: Any) -> List[Dict[str, Any]]:
+    """The jobs in Needs you that a question holds (category question or essay), best fit first, as Store.get_job rows."""
+    cat = {int(r["job_id"]): category(r.get("note"), r.get("apply_reason")) for r in sets.rows if r.get("chip") == "NEEDS_HUMAN"}
+    out: List[Dict[str, Any]] = []
+    for jid in sets.needs_you_ids:
+        if cat.get(int(jid)) in QUESTION_CATEGORIES:
+            job = store.get_job(int(jid))
+            if job:
+                out.append(job)
+        if len(out) >= MAX_JOBS:
+            break
+    return out

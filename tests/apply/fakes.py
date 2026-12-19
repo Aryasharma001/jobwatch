@@ -253,11 +253,11 @@ class FakeLocator:
         return FakeLocator(self.page, lambda: [x for n in self._nodes() for x in self.page._by_label(n, text, exact)])
 
     # reads
-    def get_attribute(self, name):
+    def get_attribute(self, name, **kw):
         n = self._one()
         return n.attrs.get(name)
 
-    def input_value(self):
+    def input_value(self, **kw):
         n = self._one()
         if n.tag not in ("input", "textarea", "select"):
             raise PWTimeout("not an input element")
@@ -266,14 +266,17 @@ class FakeLocator:
     def inner_text(self, timeout=None):
         return _norm_ws(self._one().visible_text())
 
-    def is_visible(self):
+    def is_visible(self, **kw):
         nodes = self._nodes()
         return bool(nodes) and not nodes[0].hidden
 
-    def is_checked(self):
+    def is_enabled(self, **kw):
+        return "disabled" not in self._one().attrs
+
+    def is_checked(self, **kw):
         return self._one().checked
 
-    def evaluate(self, expr, arg=None):
+    def evaluate(self, expr, arg=None, **kw):
         return self.page._evaluate_on(self._one(), expr)
 
     # actions
@@ -289,6 +292,13 @@ class FakeLocator:
             return                               # fault injection: framework resets the value
         n.value = value
         self.page._on_input(n)
+
+    def press_sequentially(self, text, delay=0, **kw):
+        n = self._actionable()
+        if n.tag not in ("input", "textarea"):
+            raise PWTimeout("element is not editable")
+        self.page._set_focus(n)
+        self.page.keyboard.type(text)
 
     def check(self, **kw):
         n = self._actionable()
@@ -365,9 +375,20 @@ class FakePage:
         self.goto_calls: List[str] = []
         self.screenshots: List[str] = []
         self.clicks: List[str] = []
+        self.listeners: Dict[str, List[Any]] = {}
         form = self._form()
         if outcome and form is not None:
             form.attrs["data-outcome"] = outcome
+
+    def on(self, event, fn):
+        self.listeners.setdefault(event, []).append(fn)
+
+    def remove_listener(self, event, fn):
+        self.listeners[event] = [f for f in self.listeners.get(event, []) if f is not fn]
+
+    def emit(self, event, payload) -> None:
+        for fn in list(self.listeners.get(event, [])):
+            fn(payload)
 
     def _form(self) -> Optional[Node]:
         return self.by_id("application-form") or self.by_id("offer-application-form")

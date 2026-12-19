@@ -2,7 +2,7 @@
   "use strict";
   const { collapse, foldText, looseEqual } = ns.labels;
   const { acceptsFile } = ns.fields;
-  const { matchCandidates, matchOption, samePlace } = ns.options;
+  const { matchCandidates, matchOption, samePlace, foreignPlace, homePlace } = ns.options;
   const { comboDisplay, controlOptions, isLocationField, isPressed, openCombo } = ns.scan;
 
   const OPTION_WAIT_MS = 2500;
@@ -12,6 +12,14 @@
   const DIAL = /\+\d{1,4}(?!\d)/;
   const AMBIGUOUS_PLACE = "More than one place matches your city: add your state or region to your answers.";
   const AMBIGUOUS_REGION = "More than one place matches your city and region.";
+  const AMBIGUOUS = "More than one option matched.";
+  const NO_MATCH = "No option matched.";
+  const OTHER_PLACE = "The places offered for your city name other countries or regions: choose yours yourself.";
+  const STUCK = "The choice did not stick.";
+  const RETRY_PLACE = new Set([AMBIGUOUS_PLACE, AMBIGUOUS_REGION, AMBIGUOUS, NO_MATCH, OTHER_PLACE]);
+  const NAME_SEEN = new Set([AMBIGUOUS_PLACE, AMBIGUOUS_REGION, AMBIGUOUS, OTHER_PLACE]);
+  const MAX_QUERIES = 3;
+  const MAX_SEEN = 10;
   const OPTION_SEL = '[role="option"], .dropdown-location';
   const FALSE_WORDS = /^(?:false|no|0|off|unchecked|uncheck)$/i;
 
@@ -26,8 +34,10 @@
     return looseEqual(actual, wanted);
   }
 
-  function result(entry, status, reason = "") {
-    return { ref: entry.record.ref, label: entry.record.label, required: entry.record.required, status, reason };
+  function result(entry, status, reason = "", seen = []) {
+    const out = { ref: entry.record.ref, label: entry.record.label, required: entry.record.required, status, reason };
+    if (seen.length) out.seen = seen.slice(0, MAX_SEEN);
+    return out;
   }
 
   function wantsChecked(value) {
@@ -141,34 +151,66 @@
 
   const expanded = (input) => attr(input, "aria-expanded") === "true";
 
+  // A town's long official name that is the same town as its short one (never "Frankfurt (Oder)", another town).
+  const LONG_FORMS = new Map([["frankfurt am main", "frankfurt"], ["frankfurt a m", "frankfurt"]]);
+  const placeKey = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const townKey = (s) => LONG_FORMS.get(placeKey(s)) ?? placeKey(s);
+
   function looseMatches(wanted, texts) {
-    const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    const want = key(wanted);
+    const want = placeKey(wanted);
     if (want.length < 3) return [];
-    let hits = texts.flatMap((t, i) => (` ${key(t)} `.includes(` ${want} `) ? [i] : []));
+    let hits = texts.flatMap((t, i) => (` ${placeKey(t)} `.includes(` ${want} `) ? [i] : []));
     if (hits.length > 1) {
-      const head = key(String(wanted).split(",")[0]);
-      hits = hits.filter((i) => key(String(texts[i]).split(",")[0]) === head);
+      const head = townKey(String(wanted).split(",")[0]);
+      hits = hits.filter((i) => townKey(String(texts[i]).split(",")[0]) === head);
     }
     return hits;
   }
 
-  // Several suggestions for one city: keep those whose first part is the profile city and that name the profile country;
-  // if several are still left and the profile has a region, keep those that also name the region (its name or its code).
+  // Several suggestions for one city: keep those whose first part is the profile city and that name the profile country (or, for
+  // a two-part "City, ST" suggestion, the profile region, or with no region one of the country's known regions); if several are
+  // still left, keep those that also name the region.
   function inPlace(indexes, texts, context) {
-    const key = (s) => foldText(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    const city = key(context.city);
-    const names = (i, place) => String(texts[i]).split(",").slice(1).some((p) => samePlace(p, place));
-    const here = indexes.filter((i) => key(String(texts[i]).split(",")[0]) === city && names(i, context.country));
+    const city = townKey(context.city);
+    const parts = (i) => String(texts[i]).split(",");
+    const names = (i, place) => parts(i).slice(1).some((p) => samePlace(p, place));
+    const away = (i) => parts(i).slice(1).some((p) => foreignPlace(p, context.country, context.region));
+    const towns = indexes.filter((i) => townKey(parts(i)[0]) === city);
+    let here = towns.filter((i) => names(i, context.country) && !away(i));
+    if (!here.length) {
+      if (towns.some(away)) return Object.assign([], { conflict: true });
+      here = towns.filter((i) => parts(i).length === 2 && (context.region ? names(i, context.region) : homePlace(parts(i)[1], context.country)));
+    }
     return here.length > 1 && context.region ? here.filter((i) => names(i, context.region)) : here;
+  }
+
+  // One suggestion left: never one naming another country, another country's state or (with a UK nation as the region) another
+  // nation. With a region in the profile it must name the region, or the country and no other region of it; with none, it must
+  // name the country, or only regions this table places in the country (an unknown place is foreign).
+  function ownPlace(text, context) {
+    const rest = String(text).split(",").slice(1).map((p) => p.trim()).filter(Boolean);
+    const city = townKey(context.city);
+    if ([...LONG_FORMS.values()].includes(city) && townKey(String(text).split(",")[0]) !== city) return false;
+    if (rest.some((p) => foreignPlace(p, context.country, context.region))) return false;
+    if (!rest.length) return true;
+    if (context.region) {
+      if (rest.some((p) => samePlace(p, context.region))) return true;
+      return rest.some((p) => samePlace(p, context.country)) && !rest.some((p) => !samePlace(p, context.country) && homePlace(p, context.country));
+    }
+    return rest.some((p) => samePlace(p, context.country)) || rest.every((p) => homePlace(p, context.country));
   }
 
   function pickIndexes(text, texts, loose, context = null) {
     const strict = matchCandidates(text, texts)?.indexes ?? [];
-    if (!loose || strict.length === 1) return strict;
-    const near = looseMatches(text, texts);
-    const hits = near.length || !strict.length ? near : strict;
-    return hits.length > 1 && context?.city && context?.country ? inPlace(hits, texts, context) : hits;
+    let hits = strict;
+    if (loose && strict.length !== 1) {
+      const near = looseMatches(text, texts);
+      hits = near.length || !strict.length ? near : strict;
+    }
+    if (!loose || !context?.city || !context?.country) return hits;
+    if (hits.length > 1) return inPlace(hits, texts, context);
+    const kept = hits.filter((i) => ownPlace(texts[i], context));
+    return kept.length || !hits.length ? kept : Object.assign([], { conflict: true });
   }
 
   function typeQuery(input, text, env) {
@@ -216,16 +258,18 @@
       options = await waitOptions(input, env, dom, TYPEAHEAD_WAIT_MS);
     }
     if (!options) return "No option list opened.";
+    state.seen = [...new Set(options.map((o) => collapse(o.textContent)).filter(Boolean))];
     let indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
     if (!indexes.length && displayOnly && options.length > LONG_LIST) {
       const before = options.length;
       type(text);
       options = (await waitOptions(input, env, dom, OPTION_WAIT_MS, (opts) => opts.length > 0 && opts.length < before)) ?? options;
       indexes = pickIndexes(text, options.map((o) => o.textContent), loose, context);
+      state.seen = [...new Set(options.map((o) => collapse(o.textContent)).filter(Boolean))];
     }
-    if (!indexes.length) return "No option matched.";
+    if (!indexes.length) return indexes.conflict ? OTHER_PLACE : NO_MATCH;
     if (indexes.length > 1) {
-      if (!loose || !context?.city || !context?.country) return "More than one option matched.";
+      if (!loose || !context?.city || !context?.country) return AMBIGUOUS;
       return context.region ? AMBIGUOUS_REGION : AMBIGUOUS_PLACE;
     }
     const target = options[indexes[0]];
@@ -236,18 +280,38 @@
     if (displayOnly && !stuck(input, target, chosen, displayOnly)) await keyTo(input, chosen, env, dom);
     env.blur(input);
     await env.tick();
-    return stuck(input, target, chosen, displayOnly) ? "" : "The choice did not stick.";
+    return stuck(input, target, chosen, displayOnly) ? "" : STUCK;
   }
 
   async function chooseOne(input, text, env, dom, displayOnly, loose = false, context = null) {
-    const state = { typed: false };
+    const state = { typed: false, seen: [] };
     let problem = "The choice was interrupted.";
     try {
       problem = await pickOne(input, text, env, dom, displayOnly, loose, context, state);
-      return problem;
+      return { problem, seen: NAME_SEEN.has(problem) ? state.seen : [] };
     } finally {
       if (problem) await abandon(input, env, dom, state.typed);
     }
+  }
+
+  // After the city alone: the plan's own ordered queries, then "City, Region", each typed afresh and scored by the same rules.
+  function placeQueries(value, context) {
+    if (!context?.city) return [];
+    const given = Array.isArray(context.queries) ? context.queries.map((q) => collapse(q)) : [];
+    const own = context.region ? [`${collapse(context.city)}, ${collapse(context.region)}`] : [];
+    return [...new Set([...given, ...own])].filter((q) => q && foldText(q) !== foldText(value)).slice(0, MAX_QUERIES);
+  }
+
+  // A choice that did not take is tried once more; a place that stays ambiguous is searched again with more of the address.
+  async function chooseValue(input, value, env, dom, displayOnly, loose, context) {
+    let got = await chooseOne(input, value, env, dom, displayOnly, loose, context);
+    if (got.problem === STUCK) got = await chooseOne(input, value, env, dom, displayOnly, loose, context);
+    if (!loose || !RETRY_PLACE.has(got.problem)) return got;
+    for (const query of placeQueries(value, context)) {
+      const next = await chooseOne(input, query, env, dom, displayOnly, loose, context);
+      if (!next.problem) return next;
+    }
+    return got;
   }
 
   async function fillCombobox(entry, wanted, env, dom, context = null) {
@@ -256,8 +320,8 @@
     const displayOnly = entry.record.kind !== "text";
     const loose = !displayOnly && isLocationField(entry.record);
     for (const v of values) {
-      const problem = await chooseOne(entry.el, v, env, dom, displayOnly, loose, context);
-      if (problem) return result(entry, "unconfirmed", problem);
+      const { problem, seen } = await chooseValue(entry.el, v, env, dom, displayOnly, loose, context);
+      if (problem) return result(entry, "unconfirmed", problem, seen);
     }
     return result(entry, "filled");
   }

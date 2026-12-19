@@ -49,6 +49,13 @@ test("beatInfo: idle, paused, waiting for site access, and running", () => {
   assert.deepEqual(beatInfo({ job, phase: "running", blocked: ["https://forms.example.org/*"] }, false), { phase: "permission", host: "forms.example.org", job: 41 });
 });
 
+test("beatInfo: a frame of another site beside a form that is being filled is not a wait for site access", () => {
+  const job = { id: 41, url: JOB.url };
+  const task = { job, phase: "running", blocked: ["https://captcha.example.org/*"], frames: [0], emptyFrames: [] };
+  assert.deepEqual(beatInfo(task, false), { phase: "running", host: "jobs.example.com", job: 41 });
+  assert.deepEqual(beatInfo({ ...task, emptyFrames: [0] }, false), { phase: "permission", host: "captcha.example.org", job: 41 });
+});
+
 test("the 30 s tick pings with the phase: idle, paused, permission and running, even in the middle of a task", async () => {
   const idle = world({ job: null });
   await idle.boot().tick();

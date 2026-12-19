@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -650,15 +651,34 @@ def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
     return True
 
 
-def _needs_blocked(mode: str, row: dict, held: int) -> bool:
+def _needs_blocked(mode: str, row: dict, held: int, store=None) -> bool:
     """Needs you holds its limit and this job would add to it: every job in Review mode, only assist-verdict jobs in Auto mode
-    (the others are submitted without a person, so a full Needs you never holds them back)."""
-    return held >= NEEDS_QUEUE_CAP and (mode != "auto" or row.get("apply_verdict") == "assist")
+    (the others are submitted without a person, so a full Needs you never holds them back) and jobs nothing can run."""
+    return held >= NEEDS_QUEUE_CAP and (mode != "auto" or row.get("apply_verdict") == "assist"
+                                        or (store is not None and bool(_no_runner_note(store, row))))
 
 
-def _send(store, row: dict, mode: str) -> str:
-    """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict: recorded for a person, no worker spent)
-    or "" (already queued, or waiting in the extension's queue where the server's browser must not start it too)."""
+NO_RUNNER_NOTE = "Pair the browser extension (Settings, Browser extension) or install Playwright"
+NO_RUNNER_PAGE_NOTE = "The browser extension cannot take this job's page and no browser is installed for jobwatch: install Playwright"
+ANSWERED_NOTE = "Your answers are saved: this job waits for room in the apply queue"
+
+
+def _no_runner_note(store, row: dict) -> str:
+    """The Needs you note of a job that nothing on this computer can run (no usable browser for jobwatch and no extension that
+    takes it), "" when something can."""
+    if not browser_missing() or ext_route(store, row):
+        return ""
+    try:
+        paired = _ext_health.paired(store) and _ext_health.routing_on(store)
+    except Exception:
+        paired = False
+    return NO_RUNNER_PAGE_NOTE if paired else NO_RUNNER_NOTE
+
+
+def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None) -> str:
+    """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict, or nothing on this computer can run it:
+    recorded for a person, no worker spent) or "" (already queued, or waiting in the extension's queue where the server's browser
+    must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones)."""
     try:
         if row["id"] in _ext_queue.list(store):
             return ""
@@ -675,16 +695,24 @@ def _send(store, row: dict, mode: str) -> str:
     route = ext_route(store, row)
     if route == "ext":
         return _send_ext(store, row)
-    no_access = route == "" and _ext_no_access(store, row)
-    if (route == "silent" or no_access) and browser_missing():
+    if route == "silent" and browser_missing():
         try:
-            note = EXT_NO_ACCESS_NOTE if no_access else _ext_down_note(store)
+            note = _ext_down_note(store)
             store.set_application(row["id"], "NEEDS_HUMAN", note)
             reasons.run_attempt(store, row, "NEEDS_HUMAN", note)
         except Exception:
             return ""
         return "needs"
-    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto") else ""
+    nowhere = _no_runner_note(store, row) if not route else ""
+    if nowhere:
+        try:
+            store.set_application(row["id"], "NEEDS_HUMAN", nowhere)
+            reasons.run_attempt(store, row, "NO_BROWSER", nowhere)
+        except Exception:
+            return ""
+        return "needs"
+    extra = {"extra_rules": list(extra_rules)} if extra_rules else {}
+    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", **extra) else ""
 
 
 # ------------------------------------------------------------------------------------- the browser extension lane
@@ -692,8 +720,6 @@ EXT_SILENT_S = _ext_health.SILENT_S
 EXT_SILENT_NOTE = "the browser extension has not responded: open your browser"
 EXT_PAUSED_NOTE = "the browser extension is paused: clear Pause in its popup"
 EXT_ACCESS_NOTE = "the browser extension is waiting for site access: click Allow in its popup"
-EXT_NO_ACCESS_NOTE = ("the browser extension has no access to this job's site yet: click Allow in its popup, then press Send to "
-                      "extension on the job")
 EXT_QUEUED_NOTE = "waiting for the extension"
 EXT_REFILL_EVERY_S = 60.0
 _ext_kicked_at = 0.0
@@ -711,15 +737,16 @@ def _ext_load(store) -> int:
 def ext_route(store, row: dict) -> str:
     """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
     the extension has not been heard from for EXT_SILENT_S, or it says it is paused or stuck waiting for site access) or "" (the
-    server's own browser: not paired, routing off, a site the extension may not take, or one it recently parked a job for because
-    it has no access there yet). Never raises."""
+    server's own browser: not paired, routing off, a site the extension may not take, or, while this computer has a browser, one it
+    recently parked a job for because it has no access there yet; without a browser such a job still goes to the extension, which
+    sets it aside and runs it again after the Allow click). Never raises."""
     try:
         if not _ext_health.paired(store) or not _ext_health.routing_on(store):
             return ""
         job = store.get_job(int(row["id"]))
         if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
             return ""
-        if _ext_no_access(store, job):
+        if _ext_no_access(store, job) and not browser_missing():
             return ""
         if not _ext_health.alive(store, clock()) or _ext_health.stalled(store, clock()):
             return "silent"
@@ -868,7 +895,7 @@ def _queue_auto(ctx: _Ctx) -> None:
         for row in rows:
             if _room(ctx.store, ctx.profile) <= 0:
                 break
-            if _needs_blocked(mode, row, needs_now + needs):
+            if _needs_blocked(mode, row, needs_now + needs, ctx.store):
                 continue
             sent = _send(ctx.store, row, mode)
             needs += sent == "needs"
@@ -1586,10 +1613,12 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             queued, skipped, held, needs, pacer, api = 0, 0, 0, 0, _Pacer(store), None
             retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
             window, seen = CANDIDATE_WINDOW, set()
+            back = {r["id"]: r for r in _released(store, profile, mode)}
+            unsent = set(back)
             while True:
                 rows = [r for r in store.apply_candidates(_applyable_sources(), window, retry_before=retry_before,
                                                           max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
-                        if r["id"] not in seen]
+                        if r["id"] not in seen and r["id"] not in back]
                 seen.update(r["id"] for r in rows)
                 for row in rows:
                     if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
@@ -1598,20 +1627,24 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                         if v:
                             store.set_verdict(row["id"], v, r)
                             row["apply_verdict"], row["apply_reason"] = v, r
-                for row in sorted(rows, key=apply_order_key):
+                for row in sorted(rows + list(back.values()), key=apply_order_key):
                     if queued >= n:
                         break
-                    if _needs_blocked(mode, row, needs_now + needs):
+                    again = row["id"] in back
+                    if not again and _needs_blocked(mode, row, needs_now + needs, store):
                         held += 1
                         continue
-                    if pacer.why_not(row):
+                    if (row.get("apply_verdict") == "alert" or company_block(store, row)
+                            or pacer.seen.get(_identity(row), set()) - {row["id"]} - unsent) if again else pacer.why_not(row):
                         skipped += 1
                         continue
                     sent = _send(store, row, mode)
                     if sent:
                         pacer.take(row)
+                        unsent.discard(row["id"])
                         queued += sent == "queued"
-                        needs += sent == "needs"
+                        needs += sent == "needs" and not again
+                back = {}
                 if queued >= n or not (skipped or held) or len(seen) < window:
                     break
                 window *= 4                                    # the best jobs all wait for a cooldown: look further down the list
@@ -1667,6 +1700,105 @@ def recover_interrupted(store, older_than_s: float = 0.0) -> List[int]:
         return []
 
 
+PLAYWRIGHT_MISSING = "Playwright is not installed"
+
+
+def _released(store, profile: Profile, mode: str) -> List[dict]:
+    """Jobs set aside only because nothing could run them (no browser for jobwatch and no extension that takes them, the
+    extension silent or paused, Playwright missing) or answered on Needs you and waiting for room: back among the queueing
+    candidates once something on this computer can run them. The same eligibility as apply_candidates. Never raises."""
+    notes = {NO_RUNNER_NOTE, NO_RUNNER_PAGE_NOTE, ANSWERED_NOTE, EXT_SILENT_NOTE, EXT_PAUSED_NOTE, EXT_ACCESS_NOTE}
+    out: List[dict] = []
+    try:
+        srcs, floor, missing = set(_applyable_sources()), min_score(profile), browser_missing()
+        for r in store.latest_applications():
+            st, note = r.get("status"), str(r.get("note") or "")
+            if not ((st == "NEEDS_HUMAN" and note in notes) or (st == "NO_BROWSER" and note.startswith(PLAYWRIGHT_MISSING))):
+                continue
+            if r.get("state") in ("dismissed", "applied_manually") or r.get("tier") != "strong" or r.get("source") not in srcs \
+                    or _num(r.get("score")) < floor or (mode == "auto" and r.get("apply_verdict") == "assist"):
+                continue
+            row = dict(r, id=int(r["job_id"]))
+            if missing and ext_route(store, row) != "ext":
+                continue
+            out.append(row)
+    except Exception:
+        return out
+    return out
+
+
+def question_groups(store, answers: Optional[dict] = None, cached: Optional[dict] = None) -> list:
+    """The open questions of the jobs a question holds in Needs you, grouped (ext.questions.groups). Never raises."""
+    try:
+        from .ext import questions as _asked
+        if answers is None:
+            answers = apply_api().load_answers() or {}
+        return _asked.groups(store, _asked.waiting_jobs(store, queue_sets(store)), answers, cached)
+    except Exception:
+        return []
+
+
+def question_blockers(store) -> dict:
+    """{"jobs": how many jobs in Needs you wait for an answer, "questions": how many different questions}."""
+    groups = question_groups(store)
+    return {"jobs": len({j for g in groups for j in g.job_ids}), "questions": len(groups)}
+
+
+def requeue_answered(store, jobs) -> dict:
+    """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
+    takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
+    re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
+    that needs them and goes to the extension stays. With no room (or the extension's daily cap used up) a job waits in Needs
+    you with ANSWERED_NOTE and the next queueing pass sends it. A job auto mode would not pick up by itself (not strong, below the
+    minimum score, a board it does not apply on) goes out as the per-job form sends it (the extension, else the assist lane, never
+    submitted unattended), and with no room stays in Needs you ("kept"). -> {"queued", "waiting", "kept"}: job id lists. Never
+    raises."""
+    out: dict = {"queued": [], "waiting": [], "kept": []}
+    try:
+        profile = load_profile() if profile_exists() else Profile()
+    except Exception:
+        profile = Profile()
+    mode = auto_mode(profile)
+    locked = _kick_lock.acquire(timeout=10)
+    try:
+        try:
+            seen, unsent = _Pacer(store).seen, {int(j) for j, _e in jobs}
+        except Exception:
+            seen, unsent = {}, set()
+        for jid, extra in jobs:
+            try:
+                row = store.get_job(int(jid))
+                if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
+                        or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
+                        or (extra and ext_route(store, row) == "ext") or seen.get(_identity(row), set()) - {int(jid)} - unsent:
+                    out["kept"].append(jid)
+                    continue
+                own = bool(auto_fit_block(profile, row.get("tier"), row.get("score"))) \
+                    or row.get("source") not in set(_applyable_sources())
+                if not locked or _room(store, profile) <= 0:
+                    sent = ""
+                elif own:
+                    sent = "queued" if (_ext_queue.add(store, int(jid)) if ext_route(store, row) == "ext" else
+                                        APPLY.submit(store, int(jid), auto_submit=False, extra_rules=extra, origin="ui")) else "kept"
+                else:
+                    sent = _send(store, row, mode, extra)
+                if sent == "queued":
+                    out["queued"].append(jid)
+                    unsent.discard(int(jid))
+                elif sent or extra or own or (browser_missing() and ext_route(store, row) != "ext") \
+                        or int(jid) in APPLY.live_ids() or store.get_job(int(jid)).get("app_status") != "NEEDS_HUMAN":
+                    out["kept"].append(jid)
+                else:
+                    store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
+                    out["waiting"].append(jid)
+            except Exception:
+                out["kept"].append(jid)
+    finally:
+        if locked:
+            _kick_lock.release()
+    return out
+
+
 def refill_queue(store, lane: str) -> dict:
     """Called by the apply queue when `lane` ran dry: the unattended lane refills only in Auto mode, the assist lane only in
     Review mode (in Auto mode a visible browser opens only when the user starts it). Uses the saved profile. Never raises."""
@@ -1697,11 +1829,58 @@ def queue_status(store) -> dict:
 
 
 def browser_missing() -> bool:
-    """Playwright is not importable on this computer (forms cannot be filled)."""
+    """jobwatch's own browser cannot fill forms on this computer: Playwright is not importable, or none of the browsers the runner
+    starts (Edge, Chrome, a Chromium that Playwright installed) is on disk. Looks at the filesystem only; nothing is started."""
     try:
-        return importlib.util.find_spec("playwright") is None
+        spec = importlib.util.find_spec("playwright")
     except (ImportError, ValueError):
         return True
+    return spec is None or not browser_installed(spec)
+
+
+def playwright_installed() -> bool:
+    """The Playwright package is importable (whether or not a browser for it is on disk). Nothing is imported or started."""
+    try:
+        return importlib.util.find_spec("playwright") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _browser_paths() -> List[str]:
+    """Where Playwright looks for the Edge and Chrome channels the runner asks for (apply.runner.launch_browser)."""
+    if sys.platform == "darwin":
+        return ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    if sys.platform.startswith("win"):
+        bases = [os.environ.get(k) for k in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)")]
+        return [os.path.join(b, *p) for b in bases if b
+                for p in (("Microsoft", "Edge", "Application", "msedge.exe"), ("Google", "Chrome", "Application", "chrome.exe"))]
+    return ["/opt/microsoft/msedge/msedge", "/opt/google/chrome/chrome"]
+
+
+def _playwright_browsers_dir(spec=None) -> str:
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    if env == "0":
+        locs = list(getattr(spec, "submodule_search_locations", None) or [])
+        return os.path.join(locs[0], "driver", "package", ".local-browsers") if locs else ""
+    if env:
+        return os.path.expanduser(env)
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Caches/ms-playwright")
+    if sys.platform.startswith("win"):
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ms-playwright")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ms-playwright")
+
+
+def browser_installed(spec=None) -> bool:
+    """Edge or Chrome where Playwright finds them, or a Chromium that `python -m playwright install chromium` downloaded."""
+    try:
+        if any(os.path.isfile(p) for p in _browser_paths()):
+            return True
+        where = _playwright_browsers_dir(spec)
+        return bool(where) and any(n.startswith("chromium") for n in os.listdir(where))
+    except OSError:
+        return False
 
 
 def _midnight() -> datetime:
@@ -1721,8 +1900,12 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
         missing = [i["label"] for i in setup_checklist() if not i["ok"]]
         if missing:
             return {"code": "checklist", "text": "Finish your checklist first: " + ", ".join(missing) + "."}
-        if browser_missing():
-            return {"code": "no_browser", "text": "No browser is available to fill forms: install Playwright (see Dashboard)."}
+        if browser_missing() and not (_ext_health.paired(store) and _ext_health.routing_on(store)):
+            return {"code": "no_browser", "text": "No browser is available to fill forms: pair the browser extension (Settings, "
+                                                  "Browser extension) or install Playwright (see Dashboard)."}
+        if browser_missing() and not _ext_health.alive(store, clock()):
+            return {"code": "no_browser", "text": "No browser is installed on this computer and the browser extension has not "
+                                                  "responded: open your browser."}
         cap = int(profile.max_apply_per_day)
         done = int(store.applications_today())
         if done >= cap:
@@ -1743,9 +1926,19 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
         sent = _ext_queue.list(store)
         if sent and (_ext_pairing.status(store) or {}).get("paired"):
             h = ext_health(store)
-            text = (h["text"] + "." if h["state"] in ("permission", "paused") else
+            text = (h["text"] + "." if h["state"] in ("permission", "paused", "access") else
+                    f"The browser extension has {len(sent)} job(s) to work through, one at a time."
+                    if _ext_health.alive(store, clock()) and h["state"] != "waiting" else
                     f"Waiting for the browser extension to pick up {len(sent)} job(s): open your browser.")
             return {"code": "extension", "text": text}
+        if (_ext_pairing.status(store) or {}).get("paired"):
+            h = ext_health(store)
+            if h["state"] in ("permission", "access"):
+                return {"code": "extension", "text": h["text"] + "."}
+        asked = question_blockers(store)
+        if asked["jobs"]:
+            return {"code": "questions", "text": f"{asked['jobs']} job(s) in Needs you wait for your answer to {asked['questions']} "
+                                                  "question(s): answer each once there and jobwatch applies to all of them."}
         last = store.get_setting(LAST_KICK_KEY)
         if isinstance(last, dict) and last.get("reason"):
             return {"code": "last_kick", "text": str(last["reason"])}

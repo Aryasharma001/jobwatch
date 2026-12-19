@@ -1,4 +1,5 @@
-"""POST /api/ext/learn: what the user typed into a form becomes a pending rule, never an active one, and never for sensitive questions."""
+"""POST /api/ext/learn: what the user typed into a form is remembered for plain questions, waits for approval when it changes a
+remembered answer, and is never learned for sensitive questions."""
 from __future__ import annotations
 
 import unittest
@@ -29,15 +30,24 @@ class LearnEndpoint(ExtBase):
     def pending(self):
         return self.apply.answers.get("pending_rules") or []
 
-    def test_a_typed_choice_and_text_answer_are_queued_not_activated(self):
+    def test_a_typed_plain_answer_is_remembered_at_once(self):
         b = self.learn(item("Do you have a valid driving licence?", "radio", ["Yes"], ["Yes", "No"]),
                        item("Preferred pronunciation of your name", "text", ["Test"]))
         self.assertEqual(b["queued"], 2)
-        p = self.pending()
-        self.assertEqual([c["answer"] for c in p], ["Yes", "Test"])
-        self.assertEqual(p[0]["kind"], "select")
-        self.assertEqual(p[0]["options"], ["no", "yes"])
-        self.assertEqual(self.apply.answers["rules"], [])
+        rules = self.apply.answers["rules"]
+        self.assertEqual([r["answer"] for r in rules], ["Yes", "Test"])
+        self.assertEqual((rules[0]["kind"], rules[0]["options"], rules[0]["label"]),
+                         ("select", ["no", "yes"], "Do you have a valid driving licence?"))
+        self.assertEqual(self.pending(), [])
+        q = Question("Do you hold a valid driver's license?", True, "select", "q", ["Yes, I do", "No, I do not"])
+        self.assertEqual(resolver.resolve(q, self.apply.answers).option, "Yes, I do")
+
+    def test_a_different_answer_to_a_remembered_question_waits_for_approval(self):
+        self.learn(item("Preferred shift", "select", ["Day"], ["Day", "Evening"]))
+        b = self.learn(item("Preferred shift", "select", ["Evening"], ["Day", "Evening"]))
+        self.assertEqual(b["queued"], 1)
+        self.assertEqual([r["answer"] for r in self.apply.answers["rules"]], ["Day"])
+        self.assertEqual([c["answer"] for c in self.pending()], ["Evening"])
 
     def test_sensitive_and_legal_questions_are_never_queued(self):
         b = self.learn(item("Gender", "select", ["Male"], ["Male", "Female", "Decline to self-identify"]),
@@ -52,6 +62,29 @@ class LearnEndpoint(ExtBase):
                        item("Will you require a reasonable accommodation?", "radio", ["No"], ["Yes", "No"]))
         self.assertEqual(b["queued"], 0)
         self.assertEqual(self.pending(), [])
+
+    def test_legal_attestation_and_signature_answers_are_never_learned(self):
+        b = self.learn(item("I attest that the statements above are complete", "radio", ["Yes"], ["Yes", "No"]),
+                       item("Have you ever been terminated or dismissed from employment?", "radio", ["No"], ["Yes", "No"]),
+                       item("Electronic signature: type your full name", "text", ["Test User"]),
+                       item("Are you bound by a non-compete agreement?", "radio", ["No"], ["Yes", "No"]),
+                       item("Please sign here", "text", ["Test User"]),
+                       item("Are you 18 years of age or older?", "radio", ["Yes"], ["Yes", "No"]),
+                       item("Have you previously worked here?", "radio", ["No"], ["Yes", "No"]))
+        self.assertEqual(b["queued"], 0)
+        self.assertEqual(self.apply.answers.get("rules") or [], [])
+        self.assertEqual(self.pending(), [])
+
+    def test_learn_block_refuses_every_question_that_is_not_plainly_reusable(self):
+        for label, kind, opts in (("I attest that the statements above are complete", "select", ["Yes", "No"]),
+                                  ("Have you ever been terminated or dismissed from employment?", "select", ["Yes", "No"]),
+                                  ("Electronic signature: type your full name", "text", []),
+                                  ("Are you bound by a non-compete agreement?", "select", ["Yes", "No"])):
+            with self.subTest(label=label):
+                q = Question(label, True, kind, "q", opts)
+                self.assertNotEqual(resolver._reuse_class(q, resolver._norm_label(label), "Acme Corp"), "plain")
+                self.assertTrue(resolver.learn_block(q, "Acme Corp"))
+        self.assertEqual(resolver.learn_block(Question("Preferred shift", True, "select", "q", ["Day", "Evening"]), "Acme Corp"), "")
 
     def test_a_question_that_names_the_employer_is_not_learned(self):
         b = self.learn(item("Which Acme Corp product do you use most?", "text", ["None"]))
@@ -70,7 +103,7 @@ class LearnEndpoint(ExtBase):
         it = item("Do you have a valid driving licence?", "radio", ["Yes"], ["Yes", "No"])
         self.learn(it)
         self.assertEqual(self.learn(it)["queued"], 0)
-        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual((len(self.apply.answers["rules"]), self.pending()), (1, []))
 
     def test_bad_requests(self):
         s, _h, _b = self.ext("POST", "/api/ext/learn", {"job_id": 99999, "answers": []})

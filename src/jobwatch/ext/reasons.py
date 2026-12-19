@@ -31,6 +31,7 @@ FIXED_CODES = (CAPTCHA, EMAILED_CODE, REVIEW_MODE, UNCONFIRMED_FILL, NO_MATCHING
                SITE_NOT_AUTOMATED, NO_FORM_FOUND, NO_SUBMIT_BUTTON, NO_CONFIRMATION, TIMEOUT, NO_BROWSER, OTHER)
 MAX_QUESTION = 120
 MAX_QUESTIONS = 20
+MAX_ASKED_OPTIONS = 60
 WINDOW_DAYS = 30
 TOP = 8
 MAX_OBSERVED = 256
@@ -101,6 +102,7 @@ class Observed:
         self.review = False
         self.url = ""
         self.rows: Dict[str, Dict[str, Any]] = {}            # ref -> one line of "what was sent" (sensitive answers already dropped)
+        self.asked: Dict[str, Dict[str, Any]] = {}           # ref -> {kind, options} of the question as the resolver saw it
         self.logged = False
 
     def plan(self, job: Dict[str, Any], body: Dict[str, Any], response: Dict[str, Any], mode: str) -> None:
@@ -133,6 +135,8 @@ class Observed:
             try:
                 fd = ext_plan._field(raw)
                 labels[fd["ref"]] = fd["label"]
+                q = ext_plan.to_question(fd)
+                self.asked[fd["ref"]] = {"kind": q.kind, "options": [o[:MAX_QUESTION] for o in q.options[:MAX_ASKED_OPTIONS]]}
             except Exception:
                 continue
         for f in response.get("fills") or []:
@@ -144,7 +148,7 @@ class Observed:
             value = {"resume": "resume file", "cover_letter": "cover letter file"}.get(f.get("value"), "") if upload else f.get("value")
             self.rows[ref] = record.answer_row(labels[ref], value, how, True, source="" if how else str(f.get("source") or ""))
         for ref, (label, category) in self.missing.items():
-            self.rows[ref] = record.missing_row(label, category)
+            self.rows[ref] = dict(record.missing_row(label, category), **self.asked.get(ref, {}))
 
     def summary(self, detail: Dict[str, Any]) -> List[Dict[str, Any]]:
         """The rows of "what was sent": a field the extension filled is verified when it reported no unconfirmed field."""

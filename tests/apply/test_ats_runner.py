@@ -14,7 +14,7 @@ from jobwatch.models import Job
 from tests.apply._common import HomeTestCase, load_fixture
 from tests.apply.fakes import FakePage, Node
 from tests.apply.test_adapters import CARD, CARD2, LEVER_HTML
-from tests.apply.test_runner import RunnerBase, gh_questions
+from tests.apply.test_runner import ASHBY_JOB, ActionTimeoutTests, RunnerBase, gh_questions
 
 LEVER_JOB = Job(source="lever", company="Acme Corp", token="acme", id="11111111-aaaa", title="Backend Engineer",
                 url="https://jobs.lever.co/acme/11111111-aaaa", apply_url="https://jobs.lever.co/acme/11111111-aaaa/apply")
@@ -315,6 +315,107 @@ class FillPathTests(HomeTestCase):
     def test_upload_by_name_when_id_differs(self):
         runner.fill_one(self.page, Fill(label="Resume/CV", kind="file", name="resume", value=str(self.resume)))
         self.assertEqual(self.page.by_id("resume-upload-input").files, ["resume.pdf"])
+
+
+def add_required(page: FakePage, html_id: str, label: str, typ: str = "text", hidden: bool = False, disabled: bool = False) -> Node:
+    """A required control the form description did not list (a conditional question), wrapped so it can be revealed later."""
+    form = next(n for n in page.root.walk() if n.tag == "form")
+    wrap = Node("div", {"hidden": ""} if hidden else {}, form)
+    form.children.append(wrap)
+    lab = Node("label", {"for": html_id}, wrap)
+    lab.children = [label]
+    attrs = {"id": html_id, "name": html_id, "type": typ, "required": ""}
+    if disabled:
+        attrs["disabled"] = ""
+    wrap.children += [lab, Node("input", attrs, wrap)]
+    return wrap
+
+
+class _BeforeSubmitScan:
+    """Right before Submit, for every vendor: a required, visible, enabled control left empty stops the run."""
+
+    def start(self, **kw):
+        self.prepare(**kw)
+
+    def test_a_required_field_that_appears_after_an_answer_stops_before_submit(self):
+        self.start()
+        wrap = add_required(self.page, "late_detail", "Late detail", hidden=True)
+        real = self.page._set_focus
+
+        def focus(n):
+            real(n)
+            wrap.attrs.pop("hidden", None)
+
+        self.page._set_focus = focus
+        status, note = self.run_it(auto_submit=True)
+        self.assertEqual(status, "NEEDS_HUMAN")
+        self.assertIn("Late detail", note)
+        self.assertEqual(self.page.submits, 0)
+
+    def test_an_unticked_required_consent_is_never_ticked_and_stops_before_submit(self):
+        self.start()
+        add_required(self.page, "late_terms", "I attest that the statements above are complete", typ="checkbox")
+        status, _note = self.run_it(auto_submit=True)
+        self.assertEqual(status, "NEEDS_HUMAN")
+        self.assertFalse(self.page.by_id("late_terms").checked)
+        self.assertEqual(self.page.submits, 0)
+
+
+class _HiddenOrDisabledIgnored:
+    def test_a_hidden_or_disabled_required_field_does_not_block(self):
+        self.start()
+        add_required(self.page, "never_shown", "Never shown", hidden=True)
+        add_required(self.page, "switched_off", "Switched off", disabled=True)
+        self.assertEqual(self.run_it(auto_submit=True), ("SUBMITTED", "auto-submitted"))
+
+
+class GreenhouseBeforeSubmitTests(_BeforeSubmitScan, _HiddenOrDisabledIgnored, RunnerBase):
+    pass
+
+
+class AshbyBeforeSubmitTests(_BeforeSubmitScan, _HiddenOrDisabledIgnored, RunnerBase):
+    html = "ashby_form.html"
+    job = ASHBY_JOB
+
+
+class LeverBeforeSubmitTests(_BeforeSubmitScan, RunnerBase):
+    html = "lever_form.html"
+    job = LEVER_JOB
+
+    def setUp(self):
+        super().setUp()
+        self.questions, self.rules = parse_lever(LEVER_HTML), []
+
+    start = LeverRunTests.prep
+
+
+class RecruiteeBeforeSubmitTests(_BeforeSubmitScan, RunnerBase):
+    html = "recruitee_form.html"
+    job = RECRUITEE_JOB
+
+    def setUp(self):
+        super().setUp()
+        self.questions, self.rules = parse_recruitee(load_fixture("recruitee_offers.json"), "4000001"), []
+
+
+class LeverActionTimeoutTests(RunnerBase):
+    html = "lever_form.html"
+    job = LEVER_JOB
+    ACTIONS = ActionTimeoutTests.ACTIONS
+    record_timeouts = ActionTimeoutTests.record_timeouts
+    start = LeverRunTests.prep
+
+    def setUp(self):
+        super().setUp()
+        self.questions, self.rules = parse_lever(LEVER_HTML), []
+
+    def test_every_locator_action_and_required_scan_read_gets_the_short_timeout(self):
+        self.start()
+        seen = self.record_timeouts()
+        with mock.patch.object(runner, "ACTION_TIMEOUT_MS", 1234):
+            self.assertEqual(self.run_it(auto_submit=True), ("SUBMITTED", "auto-submitted"))
+        self.assertIn("input_value", {name for name, _t in seen})
+        self.assertEqual([(name, t) for name, t in seen if t != 1234], [])
 
 
 if __name__ == "__main__":

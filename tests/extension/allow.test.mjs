@@ -63,6 +63,19 @@ test("permissions.request is called only from a click, once per click, with exac
   assert.equal(s.refreshed.length, 1, "a refusal changes nothing");
 });
 
+test("a paired helper without access to every site offers Allow all job sites from the start, and only that", () => {
+  const els = { allow: button(), allowAll: button(), note: button() };
+  renderAllow(els, { paired: true, allSites: false });
+  assert.deepEqual([els.allow.hidden, els.allowAll.hidden, els.note.hidden], [true, false, false]);
+  assert.equal(els.note.textContent, ALL_SITES_NOTE);
+  const s = setup({ paired: true, allSites: false });
+  s.els.allow.click();
+  s.els.allowAll.click();
+  assert.deepEqual(s.requests, [{ origins: [ALL_SITES] }]);
+  renderAllow(els, { paired: true, allSites: true });
+  assert.deepEqual([els.allow.hidden, els.allowAll.hidden, els.note.hidden], [true, true, true]);
+});
+
 test("with nothing pending a click asks for nothing", () => {
   const s = setup({});
   s.els.allow.click();

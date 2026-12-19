@@ -5,7 +5,7 @@ cannot fill, each with a link to the posting (they are not counted in the queues
 
 Pure functions: a NeedsVM in, Markup out. Hooks used: form[data-enhance] (answers update in place), [data-needs-count] comes
 from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>); the Next
-button is POST /needs-you/next.
+button is POST /needs-you/next. "Questions blocking N jobs" posts g, a_<key>, rem_<key>, skip_<key> to POST /needs-you/questions.
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, c
                              ledger, link_button, notice, page_head, post_form, reject_menu, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
+from ...apply.resolver import follow_up
+from ...ext.questions import category
 from ._ext import ExtState, health_banner, send_control
 from ._resume import HREF as RESUME_HREF
 
@@ -78,6 +80,7 @@ class NeedItem:
     error: str = ""             # why the form could not be read (an exception type name, never details)
     can_apply: bool = False     # jobwatch can fill forms on this job's site
     ext: ExtState = ExtState()
+    resend: bool = False        # the extension ran this job: answering sends it back to the extension
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,25 @@ class Why:
 
 
 @dataclass(frozen=True)
+class AskedJob:
+    job_id: int
+    company: str = ""
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class AskedGroup:
+    """One question several jobs in Needs you wait on (ext.questions.Group): answered once for all of them."""
+    key: str
+    label: str
+    kind: str = ""
+    options: Tuple[str, ...] = ()
+    sensitive: bool = False     # remembered only when ticked, and only for its exact wording
+    consent: bool = False       # never remembered: the answer is used for the jobs listed only
+    jobs: Tuple[AskedJob, ...] = ()
+
+
+@dataclass(frozen=True)
 class NeedsVM:
     items: Tuple[NeedItem, ...] = ()        # the rows of this page only
     mode: str = "off"           # off | review | auto
@@ -144,21 +166,12 @@ class NeedsVM:
     next_url: str = "/needs-you"
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
     sites_summary: str = ""     # sites.summary: how many sites apply by themselves, hand off or are alert only
+    asked: Tuple[AskedGroup, ...] = ()      # the questions blocking jobs in Needs you, the one blocking most jobs first
 
 
 def needs_category(note: object, reason: object = "") -> str:
-    """Group key for a NEEDS_HUMAN job from the runner's note and the stored preflight reason."""
-    t = "%s %s" % (note or "", reason or "")
-    t = t.lower()
-    if "captcha" in t or ("human" in t and "verify" in t):
-        return "captcha"
-    if re.search(r"security code|verification code|emailed code|code step", t):
-        return "code"
-    if "essay" in t or "free text" in t or "free-text" in t:
-        return "essay"
-    if "missing:" in t or "question" in t or "unknown" in t or "answer" in t:
-        return "question"
-    return "other"
+    """Group key for a NEEDS_HUMAN job from the runner's note and the stored preflight reason (ext.questions.category)."""
+    return category(note, reason)
 
 
 def asks_resume_ok(note: object, reason: object = "") -> bool:
@@ -184,28 +197,31 @@ def _why(it: NeedItem) -> Markup:
     return join([line, reason])
 
 
-def _control(it: NeedItem, q: Question) -> Markup:
-    fid = "q-%d-%d" % (it.job_id, q.index)
-    name = "q_%d" % q.index
-    hint = "Required." if q.required else "Optional."
-    if q.kind in ("select", "multiselect") and q.options:
-        multi = q.kind == "multiselect"
-        pairs = [(o, o) for o in q.options]
-        return field(name, q.label, "", kind="select", choices=pairs if multi else [("", "choose...")] + pairs,
+def _answer_field(name: str, fid: str, label: str, kind: str, options: Sequence[str], hint: str) -> Markup:
+    if kind in ("select", "multiselect") and options:
+        multi = kind == "multiselect"
+        pairs = [(o, o) for o in options]
+        return field(name, label, "", kind="select", choices=pairs if multi else [("", "choose...")] + pairs,
                      multiple=multi, id=fid, hint=hint)
-    if q.kind in ("bool", "checkbox"):
-        return field(name, q.label, "", kind="select", choices=[("", "choose..."), ("yes", "Yes"), ("no", "No")], id=fid, hint=hint)
-    if q.kind == "textarea":
-        return field(name, q.label, "", kind="textarea", rows=3, id=fid, hint=hint)
-    if q.kind == "file":
-        return field(name, q.label, "", id=fid, hint=hint, placeholder="full path to the file on this computer")
-    return field(name, q.label, "", id=fid, hint=hint)
+    if kind in ("bool", "checkbox"):
+        return field(name, label, "", kind="select", choices=[("", "choose..."), ("yes", "Yes"), ("no", "No")], id=fid, hint=hint)
+    if kind == "textarea":
+        return field(name, label, "", kind="textarea", rows=3, id=fid, hint=hint)
+    if kind == "file":
+        return field(name, label, "", id=fid, hint=hint, placeholder="full path to the file on this computer")
+    return field(name, label, "", id=fid, hint=hint)
+
+
+def _control(it: NeedItem, q: Question) -> Markup:
+    return _answer_field("q_%d" % q.index, "q-%d-%d" % (it.job_id, q.index), q.label, q.kind, q.options,
+                         "Required." if q.required else "Optional.")
 
 
 def _question(it: NeedItem, q: Question) -> Markup:
     i = q.index
     return el("div", _control(it, q), hidden("label_%d" % i, q.label), hidden("kind_%d" % i, q.kind),
-              el("div", check("remember_%d" % i, "remember this answer", checked=True, id="remember-%d-%d" % (it.job_id, i)),
+              el("div", None if follow_up(q.label) else check("remember_%d" % i, "remember this answer", checked=True,
+                                                                 id="remember-%d-%d" % (it.job_id, i)),
                  check("skip_%d" % i, "skip: leave blank (does not apply to me)", id="skip-%d-%d" % (it.job_id, i)),
                  class_="need__opts"),
               class_="need__q")
@@ -217,14 +233,14 @@ def _form(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
                           err=it.error), "warn")
     if it.questions:
         body: List[Markup] = [_question(it, q) for q in it.questions]
-        label = "Save answers and apply now"
+        label = "Save answers and send to the extension" if it.resend else "Save answers and apply now"
     elif cat in ("captcha", "code"):
         body = [el("p", "This step needs you in the browser window. Press the button to reopen it, finish the step there, "
                         "then click Submit.", class_="need__text")]
         label = "Reopen and apply"
     else:
         body = [el("p", "All questions are answered now.", class_="need__text")]
-        label = "Apply now"
+        label = "Send to the extension again" if it.resend else "Apply now"
     return el("form", csrf(ctx), hidden("n", len(it.questions)), body,
               el("div", button(label, kind="primary", type_="submit"), class_="need__submit"),
               method="post", action="/needs-you/%d" % it.job_id, class_="need__form", data_enhance=True)
@@ -279,6 +295,41 @@ def queues(ctx: Ctx, q: Queues, status_line: str = "") -> Markup:
     return el("div", line, status, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
 
 
+ASKED_LEDE = ("Answer each question once: every job waiting on it goes back to applying, and the jobs that still miss something "
+              "stay below with what is left. Questions about work authorisation, sponsorship, pay, demographics, the law or "
+              "consent are remembered only when you tick remember, and only for the same wording.")
+
+
+def _asked_jobs(g: AskedGroup) -> Markup:
+    names = list(dict.fromkeys(j.company or j.title or "a job" for j in g.jobs))
+    shown = ", ".join(names[:4]) + (" and %d more" % (len(names) - 4) if len(names) > 4 else "")
+    return el("p", tpl("Blocks {n}: {who}", n=el("strong", "%d job%s" % (len(g.jobs), "" if len(g.jobs) == 1 else "s")), who=shown),
+              class_="need__meta")
+
+
+def _asked_item(g: AskedGroup) -> Markup:
+    hint = ("Consent or declaration: used for the jobs listed here only, never remembered." if g.consent else
+            "Remembered only if you tick remember, and only for this exact wording." if g.sensitive else "")
+    remember = (None if g.consent else
+                check("rem_" + g.key, "remember this answer for later jobs", checked=not g.sensitive, id="asked-rem-" + g.key))
+    skips = [check("skip_" + g.key, "skip this job: %s" % " · ".join(x for x in (j.title, j.company) if x), value=str(j.job_id),
+                   id="asked-skip-%s-%d" % (g.key, j.job_id)) for j in g.jobs]
+    return el("div", hidden("g", g.key), _answer_field("a_" + g.key, "asked-" + g.key, g.label, g.kind, g.options, hint),
+              _asked_jobs(g), el("div", remember, skips, class_="need__opts"), class_="need__q", id="asked-q-" + g.key)
+
+
+def asked_section(ctx: Ctx, groups: Sequence[AskedGroup]) -> Optional[Markup]:
+    """The questions blocking jobs in Needs you, one answer each (POST /needs-you/questions: g, a_<key>, rem_<key>, skip_<key>)."""
+    if not groups:
+        return None
+    jobs = len({j.job_id for g in groups for j in g.jobs})
+    form = el("form", csrf(ctx), [_asked_item(g) for g in groups],
+              el("div", button("Save answers and apply again", kind="primary", type_="submit"), class_="need__submit"),
+              method="post", action="/needs-you/questions", class_="need__form")
+    return section("Questions blocking %d job%s" % (jobs, "" if jobs == 1 else "s"), form, id="needs-asked", lede=ASKED_LEDE,
+                   actions=[el("span", "%d question%s" % (len(groups), "" if len(groups) == 1 else "s"), class_="needs__count")])
+
+
 def _learned_row(ctx: Ctx, c: Learned) -> Markup:
     src = " · ".join(x for x in (("from %s" % c.company) if c.company else "", c.learned) if x)
     choices = el("p", "Choices: " + ", ".join(c.options), class_="note") if c.options else None
@@ -294,8 +345,8 @@ def learned_section(ctx: Ctx, learned: Sequence[Learned]) -> Optional[Markup]:
         return None
     return section("Learned from your answers",
                    el("ul", [_learned_row(ctx, c) for c in learned], class_="needs__list"), id="needs-learned",
-                   lede="The browser helper saw you answer these questions yourself. Nothing is used until you approve it, "
-                        "and then only for a question with the same wording and the same choices. Questions about "
+                   lede="The browser helper saw you type these answers, and they would change an answer jobwatch already "
+                        "remembers. Nothing changes until you approve it. Questions about "
                         "demographics, work authorisation, pay, consent or the employer are never learned.")
 
 
@@ -396,7 +447,8 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line), learned,
+        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line),
+                     asked_section(ctx, vm.asked), learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does."), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -404,7 +456,8 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
-                           health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line), learned,
+                           health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line),
+                           asked_section(ctx, vm.asked), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:
         rows = groups[key]

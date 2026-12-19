@@ -6,7 +6,7 @@ import "../shared/harvest.js";
 import { MAX_WAIT_S } from "./server.js";
 import { originPattern } from "./injector.js";
 
-const { isDeniedHost, siteHost } = globalThis.JobwatchHelper.denylist;
+const { followable, hostOf, isDeniedHost, siteHost } = globalThis.JobwatchHelper.denylist;
 const { CHUNK_CHARS, chunkCount } = globalThis.JobwatchHelper.b64;
 const { FINAL_STAGES, cleanLearned } = globalThis.JobwatchHelper.messages;
 const { MAX_HITS, engineFor } = globalThis.JobwatchHelper.harvest;
@@ -15,6 +15,9 @@ export const LOCK_MS = 28000;
 export const TASK_TIMEOUT_MS = 15 * 60 * 1000;
 export const EMPTY_TIMEOUT_MS = 2 * 60 * 1000;
 export const LEARN_WINDOW_MS = 30 * 60 * 1000;
+// Each tab handed back keeps its own learning slot (newest first); a closed tab's slot takes a last report for a few seconds.
+export const LEARN_SLOTS_MAX = 10;
+export const LEARN_CLOSE_GRACE_MS = 5000;
 export const SET_ASIDE_MAX = 20;
 export const PARKED_MAX = 50;
 // A request for the next job may take its wait plus 5 s before it times out: a long poll needs that much lock time left.
@@ -24,12 +27,19 @@ const OUTBOX_MAX = 20;
 const patternHost = (pattern) => String(pattern ?? "").replace(/^https:\/\//, "").replace(/\/\*$/, "");
 const accessHosts = (origins) => origins.slice(0, 3).map(patternHost);
 const accessNote = (origins) => `Needs site access for ${accessHosts(origins).join(", ")}: click Allow in the helper's popup or side panel to run it again, or press Send to extension on the job.`;
+const offSiteNote = (url) => `The Apply button led to ${hostOf(url) || "another page"}, another site the helper does not follow: open it and apply there yourself.`;
 // A refusal that will never change (the job is gone, finished or not ours) is not worth keeping for another try.
 const permanent = (e) => e.code === "http" && e.status >= 400 && e.status < 500 && e.status !== 408;
 
+// A frame of another site (a CAPTCHA widget, a video) beside a form that is being filled holds nothing the helper needs.
+export function waitingFrames(task) {
+  const frames = task.frames ?? [];
+  return frames.length && !frames.every((f) => (task.emptyFrames ?? []).includes(f)) ? [] : task.blocked ?? [];
+}
+
 export function beatInfo(task, paused) {
   if (!task) return { phase: paused ? "paused" : "idle" };
-  const waiting = task.phase === "permission" ? task.origins ?? [] : task.blocked ?? [];
+  const waiting = task.phase === "permission" ? task.origins ?? [] : waitingFrames(task);
   if (waiting.length) return { phase: "permission", host: patternHost(waiting[0]), job: task.job.id };
   return { phase: "running", host: siteHost(task.job.url), job: task.job.id };
 }
@@ -41,6 +51,34 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
   const session = storage.session;
 
   const getTask = async () => (await session.get("task")).task ?? null;
+
+  // Learning slots, one per tab handed back: {jobId, until, draft, sent, closed}. Every read-modify-write runs one at a time, so
+  // a report racing the tab's closing cannot drop or double either.
+  let learnChain = Promise.resolve();
+  const serial = (fn) => {
+    const run = learnChain.then(fn, fn);
+    learnChain = run.catch(() => {});
+    return run;
+  };
+  const getSlots = async () => (await session.get("learn")).learn ?? {};
+  async function saveSlots(slots) {
+    const live = Object.entries(slots).filter(([, s]) => s && s.until > now()).sort((a, b) => b[1].until - a[1].until).slice(0, LEARN_SLOTS_MAX);
+    if (live.length) await session.set({ learn: Object.fromEntries(live) });
+    else await session.remove(["learn"]);
+  }
+  const openLearn = (task) => serial(async () => {
+    const slots = await getSlots();
+    slots[task.tabId] = { jobId: task.job.id, until: now() + LEARN_WINDOW_MS, draft: null, sent: "", closed: false };
+    await saveSlots(slots);
+  });
+  async function sendLearned(slot, answers) {
+    const key = JSON.stringify(answers);
+    if (key === slot.sent) return { ok: true, queued: 0 };
+    const res = await server.learn({ job_id: slot.jobId, answers });
+    slot.sent = key;
+    slot.draft = null;
+    return { ok: true, queued: Number(res?.queued ?? 0) };
+  }
   const saveTask = (task) => session.set({ task: { ...task, updatedAt: now() } });
   const setStatus = async (patch) => {
     const { status = {} } = await session.get("status");
@@ -73,14 +111,15 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     await session.set({ outbox: left });
   }
 
-  async function finish(task, stage, note, { confirmation = false, detail = null, proof = null } = {}) {
+  async function finish(task, stage, note, { confirmation = false, detail = null, proof = null, learn = true } = {}) {
     const counts = detail && Array.isArray(detail.unconfirmed) ? { detail: { filled: detail.filled, unconfirmed: detail.unconfirmed.length } } : {};
     const seen = stage === "submitted" && (proof?.text || proof?.url) ? { confirmation_text: proof.text, final_url: proof.url } : {};
     await sendResult({ job_id: task.job.id, stage, note, confirmation, ...counts, ...seen });
     await session.set({ last: { job: jobView(task.job), stage, note, confirmation, detail, at: now() } });
     await session.remove(["task", "resume"]);
-    // A tab handed back to the user is where they type the answers Jobwatch may offer to remember (with their approval).
-    if (stage === "needs_human" && Number.isInteger(task.tabId)) await session.set({ learn: { tabId: task.tabId, jobId: task.job.id, until: now() + LEARN_WINDOW_MS } });
+    // A tab handed back to the user is where they type answers Jobwatch may remember: a plain question's answer is remembered at
+    // once (removable under Profile), one that changes a remembered answer waits for approval on Needs you.
+    if (learn && stage === "needs_human" && Number.isInteger(task.tabId)) await openLearn(task);
     await browser.setBadge(stage === "needs_human" || stage === "failed" ? "!" : "");
   }
 
@@ -238,6 +277,10 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
     async onNavigated(tabId, frameId, url) {
       const task = await getTask();
       if (!task || task.phase !== "running" || task.tabId !== tabId) return null;
+      if (frameId === 0 && !followable(task.job.url, url)) {
+        await finish(task, "needs_human", offSiteNote(url), { learn: false });
+        return { injected: [], blocked: [], left: hostOf(url) };
+      }
       const res = await browser.injectFrames(tabId, frameId === 0 ? null : frameId);
       const blocked = [...new Set([...(task.blocked ?? []), ...res.blocked])];
       if (blocked.length !== (task.blocked ?? []).length) await saveTask({ ...task, blocked });
@@ -249,6 +292,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       if (harvest && !harvest.preview && sender?.tab?.id === harvest.tabId && sender.frameId === 0) return { action: "harvest" };
       const task = await taskFor(sender);
       if (!task || isDeniedHost(sender.url ?? "")) return { action: "none" };
+      if ((sender.frameId ?? 0) === 0 && !followable(task.job.url, sender.url ?? "")) return { action: "none" };
       const frameId = sender.frameId ?? 0;
       if (!(task.frames ?? []).includes(frameId)) await saveTask({ ...task, frames: [...(task.frames ?? []), frameId] });
       return { action: "apply", job: { id: task.job.id, url: task.job.url, title: task.job.title, company: task.job.company } };
@@ -299,24 +343,45 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       return { ok: true, final: true };
     },
 
-    async onLearn(sender, payload) {
-      const { learn } = await session.get("learn");
-      if (!learn || sender?.tab?.id !== learn.tabId || now() > learn.until || isDeniedHost(sender.url ?? "")) return { ok: false };
-      const answers = cleanLearned(payload?.answers);
-      if (!answers.length) return { ok: true, queued: 0 };
-      try {
-        const res = await server.learn({ job_id: learn.jobId, answers });
-        return { ok: true, queued: Number(res?.queued ?? 0) };
-      } catch {
-        return { ok: false };
-      }
+    // A draft (sent as the user types) is only kept, so the tab's closing can still send it; a report (Submit, leaving the page)
+    // is forwarded at once. The same answers are never forwarded twice for one tab.
+    onLearn(sender, payload) {
+      return serial(async () => {
+        const slots = await getSlots();
+        const slot = slots[sender?.tab?.id];
+        if (!slot || now() > slot.until || isDeniedHost(sender.url ?? "")) return { ok: false };
+        const answers = cleanLearned(payload?.answers);
+        if (payload?.draft === true) {
+          if (!slot.closed) {
+            slot.draft = answers.length ? answers : null;
+            await saveSlots(slots);
+          }
+          return { ok: true, queued: 0 };
+        }
+        if (!answers.length) return { ok: true, queued: 0 };
+        try {
+          return await sendLearned(slot, answers);
+        } catch {
+          slot.draft = answers;
+          return { ok: false };
+        } finally {
+          await saveSlots(slots);
+        }
+      });
     },
 
     async onTabRemoved(tabId) {
-      const { learn } = await session.get("learn");
-      if (learn?.tabId === tabId) await session.remove(["learn"]);
+      await serial(async () => {
+        const slots = await getSlots();
+        const slot = slots[tabId];
+        if (!slot || slot.closed) return;
+        if (slot.draft?.length && now() <= slot.until) await sendLearned(slot, slot.draft).catch(() => {});
+        slot.closed = true;
+        slot.until = Math.min(slot.until, now() + LEARN_CLOSE_GRACE_MS);
+        await saveSlots(slots);
+      });
       const task = await getTask();
-      if (task && task.phase === "running" && task.tabId === tabId) await finish(task, "needs_human", "The tab was closed before the helper finished.");
+      if (task && task.phase === "running" && task.tabId === tabId) await finish(task, "needs_human", "The tab was closed before the helper finished.", { learn: false });
     },
 
     async skip() {
@@ -392,10 +457,11 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
         session.get("status"), session.get("task"), session.get("last"), session.get("harvest"), session.get("harvestSent"), local.get("paused"), local.get("pairing"), local.get("parked"),
       ]);
       const paired = await server.isPaired();
+      const allSites = await browser.hasOrigins(["https://*/*"]).catch(() => false);
       return {
-        paired, paused, online: status.online ?? null, error: status.error ?? "", mode: status.mode ?? "", version: status.version ?? pairing?.version ?? "",
+        paired, paused, allSites, online: status.online ?? null, error: status.error ?? "", mode: status.mode ?? "", version: status.version ?? pairing?.version ?? "",
         originPinned: pairing?.origin_pinned === true,
-        task: task && { phase: task.phase, job: task.job, origins: task.origins ?? [], blocked: task.blocked ?? [], note: task.note ?? "", detail: task.detail ?? null },
+        task: task && { phase: task.phase, job: task.job, origins: task.origins ?? [], blocked: waitingFrames(task), note: task.note ?? "", detail: task.detail ?? null },
         last,
         parked: parked.map((p) => ({ job: p.job, origins: p.origins })),
         harvest: harvest && { pending: !harvest.preview, ...(harvest.preview ?? {}), count: harvest.preview?.hits.length ?? 0 },

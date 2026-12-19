@@ -1,7 +1,8 @@
-"""POST /api/ext/learn: answers the user typed into a form themselves -> pending rules the user approves in Jobwatch.
+"""POST /api/ext/learn: answers the user typed into a form themselves -> remembered rules (pending approval when they change one).
 
-Nothing here is applied automatically. A candidate waits in the answers file until the user approves it, and the questions whose
-answers belong to the user alone (resolver.learn_block) are never even queued.
+An answer to a plain question is remembered at once (the user sees and removes it under Profile, Remembered answers); one that
+would change an answer already remembered waits for the user's approval on Needs you. The questions whose answers belong to the
+user alone (resolver.learn_block) are never learned.
 """
 from __future__ import annotations
 
@@ -74,6 +75,10 @@ def candidates(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any
         if ans is None:
             skip("not one of the choices")
             continue
-        out.append({"match": label_regex(q.label), "answer": ans, "kind": q.kind,
-                    "options": option_key(q.options) if q.options else [], "label": q.label, "company": company, "learned": today})
+        if fill is not None and (fill.options if q.kind == "multiselect" else fill.option if q.kind == "select" else fill.value) == ans:
+            skip("already remembered")
+            continue
+        c = {"match": label_regex(q.label), "answer": ans, "kind": q.kind, "options": option_key(q.options) if q.options else [],
+             "label": q.label, "company": company, "learned": today}
+        out.append(dict(c, pending=True) if fill is not None else c)
     return out, skipped

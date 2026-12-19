@@ -153,8 +153,14 @@ class Scenarios(unittest.TestCase):
 
 class DashboardRoute(WebBase):
     def test_playwright_note_follows_the_install(self):
-        with mock.patch.object(route, "browser_missing", return_value=True):
+        with mock.patch.object(route, "browser_missing", return_value=True), \
+                mock.patch.object(route.engine, "playwright_installed", return_value=False):
             self.assertIn("pip install playwright", self.get("/")[2])
+        with mock.patch.object(route, "browser_missing", return_value=True), \
+                mock.patch.object(route.engine, "playwright_installed", return_value=True):
+            body = self.get("/")[2]
+            self.assertNotIn("pip install playwright", body)
+            self.assertIn("python -m playwright install chromium", body)
         with mock.patch.object(route, "browser_missing", return_value=False):
             self.assertNotIn("pip install playwright", self.get("/")[2])
 

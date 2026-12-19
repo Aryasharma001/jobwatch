@@ -10,6 +10,7 @@ from ...queuesets import QueueSets
 from ..routing import Req, Resp, safe_next
 from ..ui.components import STATUS_LABELS
 from ..views import applications as view
+from . import _shared
 
 
 def _when(s: Any) -> str:
@@ -41,7 +42,8 @@ def applications_page(app: Any, req: Req) -> Resp:
     vm = view.ApplicationsVM(rows=tuple(_row(r, note if r["chip"] == "QUEUED" and int(r["job_id"]) in waiting else "")
                                         for r in sets.rows_for(status)), status=status, counts=dict(sets.chips),
                              submitted_today=sum(1 for d in done if d == today), submitted_week=sum(1 for d in done if d >= week),
-                             ext_health=health if health["banner"] else None, next_url=safe_next(req.raw_target))
+                             ext_health=health if health["banner"] else None, next_url=safe_next(req.raw_target),
+                             status_line=_shared.queue_status_line(app.store))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 

@@ -9,7 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Tuple
 
-from ..ui.components import button, csrf, form_actions, page_head, page_index, section
+from ...apply.answers import rule_label
+from ..ui.components import button, csrf, form_actions, page_head, page_index, post_form, section
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
@@ -24,6 +25,17 @@ MAX_RULES = 50
 class Rule:
     match: str
     answer: str
+    index: int = -1             # position in the answers file, the POST target of Forget
+    label: str = ""             # the question in words ("" for a hand-written pattern)
+    source: str = ""            # where it was learned, for answers learned from the user's own typing
+
+
+@dataclass(frozen=True)
+class Place:
+    host: str
+    query: str
+    option: str
+    index: int = -1             # position in place_choices, the POST target of Forget
 
 
 @dataclass(frozen=True)
@@ -33,6 +45,7 @@ class ProfileVM:
     domains: Optional[DomainsForm] = None
     rules: Tuple[Rule, ...] = ()
     rules_total: int = 0
+    places: Tuple[Place, ...] = ()
 
 
 def _answer_text(v: Any) -> str:
@@ -50,22 +63,55 @@ def _answer_text(v: Any) -> str:
 def rules_from(raw: Sequence[Any]) -> Tuple[Rule, ...]:
     """The learned rules of the answers bank (dicts with match and answer), newest storage order, at most MAX_RULES."""
     out = []
-    for r in list(raw or [])[:MAX_RULES]:
+    for i, r in enumerate(list(raw or [])[:MAX_RULES]):
         if isinstance(r, dict):
-            out.append(Rule(str(r.get("match") or ""), _answer_text(r.get("answer"))))
+            where = " ".join(x for x in ("at " + str(r["company"]) if r.get("company") else "", str(r.get("learned") or "")) if x)
+            out.append(Rule(str(r.get("match") or ""), _answer_text(r.get("answer")), i, rule_label(r),
+                            ("learned from your typing " + where).strip() if r.get("learned") else ""))
     return tuple(out)
 
 
-def _rules(vm: ProfileVM) -> Markup:
-    if not vm.rules:
+def _rule_row(ctx: Ctx, r: Rule) -> Markup:
+    question = el("span", r.label, class_="rules__match") if r.label else el("code", r.match, class_="rules__match")
+    forget = (post_form(ctx, "/answers/rules/%d/delete" % r.index, "Forget", "/profile#rules", kind="ghost",
+                        fields={"match": r.match}) if r.index >= 0 else None)
+    return el("li", question, el("span", "becomes", class_="rules__arrow"),
+              el("span", r.answer, el("span", " (%s)" % r.source, class_="note") if r.source else None, " ", forget,
+                 class_="rules__answer"), class_="rules__item")
+
+
+def places_from(raw: Sequence[Any]) -> Tuple[Place, ...]:
+    """The remembered location suggestions (answers place_choices: dicts with host, query and option), at most MAX_RULES."""
+    return tuple(Place(str(c.get("host") or ""), str(c.get("query") or ""), str(c.get("option") or ""), i)
+                 for i, c in enumerate(list(raw or [])[:MAX_RULES]) if isinstance(c, dict))
+
+
+def _places(ctx: Ctx, places: Tuple[Place, ...]) -> Optional[Markup]:
+    if not places:
+        return None
+    rows = [el("li", el("span", '"%s" on %s' % (p.query, p.host), class_="rules__match"),
+               el("span", "becomes", class_="rules__arrow"),
+               el("span", p.option, " ", post_form(ctx, "/answers/places/%d/delete" % p.index, "Forget", "/profile#rules",
+                                                   kind="ghost", fields={"host": p.host, "query": p.query}),
+                  class_="rules__answer"), class_="rules__item") for p in places]
+    return section("Location picks (%d)" % len(places), el("ol", rows, class_="rules"), id="places", level=3, quiet=True,
+                   lede="The suggestion you picked for your city on a site's location box. Forget one to be asked again.")
+
+
+def _rules(ctx: Ctx, vm: ProfileVM) -> Markup:
+    if not vm.rules and not vm.places:
         return section("Remembered answers", no_rules(), id="rules")
-    rows = [el("li", el("code", r.match, class_="rules__match"), el("span", "becomes", class_="rules__arrow"),
-               el("span", r.answer, class_="rules__answer"), class_="rules__item") for r in vm.rules]
+    if not vm.rules:
+        return section("Remembered answers", _places(ctx, vm.places), id="rules")
+    rows = [_rule_row(ctx, r) for r in vm.rules]
     more = None
     if vm.rules_total > len(vm.rules):
         more = el("p", "Showing the first %d of %d." % (len(vm.rules), vm.rules_total), class_="note")
-    return section("Remembered answers (%d)" % vm.rules_total, el("ol", rows, class_="rules"), more, id="rules",
-                   lede="Answers you gave once on Needs you. jobwatch matches a form question against the pattern on the left.")
+    return section("Remembered answers (%d)" % vm.rules_total, el("ol", rows, class_="rules"), more, _places(ctx, vm.places),
+                   id="rules",
+                   lede="Answers you gave once on Needs you or typed on an employer's page. jobwatch uses each one for the same "
+                        "question on any site, also in other words for plain questions; legal, pay, consent and demographic "
+                        "questions only in the same words. Forget one to be asked again.")
 
 
 def _background(ctx: Ctx, d: DomainsForm) -> Markup:
@@ -89,7 +135,7 @@ def render(ctx: Ctx, vm: ProfileVM) -> Markup:
                            el("span", "Changes to what you look for re-rank every stored job.", class_="note")),
               method="post", action="/profile", class_="form profile-form")
     body = el("div", page_index(index),
-              el("div", form, _background(ctx, vm.domains) if vm.domains is not None else None, _rules(vm),
+              el("div", form, _background(ctx, vm.domains) if vm.domains is not None else None, _rules(ctx, vm),
                  class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

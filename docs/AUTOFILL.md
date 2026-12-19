@@ -87,32 +87,37 @@ wording of this grammar; anything else goes to the person (no fill, listed as mi
 
 1. Normalise: HTML-unescape, NFKC, curly apostrophes to straight, whitespace folded. A label over 300 characters, or with a
    letter outside ASCII and accented Latin (another script), is never answered. "the States" means the United States; "in this
-   country" and "in the country you are applying (for)" mean "here".
-2. Places: every place named must be a country (a city-state's city counts as the country). A city, a region, or a capitalised
+   country" and "in the country you are applying (for)" mean "here". A long official name is the country ("United States of
+   America", "Republic of India", "Kingdom of the Netherlands", "People's Republic of China", ... `places.short_country_names`).
+2. Places, on the whole label before anything is removed: every place named must be a country (a city-state's city counts as the country). A city, a region, or a capitalised
    name the place table does not know ("in Springfield") means no fill. A country the person declared nothing about gets no
    answer from the profile (`_auth_detail`).
-3. Remove the country names, a parenthetical starting "e.g." / "i.e." / "for example" / "such as", and trailing hints: "(Yes/No)",
-   "(Y/N)", "(answer yes or no)", "(required)", "(optional)", "*", and the final "?", "." or ":". Anything left of `? ! ; : .`
-   means a second sentence (a note, "If no, please explain", "Please select No if ...") and no fill. Commas, brackets, hyphens
-   and slashes become spaces; any other character means no fill.
-4. Asked the other way round: the question may start "Do / Does / Did / Will / Would / Are / Is / Can / Could / Have / Has you
-   not" or "Don't / Won't / Aren't / Can't / Haven't / Didn't / Wouldn't / Doesn't / Isn't you". No other negation is allowed
-   anywhere.
-5. Drop the filler words: do does did will would can could shall should are is am be you your yourself the a an to in for at here
+3. Remove the country names, a parenthetical that names only visa types ("(e.g., H-1B, TN, E-3, or O-1)", "(e.g. H-1B visa
+   status)": H-1B, TN, OPT, CPT, L-1, E-3, F-1, J-1, O-1, work / employment visa, visa status), and trailing hints: "(Yes/No)",
+   "(Y/N)", "(answer yes or no)", "(required)", "(optional)", "*", a bare "Yes/No" or "yes or no" as the very last words, and the
+   final "?", "." or ":". Any other parenthetical ("(i.e. without any visa sponsorship)", "(e.g. in the United States or
+   Canada)", "(now or in the future)") means no fill; one holding only the country ("Visa status (Canada)") is the country.
+   Anything left of `? ! ; : .` means a second sentence (a note, "If no, please explain", "Please select No if ...") and no
+   fill. Other punctuation is ignored.
+4. Asked the other way round: the question may start "Do / Does / Will / Would / Are / Is / Can / Could / Have / Has you not"
+   or "Don't / Won't / Aren't / Can't / Haven't / Wouldn't / Doesn't / Isn't you". No other negation is allowed anywhere. The
+   past tense ("Did you require sponsorship?") is never answered.
+5. Drop the filler words: do does will would can could shall should are is am be you your yourself the a an to in for at here
    now or and future currently presently any time ("for us" too). What is left must be exactly one of:
 
 | shape | what is left (after filler) | examples |
 |---|---|---|
-| authorised | [legally / lawfully] authorized / eligible / permitted / allowed / entitled work; legally able work; have / hold [current] [legal] right work; have work authorization | "Are you legally authorized to work in India?", "Do you have the legal right to work in India?" |
-| sponsorship | require / need [visa / immigration / employer / employment / work / company ...] sponsorship [[employment / work] visa [status]] [work]; require / need work permit / visa [work]; require [company / employer] sponsor [work] visa | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
-| combined | [legally] [authorized / eligible / permitted / allowed / entitled / able] work without [requiring / needing / need] [visa / employer ...] sponsorship / visa; have [legal] right work without ...; without ... (authorized / eligible ...) work; authorized work for any employer | "Authorized to work here without requiring sponsorship?", "Are you legally able to work in India without a visa?", "Without requiring sponsorship, are you authorized to work in India?" |
+| authorised | [legally / lawfully] authorized / eligible / permitted / allowed / entitled work [legally / lawfully]; legally able work; have / hold [current] [legal] right work; have work authorization | "Are you legally authorized to work in India?", "Do you have the legal right to work in India?" |
+| sponsorship | require / need [visa / immigration / employer / employment / work / company / H-1B ...] sponsorship [[employment / work] visa [status] / work permit] [work]; require / need work permit / visa [work]; require [company / employer / us] sponsor [work] visa; require us sponsor (you); [visa] sponsorship required | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
+| combined | [legally] authorized / eligible / permitted / allowed / entitled / able work without [requiring / needing / need] [visa / employer ...] sponsorship / visa; have [legal] right work without ...; without ... (authorized / eligible ...) work; authorized work for any employer | "Authorized to work here without requiring sponsorship?", "Are you legally able to work in India without a visa?", "Without requiring sponsorship, are you authorized to work in India?" |
 | status | [what] [current] work authorization [status]; work / visa / immigration / residency / residence / employment eligibility status | "What is your work authorization status in Canada?" |
 
 Any other word left over means no fill: "temporary", "expire", "only", "specific", "previously", "ever", "relocation",
 "citizen", "green card", "refrain", "decline", "whether", "know", "before", "sponsored", a company name, "on a full-time basis",
 "without restrictions or sponsorship", "and do not require sponsorship". Two facts joined by "or" ("Are you authorized to work in
 India or require sponsorship?") are left over too; only the combined shape asks two facts at once. The combined and status
-shapes are never asked the other way round.
+shapes are never asked the other way round. The combined shape needs a word saying the person may work ("Can you work ...
+without sponsorship?" reads as "able"); "Do / Would you work ... without sponsorship?" is not answered.
 
 How each shape is answered:
 
@@ -121,8 +126,14 @@ How each shape is answered:
 - asked the other way round: a bare Yes / No, True / False, checkbox or text box goes to the person (which way it is meant is too
   easy to misread); statement options without a leading Yes / No ("I do not require sponsorship") are matched on the fact.
 - combined: yes only when authorised and needing no sponsorship; Yes / No options only (statements go to the person).
-- status: only a status option list (`_status_option`); a Yes / No list goes to the person. A status option list is also used
-  for a plain authorised / sponsorship wording, never for one asked the other way round.
+- status: only a status option list (`_status_option`), with the person's declared `work_status` for that country; undeclared,
+  or a Yes / No list, goes to the person.
+
+The options are checked too. Any option naming a status (citizen, national, green card, permanent resident, resident, visa
+holder, H-1B, TN, OPT, EAD, refugee, asylum, dependent, spouse) on a question that is not a status question goes to the person:
+"Yes, I am a U.S. citizen" or "No, I have a green card" is not the yes / no fact. Every country an option names must be the
+country the fact is for (the question's country, else the profile country), and an option naming a city or a region goes to the
+person: "Yes, I am authorized to work in the US" never answers "Are you legally authorized to work?" for a profile in India.
 
 Statement options must be about the fact asked (`resolver._topic_fits`): a sponsorship question never picks an option about being
 authorised, and an authorisation question never picks one about sponsorship, a visa or a permit. A Yes / No in front of a

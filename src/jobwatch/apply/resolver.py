@@ -1016,20 +1016,23 @@ _NEGLIKE_RE = re.compile(
 _SPONSOR_TOPIC_RE = re.compile(r"sponsor|visa|\bpermits?\b|petition|immigration", re.I)
 _AUTH_TOPIC_RE = re.compile(r"authori[sz]|eligib|right to work|legally|(?:entitled|permitted|allowed) to work", re.I)
 _WA_MAX = 300
-_WA_FILLER = frozenset("do does did will would can could shall should are is am be you your yourself the a an to in for at here now "
+_WA_FILLER = frozenset("do does will would can could shall should are is am be you your yourself the a an to in for at here now "
                        "or and future currently presently any time".split())
-_WA_NEG_AUX = frozenset("do does did will would are is can could have has".split())
-_WA_NEG_SHORT = frozenset("don't won't aren't can't haven't didn't wouldn't doesn't isn't".split())
+_WA_NEG_AUX = frozenset("do does will would are is can could have has".split())
+_WA_NEG_SHORT = frozenset("don't won't aren't can't haven't wouldn't doesn't isn't".split())
 _WA_US_RE = re.compile(r"\bthe us\b(?!-)|\(us\)|\bin us\b(?=\s*(?:[?(]|$))")
-_WA_EG_RE = re.compile(r"\((?:e\.g\.|i\.e\.|eg\b|ie\b|for example|such as)[^()]*\)")
-_WA_HINT_RE = re.compile(r"\((?:(?:yes|y) ?(?:/|or) ?(?:no|n)|answer yes or no|required|optional)\)$")
+_WA_VISA_TYPE = r"(?:(?:h-?1b|tn|opt|cpt|l-?1[ab]?|e-?3|f-?1|j-?1|o-?1)(?: visa)?(?: status)?|(?:work|employment) visa(?: status)?|visa status)"
+_WA_VISA_PAREN_RE = re.compile(rf"\((?:(?:e\.g\.?|i\.e\.?|eg|ie|for example|such as),? )?{_WA_VISA_TYPE}"
+                               rf"(?:(?:, ?| ?/ ?| )(?:or |and )?{_WA_VISA_TYPE})*\)")
+_WA_HINT_RE = re.compile(r"\((?:(?:yes|y) ?(?:/|or) ?(?:no|n)|answer yes or no|required|optional)\)$|(?:^|\s)(?:yes ?/ ?no|yes or no)$")
 _WA_WITHOUT = r"without (?:requiring |needing |need )?(?:(?:visa|immigration|employer|employment|company|work) )*(?:sponsorship|visa)"
 _WA_AUTH_RE = re.compile(r"(?:(?:legally|lawfully) )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work|legally able work|"
+                         r"(?:authori[sz]ed|eligible|permitted|allowed|entitled) work (?:legally|lawfully)|"
                          r"(?:have|hold) (?:current )?(?:legal )?right work|have work authori[sz]ation")
-_WA_SPONSOR_RE = re.compile(r"(?:require|need) (?:(?:visa|immigration|employer|employment|work|company) )*sponsorship"
-                            r"(?: (?:employment |work )?visa(?: status)?)?(?: work)?|(?:require|need) (?:work permit|visa)(?: work)?|"
-                            r"require (?:company |employer )?sponsor (?:work )?visa")
-_WA_COMBINED_RE = re.compile(rf"(?:(?:legally|lawfully) )?(?:(?:authori[sz]ed|eligible|permitted|allowed|entitled|able) )?work {_WA_WITHOUT}|"
+_WA_SPONSOR_RE = re.compile(r"(?:require|need) (?:(?:visa|immigration|employer|employment|work|company|h ?1b) )*sponsorship"
+                            r"(?: (?:employment |work )?visa(?: status)?| work permit)?(?: work)?|(?:require|need) (?:work permit|visa)(?: work)?|"
+                            r"require (?:company |employer |us )?sponsor (?:work )?visa|require us sponsor|(?:visa )?sponsorship required")
+_WA_COMBINED_RE = re.compile(rf"(?:(?:legally|lawfully) )?(?:authori[sz]ed|eligible|permitted|allowed|entitled|able) work {_WA_WITHOUT}|"
                              r"(?:(?:legally|lawfully) )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work anyemployer|"
                              rf"have (?:legal )?right work {_WA_WITHOUT}|"
                              rf"{_WA_WITHOUT} (?:legally )?(?:authori[sz]ed|eligible|permitted|allowed|entitled) work")
@@ -1043,6 +1046,13 @@ def _one_country(meanings: Sequence[places.Place]) -> bool:
     return len(cs) == 1 and all(p.kind == "country" or (p.kind == "city" and places.CITIES[p.id].country in cs) for p in meanings)
 
 
+def _only_countries(s: str, low: str) -> bool:
+    """Every place `s` names is one country ("the US" too); low: s lowercased, the same length."""
+    blank = _WA_US_RE.sub(lambda m: " " * len(m.group()), low)
+    found = places.mentions("".join(" " if b == " " else c for b, c in zip(blank, s)))
+    return found is not None and all(_one_country(meanings) for meanings in found)
+
+
 def _wa_read(label: str) -> Optional[Tuple[str, str, str]]:
     """(shape, fact, text) when the WHOLE question is one wording this grammar knows, else None (the person decides). See
     docs/AUTOFILL.md for the grammar. shape: "plain", "negated" ("Do you not ...", "Don't you ..."), "combined" (authorised
@@ -1051,22 +1061,22 @@ def _wa_read(label: str) -> Optional[Tuple[str, str, str]]:
     s = unicodedata.normalize("NFKC", html.unescape(str(label))).replace("\u2019", "'").replace("\u2018", "'")
     if len(s) > _WA_MAX or any(c.isalpha() and not c.isascii() and not unicodedata.name(c, "").startswith("LATIN") for c in s):
         return None
-    s = re.sub(r"\bthe states\b", "the United States", " ".join(s.split()), flags=re.I)
+    s = re.sub(r"\bthe states\b", "the United States", places.short_country_names(" ".join(s.split())), flags=re.I)
     s = re.sub(r"\bin (?:this country|the country (?:you are|you're) applying(?: (?:for|to|in))?)(?=\W|$)", "here", s, flags=re.I)
     low = s.lower()
     if len(low) != len(s):
         return None
-    blank = _WA_US_RE.sub(lambda m: " " * len(m.group()), low)
-    found = places.mentions("".join(" " if b == " " else c for b, c in zip(blank, s)))
-    if found is None or not all(_one_country(meanings) for meanings in found):
+    if not _only_countries(s, low):
         return None              # a city, a region, or a place the table does not know
-    text = _WA_EG_RE.sub(" ", low)
+    text = _WA_VISA_PAREN_RE.sub(" ", low)
     rest = _WA_US_RE.sub(" ", places.strip_countries(text))
     for _ in range(4):
         rest = _WA_HINT_RE.sub("", rest.rstrip(" ?.!:*"))
     rest = re.sub(r"\bfor us\b", " ", re.sub(r"\bfor any employer\b", " anyemployer ", rest.rstrip(" ?.!:*")))
     if re.search(r"[?!;:.]", rest):
         return None              # more than one sentence
+    if re.search(r"[()]", re.sub(r"\(\s*\)", " ", rest)):
+        return None              # a parenthetical that says more than a visa type or the country
     words = re.findall(r"[a-z0-9']+", rest)
     shape = "plain"
     if len(words) > 2 and words[0] in _WA_NEG_AUX and words[1:3] == ["you", "not"]:
@@ -1078,7 +1088,8 @@ def _wa_read(label: str) -> Optional[Tuple[str, str, str]]:
         return shape, "authorized_to_work", text
     if _WA_SPONSOR_RE.fullmatch(core):
         return shape, "needs_sponsorship", text
-    if shape == "plain" and _WA_COMBINED_RE.fullmatch(core):
+    able = "able " if words[:2] == ["can", "you"] else ""
+    if shape == "plain" and "would" not in words and _WA_COMBINED_RE.fullmatch(able + core):
         return "combined", "", text
     if shape == "plain" and _WA_STATUS_RE.fullmatch(core):
         return "status", "", text
@@ -1096,12 +1107,12 @@ def _work_auth_answer(q: Question, label: str, answers: Dict[str, Any]) -> Optio
     if read is None or q.kind in ("file", "other"):
         return None
     shape, fact, text = read
-    if q.kind == "select" and shape in ("plain", "status"):
-        engaged, status_fill = _status_option(q, text, fact, answers)
-        if engaged:
-            return status_fill
-    if shape == "status":
+    if q.kind in ("select", "multiselect") and not _options_in_country(q.options, text, answers):
         return None
+    if shape == "status":
+        return _status_option(q, text, fact, answers)[1] if q.kind == "select" else None
+    if q.kind in ("select", "multiselect") and any(_STATUS_WORD_RE.search(o) for o in q.options):
+        return None              # a status after a Yes / No is not the yes / no fact
     if q.kind in ("bool", "checkbox") and "?" not in label and not _QUESTION_FORM_RE.match(label):
         return None              # a notice about the right to work is an acknowledgement, not the yes/no question
     auth, basis, _ = _auth_detail(text, answers)
@@ -1110,6 +1121,21 @@ def _work_auth_answer(q: Question, label: str, answers: Dict[str, Any]) -> Optio
     if q.kind in ("text", "textarea") and (_DETAIL_RE.search(label) or not _QUESTION_FORM_RE.match(label)):
         return None
     return _bool_answer(q, auth[0] if fact == "authorized_to_work" else auth[1], f"profile: {basis or fact}", fact)
+
+
+_STATUS_WORD_RE = re.compile(r"\b(?:citizen\w*|nationals?|nationality|green card|permanent residen\w*|residents?|residency|"
+                             r"visa holders?|h-?1b|tn|opt|ead|refugees?|asylum|dependents?|spouses?)\b", re.I)
+
+
+def _options_in_country(options: Sequence[str], text: str, answers: Dict[str, Any]) -> bool:
+    """Every country an option names is the one the fact is for (the question's countries, else the profile country); an
+    option naming a city, a region or an unknown place never fits."""
+    want = _countries_in(text) or countries_in(str(answers.get("country") or ""))
+    for o in options:
+        o = places.short_country_names(" ".join(str(o).split()))
+        if len(o.lower()) != len(o) or not _only_countries(o, o.lower()) or not _countries_in(o.lower()) <= want:
+            return False
+    return True
 
 
 def _topic_fits(key: str, options: Sequence[str]) -> bool:

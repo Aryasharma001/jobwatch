@@ -46,8 +46,23 @@ def countries_in(text: str) -> Set[str]:
     return {k for k, rx in _COUNTRY_RXS if rx.search(text or "")}
 
 
+_LONG_NAMES = [(re.compile(r"\b" + long + r"(?!\w)", re.I), short) for long, short in (
+    (r"united states of america", "United States"), (r"united kingdom of great britain and northern ireland", "United Kingdom"),
+    (r"republic of india", "India"), (r"republic of ireland", "Ireland"), (r"commonwealth of australia", "Australia"),
+    (r"kingdom of the netherlands", "Netherlands"), (r"people'?s republic of china", "China"),
+    (r"federal republic of germany", "Germany"))]
+
+
+def short_country_names(text: str) -> str:
+    """`text` with a country's long official name ("Republic of India") replaced by its short name ("India")."""
+    for rx, short in _LONG_NAMES:
+        text = rx.sub(short, text)
+    return text
+
+
 def strip_countries(text: str) -> str:
-    """`text` with every country name, alias and code replaced by a space."""
+    """`text` with every country name (long official names too), alias and code replaced by a space."""
+    text = short_country_names(text)
     for _k, rx in _COUNTRY_RXS:
         text = rx.sub(" ", text)
     return text

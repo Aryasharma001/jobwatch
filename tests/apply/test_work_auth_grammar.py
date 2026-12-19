@@ -209,3 +209,141 @@ class SavedAnswers(Profiles):
         for label, opts, saved in rows:
             with self.subTest(label=label, saved=saved):
                 self.assertIsNone(self.got(label, opts, self.free(rules=[self.rule(label, saved)])))
+
+
+class DeclaredProfiles(Profiles):
+    def visa(self):
+        return self.answers(country="United States", city="Seattle", authorized_to_work=True, needs_sponsorship=True,
+                            work_status="United States: work visa", needs_sponsorship_in="United States", work_authorised_in="")
+
+    def resident(self):
+        return self.answers(country="United States", city="Seattle", authorized_to_work=True, needs_sponsorship=False,
+                            work_status="United States: permanent resident")
+
+    def citizen(self):
+        return self.answers(country="India", authorized_to_work=True, needs_sponsorship=False, work_status="India: citizen",
+                            work_authorised_in="India")
+
+    def everyone(self):
+        return (self.free(), self.needs(), self.visa(), self.resident(), self.citizen())
+
+
+class Parentheticals(DeclaredProfiles):
+    def test_a_parenthetical_that_says_more_than_a_visa_type_goes_to_the_person(self):
+        for label in ("Are you authorized to work in the United States (i.e. without any visa sponsorship now or in the future)?",
+                      "Are you authorized to work in the United States (i.e., not requiring sponsorship)?",
+                      "Are you authorized to work here (e.g. in the United States or Canada)?",
+                      "Do you require sponsorship (e.g. to work in the United States)?",
+                      "Are you authorized to work in India (i.e. not on a dependent visa)?",
+                      "Do you require sponsorship (i.e., H-1B transfer)?", "Do you not require sponsorship (now or in the future)?",
+                      "Are you authorized to work in India (for example, as a citizen)?"):
+            for opts, kind in ((YN, "select"), ([], "bool"), (SPONSOR_S, "select")):
+                for answers in self.everyone():
+                    with self.subTest(label=label, kind=kind, options=opts):
+                        self.assert_person_decides(label, opts, answers, kind)
+
+    def test_a_parenthetical_naming_only_visa_types_is_read_past(self):
+        for label in ("Do you require sponsorship (e.g., H-1B, TN, E-3, or O-1) to work in India?",
+                      "Will you now or in the future require sponsorship for employment visa status (e.g. H-1B visa status)?",
+                      "Do you require sponsorship (e.g. OPT, CPT, F-1, J-1, L-1)?"):
+            with self.subTest(label=label):
+                self.assertEqual(self.got(label, YN, self.free()), "No")
+
+
+LONG_FORMS = [("the United States of America", "United States"), ("the U.S.A.", "United States"), ("the USA", "United States"),
+              ("the U.S.", "United States"), ("the US", "United States"),
+              ("the United Kingdom of Great Britain and Northern Ireland", "United Kingdom"), ("the Republic of India", "India"),
+              ("the Republic of Ireland", "Ireland"), ("the Commonwealth of Australia", "Australia"),
+              ("the Kingdom of the Netherlands", "Netherlands"), ("the People's Republic of China", "China"),
+              ("the Federal Republic of Germany", "Germany"), ("the United Arab Emirates", "United Arab Emirates")]
+
+
+class CountryNames(DeclaredProfiles):
+    def test_a_long_country_name_is_one_country(self):
+        for form, short in LONG_FORMS:
+            home = self.answers(country=short, authorized_to_work=True, needs_sponsorship=False)
+            other = self.answers(country="Canada" if short != "Canada" else "India", authorized_to_work=True, needs_sponsorship=False)
+            for label, want in ((f"Are you legally authorized to work in {form}?", "Yes"),
+                                (f"Do you require sponsorship to work in {form}?", "No")):
+                with self.subTest(label=label):
+                    self.assertEqual(self.got(label, YN, home), want)
+                    self.assert_person_decides(label, YN, other)
+
+
+class MoreWordings(DeclaredProfiles):
+    def test_more_plain_wordings_of_the_same_two_facts_are_answered(self):
+        rows = [("Sponsorship required?", "No", "Yes"), ("Visa sponsorship required?", "No", "Yes"),
+                ("Do you require H-1B sponsorship?", "No", "Yes"), ("Do you require an H-1B visa sponsorship?", "No", "Yes"),
+                ("Do you require an employment visa sponsorship?", "No", "Yes"), ("Do you require a work visa sponsorship?", "No", "Yes"),
+                ("Will you require us to sponsor your visa?", "No", "Yes"),
+                ("Will you now or in the future require us to sponsor you?", "No", "Yes"),
+                ("Do you need sponsorship for a work permit?", "No", "Yes"), ("Do you need sponsorship for a work visa?", "No", "Yes"),
+                ("Would you require sponsorship?", "No", "Yes"),
+                ("Will you require visa sponsorship to work for us in India, now or at any time in the future?", "No", None),
+                ("Are you authorized to work in India lawfully?", "Yes", None), ("Are you authorized to work in India legally?", "Yes", None),
+                ("Are you authorized to work in India? Yes/No", "Yes", None), ("Are you authorized to work in India yes or no", "Yes", None),
+                ("Are you authorized to work in the US? yes or no", None, "No"),
+                ("Are you legally authorized to work in this country?", "Yes", "No"),
+                ("Are you authorized to work in the US?", None, "No"),
+                ("Are you legally authorized to work for any employer?", "Yes", "No"),
+                ("Can you work in India without sponsorship?", "Yes", None)]
+        for label, free, needs in rows:
+            for answers, want in ((self.free(), free), (self.needs(), needs)):
+                with self.subTest(label=label, want=want):
+                    self.assertEqual(self.got(label, YN, answers), want)
+
+    def test_these_stay_with_the_person(self):
+        for label in ("Are you authorised to work in India on a full-time basis?",
+                      "Are you legally eligible to work in the country in which this role is based?", "Do you hold a valid work permit?",
+                      "Are you authorized to work in India? Note: we do not sponsor.", "Do you require sponsorship? If yes, which visa?",
+                      "Yes/No: are you authorized to work in India?", "Are you authorized to work in India, yes or no, please?",
+                      "Did you require sponsorship?", "Did you work in India without sponsorship?", "Didn't you need sponsorship?",
+                      "Did you not require sponsorship?", "Would you work in India without sponsorship?",
+                      "Would you be able to work in India without sponsorship?",
+                      "Do you work in the United States without sponsorship?", "Are you not authorized to work in India without sponsorship?",
+                      "Are you not a work authorization status?", "Do you require sponsorship \u043d\u0435\u0442?"):
+            for opts, kind in ((YN, "select"), ([], "bool"), (SPONSOR_S, "select"),
+                               (["I am a citizen", "I am a permanent resident", "I hold a work visa", "I require sponsorship"], "select")):
+                for answers in self.everyone():
+                    with self.subTest(label=label, kind=kind, options=opts):
+                        self.assert_person_decides(label, opts, answers, kind)
+
+
+class OptionsAreChecked(DeclaredProfiles):
+    def test_a_yes_or_no_followed_by_a_status_goes_to_the_person(self):
+        rows = [("Do you require sponsorship to work in the United States?", ["Yes", "No, I am a U.S. citizen"]),
+                ("Do you require sponsorship to work in the United States?", ["Yes", "No, I am a green card holder"]),
+                ("Are you authorized to work in the United States?", ["Yes, I am a U.S. citizen", "No"]),
+                ("Are you authorized to work in the United States?", ["Yes, I have a green card", "No"]),
+                ("Are you authorized to work in the United States?", ["Yes - permanent resident", "No"]),
+                ("Do you require sponsorship?", ["Yes, I need H-1B sponsorship", "No, I have a green card"]),
+                ("Do you require sponsorship?", ["Yes", "No - I am a citizen"]),
+                ("Are you authorized to work in India?", ["Yes, as a citizen", "No"]),
+                ("Do you now or will you in the future require immigration sponsorship to work in Singapore?",
+                 ["No, I'm a Singapore Citizen.", "No, I'm a Permanent resident.", "Yes, I will require sponsorship"]),
+                ("Do you require sponsorship?", ["I am a citizen", "I am a permanent resident", "I hold a work visa", "I require sponsorship"])]
+        for label, opts in rows:
+            for answers in self.everyone():
+                with self.subTest(label=label, options=opts):
+                    self.assert_person_decides(label, opts, answers)
+
+    def test_a_status_question_uses_the_declared_status_only(self):
+        label, opts = "What is your work authorization status in the United States?", ["U.S. citizen", "Green card holder", "Other"]
+        self.assertEqual(self.got(label, opts, self.resident()), "Green card holder")
+        self.assert_person_decides(label, opts, self.needs())
+        self.assert_person_decides("What is your work authorization status?", ["Yes, I am a U.S. citizen", "No"], self.resident())
+
+    def test_an_option_naming_another_country_or_a_city_goes_to_the_person(self):
+        us_auth = ["Yes, I am authorized to work in the US", "No, I am not authorized to work in the US"]
+        us_sp = ["Yes, I will require sponsorship to work in the US", "No, I will not require sponsorship to work in the US"]
+        for label, opts in (("Are you legally authorized to work?", us_auth), ("Do you require sponsorship?", us_sp),
+                            ("Are you authorized to work in India?", ["Yes, I am authorized to work in the United States", "No"]),
+                            ("Are you authorized to work in India?", ["Yes, in Bengaluru", "No"])):
+            for answers in (self.free(), self.citizen()):
+                with self.subTest(label=label, options=opts):
+                    self.assert_person_decides(label, opts, answers)
+        self.assertEqual(self.got("Are you legally authorized to work?", us_auth, self.needs()), us_auth[1])
+        self.assertEqual(self.got("Do you require sponsorship?", us_sp, self.needs()), us_sp[0])
+        self.assertEqual(self.got("Are you authorized to work in India?",
+                                  ["Yes, I am authorized to work in India", "No, I am not authorized to work in India"], self.free()),
+                         "Yes, I am authorized to work in India")

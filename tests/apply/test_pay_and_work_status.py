@@ -390,16 +390,18 @@ class WorkStatusOptionTests(Base):
                                        ["U.S. citizen", "Green card holder", "Other"]), us)), "Green card holder")
         self.assertIsNone(self.pick("permanent resident", ["Citizen", "Green card holder"]))                       # a US term for Canada
 
-    def test_yes_no_in_front_of_an_option_must_match_the_table(self):
+    def test_a_yes_or_no_question_with_statuses_in_its_options_goes_to_the_person(self):
         options = ["No, I'm a Singapore Citizen.", "No, I'm a Permanent resident.", "Yes, I will require sponsorship"]
         label = "Do you now or will you in the future require immigration sponsorship to work in Singapore?"
         sg = lambda s: self.us(work_status=f"Singapore: {s}")                                                       # noqa: E731
-        self.assertEqual(opt(resolve(Q(label, "select", options), sg("citizen"))), "No, I'm a Singapore Citizen.")
-        self.assertEqual(opt(resolve(Q(label, "select", options), sg("permanent resident"))), "No, I'm a Permanent resident.")
-        self.assertEqual(opt(resolve(Q(label, "select", options), sg("no right to work yet"))), "Yes, I will require sponsorship")
-        self.assertIsNone(resolve(Q(label, "select", options), sg("work visa")))
+        for status in ("citizen", "permanent resident", "no right to work yet", "work visa"):
+            self.assertIsNone(resolve(Q(label, "select", options), sg(status)), status)
         authorised = Q("Are you authorized to work in Singapore?", "select", ["Yes, I am a citizen", "No, I am a citizen"])
-        self.assertEqual(opt(resolve(authorised, sg("citizen"))), "Yes, I am a citizen")                            # lead must agree
+        self.assertIsNone(resolve(authorised, sg("citizen")))
+        status_q = Q("What is your work authorization status in Singapore?", "select",
+                     ["Singapore citizen", "Permanent resident", "I will require sponsorship"])
+        self.assertEqual(opt(resolve(status_q, sg("citizen"))), "Singapore citizen")
+        self.assertEqual(opt(resolve(status_q, sg("permanent resident"))), "Permanent resident")
 
     def test_without_a_declared_status_the_old_rules_stand(self):
         status = Q("Do you now or will you in the future require immigration sponsorship to work in Singapore?", "select",

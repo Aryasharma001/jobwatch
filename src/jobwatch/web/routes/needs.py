@@ -215,6 +215,7 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
             ephemeral.append(rule)
     app.plan_cache.clear()
     lost = (" %d answer(s) could not be saved for later jobs." % unsaved) if unsaved else ""
+    auto = _auto_mode() == "auto"
     if j.get("state") == "dismissed":
         app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
     elif _ext_job(j) and _shared.ext_status(app.store).get("paired"):
@@ -225,6 +226,11 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
                     % len(ephemeral)) if ephemeral else ""
             app.flash("Saved. The job is back with the extension, which fills the form again with your answers." + left + lost,
                       "warn" if left or lost else "ok")
+    elif auto and not asked_mod.open_questions(app.store, j, asked_mod.with_rules(app._answers(), ephemeral), None) \
+            and engine.requeue_answered(app.store, [(jid_n, ephemeral)])["queued"]:
+        engine.hold_unparking(app.store, [jid_n], on=False)
+        engine.unpark_answered(app.store)
+        app.flash("Thanks. Applying to this job now, next to the others." + lost, "warn" if lost else "ok")
     elif engine.APPLY.submit(app.store, jid_n, auto_submit=False, extra_rules=ephemeral, origin="ui"):
         app.flash("Thanks. Trying the application again now; watch the status at the top." + lost, "warn" if lost else "ok")
     else:
@@ -308,6 +314,9 @@ def needs_questions(app: Any, req: Req) -> Resp:
         else:
             ready.append((jid, extra.get(jid, [])))
     res = engine.requeue_answered(app.store, ready) if ready else {"queued": [], "waiting": [], "kept": []}
+    engine.hold_unparking(app.store, skipped)
+    engine.hold_unparking(app.store, touched - skipped, on=False)
+    engine.unpark_answered(app.store)
     parts = []
     if saved:
         parts.append("Saved %d answer(s) for later jobs." % saved)

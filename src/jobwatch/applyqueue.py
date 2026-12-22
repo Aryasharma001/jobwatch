@@ -25,7 +25,11 @@ ASSIST lane, the NEEDS-HUMAN queue (Review mode and every apply the user starts 
     served. After an automatic (Review mode) job it refills the same way; in Auto mode it only runs what the user starts.
 
 A random gap of apply_gap_min..apply_gap_max seconds separates consecutive automatic applications of the same thread (each
-unattended worker, and the assist lane). `sleep` and `rng` are replaceable so tests never wait. Threads are daemons and exit
+unattended worker, and the assist lane). In the unattended lane only a job that ended SUBMITTED, UNCONFIRMED or FILLED starts that
+gap: a job parked for you, skipped or failed costs the next job nothing. A job you just answered (submit(priority=True), sent by
+engine.requeue_answered) goes before every waiting job, starts without the gap (unless the job before it on that thread was an
+answered one that submitted: a batch is paced) and may use one of RESUME_EXTRA places beyond the pool, which only answered jobs
+may take, so it runs next to the new jobs at once. `sleep` and `rng` are replaceable so tests never wait. Threads are daemons and exit
 after `idle_exit_s` seconds without work; `stop()` drains both lanes and waits for running jobs.
 
 The engine helpers used here (apply_api, _preflight, _pacing, apply_order_key, refill_queue, ...) are looked up on the engine
@@ -54,6 +58,8 @@ JOB_TIMEOUT_S = 300.0
 JOB_TIMEOUT_LIMITS = (30, 3600)
 AUTO_QUEUE_CAP = 50          # jobs waiting or running in the unattended lane
 NEEDS_QUEUE_CAP = 50         # jobs waiting in Needs you before nothing more is queued
+RESUME_EXTRA = 2             # places beyond the pool for jobs you just answered, so they run next to the new ones at once
+PACED = ("SUBMITTED", "UNCONFIRMED", "FILLED")   # outcomes that count for the pause between applications
 VENDOR_LIMIT = 2             # unattended jobs of the same form vendor running at once
 LOOKAHEAD = 12               # waiting jobs looked at (best first) to find one whose vendor has room
 CAP_POLL_S = 30.0            # how often a worker looks again while the daily cap or a vendor limit holds the queue
@@ -69,6 +75,11 @@ CANCEL_GRACE_S = 2.0         # how long a cancelled application gets to end by i
 def _engine():
     from . import engine
     return engine
+
+
+def _linkedin_lane():
+    from . import linkedinlane
+    return linkedinlane
 
 
 class ApplyWorker:
@@ -100,6 +111,7 @@ class ApplyWorker:
         self._wnum = itertools.count(1)
         self._max_workers = DEFAULT_WORKERS
         self._abandoned: Dict[int, threading.Thread] = {}   # job id -> hung job thread the watchdog gave up on
+        self._prio: set = set()                   # waiting or running unattended jobs the person just answered
         self._vendor: Dict[int, str] = {}         # waiting or running unattended job id -> form vendor
         self._hold = ""                           # why waiting jobs are not starting (daily cap, vendor limit), "" when they are
         # refill
@@ -114,12 +126,18 @@ class ApplyWorker:
         self.job_timeout_s = JOB_TIMEOUT_S
 
     # ------------------------------------------------------------------------------------------------ public API
-    def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui") -> bool:
+    def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui",
+               priority: bool = False) -> bool:
         """Queue one job; False when it is already queued or running (or applying is stopping) or when the user is not interested
-        in it. origin "auto" + auto_submit -> the unattended lane (best fit first); everything else -> the assist lane."""
+        in it. origin "auto" + auto_submit -> the unattended lane (best fit first); everything else -> the assist lane.
+        `priority` (unattended lane only): a job you just answered. It goes before every waiting job, starts without the pause
+        between applications and may use one of RESUME_EXTRA places beyond the pool, so it runs next to the new jobs at once."""
         lane = UNATTENDED if origin == "auto" and auto_submit else ASSIST
         if _rejected(store, job_id):
             return False
+        if _linkedin_lane().claims(store, store.get_job(job_id)):
+            return _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules, origin=origin,
+                                                priority=priority)
         with self._lock:
             if self._stop.is_set() or job_id in self._queued_ids or job_id in self._abandoned:
                 return False
@@ -148,7 +166,9 @@ class ApplyWorker:
                 self._done_locked(job_id, origin)
                 return False
             self._vendor[job_id] = vendor
-            heapq.heappush(self._heap, (key, next(self._seq), item))
+            if priority:
+                self._prio.add(job_id)
+            heapq.heappush(self._heap, ((0 if priority else 1,) + key, next(self._seq), item))
             self._max_workers = workers
             self._spawn_locked()
             self._cond.notify_all()
@@ -183,12 +203,13 @@ class ApplyWorker:
                 running.set()
                 hit = True
             self._cond.notify_all()
-        return hit
+        return _linkedin_lane().LANE.cancel(job_id) or hit
 
     def stop(self, timeout: float = 30.0) -> bool:
         """Graceful shutdown: drop every waiting job (recorded as ERROR, so the bounded retry picks it up later), let running
         jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
         afterwards."""
+        _linkedin_lane().LANE.begin_stop()      # the LinkedIn lane starts stopping now, not after these lanes drained
         self._stop.set()
         dropped = []
         with self._cond:
@@ -216,6 +237,7 @@ class ApplyWorker:
         for t in self._threads():
             t.join(max(0.0, end - time.monotonic()))
         ok = not self._threads()
+        ok = _linkedin_lane().LANE.stop(max(0.0, end - time.monotonic())) and ok
         self._stop.clear()
         return ok
 
@@ -226,13 +248,15 @@ class ApplyWorker:
     def pending(self) -> int:
         """Jobs queued or being applied right now (both lanes, and hung jobs the watchdog gave up on)."""
         with self._lock:
-            return len(self._queued_ids | set(self._abandoned))
+            mine = self._queued_ids | set(self._abandoned)
+        return len(mine | _linkedin_lane().LANE.live_ids())
 
     def live_ids(self) -> set:
         """Ids of the jobs this process is working on: waiting or running in either lane, and hung ones the watchdog gave up on.
         A job whose latest application row is QUEUED and that is not in this set is not being worked on."""
         with self._lock:
-            return set(self._queued_ids) | set(self._abandoned)
+            mine = set(self._queued_ids) | set(self._abandoned)
+        return mine | _linkedin_lane().LANE.live_ids()
 
     def lane_load(self, lane: str) -> int:
         """Jobs waiting or running in `lane`: the number the lane's cap (AUTO_QUEUE_CAP) is measured against."""
@@ -264,6 +288,11 @@ class ApplyWorker:
                                   "hold": self._hold},
                      ASSIST: {"running": assist_running, "queued": max(0, len(self._assist_ids) - assist_running)}}
             queued = max(0, len(self._queued_ids) - len(workers))
+        li = _linkedin_lane().LANE.status()
+        lanes[_linkedin_lane().LANE_KEY] = {k: li[k] for k in ("running", "queued", "hold", "signing_in")}
+        if li["worker"]:
+            workers.append(li["worker"])
+        queued += li["queued"]
         first = workers[0] if workers else None
         cur = {k: first[k] for k in ("job_id", "label", "since", "lane")} if first else None
         return {"current": cur, "detail": first["detail"] if first else "", "queued": queued, "running": len(workers),
@@ -293,6 +322,7 @@ class ApplyWorker:
         self._queued_ids.discard(job_id)
         self._assist_ids.discard(job_id)
         self._vendor.pop(job_id, None)
+        self._prio.discard(job_id)
         if origin == "auto":
             self._auto_pending = max(0, self._auto_pending - 1)
         if not self._queued_ids and not self._refilling:
@@ -403,10 +433,14 @@ class ApplyWorker:
                 self._start_refill(store)
 
     # --------------------------------------------------------------------------------------------- unattended lane
+    def _places_locked(self) -> int:
+        """Jobs the unattended lane may run at once: the pool, plus the places of jobs you just answered (at most RESUME_EXTRA)."""
+        return self._max_workers + min(RESUME_EXTRA, len(self._prio))
+
     def _spawn_locked(self) -> None:
         for n in [n for n, t in self._workers.items() if not t.is_alive()]:
             del self._workers[n]
-        need = min(self._max_workers, len(self._heap) + self._running(UNATTENDED))
+        need = min(self._places_locked(), len(self._heap) + self._running(UNATTENDED))
         while len(self._workers) < need and not self._stop.is_set():
             n = next(self._wnum)
             t = threading.Thread(target=self._worker, args=(n,), name=f"jobwatch-apply-{n}", daemon=True)
@@ -416,17 +450,22 @@ class ApplyWorker:
     def _vendor_running_locked(self, vendor: str) -> int:
         return sum(1 for sl in self._slots.values() if sl["lane"] == UNATTENDED and sl.get("vendor") == vendor)
 
-    def _pick_locked(self):
+    def _pick_locked(self, only_answered: bool = False):
         """(heap entry, "") for the best waiting job that may start now, else (None, why not). Over the daily cap nothing starts
         (the rows stay QUEUED); otherwise the best of the first LOOKAHEAD entries whose vendor has fewer than VENDOR_LIMIT
-        running."""
+        running. `only_answered`: the pool is full, so only a job you just answered may use the extra places."""
         store = self._heap[0][-1][0]
         if _engine().daily_cap_reached(store, self._running(UNATTENDED)):
             return None, CAP_REASON
+        if only_answered and self._heap[0][-1][1] not in self._prio:
+            return None, ""
         skipped, pick = [], None
         try:
             while self._heap and len(skipped) < LOOKAHEAD:
                 entry = heapq.heappop(self._heap)
+                if only_answered and entry[-1][1] not in self._prio:
+                    skipped.append(entry)
+                    break
                 vendor = self._vendor.get(entry[-1][1], "")
                 if not vendor or self._vendor_running_locked(vendor) < VENDOR_LIMIT:
                     pick = entry
@@ -442,10 +481,10 @@ class ApplyWorker:
         never exits while jobs wait: it looks again every cap_poll_s when the daily cap or a vendor limit holds them."""
         deadline = time.monotonic() + self.idle_exit_s
         while True:
-            if self._stop.is_set() or len(self._workers) > self._max_workers:
+            if self._stop.is_set() or len(self._workers) > self._places_locked():
                 break
-            if self._heap and self._running(UNATTENDED) < self._max_workers:
-                entry, why = self._pick_locked()
+            if self._heap and self._running(UNATTENDED) < self._places_locked():
+                entry, why = self._pick_locked(self._running(UNATTENDED) >= self._max_workers)
                 self._hold = why
                 if entry is not None:
                     return entry
@@ -462,6 +501,7 @@ class ApplyWorker:
     def _worker(self, wnum: int) -> None:
         key = f"{UNATTENDED}-{wnum}"
         last_end: Optional[float] = None
+        after_answered = False
         try:
             while True:
                 with self._cond:
@@ -469,11 +509,12 @@ class ApplyWorker:
                     if entry is None:
                         return
                     store, job_id, auto_submit, rules, origin = entry[-1]
+                    answered = job_id in self._prio
                     slot = {"lane": UNATTENDED, "worker": wnum, "job_id": job_id, "label": "", "since": time.time(),
                             "detail": "starting", "vendor": self._vendor.get(job_id, "")}
                     self._slots[key] = slot
                 try:
-                    if last_end is not None:
+                    if last_end is not None and not (answered and not after_answered):
                         self._gap(store, last_end, slot)
                     self._guarded(store, job_id, auto_submit, rules, slot, wnum, origin)
                 except Exception as e:
@@ -488,7 +529,10 @@ class ApplyWorker:
                         self._max_workers = workers
                         self._spawn_locked()
                         self._cond.notify_all()
-                    last_end = time.time()
+                    paced = _paced(store, job_id)
+                    if paced:
+                        last_end = time.time()
+                    after_answered = answered and paced
                 if start:
                     self._start_refill(store)
         finally:
@@ -555,6 +599,9 @@ class ApplyWorker:
             return
         if job.get("state") == "dismissed":
             _log(store, f"skipped a waiting application: you marked job {job_id} not interested")
+            return
+        if _linkedin_lane().claims(store, job):     # LinkedIn Easy Apply has its own lane and window (linkedinlane.py)
+            _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules, origin=origin)
             return
         label = f"{job.get('company', '')}: {job.get('title', '')}"
         with self._lock:
@@ -823,6 +870,16 @@ def _order_key(store, job_id: int) -> tuple:
     except Exception:
         pass
     return (0.0, 0.0, int(job_id))
+
+
+def _paced(store, job_id: int) -> bool:
+    """The job's latest outcome is a submitted (or filled) application: only those count for the pause between applications,
+    so a job that was parked for you, skipped or failed costs the next job nothing."""
+    try:
+        row = store.get_job(job_id)
+        return bool(row) and row.get("app_status") in PACED
+    except Exception:
+        return True
 
 
 def _vendor_of(store, job_id: int) -> str:

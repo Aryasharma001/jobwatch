@@ -69,7 +69,7 @@ class CompaniesPreviewTest(unittest.TestCase):
         self.assertIn('name="next" value="/companies"', self.body.split('action="/leads/add"', 1)[1].split("</form>", 1)[0])
 
     def test_leads_panel_states_the_honest_limit(self):
-        self.assertIn("LinkedIn, Indeed, Naukri and similar pages are never opened by jobwatch", self.body)
+        self.assertIn("Indeed, Naukri and similar pages are never opened by jobwatch", self.body)
 
     def test_enable_disable_remove_forms_are_in_place_and_removal_asks(self):
         self.assertRegex(self.body, r'<form method="post" action="/companies/(disable|enable)" class="inline-form" data-enhance>')

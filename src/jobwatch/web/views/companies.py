@@ -18,8 +18,10 @@ MAX_PASTE = 20_000
 LEADS_HINT = ("Got jobs from an alert email or a friend? Paste one per line: a title and company such as "
               "\"Cloud Developer at Acme Corp\", a company name, or a link to the employer's own careers page. jobwatch looks "
               "for the posting on the company's public job board and adds it to your jobs.")
-LEADS_LIMIT = ("LinkedIn, Indeed, Naukri and similar pages are never opened by jobwatch, so paste the title and company from "
-               "them instead.")
+LEADS_LIMIT = ("Indeed, Naukri and similar pages are never opened by jobwatch, so paste the title and company from them "
+               "instead. LinkedIn is the same unless you switch on LinkedIn Easy Apply in Settings (off by default): then jobwatch "
+               "opens only the LinkedIn job links you add, in its own browser window where you signed in yourself, and never "
+               "reads search results.")
 LEAD_STATUS = {"found": ("Found", "ok"), "not_found": ("Not found", "muted"), "off_limits": ("Not fetched", "stretch"),
                "error": ("Could not check", "signal")}
 IMPORT_STATUS = {"added": ("Added", "ok"), "exists": ("Already on your watchlist", "muted"),

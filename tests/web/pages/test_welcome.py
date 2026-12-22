@@ -80,7 +80,7 @@ class WelcomeScenarios(unittest.TestCase):
             self.assertIn(text, body)
         # the legacy honest-limits wording
         self.assertIn("Sites that need a CAPTCHA, an emailed security code or a login come to you", body)
-        self.assertIn("LinkedIn, Naukri, Indeed and similar sites are never scraped", body)
+        self.assertIn("Naukri, Indeed and similar sites are never scraped", body)
         self.assertIn("decline to self-identify", body)
         self.assertIn("312 companies", body)          # the preview registry size, a real number
 

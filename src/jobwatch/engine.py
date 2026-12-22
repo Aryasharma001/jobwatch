@@ -675,10 +675,12 @@ def _no_runner_note(store, row: dict) -> str:
     return NO_RUNNER_PAGE_NOTE if paired else NO_RUNNER_NOTE
 
 
-def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None) -> str:
+def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, priority: bool = False) -> str:
     """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict, or nothing on this computer can run it:
     recorded for a person, no worker spent) or "" (already queued, or waiting in the extension's queue where the server's browser
-    must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones)."""
+    must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones).
+    `priority`: a job you just answered: it starts before the waiting ones, without the pause between applications, in one of the
+    places the apply queue keeps for answered jobs."""
     try:
         if row["id"] in _ext_queue.list(store):
             return ""
@@ -692,7 +694,7 @@ def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None) -> st
         except Exception:
             return ""
         return "needs"
-    route = ext_route(store, row)
+    route = _route(store, row, priority)
     if route == "ext":
         return _send_ext(store, row)
     if route == "silent" and browser_missing():
@@ -712,7 +714,8 @@ def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None) -> st
             return ""
         return "needs"
     extra = {"extra_rules": list(extra_rules)} if extra_rules else {}
-    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", **extra) else ""
+    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", priority=priority,
+                                    **extra) else ""
 
 
 # ------------------------------------------------------------------------------------- the browser extension lane
@@ -734,12 +737,13 @@ def _ext_load(store) -> int:
     return len(ext_waiting_ids(store))
 
 
-def ext_route(store, row: dict) -> str:
+def ext_route(store, row: dict, queued: bool = False) -> str:
     """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
     the extension has not been heard from for EXT_SILENT_S, or it says it is paused or stuck waiting for site access) or "" (the
     server's own browser: not paired, routing off, a site the extension may not take, or, while this computer has a browser, one it
     recently parked a job for because it has no access there yet; without a browser such a job still goes to the extension, which
-    sets it aside and runs it again after the Allow click). Never raises."""
+    sets it aside and runs it again after the Allow click). `queued`: the job already waits in the extension's queue, so the
+    start-up grace of a paired extension still holds it there (it may be filling it right now). Never raises."""
     try:
         if not _ext_health.paired(store) or not _ext_health.routing_on(store):
             return ""
@@ -748,11 +752,32 @@ def ext_route(store, row: dict) -> str:
             return ""
         if _ext_no_access(store, job) and not browser_missing():
             return ""
-        if not _ext_health.alive(store, clock()) or _ext_health.stalled(store, clock()):
+        heard = _ext_health.alive(store, clock()) if queued else _ext_heard(store, clock())
+        if not heard or _ext_health.stalled(store, clock()):
             return "silent"
         return "ext"
     except Exception:
         return ""
+
+
+def _ext_heard(store, now: float) -> bool:
+    """The extension was heard from lately. Just after jobwatch starts it also counts as there without having been heard (for
+    ext.health.GRACE_S), but only on a computer where jobwatch has no browser of its own to apply with: with one, applying starts
+    at once instead of waiting for a browser that may be closed."""
+    seen = _ext_health.seen_at(store)
+    if seen is not None and now - seen <= _ext_health.SILENT_S:
+        return True
+    return _ext_health.alive(store, now) and browser_missing()
+
+
+def _route(store, row: dict, priority: bool = False) -> str:
+    """ext_route, except that a job you just answered goes to jobwatch's own parallel browsers when the extension (which works on
+    one job at a time) already has jobs waiting and this computer has a browser for them: it then runs next to the extension's
+    job instead of behind it."""
+    route = ext_route(store, row)
+    if route == "ext" and priority and _ext_load(store) > 0 and not browser_missing():
+        return ""
+    return route
 
 
 def _ext_no_access(store, job: dict) -> bool:
@@ -804,7 +829,7 @@ def _reroute_ext(store, mode: str) -> List[int]:
         if jid == working or _ext_guard.leased(store, jid):
             continue
         job = store.get_job(jid)
-        if not job or job.get("app_status") != "QUEUED" or ext_route(store, job) == "ext":
+        if not job or job.get("app_status") != "QUEUED" or ext_route(store, job, queued=True) == "ext":
             continue
         try:
             _ext_queue.remove(store, jid)
@@ -857,6 +882,7 @@ def apply_tick(store) -> None:
         profile = load_profile() if profile_exists() else Profile()
         if auto_mode(profile) == "off" or _kick_lock.locked() or daily_cap_reached(store):
             return
+        unpark_answered(store)
         kick_auto_apply(store, profile, reason="periodic check", wait=0)
     except Exception:
         pass
@@ -1641,7 +1667,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                             or pacer.seen.get(_identity(row), set()) - {row["id"]} - unsent) if again else pacer.why_not(row):
                         skipped += 1
                         continue
-                    sent = _send(store, row, mode)
+                    sent = _send(store, row, mode, priority=again and str(row.get("note") or "") == ANSWERED_NOTE)
                     if sent:
                         pacer.take(row)
                         unsent.discard(row["id"])
@@ -1747,12 +1773,22 @@ def question_blockers(store) -> dict:
     return {"jobs": len({j for g in groups for j in g.job_ids}), "questions": len(groups)}
 
 
-def requeue_answered(store, jobs) -> dict:
+def _li_claims(store, job) -> bool:
+    try:
+        from . import linkedinlane
+        return linkedinlane.claims(store, job)
+    except Exception:
+        return False
+
+
+def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
     takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
     re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
     that needs them and goes to the extension stays. With no room (or the extension's daily cap used up) a job waits in Needs
-    you with ANSWERED_NOTE and the next queueing pass sends it. A job auto mode would not pick up by itself (not strong, below the
+    you with ANSWERED_NOTE and the next queueing pass sends it. In Auto mode a job it applies to by itself never waits for
+    room: it goes out at once, ahead of the waiting jobs and next to the running ones (applyqueue RESUME_EXTRA places, no pause
+    between applications). A job auto mode would not pick up by itself (not strong, below the
     minimum score, a board it does not apply on) goes out as the per-job form sends it (the extension, marked fill only in
     ext.queue so its plan never allows Submit, else the assist lane; never submitted unattended), and with no room stays in
     Needs you ("kept"). -> {"queued", "waiting", "kept"}: job id lists. Never
@@ -1763,7 +1799,7 @@ def requeue_answered(store, jobs) -> dict:
     except Exception:
         profile = Profile()
     mode = auto_mode(profile)
-    locked = _kick_lock.acquire(timeout=10)
+    locked = _kick_lock.acquire(timeout=lock_timeout)
     try:
         try:
             seen, unsent = _Pacer(store).seen, {int(j) for j, _e in jobs}
@@ -1774,18 +1810,21 @@ def requeue_answered(store, jobs) -> dict:
                 row = store.get_job(int(jid))
                 if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
                         or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
-                        or (extra and ext_route(store, row) == "ext") or seen.get(_identity(row), set()) - {int(jid)} - unsent:
+                        or (extra and _route(store, row, True) == "ext") or seen.get(_identity(row), set()) - {int(jid)} - unsent:
                     out["kept"].append(jid)
                     continue
                 own = bool(auto_fit_block(profile, row.get("tier"), row.get("score"))) \
                     or row.get("source") not in set(_applyable_sources())
-                if not locked or _room(store, profile) <= 0:
+                if _li_claims(store, row):
+                    sent = "queued" if APPLY.submit(store, int(jid), auto_submit=(mode == "auto"), extra_rules=extra,
+                                                    origin="auto", priority=True) else "kept"
+                elif not locked or (_room(store, profile) <= 0 and (own or mode != "auto")):
                     sent = ""
                 elif own:
                     sent = "queued" if (_ext_queue.add(store, int(jid), fill_only=True) if ext_route(store, row) == "ext" else
                                         APPLY.submit(store, int(jid), auto_submit=False, extra_rules=extra, origin="ui")) else "kept"
                 else:
-                    sent = _send(store, row, mode, extra)
+                    sent = _send(store, row, mode, extra, priority=True)
                 if sent == "queued":
                     out["queued"].append(jid)
                     unsent.discard(int(jid))
@@ -1801,6 +1840,63 @@ def requeue_answered(store, jobs) -> dict:
         if locked:
             _kick_lock.release()
     return out
+
+
+UNPARK_SEEN_KEY = "unpark_seen"
+UNPARK_HOLD_KEY = "unpark_hold"
+UNPARK_SEEN_MAX = 500
+
+
+def hold_unparking(store, job_ids, on: bool = True) -> None:
+    """Jobs you skipped on the grouped question form stay in Needs you for you: unpark_answered never sends them (`on` False
+    gives one back, for when you act on it yourself). Never raises."""
+    try:
+        held = store.get_setting(UNPARK_HOLD_KEY, [])
+        held = [int(j) for j in held] if isinstance(held, list) else []
+        ids = {int(j) for j in job_ids}
+        held = [j for j in held if j not in ids] + (sorted(ids) if on else [])
+        store.set_setting(UNPARK_HOLD_KEY, held[-UNPARK_SEEN_MAX:])
+    except Exception:
+        pass
+
+
+def unpark_answered(store) -> List[int]:
+    """Auto mode: jobs parked in Needs you for questions the saved answers answer now (an answer remembered for another job, an
+    edited answers bank, an accepted resume suggestion) go out again by themselves, as requeue_answered sends them. Each job is
+    tried once per state of the answers bank, so a job that parks again for a question the bank cannot really answer is not sent
+    round and round. -> the job ids sent. Never raises."""
+    try:
+        profile = load_profile() if profile_exists() else Profile()
+        if auto_mode(profile) != "auto":
+            return []
+        from .ext import questions as _asked
+        answers = apply_api().load_answers() or {}
+        fp = _asked.fingerprint(answers)
+        seen = store.get_setting(UNPARK_SEEN_KEY, {})
+        seen = dict(seen) if isinstance(seen, dict) else {}
+        held = store.get_setting(UNPARK_HOLD_KEY, [])
+        held = {int(j) for j in held} if isinstance(held, list) else set()
+        applyable = set(_applyable_sources())
+        ready = []
+        for job in _asked.waiting_jobs(store, queue_sets(store)):
+            jid = int(job["id"])
+            if jid in held or seen.get(str(jid)) == fp or not _asked.asked(store, job) or _asked.open_questions(store, job, answers, None, fp):
+                continue
+            if not _li_claims(store, job) and (auto_fit_block(profile, job.get("tier"), job.get("score"))
+                                               or job.get("source") not in applyable):
+                continue
+            seen.pop(str(jid), None)
+            seen[str(jid)] = fp
+            ready.append((jid, []))
+        if not ready:
+            return []
+        store.set_setting(UNPARK_SEEN_KEY, dict(list(seen.items())[-UNPARK_SEEN_MAX:]))
+        sent = requeue_answered(store, ready, lock_timeout=2)["queued"]
+        if sent:
+            store.log_event("info", f"{len(sent)} job(s) that waited for an answer you saved are applying again")
+        return [int(j) for j in sent]
+    except Exception:
+        return []
 
 
 def refill_queue(store, lane: str) -> dict:
@@ -2238,6 +2334,11 @@ def discover_text(store, profile: Profile, text: str, *, resolve=None, careers=N
 
 
 # ------------------------------------------------------------------------------------------ leads + import
+def _linkedin():
+    from .apply import linkedin
+    return linkedin
+
+
 def _real_sources_attr(name: str):
     from . import sources as real
     return getattr(real, name)
@@ -2300,7 +2401,8 @@ def _store_lead_jobs(ctx: _Ctx, jobs: list) -> List[dict]:
 def add_leads(store, profile: Profile, blob: str) -> List[dict]:
     """Pasted leads (links or "Title at Company" lines) -> postings on the employer's own boards, stored and scored.
     One dict per lead: {"lead", "status": found|not_found|off_limits|error, "site", "message", "jobs": [...]}. Off-limits sites
-    are never fetched. Never raises; one bad lead does not stop the rest."""
+    are never fetched. While LinkedIn applying is on (Settings), a LinkedIn job link is stored as it is, without any request, and
+    queued for jobwatch's LinkedIn window (linkedinlane.add_link). Never raises; one bad lead does not stop the rest."""
     try:
         src = sources()
         leads = list(_src_fn(src, "parse_leads")(blob or ""))
@@ -2319,6 +2421,10 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
         r = {"lead": lead, "status": "not_found", "site": "", "message": "", "jobs": []}
         try:
             site = off(lead)
+            if site == "LinkedIn" and _linkedin().enabled(store):
+                from . import linkedinlane
+                out.append(linkedinlane.add_link(store, profile, lead))
+                continue
             if site:
                 r.update(status="off_limits", site=site,
                          message=f"{site} pages are never fetched by jobwatch. Paste the job as \"Title at Company\" or "

@@ -216,7 +216,8 @@ def stats_card(stats: Optional[Mapping[str, int]]) -> Markup:
                el("span", note, class_="split__note"), class_="split__row") for k, label, note, href in STATS_ROWS]
     return section("What jobwatch did by itself", el("ul", rows, class_="split"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
-                           "LinkedIn, Indeed, Naukri and Workday stay with you.", class_="note"),
+                           "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
+                           "Apply in Settings.", class_="note"),
                    id="stats-card")
 
 

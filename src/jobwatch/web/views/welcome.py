@@ -65,8 +65,8 @@ def _setup(vm: WelcomeVM) -> Sequence[Tuple[str, str]]:
              "answers. Anything missing is asked once on Needs you, then remembered."),
             ("Pick Review before Auto", "Watch a few applications being filled and submit them yourself. Switch to Auto when you "
              "trust the answers."),
-            ("Set a daily cap", "Most applications per day keeps the pace human. jobwatch also waits a random pause between "
-             "applications and leaves a company alone for a cooldown."),
+            ("Set a daily cap", "Most applications per day keeps the pace human. jobwatch also waits a random pause after each "
+             "submitted application and leaves a company alone for a cooldown."),
             ("Choose how many at once", "In Auto mode several applications run at the same time, each in its own browser, hidden "
              "by default. Settings, Pacing sets how many (one to six) and whether the windows show."),
             ("Use exclude words", "List words that should rule a job out, such as a role type or technology you do not want."),
@@ -79,8 +79,10 @@ def _setup(vm: WelcomeVM) -> Sequence[Tuple[str, str]]:
 
 LIMITS = ("Sites that need a CAPTCHA, an emailed security code or a login come to you. jobwatch never solves or bypasses one; it "
           "stops and waits on Needs you.",
-          "LinkedIn, Naukri, Indeed and similar sites are never scraped, logged in to or read. jobwatch only opens search links "
-          "for you to use yourself.",
+          "Naukri, Indeed and similar sites are never scraped, logged in to or read. jobwatch only opens search links for you "
+          "to use yourself. LinkedIn is the same unless you switch on LinkedIn Easy Apply in Settings (off by default): then "
+          "jobwatch opens only the LinkedIn job links you add, in its own browser window where you signed in yourself, and "
+          "never logs in for you or reads search results.",
           "It never submits an application while a required question is unanswered, and never invents free-text answers.",
           "It never answers gender, race, disability or similar questions for you, other than choosing \"decline to self-identify\".",
           "It applies to nothing until you switch from Off to Review or Auto.")

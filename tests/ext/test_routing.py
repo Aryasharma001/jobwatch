@@ -86,14 +86,30 @@ class Routing(RoutingBase):
         jid = self.strong(1, "Acme Corp")
         self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
 
-    def test_never_seen_but_just_started_counts_as_alive(self):
+    def test_never_seen_but_just_started_counts_as_alive_when_jobwatch_has_no_browser_of_its_own(self):
         jid = self.strong(1, "Acme Corp")
         pair_store(self.store)
+        with mock.patch.object(engine, "browser_missing", return_value=True):
+            self.assertEqual(engine.ext_route(self.store, {"id": jid}), "silent")
+            engine.ext_startup(self.store)
+            self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
+            with mock.patch.object(engine, "clock", lambda: engine.time.time() + engine.EXT_SILENT_S + 5):
+                self.assertEqual(engine.ext_route(self.store, {"id": jid}), "silent")
+
+    def test_never_heard_since_the_start_applies_in_jobwatchs_own_browser_at_once(self):
+        jid = self.strong(1, "Acme Corp")
+        pair_store(self.store)
+        engine.ext_startup(self.store)
         self.assertEqual(engine.ext_route(self.store, {"id": jid}), "silent")
+        self.assertEqual(self.kick()["queued"], 1)
+        self.assertEqual(queue.list(self.store), [])
+        self.assertEqual(self.rec.order(), [jid])
+
+    def test_heard_just_before_the_start_still_goes_to_the_extension(self):
+        jid = self.strong(1, "Acme Corp")
+        pair_store(self.store, seen_ago=20)
         engine.ext_startup(self.store)
         self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
-        with mock.patch.object(engine, "clock", lambda: engine.time.time() + engine.EXT_SILENT_S + 5):
-            self.assertEqual(engine.ext_route(self.store, {"id": jid}), "silent")
 
     def test_ext_routing_toggle_off(self):
         jid = self.strong(1, "Acme Corp")

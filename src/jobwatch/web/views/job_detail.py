@@ -99,7 +99,7 @@ def _actions(ctx: Ctx, j: JobRow) -> Markup:
 
 
 def _site(j: JobRow) -> Markup:
-    row = sites.for_job({"source": j.source, "url": j.url})
+    row = sites.for_job({"source": j.source, "url": j.url}, linkedin=j.source == "linkedin" and j.applyable)
     return el("p", "How jobwatch handles this site: ", level_stamp(row.level), " ", el("a", "See all sites", href="/settings#sites"),
               class_="job-detail__site")
 

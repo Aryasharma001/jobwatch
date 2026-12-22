@@ -136,7 +136,7 @@ class Answering(QuestionQueueBase):
         msg, kind = self.answer({"a_" + key: ["Yes"]})
         self.assertEqual(self.apply.rules_added[0], (re.escape("are you willing to work night shifts?"), "Yes", "select"))
         self.assertEqual(sorted(j for j, _kw in self.sent), sorted([a, b, c]))
-        self.assertTrue(all(kw == {"auto_submit": True, "origin": "auto"} for _j, kw in self.sent), self.sent)
+        self.assertTrue(all(kw == {"auto_submit": True, "origin": "auto", "priority": True} for _j, kw in self.sent), self.sent)
         self.assertEqual(kind, "ok", msg)
         self.assertIn("3 job(s) are applying again", msg)
         self.assertNotIn("Questions blocking", self.get("/needs-you")[2])
@@ -163,7 +163,7 @@ class Answering(QuestionQueueBase):
         key = self.group_of(SPONSOR[0]).key
         self.answer({"a_" + key: ["No"]})
         self.assertEqual(self.apply.rules_added, [])
-        self.assertEqual(self.sent, [(jid, {"auto_submit": True, "origin": "auto", "extra_rules": [
+        self.assertEqual(self.sent, [(jid, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [
             {"match": re.escape(SPONSOR[0].lower()), "answer": "No", "kind": "select", "exact": True}]})])
 
     def test_a_consent_is_never_remembered_even_when_asked_to(self):
@@ -199,7 +199,18 @@ class Answering(QuestionQueueBase):
         self.post("/needs-you/questions", {"g": key, "a_" + key: "Yes", "rem_" + key: "1"})
         self.assertEqual(self.sent, [])
 
+    def test_auto_mode_sends_an_answered_job_even_when_the_queue_is_full(self):
+        jid = self.park(1, "Acme Corp", [NIGHT], ext=False)
+        with mock.patch.object(engine, "_room", return_value=0):
+            msg, _k = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
+        self.assertEqual([j for j, _kw in self.sent], [jid])
+        self.assertTrue(self.sent[0][1]["priority"])
+        self.assertNotIn("wait for room", msg)
+
     def test_with_no_room_the_job_waits_and_the_next_pass_sends_it(self):
+        p = engine.load_profile()
+        engine.set_auto_mode(p, "review")
+        engine.save_profile(p)
         jid = self.park(1, "Acme Corp", [NIGHT], ext=False)
         with mock.patch.object(engine, "_room", return_value=0):
             msg, _k = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
@@ -306,7 +317,7 @@ class SkippingAJob(QuestionQueueBase):
         night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
         msg, kind = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
         self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())], "no rule for the skipped group")
-        self.assertEqual(self.sent, [(a, {"auto_submit": True, "origin": "auto", "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.sent, [(a, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [self.night_rule()]})])
         self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [b])])
         self.assertIn("Not remembered for later jobs because you skipped a job for it: " + NIGHT[0], msg)
@@ -320,7 +331,7 @@ class SkippingAJob(QuestionQueueBase):
         night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
         msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(a)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
         self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())])
-        self.assertEqual(self.sent, [(b, {"auto_submit": True, "origin": "auto", "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.sent, [(b, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [self.night_rule()]})])
         self.assertEqual(self.status_of(a), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [a])])
         self.assertIn("because you skipped a job", msg)

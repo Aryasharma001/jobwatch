@@ -6,11 +6,12 @@ Every row comes from a constant or a behaviour that exists today:
   answers for that source (it reads `APPLY_SOURCES`, `ASSIST_ONLY_SOURCES`, `_ALERT_SOURCES`, `_ALERT_HOSTS`) and from the source's
   `applyable` flag; the job feeds in `sources.FEEDS` are one grouped row, level worked out the same way;
 * a vendor that only the runner knows (its hard-stop list) is an "Alert only" row with the runner's own reason;
-* the deny-listed boards (`sources._common.OFF_LIMITS`) are one "Never touched" row;
+* the deny-listed boards (`sources._common.OFF_LIMITS`) are one "Never touched" row; with LinkedIn applying switched on
+  (apply.linkedin.enabled, passed in as `linkedin`) LinkedIn leaves that row for its own "Applies by itself" row;
 * "Stops for you" rows come from the gates that exist: the CAPTCHA and code reasons of `ext.plan`, the account walls of the runner's
   hard-stop list and the resolver's own wording for what it never answers.
 
-Public API: `site_levels() -> List[SiteRow]`, `for_job(job) -> SiteRow`, `level_counts(rows)`, `summary(rows)`, `right_now(...)`.
+Public API: `site_levels(linkedin=False) -> List[SiteRow]`, `for_job(job, linkedin=False) -> SiteRow`, `level_counts(rows)`, `summary(rows)`, `right_now(...)`.
 """
 from __future__ import annotations
 
@@ -46,6 +47,11 @@ NO_FORM_FILLER = "No form filler for this site yet."
 NOT_ENABLED = "Reading the form works, but applying is switched off for this site."
 NEVER_HOW = "jobwatch never opens, reads or automates these sites, and a link to one is never queued, not even for the extension."
 NEVER_NOTES = "Their terms forbid automation."
+LINKEDIN_HOW = ("Opens only the LinkedIn job links you add, one at a time, in jobwatch's own window where you signed in yourself, "
+                "fills Easy Apply from your answers and submits when every required answer is known.")
+LINKEDIN_NOTES = ("You switched this on in Settings (off by default). LinkedIn's terms restrict automation, so LinkedIn may limit "
+                  "your account. jobwatch never reads LinkedIn search results and never signs in for you; a security check "
+                  "pauses it. The browser extension never takes LinkedIn jobs.")
 
 _LABELS = {
     "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workable": "Workable", "recruitee": "Recruitee",
@@ -151,9 +157,13 @@ def _runner_only_rows(seen: Iterable[str]) -> List[SiteRow]:
     return out
 
 
-def _never_row() -> SiteRow:
-    names = list(dict.fromkeys(OFF_LIMITS.values()))
+def _never_row(linkedin: bool = False) -> SiteRow:
+    names = [n for n in dict.fromkeys(OFF_LIMITS.values()) if not (linkedin and n == "LinkedIn")]
     return SiteRow("never", ", ".join(names), NEVER, NEVER_HOW, NEVER_NOTES, tuple(names))
+
+
+def _linkedin_row() -> SiteRow:
+    return SiteRow("linkedin", "LinkedIn (Easy Apply)", APPLIES, LINKEDIN_HOW, LINKEDIN_NOTES, ("linkedin",))
 
 
 def _stop_rows() -> List[SiteRow]:
@@ -179,13 +189,16 @@ def _stop_rows() -> List[SiteRow]:
     return out
 
 
-def site_levels() -> List[SiteRow]:
-    """Every row of the table, most capable first. Static: what jobwatch can do, not what is switched on right now."""
+def site_levels(linkedin: bool = False) -> List[SiteRow]:
+    """Every row of the table, most capable first: what jobwatch can do, not what is switched on right now, apart from LinkedIn
+    (`linkedin`: the owner switched LinkedIn applying on)."""
     rows = [_vendor_row(key, mod.INFO) for key, mod in sources.ATS.items()]
     rows += _feed_rows()
     rows += _runner_only_rows(r.key for r in rows)
     rows += _stop_rows()
-    rows.append(_never_row())
+    rows.append(_never_row(linkedin))
+    if linkedin:
+        rows.append(_linkedin_row())
     return sorted(rows, key=lambda r: (LEVELS.index(r.level), r.label.lower()))
 
 
@@ -241,10 +254,12 @@ def _text(ext: Mapping[str, Any]) -> str:
     return str((ext or {}).get("text") or "not paired").rstrip(".")
 
 
-def for_job(job: Mapping[str, Any]) -> SiteRow:
+def for_job(job: Mapping[str, Any], linkedin: bool = False) -> SiteRow:
     """The row that describes how jobwatch handles one job's site: never touched for a deny-listed link, the vendor's row for its
     source (made alert-only when the job's own page is on a hard-stop host) and an alert-only row for a source it does not know."""
     j = dict(job or {})
+    if linkedin and str(j.get("source") or "") == "linkedin":
+        return _linkedin_row()
     site = ext_queue.off_limits(j)
     if site:
         return replace(_never_row(), label=site)

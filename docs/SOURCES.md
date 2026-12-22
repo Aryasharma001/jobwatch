@@ -93,7 +93,9 @@ employer's own ATS posting. GET only, through `net.py`, 8 s timeout, at most 12 
   company name found its Workable board through the widget list.
 * LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound (also angel.co) and Cutshort links are never fetched (`off_limits_site`
   is checked before any request in `resolve_lead`, `resolve_company` and `detect`; unit tests patch net's request function to prove
-  it); the caller explains why and the user opens the posting themselves.
+  it); the caller explains why and the user opens the posting themselves. The one exception is opt-in and is not a fetch: with
+  LinkedIn Easy Apply on (Settings, off by default), a pasted LinkedIn job link is stored as it is and opened in jobwatch's own
+  LinkedIn window where the person signed in (docs/LINKEDIN.md). LinkedIn search results are never read.
 
 ## Rejected or not included, and why
 

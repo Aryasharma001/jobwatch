@@ -182,8 +182,10 @@ def leads_box(ctx: Ctx, open_: bool = False) -> Markup:
     """Add leads (POST /leads/add) folded into a disclosure so it never crowds the page."""
     copy = el("p", "Got jobs from an alert email or a friend? Paste one per line: ", el("code", "Cloud Developer at Acme Corp"),
               ", a company name, or a link to the employer's own careers page. jobwatch looks for the posting on the company's "
-              "public job board and adds it to your jobs. LinkedIn, Indeed, Naukri and similar pages are never opened by jobwatch, "
-              "so paste the title and company from them instead.", class_="leads__copy")
+              "public job board and adds it to your jobs. Indeed, Naukri and similar pages are never opened by jobwatch, so paste "
+              "the title and company from them instead. LinkedIn is the same unless you switch on LinkedIn Easy Apply in "
+              "Settings (off by default): then a LinkedIn job link is added as it is, and jobwatch opens only the links you add, "
+              "in its own browser window where you signed in yourself. It never reads LinkedIn search results.", class_="leads__copy")
     area = form_field("leads", "Leads, one per line", kind="textarea", rows=4, required=True, maxlength="20000", wide=True,
                       placeholder="Cloud Developer at Acme Corp\nAcme Corp - Software Engineer\nhttps://example.com/careers/123")
     form = el("form", csrf(ctx), area,

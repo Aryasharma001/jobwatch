@@ -15,6 +15,8 @@ from importlib import import_module
 from typing import Iterable, Optional
 
 from .. import engine, notify
+from ..apply import linkedin
+from ..ext import questions as asked_questions
 from .assets import Assets
 from .events import Hub
 from .routing import Req, Resp, Router, clean_path, json_resp
@@ -166,6 +168,8 @@ class App:
             return {}
 
     def applyable(self, source: str) -> bool:
+        if source == linkedin.SOURCE:
+            return linkedin.enabled(self.store)
         info = self.source_info().get(source)
         if info is None:
             return False
@@ -232,9 +236,11 @@ class App:
         if cached and time.time() - cached[0] < 120:
             return cached[1], cached[2]
         try:
-            plan = engine.apply_api().build_plan(job, answers)
-            qs = [norm_question(q) for q in (getattr(plan, "missing", None) or [])]
-            res = (qs, None)
+            if job.get("source") == linkedin.SOURCE:        # no offline form: the questions its last run stored
+                res = ([dict(q, required=True) for q in asked_questions.open_questions(self.store, job, answers or {})], None)
+            else:
+                plan = engine.apply_api().build_plan(job, answers)
+                res = ([norm_question(q) for q in (getattr(plan, "missing", None) or [])], None)
         except Exception as e:
             res = ([], f"{type(e).__name__}")
         self.plan_cache[job["id"]] = (time.time(), res[0], res[1])

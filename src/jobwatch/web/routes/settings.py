@@ -1,5 +1,6 @@
 """Settings: GET/POST /settings, POST /settings/pacing, POST /settings/discovery,
-POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/<action>. HTTP in, HTTP out.
+POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/linkedin,
+POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
 
 The extension pairing code is shown on the next settings page only (it is single use and lives 10 minutes); the bearer token
 never reaches this module.
@@ -8,13 +9,15 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any
 
-from ... import engine, notify, paths, sites
+from ... import engine, linkedinlane, notify, paths, sites
+from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
-from ..views import _discovery, _resume
+from ..views import _discovery, _linkedin, _resume
 from ..views import settings as settings_view
 from . import _shared
 from .profile import NO_STORE
@@ -39,9 +42,11 @@ def settings_get(app: Any, req: Req) -> Resp:
     vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), data_dir,
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
                                    discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
-                                   suppressed=_shared.suppressed_vm(app.store), sites=sites.site_levels(),
+                                   suppressed=_shared.suppressed_vm(app.store),
+                                   sites=sites.site_levels(linkedin=linkedin.enabled(app.store)),
                                    sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
-                                                             engine.ext_health(app.store)))
+                                                             engine.ext_health(app.store)),
+                                   linkedin=linkedin_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -85,6 +90,52 @@ def save_pacing(app: Any, req: Req) -> Resp:
         return redirect("/settings#pacing")
     app.flash("Pacing saved. It applies to the next applications.", "ok")
     return redirect("/settings#pacing")
+
+
+def linkedin_vm(store: Any) -> _linkedin.LinkedInVM:
+    on = linkedin.enabled(store)
+    until = linkedin.paused_until(store)
+    when = time.strftime("%H:%M", time.localtime(until)) if until > time.time() else ""
+    try:
+        lane = linkedinlane.LANE.status()
+    except Exception:
+        lane = {}
+    return _linkedin.LinkedInVM(on=on, max_per_day=linkedin.max_per_day(store), status=_linkedin.status_line(on, lane, when))
+
+
+def save_linkedin(app: Any, req: Req) -> Resp:
+    """linkedin_apply (0/1) and linkedin_max_per_day (0-50); blank keeps a value. A plain ValueError sentence is flashed."""
+    back = redirect("/settings#" + _linkedin.ANCHOR)
+    try:
+        new = linkedin.save_settings(app.store, linkedin_apply=req.f("linkedin_apply"),
+                                     linkedin_max_per_day=req.f("linkedin_max_per_day"))
+    except ValueError as e:
+        app.flash("Not saved: %s." % (str(e)[:200].rstrip(".") or "those values are not allowed"), "warn")
+        return back
+    except Exception as e:
+        app.flash("Could not save the LinkedIn settings (%s)." % type(e).__name__, "warn")
+        return back
+    if new[linkedin.SETTING_ON]:
+        app.flash("LinkedIn applying is on. Add LinkedIn job links under Add leads; sign in to LinkedIn in jobwatch's window "
+                  "first.", "ok")
+    else:
+        linkedinlane.LANE.skip_waiting()
+        app.flash("LinkedIn applying is off. LinkedIn links are alert only again.", "ok")
+    return back
+
+
+def linkedin_sign_in(app: Any, req: Req) -> Resp:
+    """Open jobwatch's LinkedIn window on LinkedIn's sign-in page; refused while LinkedIn applying is off or a LinkedIn job runs."""
+    if not linkedin.enabled(app.store):
+        app.flash("LinkedIn applying is off. Switch it on first (above), then press Sign in to LinkedIn.", "warn")
+        return redirect("/settings#" + _linkedin.ANCHOR)
+    why = linkedinlane.LANE.sign_in(app.store)
+    if why:
+        app.flash(why, "warn")
+    else:
+        app.flash("jobwatch's LinkedIn window is opening. Sign in to LinkedIn there yourself, then close the window. jobwatch "
+                  "does not see or keep your password.", "ok")
+    return redirect("/settings#" + _linkedin.ANCHOR)
 
 
 def accept_resume(app: Any, req: Req) -> Resp:
@@ -217,5 +268,7 @@ ROUTES = [
     ("POST", "/settings/extension/revoke", revoke_extension),
     ("POST", "/settings/extension/routing", set_ext_routing),
     ("POST", "/settings/suppressed/remove", unsuppress_company),
+    ("POST", "/settings/linkedin", save_linkedin),
+    ("POST", "/settings/linkedin/sign-in", linkedin_sign_in),
     ("POST", re.compile(r"/settings/([a-z-]+)"), settings_action),
 ]

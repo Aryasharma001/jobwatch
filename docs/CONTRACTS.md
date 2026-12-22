@@ -9,7 +9,10 @@ Hard rules for everyone:
 * Python >= 3.9, `from __future__ import annotations`, works on **Windows, macOS, Linux** (no bash-isms, use pathlib).
 * Tests and fixtures use neutral fake data (e.g. "Test User", test@example.com, "Acme Corp").
 * Public, documented or openly published feeds only. No LinkedIn/Indeed/Naukri/Instahyre scraping, no logins, no CAPTCHA or
-  bot-detection bypass. Those sites are handled by alert-only deep links (web agent).
+  bot-detection bypass. Those sites are handled by alert-only deep links (web agent). One opt-in exception, off by default:
+  LinkedIn Easy Apply on job links the person adds, in jobwatch's own LinkedIn window where the person signed in themselves
+  (`apply/linkedin.py`, `linkedinlane.py`, docs/LINKEDIN.md). It never logs in, never reads search results and stops on any
+  security check.
 * Tests never touch the real home dir: set `JOBWATCH_HOME` to a tmp dir. Tests that hit the network use `@unittest.skipUnless(os.environ.get('JOBWATCH_LIVE'), ...)`.
 * Use the shared dataclasses in `src/jobwatch/models.py`.
 * **Standard library only.** No FastAPI/Flask/Jinja2/httpx/pytest/requests, nothing to pip install. The only optional third-party
@@ -403,6 +406,9 @@ def add_leads(store, profile, blob: str) -> list[dict]
     #  "jobs": [{"id": int, "title": str, "company": str, "url": str, "tier": str, "score": int, "verdict": "auto|assist|alert|"}]}
     # Found jobs are stored via the normal ingest path (scored, domains, dedupe) with source/token of their ATS, state "new", and NO
     # baseline silencing (the user asked for them). Never raises; one bad lead does not stop the rest. Never fetches off-limits sites.
+    # While LinkedIn Easy Apply is on (apply.linkedin.enabled), a LinkedIn job link goes to linkedinlane.add_link: stored as
+    # source/token "linkedin" with the canonical https://www.linkedin.com/jobs/view/<id>/ and no request, status "found", and queued
+    # in the LinkedIn lane unless applying is off; any other LinkedIn link stays "off_limits" with a plain sentence.
 def import_companies(store, blob: str) -> list[dict]
     # bulk watchlist import: one dict per name: {"name", "status": "added"|"exists"|"not_found", "boards": ["greenhouse:acme", ...]}
     # using sources.resolve_company; adds Company(tier="watch").
@@ -418,8 +424,14 @@ Engine behaviour: store the preflight verdict and reason per job in new jobs col
 backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs
 using `preflight(job)` and refine with `preflight(job, plan)` after a form is read. Auto-queueing (`start_initial_apply` and new-job
 auto-apply) skips `alert` verdicts, skips companies applied within `company_cooldown_days`, skips duplicates of the same job on
-another board (company + normalised title + location), orders by `apply_order_key`, and spaces runs with a random gap in
-[apply_gap_min, apply_gap_max] seconds (use an injectable sleep/rng so tests are instant). `alert` verdict + tier strong raises the
+another board (company + normalised title + location), orders by `apply_order_key`, and spaces submitted applications with a random
+gap in [apply_gap_min, apply_gap_max] seconds (use an injectable sleep/rng so tests are instant). Only a job that ended SUBMITTED,
+UNCONFIRMED or FILLED starts that gap: a parked, skipped or failed job costs the next job nothing. A job the person just answered
+(grouped questions or the per-job form, in Auto mode) is sent at once by `engine.requeue_answered`: before the waiting jobs, past a
+full queue, without the gap, in one of two extra places beyond `apply_workers`, and in jobwatch's own browsers (not behind the
+extension's queue) when the extension already has jobs and this computer has a browser. Jobs a closed or restarted jobwatch only had
+waiting come back at once and that wait is not an attempt; a paired extension that has not been heard since the start no longer
+holds jobs back when jobwatch has a browser of its own. `alert` verdict + tier strong raises the
 loud "apply now" alert with the deep link; `UNCONFIRMED` raises a soft "check this application" alert and is counted in stats;
 `NEEDS_HUMAN` alerts include the categories.
 

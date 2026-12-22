@@ -24,7 +24,9 @@ resume, or a fixed rule.
      applies the same rule (`denylist.followable`) when an Apply click moves the tab: on another site the task ends as Needs
      you naming the destination and nothing runs there; a link to a site that is never
      automated (LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound, Cutshort) or to any other site is not clicked (a tab
-     that opened there is closed) and the job goes to Needs you naming the address (`[needs review]`).
+     that opened there is closed) and the job goes to Needs you naming the address (`[needs review]`). The extension never
+     works on LinkedIn; LinkedIn Easy Apply is a separate opt-in lane in jobwatch's own LinkedIn window, with its UNVERIFIED
+     selectors and their sources in docs/LINKEDIN.md.
 3. The fields come from the site's own form description (`apply/forms.py`). The extension reads them from the page.
 
 ## 2. Name each field (extension plan, runner extras)

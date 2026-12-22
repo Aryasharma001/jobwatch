@@ -41,8 +41,9 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - **Auto:** it also submits, but only when every required question is answered.
 - Unanswered questions go to **Needs you**. You answer once and it remembers.
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
-- LinkedIn, Naukri, Indeed and similar sites are alert-only. The dashboard gives you search links to open yourself.
-- **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched.
+- Naukri, Indeed and similar sites are alert-only, and so is LinkedIn unless you switch on LinkedIn Easy Apply. The dashboard gives you search links to open yourself.
+- **LinkedIn Easy Apply** (Settings, LinkedIn) is off by default. When on, jobwatch opens only the LinkedIn job links you add, in its own browser window where you signed in yourself; it does not read search results. LinkedIn's terms restrict automation, so LinkedIn may limit your account. See [docs/LINKEDIN.md](docs/LINKEDIN.md).
+- **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched; with LinkedIn Easy Apply on, a LinkedIn job link you add is opened in jobwatch's LinkedIn window instead.
 - Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No account, API key or sign-up is needed anywhere.
 
 ## Development

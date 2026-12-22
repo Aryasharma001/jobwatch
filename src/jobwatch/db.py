@@ -55,6 +55,7 @@ _TABLES = [
 ]
 VERDICTS = ("auto", "assist", "alert")
 STALE_QUEUED_NOTE = "not started: jobwatch was closed or restarted"
+INTERRUPTED_NOTE = "interrupted: jobwatch was closed or restarted while this application ran"
 # Statuses that mean "jobwatch is applying / has applied to this company" (company cooldown).
 _ACTIVE_APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED")
 # Columns added after the first release go here: (table, column, definition). Applied only when missing.
@@ -523,6 +524,17 @@ class Store:
             else:
                 db.execute("UPDATE jobs SET needs_description=0 WHERE id=?", (job_id,))
 
+    def set_job_details(self, job_id: int, *, title: str = "", company: str = "", location: str = "", apply_url: str = "") -> None:
+        """Replace the title, company, location or apply address of a job added from a pasted link with what its own page says
+        (blank keeps)."""
+        sets = {k: str(v)[:300] for k, v in (("title", title), ("company", company), ("location", location)) if str(v or "").strip()}
+        if str(apply_url or "").strip():
+            sets["apply_url"] = str(apply_url).strip()[:2000]
+        if not sets:
+            return
+        with self._tx() as db:
+            db.execute("UPDATE jobs SET " + ", ".join(f"{k}=?" for k in sets) + " WHERE id=?", list(sets.values()) + [int(job_id)])
+
     def rescore_all(self, score_fn, chunk: int = 500) -> int:
         """Re-score every stored job with `score_fn(Job) -> Fit` (e.g. after the profile changed). Keeps state, applications
         and first_seen. Fits are computed outside the lock and written in chunks, so the UI stays responsive meanwhile.
@@ -585,7 +597,9 @@ class Store:
         to and that have no application row yet: best fit score first, then newest posting (posting time, else first_seen).
 
         With `retry_before` (ISO local time) also jobs whose latest row is ERROR or NO_BROWSER written at or before that time
-        and that were queued (QUEUED rows) fewer than `max_attempts` times. NEEDS_HUMAN and SKIPPED are never retried."""
+        and that were queued (QUEUED rows) fewer than `max_attempts` times. NEEDS_HUMAN and SKIPPED are never retried.
+        A job a closed or restarted jobwatch only had waiting (latest row ERROR with STALE_QUEUED_NOTE) is back at once, and
+        that wait is not an attempt."""
         srcs = [s for s in (sources or []) if s]
         if not srcs:
             return []
@@ -593,9 +607,10 @@ class Store:
         fresh = "NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)"
         if retry_before is not None:
             fresh = (f"({fresh} OR (EXISTS (SELECT 1 FROM applications a WHERE a.id = (SELECT MAX(id) FROM applications "
-                     "WHERE job_id = jobs.id) AND a.status IN ('ERROR','NO_BROWSER') AND a.time <= ?) "
-                     "AND (SELECT COUNT(*) FROM applications q WHERE q.job_id = jobs.id AND q.status = 'QUEUED') < ?))")
-            args += [str(retry_before), max(0, int(max_attempts))]
+                     "WHERE job_id = jobs.id) AND a.status IN ('ERROR','NO_BROWSER') AND (a.time <= ? OR a.note = ?)) "
+                     "AND (SELECT COUNT(*) FROM applications q WHERE q.job_id = jobs.id AND q.status = 'QUEUED') - "
+                     "(SELECT COUNT(*) FROM applications r WHERE r.job_id = jobs.id AND r.status = 'ERROR' AND r.note = ?) < ?))")
+            args += [str(retry_before), STALE_QUEUED_NOTE, STALE_QUEUED_NOTE, max(0, int(max_attempts))]
         sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier='strong' AND source IN (%s) AND score >= ? "
                f"AND state NOT IN ('dismissed','applied_manually') AND {fresh} "
                "ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(srcs)))
@@ -713,22 +728,27 @@ class Store:
 
     def reset_stale_queued(self, live_ids, older_than_s: float = 0.0, note: str = STALE_QUEUED_NOTE) -> List[int]:
         """Jobs whose latest application row is QUEUED, was written at least `older_than_s` seconds ago and whose id is not in
-        `live_ids` (waiting or running in an apply queue of this process) get an ERROR row with `note`: nothing is working on
-        them any more, and ERROR is what the bounded retry picks up. Returns the job ids."""
+        `live_ids` (waiting or running in an apply queue of this process) get an ERROR row: nothing is working on them any more,
+        and ERROR is what the bounded retry picks up. A job that never started gets `note` (it comes back at once and the wait
+        is no attempt); one whose log shows it started gets INTERRUPTED_NOTE and counts as an attempt after the usual backoff.
+        Returns the job ids."""
         live = {int(i) for i in (live_ids or ())}
         cutoff = (datetime.now() - timedelta(seconds=max(0.0, float(older_than_s)))).isoformat(timespec="seconds")
         released: List[int] = []
         with self._tx() as db:
-            rows = db.execute("SELECT a.job_id FROM applications a WHERE a.status = 'QUEUED' AND a.time <= ? "
+            rows = db.execute("SELECT a.job_id, a.time AS queued_at FROM applications a WHERE a.status = 'QUEUED' AND a.time <= ? "
                               "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (cutoff,)).fetchall()
             for r in rows:
                 jid = int(r["job_id"])
                 if jid in live:
                     continue
+                ran = db.execute("SELECT 1 FROM application_events WHERE job_id = ? AND kind = 'started' AND time >= ? LIMIT 1",
+                                 (jid, r["queued_at"])).fetchone() is not None
+                why = INTERRUPTED_NOTE if ran else note
                 db.execute("INSERT INTO applications(job_id, status, note, screenshot, time) VALUES(?,?,?,?,?)",
-                           (jid, "ERROR", note, "", _now()))
-                db.execute("UPDATE jobs SET app_status='ERROR', app_note=? WHERE id=?", (note, jid))
-                self._add_event_locked(db, jid, "server", "released", note, {"status": "ERROR"})
+                           (jid, "ERROR", why, "", _now()))
+                db.execute("UPDATE jobs SET app_status='ERROR', app_note=? WHERE id=?", (why, jid))
+                self._add_event_locked(db, jid, "server", "failed" if ran else "released", why, {"status": "ERROR"})
                 released.append(jid)
         if released:
             try:

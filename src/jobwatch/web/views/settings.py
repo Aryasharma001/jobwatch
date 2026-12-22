@@ -1,8 +1,8 @@
 """Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), run-now tools
 (POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window and strict
 CAPTCHA rule (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
-/settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder
-and recent events.
+/settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder,
+LinkedIn Easy Apply (views/_linkedin.py, POST /settings/linkedin and /settings/linkedin/sign-in) and recent events.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
 next to the rail's copies); one-button forms are form[data-enhance].
@@ -19,7 +19,7 @@ from ..ui.components import (Column, button, csrf, empty, field, form_actions, h
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _discovery, _ext, _resume
+from . import _discovery, _ext, _linkedin, _resume
 
 TITLE = "Settings"
 NEXT = "/settings"
@@ -44,7 +44,7 @@ LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT:
                site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
 INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("sites", "Where jobwatch applies"),
-         ("skipped", "Skipped companies"), (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), ("discovery", "Web search"),
+         ("skipped", "Skipped companies"), (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), (_linkedin.ANCHOR, "LinkedIn"), ("discovery", "Web search"),
          ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
 
@@ -71,6 +71,7 @@ class SettingsVM:
     suppressed: Tuple[Tuple[str, str], ...] = ()      # (normalised name, display name) of companies you are not interested in
     sites: Tuple[site_table.SiteRow, ...] = ()        # sites.site_levels(): what jobwatch can do on each site
     sites_now: str = ""                               # sites.right_now: what that means with the current mode, browser and extension
+    linkedin: _linkedin.LinkedInVM = _linkedin.LinkedInVM()
 
 
 def _minutes(v: Any) -> str:
@@ -90,7 +91,7 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                 extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
                 resume: Optional[_resume.ResumeVM] = None,
                 suppressed: Sequence[Tuple[str, str]] = (), sites: Optional[Sequence[site_table.SiteRow]] = None,
-                sites_now: str = "") -> SettingsVM:
+                sites_now: str = "", linkedin: Optional[_linkedin.LinkedInVM] = None) -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -101,7 +102,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       data_dir=str(data_dir or ""), events=rows, extension=extension or _ext.ExtensionVM(),
                       discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM(),
                       suppressed=tuple((str(n), str(d)) for n, d in suppressed),
-                      sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""))
+                      sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""),
+                      linkedin=linkedin or _linkedin.LinkedInVM())
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -230,6 +232,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
               el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _sites(vm), _skipped(ctx, vm),
                  _resume.settings_section(ctx, vm.resume),
                  _ext.settings_section(ctx, vm.extension),
+                 _linkedin.settings_section(ctx, vm.linkedin),
                  _discovery.settings_section(ctx, vm.discovery), _certificates(ctx, vm), _data(vm), _events(vm),
                  class_="indexed__body"),
               class_="indexed")

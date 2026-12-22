@@ -236,7 +236,8 @@ def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
                el("span", note, class_="did__note"), class_="did__row") for k, label, note, href in DID_ROWS]
     return section("What jobwatch did by itself", el("ul", rows, class_="did"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
-                           "LinkedIn, Indeed, Naukri and Workday stay with you.", class_="note"), id="stats-card")
+                           "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
+                           "Apply in Settings.", class_="note"), id="stats-card")
 
 
 def _portals(ps: Tuple[Portal, ...]) -> Markup:

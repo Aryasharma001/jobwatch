@@ -222,9 +222,9 @@ class CapacityTests(QueueBase):
         self.assertEqual(self.rec.calls, [])
         self.assertEqual(self.status_of(jid), "")
 
-    def test_released_jobs_waiting_for_their_retry_are_explained(self):
+    def test_failed_jobs_waiting_for_their_retry_are_explained(self):
         jid = self.strong(1, "Acme Corp")
-        self.store.set_application(jid, "ERROR", "not started: jobwatch was closed or restarted")
+        self.store.set_application(jid, "ERROR", "the page crashed")
         r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
         self.assertEqual(r["queued"], 0)
         self.assertIn("will be tried again within", r["reason"])
@@ -325,15 +325,12 @@ class RecoveryTests(QueueBase):
         self.assertEqual(queue_sets(self.store).stalled_ids, ())
         self.assertEqual(engine.recover_interrupted(self.store), [])
 
-    def test_released_orphan_no_longer_blocks_its_company_and_is_retried(self):
+    def test_released_orphan_no_longer_blocks_its_company_and_is_applied_to_at_once(self):
         a = self.orphan(1, "Acme Corp")
         engine.recover_interrupted(self.store)
-        p = self.auto_profile()
-        self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 0)
         self.assertEqual(self.status_of(a), "ERROR")
-        real = engine.clock
-        with mock.patch.object(engine, "clock", lambda: real() + engine.RETRY_BACKOFF_S + 5):
-            self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 1)
+        p = self.auto_profile()
+        self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 1)
         engine.APPLY.wait_idle(10)
         self.assertEqual(self.status_of(a), "SUBMITTED")
 
@@ -364,7 +361,11 @@ class RecoveryTests(QueueBase):
         with self.store._tx() as db:
             db.execute("UPDATE applications SET time=? WHERE job_id=?", (old, a))
         engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
-        self.assertEqual(self.status_of(a), "ERROR")
+        engine.APPLY.wait_idle(10)
+        history = [(r["status"], r["note"]) for r in self.store._conn.execute(
+            "SELECT status, note FROM applications WHERE job_id=? ORDER BY id", (a,)).fetchall()]
+        self.assertIn(("ERROR", "not started: jobwatch was closed or restarted"), history)
+        self.assertEqual(self.status_of(a), "SUBMITTED")
 
     def test_once_runs_skip_recovery(self):
         a = self.orphan(1, "Acme Corp")

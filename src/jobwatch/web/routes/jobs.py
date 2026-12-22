@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from ... import engine
+from ...apply import linkedin
 from ...ext import queue as ext_queue
 from ...db import norm_company
 from ...models import FAMILIES, NOT_INTERESTED_REASONS
@@ -69,8 +70,11 @@ def list_jobs(store: Any, f: jobs_view.JobFilters, kw: Mapping[str, Any], page: 
 def applyable_check(app: Any) -> Callable[[str], bool]:
     """app.applyable() without asking the source registry once per row."""
     info = app.source_info()
+    linkedin_on = app.applyable(linkedin.SOURCE)
 
     def check(source: str) -> bool:
+        if source == linkedin.SOURCE:
+            return linkedin_on
         entry = info.get(source)
         if entry is None:
             return False

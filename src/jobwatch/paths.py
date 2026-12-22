@@ -37,3 +37,9 @@ def browser_profile_dir() -> Path:
     d = home() / "browser"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def linkedin_profile_dir() -> Path:
+    d = home() / "linkedin-browser"
+    d.mkdir(parents=True, exist_ok=True)
+    return d

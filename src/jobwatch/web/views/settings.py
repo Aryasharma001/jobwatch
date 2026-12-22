@@ -1,4 +1,5 @@
-"""Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), run-now tools
+"""Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), follow-ups and the
+daily summary (POST /settings/followup), run-now tools
 (POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window and strict
 CAPTCHA rule (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
 /settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder,
@@ -12,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
+from ... import outcomes
 from ... import sites as site_table
 from ...models import MAX_APPLY_PER_DAY
 from ..ui.components import (Column, button, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check, page_head,
@@ -43,7 +45,8 @@ SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
 LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT: "signal", site_table.STOPS: "stretch",
                site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
-INDEX = (("checking", "Checking and alerts"), ("run", "Run now"), ("pacing", "Pacing"), ("sites", "Where jobwatch applies"),
+INDEX = (("checking", "Checking and alerts"), ("followup", "Follow-ups and daily summary"),
+         ("run", "Run now"), ("pacing", "Pacing"), ("sites", "Where jobwatch applies"),
          ("skipped", "Skipped companies"), (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), (_linkedin.ANCHOR, "LinkedIn"), ("discovery", "Web search"),
          ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
 
@@ -72,6 +75,8 @@ class SettingsVM:
     sites: Tuple[site_table.SiteRow, ...] = ()        # sites.site_levels(): what jobwatch can do on each site
     sites_now: str = ""                               # sites.right_now: what that means with the current mode, browser and extension
     linkedin: _linkedin.LinkedInVM = _linkedin.LinkedInVM()
+    followup_days: int = outcomes.FOLLOWUP_DEFAULT
+    daily_summary: bool = True
 
 
 def _minutes(v: Any) -> str:
@@ -91,7 +96,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                 extension: Optional[_ext.ExtensionVM] = None, discovery: Optional[_discovery.DiscoveryVM] = None,
                 resume: Optional[_resume.ResumeVM] = None,
                 suppressed: Sequence[Tuple[str, str]] = (), sites: Optional[Sequence[site_table.SiteRow]] = None,
-                sites_now: str = "", linkedin: Optional[_linkedin.LinkedInVM] = None) -> SettingsVM:
+                sites_now: str = "", linkedin: Optional[_linkedin.LinkedInVM] = None,
+                followup_days: int = outcomes.FOLLOWUP_DEFAULT, daily_summary: bool = True) -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -103,7 +109,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       discovery=discovery or _discovery.DiscoveryVM(), resume=resume or _resume.ResumeVM(),
                       suppressed=tuple((str(n), str(d)) for n, d in suppressed),
                       sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""),
-                      linkedin=linkedin or _linkedin.LinkedInVM())
+                      linkedin=linkedin or _linkedin.LinkedInVM(), followup_days=int(followup_days),
+                      daily_summary=bool(daily_summary))
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -130,6 +137,22 @@ def _checking(ctx: Ctx, vm: SettingsVM) -> Markup:
                    el("p", "Browsers keep a tab silent until you click it once. The test alert also shows on the dashboard.",
                       class_="note"),
                    sound, id="checking")
+
+
+def _followup(ctx: Ctx, vm: SettingsVM) -> Markup:
+    form = el("form", csrf(ctx),
+              el("div",
+                 field("followup_days", "Show applications with no reply after (days)", str(vm.followup_days), kind="number",
+                       min="0", max=str(outcomes.FOLLOWUP_MAX), step="1",
+                       hint="0 turns this off. Counted from the day an application was sent, until you record what happened."),
+                 field("daily_summary", "Daily summary", "1" if vm.daily_summary else "0", kind="select", choices=SWITCH_CHOICES,
+                       hint="One quiet notification after 8:00 with the last 24 hours, only when something happened."),
+                 class_="settings__grid"),
+              form_actions(button("Save", "primary", type_="submit")),
+              method="post", action="/settings/followup", class_="form settings__form")
+    return section("Follow-ups and daily summary", form, id="followup",
+                   lede="At most one quiet notification a day for each, on this computer only. jobwatch never reads your email "
+                        "and never contacts anyone.")
 
 
 def _run(ctx: Ctx, vm: SettingsVM) -> Markup:
@@ -229,7 +252,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     body = el("div", page_index(INDEX),
-              el("div", _checking(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _sites(vm), _skipped(ctx, vm),
+              el("div", _checking(ctx, vm), _followup(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _sites(vm), _skipped(ctx, vm),
                  _resume.settings_section(ctx, vm.resume),
                  _ext.settings_section(ctx, vm.extension),
                  _linkedin.settings_section(ctx, vm.linkedin),

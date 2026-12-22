@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ... import engine, guards
 from ...apply import runner
+from ...apply.answers import answers_for_job
 from ...ext import VERSION, files, health, outcome, pairing
 from ...ext import learn as ext_learn
 from ...ext import plan as ext_plan
@@ -108,7 +109,7 @@ def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
         _verdict, why = runner.preflight(job)
         return {"id": jid, "url": url, "title": str(job.get("title") or ""), "company": str(job.get("company") or ""),
                 "source": str(job.get("source") or ""), "reason": why or "you sent this job to the extension",
-                "resume": files.checked_path(_answers()) is not None}
+                "resume": files.checked_path(answers_for_job(_answers(), job)) is not None}
     return None
 
 
@@ -146,7 +147,7 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     if why:
         return _err(409, why)
     mode = _mode()
-    answers = _answers()
+    answers = answers_for_job(_answers(), job)
     queued = job.get("app_status") == "QUEUED"
     again = guards.recheck(job, guards.fresh_profile(), answers, engine.clock(), store=app.store, auto=queued, live=False)
     try:
@@ -170,7 +171,11 @@ def resume(app: Any, st: State, req: "_ExtReq") -> Resp:
     which = req.q("kind") or "resume"
     if which not in files.KEYS:
         return _err(400, "kind must be resume or cover_letter")
-    answers = _answers()
+    try:
+        job = _job(app, int(req.q("job_id")))
+    except (ValueError, OverflowError):
+        job = None
+    answers = answers_for_job(_answers(), job) if job is not None else _answers()
     why = files.problem(answers, which)
     data = None if why else files.payload(answers, which)
     if data is None:

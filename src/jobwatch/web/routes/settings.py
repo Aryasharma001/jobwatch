@@ -1,4 +1,4 @@
-"""Settings: GET/POST /settings, POST /settings/pacing, POST /settings/discovery,
+"""Settings: GET/POST /settings, POST /settings/followup, POST /settings/pacing, POST /settings/discovery,
 POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/linkedin,
 POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
 
@@ -12,7 +12,7 @@ import re
 import time
 from typing import Any
 
-from ... import engine, linkedinlane, notify, paths, sites
+from ... import daily, engine, linkedinlane, notify, outcomes, paths, sites
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
@@ -46,7 +46,8 @@ def settings_get(app: Any, req: Req) -> Resp:
                                    sites=sites.site_levels(linkedin=linkedin.enabled(app.store)),
                                    sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
                                                              engine.ext_health(app.store)),
-                                   linkedin=linkedin_vm(app.store))
+                                   linkedin=linkedin_vm(app.store), followup_days=outcomes.followup_days(app.store),
+                                   daily_summary=daily.enabled(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -60,6 +61,24 @@ def save_settings(app: Any, req: Req) -> Resp:
     notify.OS_ENABLED = on and not os.environ.get("JOBWATCH_NO_OS_NOTIFY")
     app.flash("Settings saved. New timing applies after the next check.", "ok")
     return redirect("/settings")
+
+
+def save_followup(app: Any, req: Req) -> Resp:
+    """followup_days (0-90, 0 = off) and daily_summary (1 or 0). Blank days keeps the value; anything else not allowed is
+    refused with a plain sentence."""
+    back = redirect("/settings#followup")
+    raw = req.f("followup_days").strip()
+    try:
+        days = outcomes.parse_followup_days(raw) if raw else outcomes.followup_days(app.store)
+    except ValueError as e:
+        app.flash("Not saved: %s." % e, "warn")
+        return back
+    if raw:
+        app.store.set_setting(outcomes.FOLLOWUP_KEY, days)
+    app.store.set_setting(daily.SETTING, req.f("daily_summary", "1") != "0")
+    app.flash("Saved. " + ("Applications with no reply are shown after %d days." % days if days else "The no-reply count is off."),
+              "ok")
+    return back
 
 
 def save_pacing(app: Any, req: Req) -> Resp:
@@ -261,6 +280,7 @@ def settings_action(app: Any, req: Req, action: str) -> Resp:
 ROUTES = [
     ("GET", "/settings", settings_get),
     ("POST", "/settings", save_settings),
+    ("POST", "/settings/followup", save_followup),
     ("POST", "/settings/pacing", save_pacing),
     ("POST", "/settings/discovery", save_discovery),
     ("POST", "/settings/resume/accept", accept_resume),

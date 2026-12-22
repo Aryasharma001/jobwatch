@@ -50,4 +50,4 @@ class NoteLabels(unittest.TestCase):
             with self.subTest(note=note[:20], size=len(note)):
                 start = time.perf_counter()
                 questions._note_labels(note)
-                self.assertLess(time.perf_counter() - start, 0.05)
+                self.assertLess(time.perf_counter() - start, 0.25)

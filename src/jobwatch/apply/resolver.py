@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import options as _opt
 from . import location, pay, places, workauth
-from .answers import SKIP, concept_tokens, label_regex, negated, option_key, plain_label, rule_label
+from .answers import SKIP, VARIANT_KEY, concept_tokens, label_regex, negated, option_key, plain_label, rule_label
 from .forms import Question, read_form
 from .places import countries_in
 
@@ -185,7 +185,7 @@ def _fmt_num(x: Any) -> str:
 
 
 # ------------------------------------------------------------------------------------------------------------- label rules
-_EEO_RE = re.compile(r"\b(gender|sex|race|ethnicity|ethnic|veteran|disabilit\w*|pronouns?|sexual orientation|transgender|lgbtq?\w*|"
+_EEO_RE = re.compile(r"\b(gender|sex|race(?![\s-]+(?:conditions?|detect\w*|windows?|bugs?|free\b(?![\s-]*(?:text|form))))|ethnicity|ethnic|veteran|disabilit\w*|pronouns?|sexual orientation|transgender|lgbtq?\w*|"
                      r"hispanic|latino|latinx|identify as|self[- ]identif\w*|protected class|age range|age group|age bracket|religio\w*|caste|"
                      r"marital status)\b", re.I)
 DECLINE_RE = re.compile(r"decline|prefer not|do not wish|don.t wish|not to (say|answer|disclose|specify)|rather not|choose not|"
@@ -901,7 +901,9 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if key == "worked_here_before" and (_NOT_ME_RE.search(label) or _EMPLOYER_OTHER_RE.search(label)):
         return None              # "employed by a partner / affiliate, do relatives work here": not about you and this company
     if key == "__resume":
-        return _file_fill(q, answers.get("resume_path"), "resume file") if kind == "file" else None
+        variant = answers.get(VARIANT_KEY)
+        how = f"resume file ({variant})" if isinstance(variant, str) and variant else "resume file"
+        return _file_fill(q, answers.get("resume_path"), how) if kind == "file" else None
     if key == "__cover":
         return _file_fill(q, answers.get("cover_letter_path"), "cover letter file") if kind == "file" else None
     if kind == "file":

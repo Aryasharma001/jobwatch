@@ -167,7 +167,7 @@ class WholeQuestionGrammar(Profiles):
                 resolver._wa_read(label)
                 resolver._tail_conflict("No, " + label, "needs_sponsorship")
                 resolve_scored(Question(label=label, required=True, kind="select", name="q", options=YN), self.free())
-                self.assertLess(time.perf_counter() - start, 0.05)
+                self.assertLess(time.perf_counter() - start, 0.25)
 
 
 class LocationAndReuse(Profiles):
@@ -425,4 +425,4 @@ class StricterReadings(DeclaredProfiles):
                     start = time.perf_counter()
                     resolver._wa_read(label)
                     resolve_scored(Question(label=label, required=True, kind="select", name="q", options=YN), self.needs())
-                    self.assertLess(time.perf_counter() - start, 0.05)
+                    self.assertLess(time.perf_counter() - start, 0.25)

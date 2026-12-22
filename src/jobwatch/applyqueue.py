@@ -48,6 +48,8 @@ from typing import Callable, Dict, List, Optional
 from . import guards as _guards
 from . import notify as _notify
 from . import record as _record
+from .apply.answers import answers_for_job
+from .apply.forms import PostingGone
 from .ext import reasons as _reasons
 from .models import FINAL_APP_STATUSES
 
@@ -64,6 +66,7 @@ VENDOR_LIMIT = 2             # unattended jobs of the same form vendor running a
 LOOKAHEAD = 12               # waiting jobs looked at (best first) to find one whose vendor has room
 CAP_POLL_S = 30.0            # how often a worker looks again while the daily cap or a vendor limit holds the queue
 CAP_REASON = "daily cap reached, resumes at midnight"
+GONE_NOTE = "the employer has taken this posting down"
 VENDOR_REASON = "waiting for other applications to the same site to finish"
 SUBMIT_CLICKED_NOTE = ("Submit was clicked but jobwatch stopped before the result was seen: check the employer's confirmation "
                        "email before applying again")
@@ -650,7 +653,7 @@ class ApplyWorker:
             if job.get("tier") == "strong":
                 eng._apply_now_alert(dict(job, apply_reason=why))
             return
-        answers = api.load_answers() or {}
+        answers = answers_for_job(api.load_answers() or {}, job)
         if extra_rules:
             answers = dict(answers)
             answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
@@ -661,6 +664,9 @@ class ApplyWorker:
             return
         try:
             plan = api.build_plan(job, answers)
+        except PostingGone:
+            _block(store, job_id, job, _guards.Verdict(False, _guards.POSTING_CLOSED, GONE_NOTE))
+            return
         except Exception as e:
             store.set_application(job_id, "ERROR", f"could not read the form: {type(e).__name__}")
             _reasons.run_attempt(store, job, "ERROR", "could not read the form")

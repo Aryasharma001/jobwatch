@@ -197,8 +197,11 @@ def _file_plan(fds: List[Dict[str, Any]], answers: Dict[str, Any]):
         resume = not cover and (bool(_RESUME_RE.search(text)) or len(fds) == 1)
         which = "resume" if resume else ("cover_letter" if cover else "")
         if which and have[which]:
-            fills.append({"ref": fd["ref"], "action": "upload", "value": which, "option_value": "", "source": "resume",
-                          "confidence": 1.0})
+            up = _Out({"ref": fd["ref"], "action": "upload", "value": which, "option_value": "", "source": "resume",
+                       "confidence": 1.0})
+            if which == "resume" and answers.get(answers_mod.VARIANT_KEY):
+                up.how = f"resume file ({answers[answers_mod.VARIANT_KEY]})"
+            fills.append(up)
             continue
         fills.append({"ref": fd["ref"], "action": "skip", "value": "", "option_value": "", "source": "rule", "confidence": 1.0})
         if fd["required"]:

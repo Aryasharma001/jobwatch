@@ -55,6 +55,33 @@ The first rung that gives an answer wins. A conflict anywhere gives no answer.
 5. **Resume inference** for a required question the profile does not answer.
 6. Otherwise the question is **parked** for the person (Needs you) with the reason.
 
+### Which resume is sent
+
+The person may keep up to six resume variants besides their resume (Profile, Resume variants; `answers.json`
+`resume_variants`: `{label, path, families, keywords}`). Before a job is planned or filled, `answers.answers_for_job(answers,
+job)` makes a copy of the answers for that job only. The rule, in order:
+
+1. No variants saved: the copy is the answers unchanged (nothing else differs anywhere).
+2. Otherwise the variants are read in the person's order (the first six). The first one whose `families` share a family with
+   the job's own (`job.families`, from matching) or one of whose `keywords` is a whole word or run of words of the job title
+   is chosen. Title and keyword are compared in lower case with hyphens, slashes and underscores read as spaces, so "data"
+   matches "Senior Data Engineer" but not "Database Engineer", and "machine learning" matches "Machine-Learning Engineer".
+   Only the first match counts: when its file cannot be sent, the next match is not tried.
+3. The chosen file is checked at that moment with the extension's file rule (an existing, readable, regular .pdf, .doc,
+   .docx, .txt or .rtf file of at most 8 MB). It passes: `resume_path` in the copy is that file. No variant fits, or the file
+   fails the check: `resume_path` stays the person's resume. Nothing in this step raises.
+4. The copy carries the name of what was chosen (`answers.VARIANT_KEY`: the variant's label, or "default resume"); the
+   resolver writes it into the resume file row of the application log ("resume file (Backend)", "resume file (default
+   resume)"). Without variants the row reads "resume file" as before.
+
+The same copy feeds the resume facts (section 3, rung 5), so inferred answers come from the file that is uploaded. It is used
+by the server apply lanes (`applyqueue.py`, assisted and unattended), the LinkedIn lane (`linkedinlane.py`) and the web
+preview (`web/app.py` `_plan_for`), the extension's plan, offer and download, and the extension's questions on Needs you
+(`web/routes/needs.py`). The choice never changes which jobs are applied to, the guards, or the Submit rules; it changes only
+the file and what is read from it. The extension asks for the file of one job (`GET /api/ext/resume?job_id=N`, fetched again
+for each new job), so it uploads the file its plan was built with; without a job id, or with an unknown one, it gets the
+person's resume as before. Its upload row reads "resume file (Backend)" when variants exist.
+
 ## 4. Pick the option and score it
 
 `apply/options.py`. Each candidate option is scored against the answer:

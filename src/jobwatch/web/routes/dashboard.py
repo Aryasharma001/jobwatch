@@ -6,7 +6,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
-from ... import engine, notify
+from ... import daily, engine, notify, outcomes
 from ...discovery import boards
 from ...ext import health as ext_health
 from .. import app as webapp
@@ -122,6 +122,17 @@ def queue_line(store: Any) -> view.QueueLine:
                           stalled=q["stalled"], status_line=_shared.queue_status_line(store))
 
 
+def last_day(store: Any) -> view.DayView:
+    d = daily.last_24h(store, engine.clock())
+    return view.DayView(submitted=_int(d["submitted"]), needs_you=_int(d["needs_you"]), skipped=_int(d["skipped"]),
+                        errors=_int(d["errors"]), queued=_int(d["queued"]),
+                        skip_reasons=tuple((str(w), _int(n)) for w, n in d["skip_reasons"]))
+
+
+def no_reply(store: Any, days: int) -> int:
+    return int(store.count_no_reply(outcomes.cutoff(days, engine.clock()))) if days else 0
+
+
 def build(app: Any, profile: Any) -> view.DashboardVM:
     store = app.store
     now = time.time()
@@ -142,6 +153,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     needs_rows = sorted(sets.rows_for("NEEDS_HUMAN"), key=engine.apply_order_key)
     top = _safe(lambda: store.list_jobs(tiers=["strong", "stretch"], states=["new", "seen", "saved"], sort="score", limit=5), [])
     runner = runner_notice(store)
+    days = _safe(lambda: outcomes.followup_days(store), 0)
     apply = view.ApplyState(
         mode=_safe(lambda: engine.auto_mode(profile), "off"),
         applying_now=_int(ja.get("applying_now", ap.get("running"))), waiting=_int(ja.get("waiting", ap.get("queued"))),
@@ -171,7 +183,8 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         sweep_running=bool(jr.get("sweep_running")) or sched.get("state") == "checking",
         last_check=last_check(sched),
         portals=portal_links(profile),
-        queues=queue_line(store), ext_health=_shared.ext_banner(store))
+        queues=queue_line(store), ext_health=_shared.ext_banner(store),
+        day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0))
 
 
 def dashboard(app: Any, req: Req) -> Resp:

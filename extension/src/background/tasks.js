@@ -310,7 +310,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       if (!task) throw new Error("No active task for this tab.");
       let { resume } = await session.get("resume");
       if (!resume || resume.jobId !== task.job.id) {
-        const r = await server.resume();
+        const r = await server.resume(task.job.id);
         resume = { jobId: task.job.id, name: String(r.name ?? "resume.pdf"), type: String(r.type ?? "application/pdf"), size: Number(r.size ?? 0), data: String(r.data_b64 ?? "") };
         await session.set({ resume });
       }

@@ -31,7 +31,7 @@ class Schema(StoreCase):
         for _ in range(3):
             s = Store(path)
             try:
-                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 8)
                 cols = [r["name"] for r in s._conn.execute("PRAGMA table_info(application_events)")]
                 self.assertEqual(cols, ["id", "job_id", "time", "via", "kind", "text", "data"])
                 self.assertEqual([h["note"] for h in s.application_history(jid)], ["kept"])
@@ -175,7 +175,7 @@ class Automatic(StoreCase):
         with open(out, newline="", encoding="utf-8-sig") as f:
             rows = list(csv.reader(f))
         self.assertEqual(rows[0][:8], ["time", "company", "title", "location", "url", "fit", "status", "note"])
-        self.assertEqual(rows[0][8:], ["last_event"])
+        self.assertEqual(rows[0][8:], ["last_event", "outcome", "outcome_date"])
         self.assertEqual([r[6] for r in rows[1:]], ["QUEUED", "SUBMITTED"])
         self.assertEqual([r[8] for r in rows[1:]], ["Thank you for applying"] * 2)
 

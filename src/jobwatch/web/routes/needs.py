@@ -35,7 +35,8 @@ def _ext_job(job: dict) -> bool:
 def _ext_questions(app: Any, job: dict, answers: Any) -> list:
     """What the extension could not answer in its last run (ext.questions: the "needs you" rows of its answer summary, with each
     question's kind and choices, then any other label its note names), minus what the answers bank answers now."""
-    return [dict(q, required=True) for q in asked_mod.open_questions(app.store, job, answers or {})]
+    per_job = answers_mod.answers_for_job(answers or {}, job)
+    return [dict(q, required=True) for q in asked_mod.open_questions(app.store, job, per_job)]
 
 
 def _questions(app: Any, job: dict, answers: Any):

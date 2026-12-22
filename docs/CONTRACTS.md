@@ -74,7 +74,8 @@ class Store:
     def application_events(self, job_id) -> list[dict]                                 # oldest first: id, time, via, kind, text, data
     def list_applications(self, status=None) -> list[dict]; def applications_today(self) -> int
     def export_tracker_csv(self, path: Path | None = None) -> Path
-        # columns: time, company, title, location, url, fit, status, note, last_event (text of the job's newest log event)
+        # columns: time, company, title, location, url, fit, status, note, last_event (text of the job's newest log event),
+        # outcome, outcome_date (what the person recorded after applying; added last so older readers keep working)
     # settings + events
     def get_setting(self, key, default=None); def set_setting(self, key, value)    # JSON-serialisable values
     def log_event(self, level: str, message: str); def recent_events(self, n=100) -> list[dict]
@@ -133,6 +134,9 @@ def load_answers() -> dict; def save_answers(a: dict) -> None; def add_rule(matc
 #   temp files older than STALE_TMP_S (a day) are removed. LOCK: hold it around any load_answers -> save_answers sequence
 #   (profile form, resume suggestions, cli.setup_cli; the CLI is a separate process and is not covered by this in-process lock).
 def default_answers() -> dict       # all keys with empty/safe defaults, incl. rules: []
+def answers_for_job(answers, job) -> dict   # copy with the resume variant chosen for this job (docs/AUTOFILL.md, "Which
+#   resume is sent"); call it wherever answers are loaded to plan or fill ONE job. Never raises; no variants -> same content.
+def new_resume_variant(existing, label, path, families, keywords) -> (dict | None, reason)   # Profile validation, max 6
 # apply/forms.py
 def read_form(job: Job | dict) -> list[Question]        # greenhouse: jobs/{id}?questions=true ; ashby: non-user-graphql ApiJobPosting
 # apply/resolver.py
@@ -1058,7 +1062,7 @@ Store.add_application_event(job_id, via, kind, text="", data=None)   # ValueErro
 Store.application_events(job_id) -> [{id, time, via, kind, text, data}]       # oldest first
 via  in server | extension | you
 kind in queued started opened filled answer_summary needs_you blocked submitted confirmation unconfirmed failed skipped
-        not_interested restored released                                        (record.KINDS)
+        not_interested restored released outcome                                (record.KINDS)
 ```
 Written automatically: `set_application` adds one event per row it writes (queued, needs_you, filled, submitted, unconfirmed, failed,
 skipped, not_interested; an ERROR note starting "not started" is `released`), unless its dismissed-job guard ignores the row (then
@@ -1122,3 +1126,44 @@ answered on Needs you and handed to the extension by `requeue_answered`); a QUEU
 sent yourself, or one jobwatch queued, is submitted as before when every check passes. A QUEUED job is not submitted either once today's applications of other jobs (`applications_today`, minus this job's
 own FILLED, SUBMITTED or UNCONFIRMED row of today) reach `engine.daily_cap`: reason "today's application limit is reached: check the
 form and click Submit yourself". Review mode never submits, as before.
+
+## Outcomes, follow-ups and the daily summary (outcomes.py, daily.py; schema v8)
+What happened after applying is only ever what the person records: jobwatch never reads a mailbox and never contacts anyone.
+None of this changes what is applied to or when.
+```python
+# db.py: jobs columns outcome, outcome_at (local ISO), outcome_note (<= 200 characters), added on open (_ADDED_COLUMNS)
+Store.set_outcome(job_id, outcome, note="") -> bool
+    # outcome in outcomes.OUTCOMES (interview, offer, rejected, withdrawn), "" clears. Only for a job applied to: latest row
+    # SUBMITTED or UNCONFIRMED, or state applied_manually; False (nothing written) otherwise, ValueError for an unknown job or
+    # outcome. Logs an application event (via you, kind outcome, "what happened: <Label>" / "what happened: cleared").
+Store.count_no_reply(before, after="") -> int   # latest row SUBMITTED/UNCONFIRMED at or before `before` (and after `after`),
+                                               # no outcome, not dismissed
+Store.latest_since(since) -> [{job_id, status, note, state}]     # jobs whose latest row was written at or after `since`
+# latest_applications rows also carry outcome, outcome_at
+# outcomes.py (pure): followup_days(store) (setting followup_days, default 10, 0 = off, at most 90), cutoff(days, now),
+#   parse_followup_days(raw) (ValueError for anything but a whole number 0..90, also inf / nan), is_no_reply(row, cut),
+#   matches(row, key, cut), counts(rows, cut), summary_line(counts, followup_on), nudge_message(n, days)
+# daily.py
+def last_24h(store, now=None) -> dict
+    # jobs whose latest row was written in the 24 h before now, by where they stand: submitted, needs_you (NEEDS_HUMAN or
+    # FILLED, not dismissed or applied by hand), skipped, errors (ERROR, NO_BROWSER, UNCONFIRMED), queued; skip_reasons
+    # [(plain words, n)] (top 3, daily.plain_reason); total
+def summary_tick(store, now=None) -> bool   # setting daily_summary (default on); one soft alert, no speech
+def nudge_tick(store, now=None) -> bool
+    # while followup_days > 0: one soft alert naming only the applications that NEWLY passed the threshold, i.e. whose latest
+    # row lies after the cutoff used last time (setting followup_cutoff, never moved back, so raising the days repeats nothing)
+    # and at most 7 days of crossings (FIRST_RUN_DAYS: the first run, or a long pause, never names the whole history). The
+    # cutoff advances on a quiet day too; nothing newly passed means no alert. "No reply yet" chips, panel and summary line
+    # still count every such application.
+def tick(store) -> list                     # both, each in its own try; never raises
+```
+Each is decided once per local day at the first check on or after 08:00 (`engine.clock()`), and the day is kept in settings
+(`daily_summary_day`, `followup_notified_day`, with `followup_cutoff`) so a restart does not repeat it; a quiet day is decided too. `Scheduler._heal` calls
+`daily.tick` after `reroute_ext_jobs` and `apply_tick`. Alerts go through `notify.notify(loud=False, speak="")`, so
+`JOBWATCH_NO_OS_NOTIFY` and the os_alerts setting apply.
+Web: `POST /job/<id>/outcome` (outcome = interview | offer | rejected | withdrawn | clear, next; refused with a flash for a job
+not applied to); job detail section "After applying" (`#jd-outcome`): one submit button per choice and no text field, so Enter
+can never pick an outcome (the outcome_note column stays, set only through Store.set_outcome); Applications Outcome column, outcome
+chips (`?outcome=<key>` or `noreply`, the last only while the follow-up is on) beside the status chips and the summary line
+(`.apps__outcomes`); dashboard "Last 24 hours" (`#dash-day`) and "No reply yet" (`#dash-followup`, link
+`/applications?outcome=noreply`); Settings "Follow-ups and daily summary" (`#followup`, `POST /settings/followup`: a bad followup_days saves nothing, blank keeps it).

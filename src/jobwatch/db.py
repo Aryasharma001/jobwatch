@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from . import dedupe as _dedupe
+from . import outcomes as _outcomes
 from . import paths, posting_time, record
 from .matching import TIER_RANK, location_variants
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SUPPRESSED_KEY = "suppressed_companies"
 
 _TABLES = [
@@ -65,7 +66,10 @@ _ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'")
                                ("jobs", "posted_ts", "TEXT NOT NULL DEFAULT ''"),        # v4: posting time, UTC text or ''
                                ("jobs", "posted_conf", "TEXT NOT NULL DEFAULT ''"),      # v4: posting_time confidence
                                ("jobs", "dismiss_reason", "TEXT NOT NULL DEFAULT ''"),   # v6: why the job was marked not interested
-                               ("jobs", "dismissed_from", "TEXT NOT NULL DEFAULT ''")]   # v6: the state to restore it to
+                               ("jobs", "dismissed_from", "TEXT NOT NULL DEFAULT ''"),   # v6: the state to restore it to
+                               ("jobs", "outcome", "TEXT NOT NULL DEFAULT ''"),          # v8: what the person says happened
+                               ("jobs", "outcome_at", "TEXT NOT NULL DEFAULT ''"),       # v8: when they recorded it
+                               ("jobs", "outcome_note", "TEXT NOT NULL DEFAULT ''")]     # v8: their short note
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -84,7 +88,8 @@ _INDEXES = [
 ]
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
-               "app_status, app_note, domains, apply_verdict, apply_reason, posted_ts, posted_conf")
+               "app_status, app_note, domains, apply_verdict, apply_reason, posted_ts, posted_conf, outcome, outcome_at, "
+               "outcome_note")
 _FIT_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, needs_description=?, domains=? "
                "WHERE id=?")
 _DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineering role) is shown only when asked for
@@ -716,12 +721,12 @@ class Store:
     def latest_applications(self) -> List[Dict[str, Any]]:
         """The latest application row of every job joined with the job's own state and fit: {job_id, id (the job id), app_id,
         status, note, time, state, company, title, location, url, apply_url, tier, score, source, posted, posted_ts,
-        posted_conf, first_seen, apply_verdict, apply_reason}. The one query every queue count and list is built from (jobwatch.queuesets)."""
+        posted_conf, first_seen, apply_verdict, apply_reason, outcome, outcome_at}. The one query every queue count and list is built from (jobwatch.queuesets)."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT a.id AS app_id, a.job_id, j.id, a.status, a.note, a.time, j.state, j.company, j.title, j.tier, j.score, "
                 "j.source, j.location, j.url, j.apply_url, j.posted, j.posted_ts, j.posted_conf, j.first_seen, j.apply_verdict, "
-                "j.apply_reason "
+                "j.apply_reason, j.outcome, j.outcome_at "
                 "FROM applications a JOIN jobs j ON j.id = a.job_id "
                 "WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)").fetchall()
         return [dict(r) for r in rows]
@@ -871,6 +876,46 @@ class Store:
             out.append(d)
         return out
 
+    def set_outcome(self, job_id: int, outcome: str, note: str = "") -> bool:
+        """Record what the person says happened after applying (one of outcomes.OUTCOMES, with today's time and a short note), or
+        clear it with "". Only for a job applied to: latest application row SUBMITTED or UNCONFIRMED, or applied by hand. False
+        (nothing written) for any other job; ValueError for an unknown job or outcome. Logged in the application log (via you)."""
+        outcome = str(outcome or "")
+        if outcome and outcome not in _outcomes.OUTCOMES:
+            raise ValueError(f"outcome must be one of {_outcomes.OUTCOMES} or empty, got {outcome!r}")
+        with self._tx() as db:
+            job = db.execute("SELECT state FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+            if job is None:
+                raise ValueError(f"unknown job id {job_id}")
+            last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
+            if job["state"] != "applied_manually" and (last is None or last["status"] not in _outcomes.APPLIED_STATUSES):
+                return False
+            text = record.clean(note, _outcomes.NOTE_MAX) if outcome else ""
+            db.execute("UPDATE jobs SET outcome=?, outcome_at=?, outcome_note=? WHERE id=?",
+                       (outcome, _now() if outcome else "", text, int(job_id)))
+            self._add_event_locked(db, int(job_id), "you", "outcome",
+                                   "what happened: " + (_outcomes.LABELS[outcome] if outcome else "cleared"), {"outcome": outcome})
+        self._export_quietly()
+        return True
+
+    def count_no_reply(self, before: str, after: str = "") -> int:
+        """Jobs applied to (latest row SUBMITTED or UNCONFIRMED, written at or before the local ISO time `before`, and after `after`
+        when given) with no outcome recorded, not marked not interested: the follow-up count."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN ('SUBMITTED','UNCONFIRMED') "
+                "AND a.time <= ? AND a.time > ? AND j.outcome = '' AND j.state != 'dismissed' "
+                "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(before), str(after))).fetchone()[0]
+
+    def latest_since(self, since: str) -> List[Dict[str, Any]]:
+        """{job_id, status, note, state} of the jobs whose latest application row was written at or after the local ISO time
+        `since` (an index range on the row time, so it stays cheap on a large tracker)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.job_id, a.status, a.note, j.state FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.time >= ? "
+                "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(since),)).fetchall()
+        return [dict(r) for r in rows]
+
     def applications_today(self) -> int:
         """Jobs filled, submitted or submitted-unconfirmed today (local date): what the daily auto-apply cap counts."""
         today = datetime.now().strftime("%Y-%m-%d")
@@ -904,21 +949,22 @@ class Store:
 
     def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
         """Write every application row (oldest first) as CSV: time, company, title, location, url, fit, status, note, last_event (the
-        text of the job's newest application-log entry)."""
+        text of the job's newest application-log entry), outcome and outcome_date (what the person recorded, and the day)."""
         out = Path(path) if path else self.path.parent / paths.tracker_csv_path().name
         with self._csv_lock:    # one export at a time: the newest snapshot is always the one left on disk
             with self._lock:
                 rows = self._conn.execute(
                     "SELECT a.time, j.company, j.title, j.location, COALESCE(NULLIF(j.apply_url,''), j.url) AS url, j.tier, "
                     "a.status, a.note, COALESCE((SELECT text FROM application_events e WHERE e.job_id = a.job_id "
-                    "ORDER BY e.id DESC LIMIT 1), '') AS last_event FROM applications a JOIN jobs j ON j.id = a.job_id "
-                    "ORDER BY a.id").fetchall()
+                    "ORDER BY e.id DESC LIMIT 1), '') AS last_event, j.outcome, substr(j.outcome_at, 1, 10) AS outcome_date "
+                    "FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_name(f"{out.name}.{threading.get_ident()}.tmp")
             try:
                 with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f)
-                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note", "last_event"])
+                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note", "last_event", "outcome",
+                                "outcome_date"])
                     for r in rows:
                         # neutralise spreadsheet formula injection from job titles/notes written by third parties
                         w.writerow([("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c

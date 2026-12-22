@@ -1,5 +1,5 @@
-"""Profile and answers (/profile): ruled sections with an in-page index; the profile form (POST /profile), the industry tools
-(POST /profile/domains) and the remembered answers.
+"""Profile and answers (/profile): ruled sections with an in-page index; the profile form (POST /profile), the resume variants
+(POST /profile/resume-variants), the industry tools (POST /profile/domains) and the remembered answers.
 
 Hooks: nav.index[data-spy] (forms.js marks the section in view), resume path check (input[data-check-path]), domain forms are
 form[data-enhance].
@@ -9,13 +9,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Tuple
 
-from ...apply.answers import rule_label
-from ..ui.components import button, csrf, form_actions, page_head, page_index, post_form, section
+from ...apply.answers import MAX_VARIANT_LABEL, MAX_VARIANTS, rule_label
+from ...models import FAMILIES
+from ..ui.components import (Choice, button, choices, csrf, field, form_actions, hidden, page_head, page_index, path_check,
+                             post_form, section, stamp)
+from ..ui.components.forms import PATH_STATES
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
-from ._profile_fields import (AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields, applying_fields, domain_mode_form,
-                              domain_tools, looking_fields, no_rules)
+from ._profile_fields import (FAMILY_LABELS, AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields, applying_fields,
+                              domain_mode_form, domain_tools, looking_fields, no_rules)
 
 TITLE = "Profile & answers"
 MAX_RULES = 50
@@ -39,6 +42,16 @@ class Place:
 
 
 @dataclass(frozen=True)
+class Variant:
+    label: str
+    path: str
+    families: Tuple[str, ...] = ()
+    keywords: Tuple[str, ...] = ()
+    state: str = "empty"        # ok | missing | empty, as the resume path check
+    index: int = -1             # position in resume_variants, the POST target of Remove
+
+
+@dataclass(frozen=True)
 class ProfileVM:
     form: ProfileForm
     answers: AnswersForm
@@ -46,6 +59,7 @@ class ProfileVM:
     rules: Tuple[Rule, ...] = ()
     rules_total: int = 0
     places: Tuple[Place, ...] = ()
+    variants: Tuple[Variant, ...] = ()
 
 
 def _answer_text(v: Any) -> str:
@@ -98,6 +112,42 @@ def _places(ctx: Ctx, places: Tuple[Place, ...]) -> Optional[Markup]:
                    lede="The suggestion you picked for your city on a site's location box. Forget one to be asked again.")
 
 
+def _variant_row(ctx: Ctx, v: Variant) -> Markup:
+    used = [FAMILY_LABELS.get(f, f) for f in v.families] + ['"%s" in the title' % k for k in v.keywords]
+    remove = post_form(ctx, "/profile/resume-variants", "Remove", "/profile#resume-variants", kind="ghost",
+                       fields={"action": "remove", "index": v.index, "label": v.label})
+    return el("li", el("span", v.label, class_="rules__match"), el("span", "for", class_="rules__arrow"),
+              el("span", ", ".join(used), " ", el("span", "(%s)" % v.path, class_="note"), " ",
+                 stamp(*PATH_STATES.get(v.state, PATH_STATES["empty"])), " ", remove,
+                 class_="rules__answer"), class_="rules__item")
+
+
+def _variant_add(ctx: Ctx) -> Markup:
+    fams = [Choice(f, FAMILY_LABELS.get(f, f)) for f in FAMILIES]
+    return el("form", csrf(ctx), hidden("action", "add"),
+              field("variant_label", "Name", "", placeholder="e.g. Backend", maxlength=str(MAX_VARIANT_LABEL), required=True),
+              field("variant_path", "Full path to this resume (PDF)", "", placeholder="/Users/you/resume-backend.pdf", wide=True,
+                    describedby="variant-path-status", data_check_path=True, autocomplete="off", spellcheck="false"),
+              path_check("empty", id="variant-path-status"),
+              choices("Use it for these kinds of work", "variant_families", fams, kind="checkbox"),
+              field("variant_keywords", "Or when the job title has these words (optional, comma separated)", "",
+                    placeholder="e.g. data, machine learning", wide=True, maxlength="400"),
+              form_actions(button("Add resume", "primary", type_="submit")),
+              method="post", action="/profile/resume-variants", class_="form")
+
+
+def _variants(ctx: Ctx, vm: ProfileVM) -> Markup:
+    rows = el("ol", [_variant_row(ctx, v) for v in vm.variants], class_="rules") if vm.variants else None
+    more = (_variant_add(ctx) if len(vm.variants) < MAX_VARIANTS else
+            el("p", "You have %d resume variants, the most jobwatch keeps. Remove one to add another." % MAX_VARIANTS,
+               class_="note"))
+    lede = ("Keep up to %d other resumes, each for some kinds of work or for job titles with some words. For each job jobwatch "
+            "sends the first one in this list that fits, otherwise your resume above. Nothing in your resumes is changed, and the "
+            "application log says which one was sent." % MAX_VARIANTS)
+    return section("Resume variants" + (" (%d)" % len(vm.variants) if vm.variants else ""), rows, more, id="resume-variants",
+                   lede=lede)
+
+
 def _rules(ctx: Ctx, vm: ProfileVM) -> Markup:
     if not vm.rules and not vm.places:
         return section("Remembered answers", no_rules(), id="rules")
@@ -121,7 +171,8 @@ def _background(ctx: Ctx, d: DomainsForm) -> Markup:
 
 
 def render(ctx: Ctx, vm: ProfileVM) -> Markup:
-    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("answers", "Answers")]
+    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("answers", "Answers"),
+             ("resume-variants", "Resume variants")]
     if vm.domains is not None:
         index.append(("background", "Your background"))
     index.append(("rules", "Remembered answers"))
@@ -135,7 +186,7 @@ def render(ctx: Ctx, vm: ProfileVM) -> Markup:
                            el("span", "Changes to what you look for re-rank every stored job.", class_="note")),
               method="post", action="/profile", class_="form profile-form")
     body = el("div", page_index(index),
-              el("div", form, _background(ctx, vm.domains) if vm.domains is not None else None, _rules(ctx, vm),
-                 class_="indexed__body"),
+              el("div", form, _variants(ctx, vm), _background(ctx, vm.domains) if vm.domains is not None else None,
+                 _rules(ctx, vm), class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

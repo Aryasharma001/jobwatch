@@ -16,6 +16,7 @@ from typing import Iterable, Optional
 
 from .. import engine, notify
 from ..apply import linkedin
+from ..apply.answers import answers_for_job
 from ..ext import questions as asked_questions
 from .assets import Assets
 from .events import Hub
@@ -235,6 +236,7 @@ class App:
         cached = self.plan_cache.get(job["id"])
         if cached and time.time() - cached[0] < 120:
             return cached[1], cached[2]
+        answers = answers_for_job(answers, job) if isinstance(answers, dict) else answers
         try:
             if job.get("source") == linkedin.SOURCE:        # no offline form: the questions its last run stored
                 res = ([dict(q, required=True) for q in asked_questions.open_questions(self.store, job, answers or {})], None)

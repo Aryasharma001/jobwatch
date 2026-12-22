@@ -171,6 +171,32 @@ test("resume bytes are served to the task tab in 512 KB base64 chunks", async ()
   assert.equal(w.storage.session.data.resume, undefined, "the cached resume is dropped with the task");
 });
 
+test("the resume download names the job, and the next job downloads its own file", async () => {
+  const w = world();
+  const tasks = w.boot();
+  await tasks.tick();
+  await tasks.onResumeMeta(sender(100));
+  await tasks.onResumeMeta(sender(100));
+  assert.deepEqual(w.server.callsOf("resume"), [[41]]);
+  await tasks.onReport(sender(100), cleanReport({ stage: "failed", note: "x" }));
+  const second = { ...JOB, id: 42, url: "https://jobs.example.com/acme/42/apply" };
+  w.push(second);
+  assert.equal(await w.boot().tick(), "claimed");
+  const tab = w.storage.session.data.task.tabId;
+  await w.boot().onResumeMeta(sender(tab, 0, second.url));
+  assert.deepEqual(w.server.callsOf("resume"), [[41], [42]]);
+  assert.equal(w.storage.session.data.resume.jobId, 42);
+});
+
+test("a cached resume of another job is never reused", async () => {
+  const w = world();
+  await w.boot().tick();
+  await w.storage.session.set({ resume: { jobId: 7, name: "other.pdf", type: "application/pdf", size: 3, data: "AAEC" } });
+  const meta = await w.boot().onResumeMeta(sender(100));
+  assert.equal(meta.name, "resume.pdf");
+  assert.deepEqual(w.server.callsOf("resume"), [[41]]);
+});
+
 test("closing the tab, skipping, and timeouts end the task", async () => {
   const a = world();
   await a.boot().tick();

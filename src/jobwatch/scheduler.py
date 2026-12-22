@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from . import engine
+from . import daily, engine
 
 FIRST_MARKET_DELAY = 45.0   # seconds after start before the first market sweep
 EXT_SWEEP_S = 60.0          # how often jobs the browser extension can no longer take are sent elsewhere and the apply queues are topped up
@@ -103,13 +103,17 @@ class Scheduler:
 
     def _heal(self, now: float) -> None:
         """Once a minute, also while a long watch cycle or market sweep runs: take back jobs the extension cannot take and ask for
-        a queueing pass, so the apply queues never sit empty while jobs wait."""
+        a queueing pass, so the apply queues never sit empty while jobs wait. Then the once-a-day summary and follow-up checks
+        (daily.tick, which never raises), after the apply work."""
         with self._lock:
             if now < self._ext_sweep_at:
                 return
             self._ext_sweep_at = now + EXT_SWEEP_S
-        engine.reroute_ext_jobs(self.store, wait=False)
-        engine.apply_tick(self.store)
+        try:
+            engine.reroute_ext_jobs(self.store, wait=False)
+            engine.apply_tick(self.store)
+        finally:
+            daily.tick(self.store)
 
     def _step(self) -> None:
         now = time.time()

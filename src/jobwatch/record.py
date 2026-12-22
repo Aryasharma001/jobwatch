@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 VIAS = ("server", "extension", "you")
 KINDS = ("queued", "started", "opened", "filled", "answer_summary", "needs_you", "blocked", "submitted", "confirmation",
-         "unconfirmed", "failed", "skipped", "not_interested", "restored", "released")
+         "unconfirmed", "failed", "skipped", "not_interested", "restored", "released", "outcome")
 MAX_VALUE = 120
 MAX_LABEL = 160
 MAX_TEXT = 500

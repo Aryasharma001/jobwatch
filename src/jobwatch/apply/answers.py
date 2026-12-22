@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .. import paths
 
@@ -352,3 +352,102 @@ def forget_place(index: int, host: str, query: str, load: Any = None, save: Any 
 def place_choice_label(entry: Dict[str, Any]) -> str:
     """One remembered suggestion in words: '"Springfield" on jobs.example.com: Springfield, MO, USA'."""
     return f"\"{entry.get('query', '')}\" on {entry.get('host', '')}: {entry.get('option', '')}"
+
+
+MAX_VARIANTS = 6
+MAX_VARIANT_LABEL = 40
+MAX_VARIANT_KEYWORDS = 10
+VARIANT_KEY = "_resume_variant"     # only on the per-job copy answers_for_job returns, never saved
+DEFAULT_RESUME = "default resume"
+
+
+def resume_file_problem(path: Any) -> str:
+    """'' when `path` is a resume jobwatch may upload (an existing, readable, regular .pdf, .doc, .docx, .txt or .rtf file of at
+    most 8 MB, the extension's own rule), else a short reason that never quotes the path."""
+    from ..ext import files
+    try:
+        why = files.problem({"resume_path": path})
+        if not why and not os.access(files.checked_path({"resume_path": path}) or "", os.R_OK):
+            why = "the resume file cannot be read"
+    except (OSError, ValueError, TypeError):
+        why = "the resume file does not exist"
+    return why
+
+
+def _title_text(s: Any) -> str:
+    return re.sub(r"[\s/_-]+", " ", str(s or "").lower()).strip()
+
+
+def saved_variants(answers: Any) -> List[Dict[str, Any]]:
+    """The resume variants of the answers bank, in the person's order: the first MAX_VARIANTS items that are objects."""
+    v = answers.get("resume_variants") if isinstance(answers, dict) else None
+    return [x for x in v[:MAX_VARIANTS] if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def chosen_variant(answers: Any, job: Any) -> Optional[Dict[str, Any]]:
+    """The first saved resume variant (in the person's order) one of whose families is one of the job's families, or one of
+    whose keywords is a whole word (or run of words) of the job title; None when none is."""
+    if not isinstance(job, dict):
+        return None
+    fams = job.get("families")
+    fams = {f.lower() for f in fams if isinstance(f, str)} if isinstance(fams, (list, tuple)) else set()
+    title = _title_text(job.get("title"))
+    for v in saved_variants(answers):
+        if not isinstance(v.get("path"), str) or not v["path"].strip():
+            continue
+        vf, kws = v.get("families"), v.get("keywords")
+        if isinstance(vf, list) and fams & {f.lower() for f in vf if isinstance(f, str)}:
+            return v
+        for k in kws if isinstance(kws, list) else []:
+            k = _title_text(k) if isinstance(k, str) else ""
+            if k and re.search(r"(?<!\w)" + re.escape(k) + r"(?!\w)", title):
+                return v
+    return None
+
+
+def answers_for_job(answers: Any, job: Any) -> Dict[str, Any]:
+    """A shallow copy of `answers` for applying to one job: with resume variants saved, `resume_path` becomes the chosen
+    variant's file and VARIANT_KEY names it (DEFAULT_RESUME when no variant fits or its file cannot be sent right now, and
+    `resume_path` stays as it was). Without variants the copy is the same as `answers`. Never raises."""
+    a = dict(answers) if isinstance(answers, dict) else {}
+    try:
+        if not saved_variants(a):
+            return a
+        a[VARIANT_KEY] = DEFAULT_RESUME
+        v = chosen_variant(a, job)
+        if v is not None and not resume_file_problem(v["path"]):
+            label = re.sub(r"\s+", " ", str(v.get("label") or "")).strip()[:MAX_VARIANT_LABEL] or "resume variant"
+            a["resume_path"], a[VARIANT_KEY] = v["path"], label
+    except Exception:
+        pass
+    return a
+
+
+def new_resume_variant(existing: List[Dict[str, Any]], label: Any, path: Any, families: Any,
+                       keywords: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+    """A resume variant to add after `existing`, or (None, a plain reason it was not added). families: keys of models.FAMILIES
+    (others are dropped); keywords: words or short phrases matched against job titles, stored in lower case."""
+    from ..models import FAMILIES
+    label = re.sub(r"\s+", " ", str(label or "")).strip()
+    path = os.path.expanduser(str(path or "").strip().strip('"').strip("'").strip())
+    if len(existing) >= MAX_VARIANTS:
+        return None, f"You can keep up to {MAX_VARIANTS} resume variants. Remove one first."
+    if not label:
+        return None, "Give the resume a short name, for example Backend."
+    if len(label) > MAX_VARIANT_LABEL:
+        return None, f"Keep the name to {MAX_VARIANT_LABEL} characters or fewer."
+    if label.lower() == DEFAULT_RESUME or any(str(v.get("label") or "").lower() == label.lower() for v in existing):
+        return None, f"You already have a resume called {label}. Pick another name."
+    if not path:
+        return None, "Type the full path to the resume file."
+    why = resume_file_problem(path)
+    if why:
+        return None, f"Not added: {why}."
+    picked = {str(f) for f in (families or [])}
+    fams = [f for f in FAMILIES if f in picked]
+    words = [w for w in dict.fromkeys(_title_text(k) for k in (keywords or [])) if w]
+    if len(words) > MAX_VARIANT_KEYWORDS or any(len(w) > MAX_VARIANT_LABEL for w in words):
+        return None, f"Use at most {MAX_VARIANT_KEYWORDS} title words, each under {MAX_VARIANT_LABEL} characters."
+    if not fams and not words:
+        return None, "Pick at least one kind of work or type a title word, otherwise this resume is never chosen."
+    return {"label": label, "path": path, "families": fams, "keywords": words}, ""

@@ -56,8 +56,8 @@ class ApplicationsPreviewTest(unittest.TestCase):
     def test_chip_counts_are_the_real_counts_and_one_chip_is_current(self):
         by = engine.queue_sets(self.p.store).chips
         body = self.p.get("/applications?status=SUBMITTED")[2]
-        chips = re.findall(r'<a href="(/applications[^"]*)" class="chip chip--link"( aria-current="true")?><span>([^<]*)</span>'
-                           r'<span class="chip__count">(\d+)</span>', body)
+        chips = re.findall(r'<a href="(/applications(?:\?status=[^"]*)?)" class="chip chip--link"( aria-current="true")?>'
+                           r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', body)
         self.assertEqual(len(chips), len(STATUS_LABELS) + 1)
         self.assertEqual([c[0] for c in chips if c[1]], ["/applications?status=SUBMITTED"])
         self.assertEqual(int(chips[0][3]), sum(n for s, n in by.items() if s != "NOT_INTERESTED"))

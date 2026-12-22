@@ -176,5 +176,61 @@ class ReadFormNewSourcesTests(unittest.TestCase):
         self.assertEqual(apply.APPLY_SOURCES, ("greenhouse", "ashby", "lever", "workable", "recruitee"))
 
 
+class PostingGoneTests(unittest.TestCase):
+    def job(self, source="greenhouse"):
+        return Job(source=source, company="Acme Corp", token="acme", id="123", title="x")
+
+    def read(self, source, patched, error, job=None):
+        with mock.patch.object(forms.net, patched, side_effect=error):
+            return forms.read_form(job if job is not None else self.job(source))
+
+    def test_a_404_or_410_on_a_jobs_own_address_means_the_posting_is_gone(self):
+        for source, patched in (("greenhouse", "get_json"), ("workable", "get_json"), ("lever", "http_get")):
+            for status in (404, 410):
+                with self.subTest(source=source, status=status), self.assertRaises(forms.PostingGone):
+                    self.read(source, patched, forms.net.HttpError(status, "https://example.com/x"))
+
+    def test_a_404_on_a_whole_board_or_a_fixed_endpoint_never_closes_a_job(self):
+        for source, patched in (("recruitee", "get_json"), ("ashby", "post_json")):
+            for status in (404, 410):
+                with self.subTest(source=source, status=status), self.assertRaises(forms.net.HttpError) as cm:
+                    self.read(source, patched, forms.net.HttpError(status, "https://example.com/x"))
+                self.assertNotIsInstance(cm.exception, forms.PostingGone)
+
+    def test_a_job_without_the_vendors_own_id_is_never_read_as_gone(self):
+        row = {"source": "greenhouse", "token": "acme", "id": 7, "job_id": ""}
+        with self.assertRaises(forms.net.HttpError) as cm:
+            self.read("greenhouse", "get_json", forms.net.HttpError(404, "https://example.com/x"), job=row)
+        self.assertNotIsInstance(cm.exception, forms.PostingGone)
+        row["job_id"] = "4000001"
+        with self.assertRaises(forms.PostingGone):
+            self.read("greenhouse", "get_json", forms.net.HttpError(404, "https://example.com/x"), job=row)
+
+    def test_other_failures_are_never_read_as_a_closed_posting(self):
+        for status in (401, 403, 429, 500, 503):
+            with self.subTest(status=status), self.assertRaises(forms.net.HttpError) as cm:
+                self.read("greenhouse", "get_json", forms.net.HttpError(status, "https://example.com/x"))
+            self.assertNotIsInstance(cm.exception, forms.PostingGone)
+        with self.assertRaises(OSError):
+            self.read("greenhouse", "get_json", OSError("timed out"))
+
+    def test_an_ashby_reply_is_gone_only_when_it_says_the_posting_is_null(self):
+        with self.assertRaises(forms.PostingGone):
+            forms.parse_ashby({"data": {"jobPosting": None}})
+        for broken in (None, {}, {"data": None}, {"data": {}}, {"errors": [{"message": "boom"}], "data": {"jobPosting": None}}):
+            with self.subTest(reply=broken), self.assertRaises(RuntimeError) as cm:
+                forms.parse_ashby(broken)
+            self.assertNotIsInstance(cm.exception, forms.PostingGone)
+
+    def test_a_recruitee_list_is_gone_only_when_it_has_offers_but_not_this_one(self):
+        d = load_fixture("recruitee_offers.json")
+        with self.assertRaises(forms.PostingGone):
+            forms.parse_recruitee(d, "999")
+        for broken in (None, {}, {"offers": None}, {"offers": []}):
+            with self.subTest(reply=broken), self.assertRaises(RuntimeError) as cm:
+                forms.parse_recruitee(broken, "4000001")
+            self.assertNotIsInstance(cm.exception, forms.PostingGone)
+
+
 if __name__ == "__main__":
     unittest.main()

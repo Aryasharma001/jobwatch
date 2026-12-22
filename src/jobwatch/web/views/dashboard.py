@@ -1,5 +1,6 @@
 """Dashboard (/): briefing, needs-you strip, four stats with a sparkline, top fits, recent alerts, live status, applying state,
-the funnel, what jobwatch did by itself, add leads and the job-board search buttons. Pure: view-model in, Markup out.
+the last 24 hours, applications with no reply yet, the funnel, what jobwatch did by itself, add leads and the job-board search
+buttons. Pure: view-model in, Markup out.
 
 Hooks used (kit only): stat(count_key="needs_you") -> [data-count]; alert_feed -> ul[data-alert-feed]; sweep(variant="panel") ->
 a second [data-live] block (live.js updates every block); the top-fits wire is ol[data-keynav]; forms are form[data-enhance].
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, Optional, Tuple
 
+from ... import outcomes
 from ...discovery.boards import PRIVACY
 from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
                              notice, page_head, post_form, section, sparkline, stat, stats, sweep, tally, wire)
@@ -70,6 +72,17 @@ class QueueLine:
 
 
 @dataclass(frozen=True)
+class DayView:
+    """daily.last_24h: jobs whose application moved in the last 24 hours, by where they stand now."""
+    submitted: int = 0
+    needs_you: int = 0
+    skipped: int = 0
+    errors: int = 0                   # errors, no browser and not confirmed
+    queued: int = 0
+    skip_reasons: Tuple[Tuple[str, int], ...] = ()     # (plain words, jobs), most common first
+
+
+@dataclass(frozen=True)
 class Portal:
     site: str
     label: str
@@ -98,6 +111,9 @@ class DashboardVM:
     portals: Tuple[Portal, ...] = ()
     queues: QueueLine = QueueLine()
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
+    day: Optional[DayView] = None     # None: the numbers could not be read, the block is left out
+    followup_days: int = 0            # 0: the follow-up is off
+    no_reply: int = 0                 # applications sent followup_days or more ago with nothing recorded
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -228,6 +244,37 @@ def _applying(vm: DashboardVM) -> Markup:
                    actions=[link_button("/profile", "Change mode", "ghost", "sm")])
 
 
+def _day(d: Optional[DayView]) -> Markup:
+    if d is None:
+        return Markup("")
+    items = [Tally("Submitted", fig(d.submitted), "/applications?status=SUBMITTED"),
+             Tally("Still need you", fig(d.needs_you, d.needs_you > 0), "/needs-you", signal=d.needs_you > 0),
+             Tally("Skipped", fig(d.skipped), "/applications?status=SKIPPED"),
+             Tally("Errors or not confirmed", fig(d.errors), "/applications"),
+             Tally("Queued", fig(d.queued), "/applications?status=QUEUED")]
+    total = d.submitted + d.needs_you + d.skipped + d.errors + d.queued
+    why = None
+    if d.skip_reasons:
+        why = el("p", "Most common skip reasons: ", "; ".join("%s (%d)" % (w, n) for w, n in d.skip_reasons), ".",
+                 class_="note dash-day__why")
+    quiet = None if total else el("p", "No application moved in the last 24 hours.", class_="note")
+    return section("Last 24 hours", tally(items, "Applications in the last 24 hours", id="dash-day-tally"), why, quiet,
+                   id="dash-day")
+
+
+def _followup(vm: DashboardVM) -> Markup:
+    if not vm.followup_days or not vm.no_reply:
+        return Markup("")
+    n = vm.no_reply
+    line = tpl("{n} {what} sent {d} or more days ago {has} no reply recorded. jobwatch has not sent anything to anyone.",
+               n=fig(n), what=_plural(n, "application", "applications"), d=str(vm.followup_days), has=_plural(n, "has", "have"))
+    return section("No reply yet", el("p", line, class_="dash-followup__text"),
+                   el("p", link_button("/applications?outcome=" + outcomes.NO_REPLY, "See them", size="sm",
+                                       icon_name="chevron-right"),
+                      el("span", " You can record a reply on each job's page.", class_="note")),
+                   id="dash-followup")
+
+
 def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
     if did is None:
         return Markup("")
@@ -259,8 +306,8 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     pipeline = section("Pipeline", funnel(list(vm.funnel)), id="dash-funnel") if vm.funnel else None
     grid = el("div",
               el("div", _top(ctx, vm), alerts, class_="dash-main"),
-              el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), pipeline, _did(vm.did),
-                 class_="dash-side"),
+              el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), _day(vm.day),
+                 _followup(vm), pipeline, _did(vm.did), class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
     body = join([head, _setup(vm.setup), net, health_banner(vm.ext_health), _briefing(vm), _needs(vm), _stats(vm), grid, foot])

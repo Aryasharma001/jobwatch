@@ -123,7 +123,7 @@ export function createServer({ fetch: doFetch, storage, now = Date.now, base = S
     async plan(body) {
       return normalizePlan(await call("POST", "/api/ext/plan", { body }));
     },
-    resume: () => call("GET", "/api/ext/resume", { timeoutMs: 20000 }),
+    resume: (jobId) => call("GET", `/api/ext/resume?job_id=${encodeURIComponent(String(jobId ?? ""))}`, { timeoutMs: 20000 }),
     result: (body) => call("POST", "/api/ext/result", { body }),
     harvest: (body) => call("POST", "/api/ext/harvest", { body }),
     learn: (body) => call("POST", "/api/ext/learn", { body }),

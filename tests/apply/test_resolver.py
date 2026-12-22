@@ -205,6 +205,26 @@ class EeoTests(HomeTestCase):
         f = resolve(Q("Race", "multiselect", options=["Asian", "Prefer not to say"]), self.answers())
         self.assertEqual(f.options, ["Prefer not to say"])
 
+    def test_race_conditions_in_code_are_not_a_demographic_question(self):
+        for label in ("Have you worked with race conditions or deadlocks in concurrent code?", "Experience debugging race conditions",
+                      "Experience with thread race detectors", "Race-free design experience", "Have you fixed a race bug?"):
+            with self.subTest(label=label):
+                self.assertIsNone(resolver._EEO_RE.search(label))
+        a = self.answers(rules=[{"match": "race conditions", "answer": True}])
+        f = resolve(Q("Do you have experience debugging race conditions?", "select", options=YN), a)
+        self.assertEqual((f.option, f.how), ("Yes", "saved rule"))
+
+    def test_real_race_questions_stay_demographic(self):
+        for label in ("Race", "Race/Ethnicity", "What is your race?", "Select your race (check all that apply)", "Race: Asian, White",
+                      "Race - Free Text", "Race Free-Form", "Race - freeform", "Please select your race - free text",
+                      "Your race - Freeform", "Please describe your race - free form", "Race and ethnicity", "Demographic data race",
+                      "Race (free text)", "Race: condition of employment"):
+            with self.subTest(label=label):
+                self.assertTrue(resolver._EEO_RE.search(label))
+        a = self.answers(rules=[{"match": "race", "answer": "Asian"}])
+        self.assertIsNone(resolve(Q("Race", "select", options=["Asian", "White"]), a))
+        self.assertIsNone(resolve(Q("Race - Free Text", "text"), a))
+
 
 class RulesTests(HomeTestCase):
     def test_saved_rule_beats_profile(self):

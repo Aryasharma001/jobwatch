@@ -62,6 +62,13 @@ test("every other call carries the bearer token and targets 127.0.0.1:8765", asy
   assert.deepEqual(fetch.calls[2].body, { job_id: 7, stage: "opened", note: "", confirmation: false });
 });
 
+test("resume asks for the file of one job, its id encoded in the query", async () => {
+  const { server, fetch } = make({ "GET /api/ext/resume": { name: "cv.pdf", type: "application/pdf", size: 3, data_b64: "AAEC" } });
+  await server.resume(41);
+  await server.resume("7&kind=x");
+  assert.deepEqual(fetch.calls.map((c) => [c.path, c.search]), [["/api/ext/resume", "?job_id=41"], ["/api/ext/resume", "?job_id=7%26kind%3Dx"]]);
+});
+
 test("long-poll wait is clamped to 20 seconds and its timeout stays under the 30 s worker limit", async () => {
   const { server, fetch } = make({ "GET /api/ext/next": { job: null } });
   assert.equal(await server.next(60), null);

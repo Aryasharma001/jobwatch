@@ -31,6 +31,12 @@ APPLY_SOURCES = ("greenhouse", "ashby", "lever", "workable", "recruitee")
 #   "group"          a <fieldset> whose <legend> is the label, radios/checkboxes named by their <label> (Recruitee)
 #   "lever-location" Lever's location autocomplete (type, then click a `.dropdown-location` suggestion)
 WIDGETS = ("", "radio", "checkboxes", "group", "lever-location")
+GONE_STATUSES = (404, 410)
+PER_JOB_URL_SOURCES = ("greenhouse", "lever", "workable")
+
+
+class PostingGone(RuntimeError):
+    """The vendor answered clearly that this posting does not exist any more (never raised for an unreadable or failed answer)."""
 
 
 @dataclass
@@ -134,6 +140,9 @@ def parse_greenhouse(d: Dict[str, Any]) -> Form:
 def parse_ashby(d: Dict[str, Any]) -> Form:
     jp = ((d or {}).get("data") or {}).get("jobPosting")
     if not jp:
+        data = d.get("data") if isinstance(d, dict) else None
+        if isinstance(data, dict) and "jobPosting" in data and not d.get("errors"):
+            raise PostingGone("Ashby returned no form for this job (closed or not found)")
         raise RuntimeError("Ashby returned no form for this job (closed or not found)")
     qs = Form()
     for s in (jp.get("applicationForm") or {}).get("sections") or []:
@@ -336,6 +345,8 @@ def parse_recruitee(d: Dict[str, Any], offer_id: str) -> Form:
     offers = (d or {}).get("offers") or ([d["offer"]] if isinstance((d or {}).get("offer"), dict) else [])
     o = next((x for x in offers if str(x.get("id")) == str(offer_id) or str(x.get("slug")) == str(offer_id)), None)
     if not o:
+        if isinstance(d, dict) and isinstance(d.get("offers"), list) and d["offers"]:
+            raise PostingGone("Recruitee has no open offer with this id (closed or not found)")
         raise RuntimeError("Recruitee has no open offer with this id (closed or not found)")
     qs = Form(meta={"captcha": ""})
 
@@ -367,6 +378,22 @@ def parse_recruitee(d: Dict[str, Any], offer_id: str) -> Form:
 
 # -------------------------------------------------------------------------------------------------------------------- read
 def read_form(job: Any) -> Form:
+    try:
+        return _read_form(job)
+    except net.HttpError as e:
+        if e.status in GONE_STATUSES and _own_job_url(job):
+            raise PostingGone(f"the vendor says this posting does not exist (HTTP {e.status})") from None
+        raise
+
+
+def _own_job_url(job: Any) -> bool:
+    """True when a 404 or 410 from this job's read says something about the job itself: the address is the job's own (not a board or
+    a fixed endpoint) and was built from the vendor's own id (never from jobwatch's row number)."""
+    own = job.get("job_id") if isinstance(job, dict) else job.id
+    return job_ref(job)["source"] in PER_JOB_URL_SOURCES and bool(own)
+
+
+def _read_form(job: Any) -> Form:
     r = job_ref(job)
     src = r["source"]
     if src == "greenhouse":

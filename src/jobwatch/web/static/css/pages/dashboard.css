@@ -72,6 +72,9 @@
 
   .dash-apply__line { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
+  .dash-day__why { margin-block-start: var(--s-2); overflow-wrap: anywhere; }
+  .dash-followup__text { margin-block-end: var(--s-2); color: var(--ink-2); }
+
   .dash-apply__now { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
 
   /* ------------------------------------------------------------------------------ what jobwatch did itself */

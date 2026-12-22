@@ -4,15 +4,24 @@
 
   .apps .ledger .stamp { white-space: normal; overflow-wrap: normal; word-break: normal; }
   .apps .ledger td:nth-child(3) { min-inline-size: 7.5rem; }
-  .apps .ledger td:nth-child(4) { min-inline-size: 8rem; }
+  .apps .ledger td:nth-child(4) { min-inline-size: 7rem; }
+  .apps .ledger td:nth-child(5) { min-inline-size: 8rem; }
 
   .apps__hint { display: block; color: var(--ink-3); }
 
   .apps .ledger td:nth-child(1) { min-inline-size: 9rem; }
   .apps .ledger td:nth-child(2) { min-inline-size: 15rem; }
-  .apps .ledger td:nth-child(7) { min-inline-size: 14rem; }
-  .apps .ledger td:nth-child(8) { min-inline-size: 3rem; text-align: end; }
-  .apps .ledger td:nth-child(9) { min-inline-size: 9rem; }
+  .apps .ledger td:nth-child(8) { min-inline-size: 14rem; }
+  .apps .ledger td:nth-child(9) { min-inline-size: 3rem; text-align: end; }
+  .apps .ledger td:nth-child(10) { min-inline-size: 9rem; }
+
+  .apps__outcomes {
+    margin-block: 0 var(--s-2);
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
 
   /* inside the scrolling table the reasons open in the cell, not over the neighbouring rows */
   .apps .reject__panel { position: static; margin-block-start: var(--s-1); }
@@ -63,12 +72,13 @@
     .apps .ledger td:nth-child(1)::before { content: "Company"; }
     .apps .ledger td:nth-child(2)::before { content: "Role"; }
     .apps .ledger td:nth-child(3)::before { content: "Status"; }
-    .apps .ledger td:nth-child(4)::before { content: "Lane"; }
-    .apps .ledger td:nth-child(5)::before { content: "Fit"; }
-    .apps .ledger td:nth-child(6)::before { content: "When"; }
-    .apps .ledger td:nth-child(7)::before { content: "Note"; }
-    .apps .ledger td:nth-child(8)::before { content: "Posting"; }
-    .apps .ledger td:nth-child(9)::before { content: "Actions"; }
+    .apps .ledger td:nth-child(4)::before { content: "Outcome"; }
+    .apps .ledger td:nth-child(5)::before { content: "Lane"; }
+    .apps .ledger td:nth-child(6)::before { content: "Fit"; }
+    .apps .ledger td:nth-child(7)::before { content: "When"; }
+    .apps .ledger td:nth-child(8)::before { content: "Note"; }
+    .apps .ledger td:nth-child(9)::before { content: "Posting"; }
+    .apps .ledger td:nth-child(10)::before { content: "Actions"; }
 
     .apps .ledger td.num { white-space: normal; }
   }

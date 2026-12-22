@@ -1,5 +1,5 @@
-"""Profile and answers: GET/POST /profile, POST /profile/domains, plus the profile-save logic shared with onboarding
-(save_profile_form) and the Auto-mode kick (kick_apply). HTTP in, HTTP out; rendering lives in views/profile.py.
+"""Profile and answers: GET/POST /profile, POST /profile/domains, POST /profile/resume-variants, plus the profile-save logic
+shared with onboarding (save_profile_form) and the Auto-mode kick (kick_apply). HTTP in, HTTP out; rendering lives in views/profile.py.
 
 Privacy: answers and personal details are never logged; the resume path is only checked for existence.
 """
@@ -93,7 +93,12 @@ def profile_get(app: Any, req: Req) -> Resp:
         domains=domains_form(getattr(profile, "domains", None) or [], labels, getattr(profile, "domain_mode", "prefer"),
                              getattr(profile, "domains_auto", True)),
         rules=profile_view.rules_from(rules), rules_total=len(rules),
-        places=profile_view.places_from(answers.get("place_choices") or []))
+        places=profile_view.places_from(answers.get("place_choices") or []),
+        variants=tuple(profile_view.Variant(str(v.get("label") or ""), str(v.get("path") or ""),
+                                            tuple(f for f in v.get("families") or () if isinstance(f, str)),
+                                            tuple(k for k in v.get("keywords") or () if isinstance(k, str)),
+                                            resume_state(v.get("path")), i)
+                       for i, v in enumerate(answers_mod.saved_variants(answers))))
     return Resp(200, profile_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -235,8 +240,45 @@ def domains_post(app: Any, req: Req) -> Resp:
     return redirect(nxt)
 
 
+def variants_post(app: Any, req: Req) -> Resp:
+    """Add a resume variant (label, file, families, title words) or remove the one at `index` while it still has that label."""
+    back = "/profile#resume-variants"
+    action, api = req.f("action"), engine.apply_api()
+    if action not in ("add", "remove"):
+        return app.not_found()
+    with answers_mod.LOCK:
+        a = api.load_answers() or {}
+        current = answers_mod.saved_variants(a)
+        if action == "add":
+            v, why = answers_mod.new_resume_variant(current, req.f("variant_label"), clean_path(req.f("variant_path")),
+                                                    req.fl("variant_families"), split_list(req.f("variant_keywords")))
+            if v is None:
+                app.flash(why, "warn")
+                return redirect(back)
+            current.append(v)
+            msg = f"Added {v['label']}."
+        else:
+            try:
+                index = int(req.f("index"))
+            except ValueError:
+                index = -1
+            if not 0 <= index < len(current) or str(current[index].get("label") or "") != req.f("label"):
+                app.flash("That resume was already removed or changed. Nothing was removed.", "warn")
+                return redirect(back)
+            msg = f"Removed {current.pop(index).get('label') or 'that resume'}."
+        if current:
+            a["resume_variants"] = current
+        else:
+            a.pop("resume_variants", None)
+        api.save_answers(a)
+    app.plan_cache.clear()
+    app.flash(msg, "ok")
+    return redirect(back)
+
+
 ROUTES = [
     ("GET", "/profile", profile_get),
     ("POST", "/profile", profile_post),
     ("POST", "/profile/domains", domains_post),
+    ("POST", "/profile/resume-variants", variants_post),
 ]

@@ -34,6 +34,7 @@ from . import guards as _guards
 from . import paths
 from . import record as _record
 from .apply import linkedin as _li
+from .apply.answers import answers_for_job
 from .ext import reasons as _reasons
 from .models import FINAL_APP_STATUSES
 
@@ -451,7 +452,7 @@ class LinkedInLane:
             return stop.is_set() or aq._rejected(store, job_id) or not _li.enabled(store)
 
         api = eng.apply_api()
-        answers = dict(api.load_answers() or {})
+        answers = answers_for_job(api.load_answers() or {}, job)
         if extra_rules:
             answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
         profile = _guards.fresh_profile()

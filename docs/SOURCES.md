@@ -49,15 +49,32 @@ Total of one `fetch_market_feeds` run on 2026-12-12 for an India profile: **392 
 
 ## Registry (`src/jobwatch/sources/data/companies.json`)
 
-Built on 2026-12-12 by `scripts/build_registry.py` from `scripts/candidates.txt` (about 1400 candidate names plus explicit boards).
-Every entry is `{name, ats, token, tier: "market"}` and its board returned live jobs with at least one engineering title when probed.
+Built on 2026-12-12 by `scripts/build_registry.py` from `scripts/candidates.txt` (about 1400 candidate names plus explicit boards),
+then grown on 2026-12-23 with harvested board tokens (below). Every entry is `{name, ats, token, tier: "market"}` and its board
+returned live jobs with at least one engineering title when probed.
 
-* **527 boards, 509 distinct companies.** Per ATS: greenhouse 240, ashby 166, workday 44, lever 39, smartrecruiters 35, amazon 1,
-  rippling 1, radancy 1. 445 boards (greenhouse + ashby + lever) are applyable since Round 3.
-* Seen across the registry that day: **18,239 engineering-titled postings, of which 1,802 list an Indian location** (Bengaluru,
-  Hyderabad, Pune, Mumbai, Gurugram, Noida, Chennai, Delhi, Kolkata, Ahmedabad, Kochi or "India"). Workday postings whose location
-  reads "N Locations" are not counted as India, so the real India figure is higher. These are title-level counts; the fit scorer
+* **2,919 boards.** Per ATS: greenhouse 1,560, ashby 952, lever 325, workday 44, smartrecruiters 35, amazon 1, rippling 1,
+  radancy 1. 2,837 boards (greenhouse + ashby + lever) are applyable.
+* Seen across the registry: **50,930 engineering-titled postings, of which 4,970 list an Indian location** (Bengaluru, Hyderabad,
+  Pune, Mumbai, Gurugram, Noida, Chennai, Delhi, Kolkata, Ahmedabad, Kochi or "India"): 18,239 / 1,802 on 2026-12-12 for the
+  original 527 boards (one of them since removed) plus 32,691 / 3,168 on 2026-12-23 for the 2,393 added boards; the totals are
+  those seen when each board was probed. Workday postings whose location reads
+  "N Locations" are not counted as India, so the real India figure is higher. These are title-level counts; the fit scorer
   decides which are right for a profile.
+* Harvested boards (2026-12-23): board tokens were collected from real Greenhouse, Lever and Ashby job URLs found in public lists
+  and web archives (21,823 unique tokens), each probed once on its public board API, and added only when the board had an
+  engineering posting located in India or with remote wording (2,393 boards after review: greenhouse 1,321, ashby 786, lever
+  286; 83,191 postings in total that day, 3,168 India and 8,034 remote-worded engineering postings). The first harvest matched
+  remote wording loosely, so some of those remote postings are limited to one country; the builder now skips boards whose only
+  remote postings name another country or region, and skips sandbox, demo, test and internal boards (eight such boards were
+  removed by hand). Greenhouse entries carry the board's own name, Lever and Ashby entries a readable form of the token. Cost per
+  market sweep: one list request per board; a timed sample of 150 added boards fetched at 3.3 boards/s with 6 threads and the
+  0.2 s per-host spacing, so the 2,393 boards add about 12 minutes.
+  Rerun or extend: `PYTHONPATH=src .venv/bin/python scripts/build_registry.py --tokens harvested.txt --exclude words.txt
+  --cache probes.json [--max-add 3000] [--dry-run]` with one `ats:token` per line; existing entries are kept (entries matching
+  `--exclude` are removed and printed), boards already listed (same ats and token, or same name on the same ATS) are skipped, the
+  best boards come first (India engineering postings, then remote ones), and `--exclude` names a file of words that no token or
+  name may contain. The harvested token list is not kept in the repository, so the harvested boards live only in `companies.json`.
 * Method: slug variants of each name (`razorpay`, `urban-company`, explicit hints) are probed on Greenhouse, Lever (first two
   variants only: its misses are slow), Ashby and SmartRecruiters; Workday, Amazon, Rippling and Radancy entries are explicit
   `tenant/wdN/site` style tokens. Probing runs with 6 threads and net.py's 0.2 s per-host spacing. Workable, Recruitee, Gem,
@@ -67,8 +84,9 @@ Every entry is `{name, ats, token, tier: "market"}` and its board returned live 
   for Lever and Ashby the company name must appear in the posting text; a deny list (`!ats:token` lines in `candidates.txt`)
   removes slugs known to belong to another company.
 * Refresh: `PYTHONPATH=src .venv/bin/python scripts/build_registry.py --cache probes.json` (resumable; add names to
-  `scripts/candidates.txt`, one per line, `Name | slug,slug2` for slug hints, `Name = ats:token` for an explicit board). Boards that
-  disappear (404 or empty) drop out on the next run; transient errors keep the previous entry.
+  `scripts/candidates.txt`, one per line, `Name | slug,slug2` for slug hints, `Name = ats:token` for an explicit board). Boards named
+  by a candidate line that disappear (404 or empty) drop out on the next run; transient errors keep the previous entry. Boards no
+  candidate line names (all harvested ones) are carried over unchanged and not re-probed; remove one with a `!ats:token` line.
 
 
 ## Lead resolver (`sources.resolve_lead`, `resolve_company`, `parse_leads`)

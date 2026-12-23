@@ -1,4 +1,4 @@
-"""The dashboard's note about what fills forms on this computer: Playwright missing, Playwright present but no Edge / Chrome /
+"""The dashboard's note about what fills forms on this computer: Playwright missing, Playwright present but no Chrome /
 Chromium found, or nothing to say (a browser is there, or a paired extension was heard from lately). Filesystem checks mocked;
 nothing is launched or downloaded."""
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tests.web.pages.test_dashboard import full_vm, text_of
 
 ORIGIN = "chrome-extension://" + "abcdefghijklmnop" * 2
 INSTALL = "pip install playwright"
-NO_APP = "no Edge or Chrome was found"
+NO_APP = "no Chrome was found"
 
 
 class RunnerNoticeView(unittest.TestCase):

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Set
 from . import dedupe as _dedupe
 from . import outcomes as _outcomes
 from . import paths, posting_time, record
-from .matching import TIER_RANK, location_variants
+from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
 SCHEMA_VERSION = 8
@@ -99,8 +99,8 @@ _MAX_ATTEMPTS = 5000
 _MAX_APP_EVENTS = 20000
 _MAX_APP_EVENTS_PER_JOB = 200
 _MAX_EVENT_DATA = 40000
-_UNUSUAL_REASON = '%"unusual title: description needed"%'
-_UNUSUAL_WHERE = "tier='other' AND needs_description=1 AND state != 'dismissed' AND reasons LIKE ?"
+_WAITING_WHERE = "tier='other' AND needs_description=1 AND description IS NULL AND state != 'dismissed'"
+_HARD_SQL = "(" + " OR ".join("reasons LIKE ?" for _ in HARD_FIRST_REASON_LIKES) + ")"
 
 
 def _now() -> str:
@@ -158,6 +158,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._csv_lock = threading.Lock()
+        self.desc_retry: Dict[str, float] = {}   # in memory only (engine._desc_retry_later): job key -> time it may be asked again
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -596,19 +597,45 @@ class Store:
             out.append([str(x) for x in v] if isinstance(v, list) else [])
         return out
 
+    @staticmethod
+    def _scope_where(srcs: Optional[List[str]], tiers, min_score: int, exclude_words) -> tuple:
+        """(SQL condition, args): a job auto mode may apply to by its fit: one of `tiers` (never 'excluded'), from `srcs` (None:
+        any source), scoring at least `min_score`, not an 'other' job still waiting for its description check, and no exclude
+        word in the title (SQLite matches ASCII case-insensitively; engine.excluded_word is the exact check), and no 'other' job
+        that breaks one of the user's own location, level or role filters (matching.has_hard_mismatch: its first stored reason
+        is a hard one; every scope leaves those alone). (None, []) when nothing can match."""
+        tiers = [t for t in dict.fromkeys(tiers or ()) if t in TIERS and t != "excluded"]
+        if not tiers or (srcs is not None and not srcs):
+            return None, []
+        parts, args = ["tier IN (%s)" % ",".join("?" * len(tiers))], list(tiers)
+        if srcs is not None:
+            parts.append("source IN (%s)" % ",".join("?" * len(srcs)))
+            args += list(srcs)
+        parts += ["score >= ?", "NOT (tier = 'other' AND needs_description = 1 AND description IS NULL)"]
+        args.append(int(min_score or 0))
+        if "other" in tiers:
+            parts.append("NOT (tier = 'other' AND %s)" % _HARD_SQL)
+            args += HARD_FIRST_REASON_LIKES
+        for w in dict.fromkeys(str(w).strip() for w in (exclude_words or ()) if str(w).strip()):
+            parts.append("title NOT LIKE ? ESCAPE '\\'")
+            args.append(_like(w))
+        return " AND ".join(parts), args
+
     def apply_candidates(self, sources: List[str], limit: Optional[int] = None, *, retry_before: Optional[str] = None,
-                         max_attempts: int = 3, min_score: int = 0) -> List[Dict[str, Any]]:
-        """Strong jobs from `sources` (applyable boards) scoring at least `min_score` that the user has not dismissed or applied
-        to and that have no application row yet: best fit score first, then newest posting (posting time, else first_seen).
+                         max_attempts: int = 3, min_score: int = 0, tiers=("strong",),
+                         exclude_words=()) -> List[Dict[str, Any]]:
+        """Jobs of `tiers` (default strong only; 'excluded' is never one) from `sources` (applyable boards) scoring at least
+        `min_score`, without one of `exclude_words` in the title and not an 'other' job still waiting for its description check,
+        that the user has not dismissed or applied to and that have no application row yet: best fit score first, then newest
+        posting (posting time, else first_seen).
 
         With `retry_before` (ISO local time) also jobs whose latest row is ERROR or NO_BROWSER written at or before that time
         and that were queued (QUEUED rows) fewer than `max_attempts` times. NEEDS_HUMAN and SKIPPED are never retried.
         A job a closed or restarted jobwatch only had waiting (latest row ERROR with STALE_QUEUED_NOTE) is back at once, and
         that wait is not an attempt."""
-        srcs = [s for s in (sources or []) if s]
-        if not srcs:
+        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words)
+        if scope is None:
             return []
-        args: List[Any] = list(srcs)
         fresh = "NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)"
         if retry_before is not None:
             fresh = (f"({fresh} OR (EXISTS (SELECT 1 FROM applications a WHERE a.id = (SELECT MAX(id) FROM applications "
@@ -616,16 +643,81 @@ class Store:
                      "AND (SELECT COUNT(*) FROM applications q WHERE q.job_id = jobs.id AND q.status = 'QUEUED') - "
                      "(SELECT COUNT(*) FROM applications r WHERE r.job_id = jobs.id AND r.status = 'ERROR' AND r.note = ?) < ?))")
             args += [str(retry_before), STALE_QUEUED_NOTE, STALE_QUEUED_NOTE, max(0, int(max_attempts))]
-        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier='strong' AND source IN (%s) AND score >= ? "
-               f"AND state NOT IN ('dismissed','applied_manually') AND {fresh} "
-               "ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(srcs)))
-        args.insert(len(srcs), int(min_score or 0))
+        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE {scope} AND state NOT IN ('dismissed','applied_manually') AND {fresh} "
+               "ORDER BY score DESC, sort_date DESC, id DESC")
         if limit is not None:
             sql += " LIMIT ?"
             args.append(max(0, int(limit)))
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [self._row(r) for r in rows]
+
+    def count_apply_candidates(self, sources: List[str], *, min_score: int = 0, tiers=("strong",), exclude_words=()) -> int:
+        """How many jobs apply_candidates (without retries) would return, without loading them."""
+        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words)
+        if scope is None:
+            return 0
+        sql = (f"SELECT COUNT(*) FROM jobs WHERE {scope} AND state NOT IN ('dismissed','applied_manually') "
+               "AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)")
+        with self._lock:
+            return int(self._conn.execute(sql, args).fetchone()[0])
+
+    def _open_where(self, sources: List[str], tiers, min_score: int, exclude_words) -> tuple:
+        """(in scope, its args, fillable, its args) of coverage_counts: SQL conditions ("0" when nothing can match)."""
+        in_scope, sargs = self._scope_where(None, tiers, min_score, exclude_words)
+        srcs = [s for s in (sources or []) if s]
+        fillable = "apply_verdict != 'alert' AND source IN (%s)" % ",".join("?" * len(srcs)) if srcs else "0"
+        return in_scope or "0", sargs, fillable, srcs
+
+    def coverage_counts(self, sources: List[str], *, tiers, min_score: int = 0, exclude_words=(),
+                        own_notes=()) -> List[tuple]:
+        """Every stored software job the user has not dismissed or applied to by hand (tier not 'excluded', state not dismissed
+        or applied_manually), in exactly one group by the first that fits: "auto_submitted" (latest row SUBMITTED with a note
+        starting with one of `own_notes`), "by_you" (other SUBMITTED), "unconfirmed", "queued", "needs_you" (NEEDS_HUMAN),
+        "filled", "errors" (ERROR, NO_BROWSER), "skipped" (SKIPPED and any other status), then, for jobs with no application
+        status: "undecided" ('other' and waiting for its description check), "filters" ('other' and breaking the
+        user's own location, level or role filters, see _scope_where: never applied to in any scope), "outside" (not in the scope
+        of `tiers`, `min_score` and `exclude_words`, see _scope_where), "unfillable" (apply verdict alert, or not from `sources`) and "open".
+        -> [(group, detail, count)]: detail is the lower-cased company for "open", the address part after the scheme (up to the
+        first "/") for "unfillable", else None. One query over the jobs table (jobs.app_status mirrors the latest application
+        row)."""
+        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words)
+        own = [str(n) for n in (own_notes or ()) if str(n)]
+        own_sql = " OR ".join("app_note LIKE ? ESCAPE '\\'" for _ in own) or "0"
+        group = ("CASE WHEN app_status = 'SUBMITTED' AND (%s) THEN 'auto_submitted' WHEN app_status = 'SUBMITTED' THEN 'by_you' "
+                 "WHEN app_status = 'UNCONFIRMED' THEN 'unconfirmed' WHEN app_status = 'QUEUED' THEN 'queued' "
+                 "WHEN app_status = 'NEEDS_HUMAN' THEN 'needs_you' WHEN app_status = 'FILLED' THEN 'filled' "
+                 "WHEN app_status IN ('ERROR','NO_BROWSER') THEN 'errors' WHEN app_status != '' THEN 'skipped' "
+                 "WHEN tier = 'other' AND needs_description = 1 AND description IS NULL THEN 'undecided' "
+                 "WHEN tier = 'other' AND %s THEN 'filters' "
+                 "WHEN NOT (%s) THEN 'outside' WHEN NOT (%s) THEN 'unfillable' ELSE 'open' END"
+                 % (own_sql, _HARD_SQL, in_scope, fillable))
+        args: List[Any] = [_like(n)[1:] for n in own] + list(HARD_FIRST_REASON_LIKES) + sargs + srcs
+        sql = ("SELECT k, CASE k WHEN 'open' THEN lower(company) WHEN 'unfillable' THEN (CASE WHEN instr(rest, '/') > 0 THEN "
+               "substr(rest, 1, instr(rest, '/') - 1) ELSE rest END) END AS detail, COUNT(*) AS n FROM ("
+               f"SELECT {group} AS k, company, CASE WHEN instr(u, '://') > 0 THEN substr(u, instr(u, '://') + 3) ELSE u END "
+               "AS rest FROM (SELECT *, CASE WHEN apply_url != '' THEN apply_url ELSE url END AS u FROM jobs "
+               "WHERE tier != 'excluded' AND state NOT IN ('dismissed','applied_manually'))) GROUP BY k, detail")
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [(r["k"], r["detail"], int(r["n"])) for r in rows]
+
+    def coverage_open_jobs(self, sources: List[str], companies, *, tiers, min_score: int = 0,
+                           exclude_words=()) -> List[Dict[str, Any]]:
+        """{id, company, title, location} of the "open" jobs of coverage_counts whose lower-cased company is in `companies` (NOCASE
+        folds ASCII like lower() and uses ix_jobs_company)."""
+        names = sorted({str(c) for c in (companies or ())})
+        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words)
+        out: List[Dict[str, Any]] = []
+        for i in range(0, len(names), 500):
+            part = names[i:i + 500]
+            sql = ("SELECT id, company, title, location FROM jobs INDEXED BY ix_jobs_company WHERE tier != 'excluded' "
+                   "AND state NOT IN ('dismissed','applied_manually') AND app_status = '' "
+                   f"AND NOT (tier = 'other' AND needs_description = 1 AND description IS NULL) AND ({in_scope}) AND ({fillable}) AND company COLLATE NOCASE IN (%s) "
+                   "ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(part)))
+            with self._lock:
+                out += [dict(r) for r in self._conn.execute(sql, sargs + srcs + part).fetchall()]
+        return out
 
     # ------------------------------------------------------------------------------------------------ apply verdicts
     def set_verdict(self, job_id: int, verdict: str, reason: str = "") -> None:
@@ -679,20 +771,33 @@ class Store:
             db.execute("UPDATE jobs SET " + ", ".join(f"{k}=?" for k in sets) + " WHERE id=?", list(sets.values()) + [job_id])
             return True
 
-    def unusual_pending(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        """'other' rows with an unusual title still waiting for a description (not dismissed), newest first."""
-        sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {_UNUSUAL_WHERE} ORDER BY sort_date DESC, id DESC"
-        args: List[Any] = [_UNUSUAL_REASON]
-        if limit is not None:
-            sql += " LIMIT ?"
-            args.append(max(0, int(limit)))
+    def unusual_pending(self, limit: Optional[int] = None, *, skip_sources=(), skip_keys=()) -> List[Dict[str, Any]]:
+        """The rows waiting for a description check (not dismissed, no description yet: an 'other' job flagged needs_description,
+        whether its title is unusual or it has two soft gaps; engine.undecided), newest first, at most `limit` of them. Rows from
+        `skip_sources` are left out by the query, rows whose key is in `skip_keys` while reading."""
+        sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {_WAITING_WHERE}"
+        args: List[Any] = [s for s in (skip_sources or ()) if s]
+        if args:
+            sql += " AND source NOT IN (%s)" % ",".join("?" * len(args))
+        sql += " ORDER BY sort_date DESC, id DESC"
+        skip, out = set(skip_keys or ()), []
+        if limit is not None and int(limit) <= 0:
+            return out
         with self._lock:
-            rows = self._conn.execute(sql, args).fetchall()
-        return [self._row(r) for r in rows]
+            cur = self._conn.execute(sql, args)
+            for r in cur:
+                if r["key"] in skip:
+                    continue
+                out.append(self._row(r))
+                if limit is not None and len(out) >= int(limit):
+                    break
+            cur.close()
+        return out
 
     def count_unusual_pending(self) -> int:
+        """How many rows unusual_pending would return without limit and skips."""
         with self._lock:
-            return self._conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {_UNUSUAL_WHERE}", (_UNUSUAL_REASON,)).fetchone()[0]
+            return self._conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {_WAITING_WHERE}").fetchone()[0]
 
     def job_id_for_key(self, key: str) -> Optional[int]:
         with self._lock:
@@ -720,15 +825,19 @@ class Store:
 
     def latest_applications(self) -> List[Dict[str, Any]]:
         """The latest application row of every job joined with the job's own state and fit: {job_id, id (the job id), app_id,
-        status, note, time, state, company, title, location, url, apply_url, tier, score, source, posted, posted_ts,
-        posted_conf, first_seen, apply_verdict, apply_reason, outcome, outcome_at}. The one query every queue count and list is built from (jobwatch.queuesets)."""
+        status, note, time, state, company, title, location, url, apply_url, tier, score, needs_description, no_description (1: no
+        description stored), hard_mismatch (1: an 'other' job whose first reason is a hard one, see _scope_where), source, posted,
+        posted_ts, posted_conf, first_seen, apply_verdict, apply_reason, outcome, outcome_at}. The one query every queue count and
+        list is built from (jobwatch.queuesets)."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT a.id AS app_id, a.job_id, j.id, a.status, a.note, a.time, j.state, j.company, j.title, j.tier, j.score, "
+                "j.needs_description, j.description IS NULL AS no_description, (j.tier = 'other' AND %s) AS hard_mismatch, "
                 "j.source, j.location, j.url, j.apply_url, j.posted, j.posted_ts, j.posted_conf, j.first_seen, j.apply_verdict, "
                 "j.apply_reason, j.outcome, j.outcome_at "
                 "FROM applications a JOIN jobs j ON j.id = a.job_id "
-                "WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)").fetchall()
+                "WHERE a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)" % _HARD_SQL,
+                list(HARD_FIRST_REASON_LIKES)).fetchall()
         return [dict(r) for r in rows]
 
     def reset_stale_queued(self, live_ids, older_than_s: float = 0.0, note: str = STALE_QUEUED_NOTE) -> List[int]:
@@ -916,12 +1025,14 @@ class Store:
                 "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(since),)).fetchall()
         return [dict(r) for r in rows]
 
-    def applications_today(self) -> int:
-        """Jobs filled, submitted or submitted-unconfirmed today (local date): what the daily auto-apply cap counts."""
+    def applications_today(self, statuses=("FILLED", "SUBMITTED", "UNCONFIRMED")) -> int:
+        """Jobs with an application row of one of `statuses` today (local date); by default filled, submitted or submitted
+        unconfirmed. engine.applied_today picks the statuses the daily cap counts."""
         today = datetime.now().strftime("%Y-%m-%d")
+        marks = ",".join("?" * len(statuses))
         with self._lock:
             return self._conn.execute("SELECT COUNT(DISTINCT job_id) FROM applications WHERE time >= ? "
-                                      "AND status IN ('FILLED','SUBMITTED','UNCONFIRMED')", (today,)).fetchone()[0]
+                                      f"AND status IN ({marks})", (today, *statuses)).fetchone()[0]
 
     def add_attempt(self, job_id: int, via: str, vendor: str, completed: bool, reasons: List[str], questions: List[str],
                     req_done: int, req_total: int, all_done: int, all_total: int) -> None:

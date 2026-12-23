@@ -4,8 +4,8 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from jobwatch.matching import (is_engineering_title, location_variants, parse_posted, parse_required_yoe, score, title_families,
-                               title_level)
+from jobwatch.matching import (hard_reason_gate, has_hard_mismatch, is_engineering_title, location_variants, parse_posted,
+                               parse_required_yoe, score, title_families, title_level)
 from jobwatch.models import FAMILIES, LEVELS, TIERS, Fit, Job, Profile
 
 
@@ -376,6 +376,73 @@ class TestNeedsDescription(unittest.TestCase):
         self.assertEqual(before.tier, "stretch")
         self.assertEqual(after.tier, "strong")
         self.assertGreater(after.score, before.score)
+
+
+class TestHardMismatch(unittest.TestCase):
+    """A job breaks the user's own filters exactly when the first of its reasons (hard ones come first) is a hard one."""
+
+    def mine(self, **kw):
+        return prof(**dict(dict(yoe=3, families=["backend"], locations=["Bangalore"], allow_remote=False, allow_intern=False,
+                                exclude_words=["contract"]), **kw))
+
+    def test_every_hard_reason_the_scorer_gives_is_hard(self):
+        cases = [
+            ("excluded", job("Backend Engineer Contract", "Bangalore", desc=" "), self.mine(), "excluded word 'contract'"),
+            ("role", job("Frontend Engineer", "Bangalore", desc=" "), self.mine(), "role family frontend not in your targets"),
+            ("location", job("Backend Engineer", "San Francisco, CA", desc=" "), self.mine(), "location: San Francisco, CA"),
+            ("location", job("Backend Engineer", "Remote", desc=" "), self.mine(), "location: remote only (you excluded remote)"),
+            ("seniority", job("Engineering Manager", "Bangalore", desc=" "), self.mine(), "management role"),
+            ("seniority", job("Software Engineering Intern", "Bangalore", desc=" "), self.mine(), "internship/apprenticeship"),
+            ("seniority", job("Principal Software Engineer", "Bangalore", desc=" "), self.mine(), "too senior: level staff for 3 yrs"),
+            ("seniority", job("Associate Software Engineer", "Bangalore", desc=" "), self.mine(yoe=8), "too junior: level entry for 8 yrs"),
+            ("seniority", job("Backend Engineer", "Bangalore", desc="Requires 8+ years of experience in backend systems."),
+             self.mine(), "asks 8+ yrs, you have 3"),
+        ]
+        for gate, j, p, text in cases:
+            f = score(j, p)
+            self.assertEqual(f.tier, "other", text)
+            self.assertTrue(f.reasons[0].startswith(text), (text, f.reasons))
+            self.assertTrue(has_hard_mismatch(f.reasons), text)
+            self.assertEqual(hard_reason_gate(f.reasons[0]), gate, text)
+
+    def test_the_soft_lookalikes_are_not(self):
+        cases = [
+            (job("Backend Engineer", "Bangalore", desc="Requires 5+ years of experience."), self.mine(yoe=3.5),
+             "asks 5+ yrs (stretch for 3.5)"),
+            (job("Software Engineering Intern", "Bangalore", desc=" "), self.mine(allow_intern=True), "internship, you have 3 yrs"),
+            (job("Backend Engineer", "", desc=" "), self.mine(), "location not stated"),
+            (job("Backend Engineer", "Bangalore", desc=" "), self.mine(), "location ok: Bangalore"),
+            (job("Backend Engineer", "Bangalore", desc=" "), self.mine(locations=[]), "any location"),
+            (job("Backend Engineer", "", desc=" ", remote=True), self.mine(allow_remote=True), "remote"),
+            (job("Backend Engineer", "Remote", desc=" "), self.mine(allow_remote=True), "remote role"),
+            (job("Code Wrangler", "Bangalore"), self.mine(), "unusual title: description needed"),
+            (job("Software Engineer", "", desc=None), self.mine(), "location not stated"),
+        ]
+        for j, p, text in cases:
+            f = score(j, p)
+            self.assertFalse(has_hard_mismatch(f.reasons), (text, f.reasons))
+            self.assertEqual([r for r in f.reasons if hard_reason_gate(r)], [], (text, f.reasons))
+            if text:
+                self.assertIn(text, f.reasons)
+
+    def test_the_two_soft_gap_job_is_other_but_not_hard(self):
+        f = score(job("Software Engineer", "", desc=None), Profile())
+        self.assertEqual((f.tier, f.needs_description), ("other", True))
+        self.assertFalse(has_hard_mismatch(f.reasons))
+
+    def test_reason_texts_and_lists(self):
+        for text, gate in (("location: Berlin, Germany", "location"), ("management role", "seniority"),
+                           ("asks 12+ yrs, you have 2.5", "seniority"), ("too junior: level entry for 8 yrs", "seniority"),
+                           ("role family ml not in your targets (backend, fullstack)", "role"), ("excluded word 'x y'", "excluded"),
+                           ("location ok: Pune", ""), ("location not stated", ""), ("asks 5+ yrs (stretch for 3)", ""),
+                           ("internship, you have 4 yrs", ""), ("role: backend", ""), ("related role: fullstack", ""),
+                           ("level senior is a stretch for 3 yrs", ""), ("", ""), (None, "")):
+            self.assertEqual(hard_reason_gate(text), gate, text)
+        self.assertTrue(has_hard_mismatch(["management role", "role: backend"]))
+        self.assertFalse(has_hard_mismatch(["role: backend", "management role"]))      # only the first reason decides
+        self.assertFalse(has_hard_mismatch([]))
+        self.assertFalse(has_hard_mismatch(None))
+        self.assertFalse(has_hard_mismatch("management role"))
 
 
 class TestScore(unittest.TestCase):

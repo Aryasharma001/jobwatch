@@ -1,6 +1,7 @@
 """Location type-ahead suggestions: what to type, and which suggestion is the user's own place.
 
-queries(target)          the strings to type, in order: the city alone, then "City, Region", then "City, Country"
+queries(target)          the strings to type, in order: the city alone, then "City, Region", then "City, Country", each in
+  the profile's spelling first and then every other name places.py lists for that city ("Bangalore", "Bengaluru", ...)
 pick(options, target)    the one suggestion that is the user's place, or (None, why): never the first one by default.
   A suggestion counts only when its first comma part is the city (or another name of a listed city). Its other parts must not
   name another country or another region of the user's country; each part naming the user's region (by name or code) or
@@ -68,11 +69,37 @@ def _keys(t: Dict[str, str]) -> Tuple[Optional[str], Optional[str]]:
 def queries(t: Optional[Dict[str, str]]) -> List[str]:
     if not t or not t.get("city"):
         return []
-    city = t["city"]
     ck, rid = _keys(t)
+    names = spellings(t["city"], ck)
     region = places.REGIONS[rid].name if rid else t.get("region", "")
-    out = [city] + ([f"{city}, {region}"] if region else []) + ([f"{city}, {t['country']}"] if t.get("country") else [])
+    out = names + ([f"{n}, {region}" for n in names] if region else []) + \
+        ([f"{n}, {t['country']}" for n in names] if t.get("country") else [])
     return list(dict.fromkeys(out))
+
+
+def _listed(city: str, ck: Optional[str] = None) -> Optional[places.City]:
+    """The listed city `city` names when places.py knows it by several names (none of them holding a comma)."""
+    cid = places.city_id(city, ck)
+    names = places.city_names(cid) if cid else []
+    return places.CITIES[cid] if len(names) > 1 and not any("," in n for n in names) else None
+
+
+def spellings(text: str, country: Optional[str] = None) -> List[str]:
+    """`text`, then `text` with its city written each other way places.py lists: "Bangalore, India" -> [..., "Bengaluru, India"].
+    Just [text] for a city listed under one name, or not listed."""
+    head, sep, rest = text.partition(",")
+    c = _listed(head.strip(), country)
+    if c is None:
+        return [text]
+    return list(dict.fromkeys([text] + [n + sep + rest for n in places.city_names(c.id)]))
+
+
+def place_of(text: str) -> Optional[Dict[str, str]]:
+    """{city, region, country} of the listed city `text` starts with, when it has several names (spellings), else None."""
+    c = _listed(_first(text).strip())
+    if c is None:
+        return None
+    return {"city": c.name, "region": places.REGIONS[c.region].name if c.region else "", "country": places.country_name(c.country)}
 
 
 def _country_of(part: str) -> Optional[str]:
@@ -148,6 +175,20 @@ def score(option: str, t: Dict[str, str], city: bool = True) -> float:
     if unknown and not (region_hit or country_hit):
         return 0.0                       # a place this table does not know, with nothing of the profile's named: foreign
     return round(0.6 + 0.2 * region_hit + 0.2 * country_hit, 2)
+
+
+_WORK_MODE = re.compile(r"(?:hybrid|remote|on[- ]?site|in[- ]office|office|flexible|work from home|wfh)", re.I)
+
+
+def names_place(option: str, t: Dict[str, str]) -> bool:
+    """The suggestion starts with the user's city and names no other region or country. A note in brackets after the city counts
+    only when it is a work mode ("Bengaluru (Hybrid)"); "Kochi (Japan)" is another place."""
+    first = _first(option)
+    note = re.search(r"\(([^)]*)\)\s*$", first)
+    if note and not _WORK_MODE.fullmatch(note.group(1).strip()):
+        return False
+    head = re.sub(r"\s*\([^)]*\)\s*$", "", first)
+    return _same_city(head, t.get("city", ""), _keys(t)[0]) and score(option, t, city=False) > 0
 
 
 def _same(a: str, b: str) -> bool:

@@ -140,7 +140,7 @@ class ApplicationsViewTest(unittest.TestCase):
             self.assertIn(">%s</th>" % head, out)
         self.assertIn('<th scope="col" class="num">Fit</th>', out)
         self.assertIn('<td class="num"><span title="Strong fit">87</span></td>', out)
-        self.assertIn('<span class="stamp stamp--ok" title="Standard form">Auto</span>', out)
+        self.assertIn('<span class="stamp stamp--ok" title="jobwatch can fill this form: Standard form">Auto</span>', out)
         self.assertIn('<tr class="is-attention">', out)
         self.assertIn('<tr class="is-muted">', out)
         self.assertIn('<strong class="fig">1</strong> submitted today, <strong class="fig">3</strong> in the last 7 days', out)

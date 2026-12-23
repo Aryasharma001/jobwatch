@@ -5,7 +5,8 @@
    /api/alerts (3s), and quietly probes SSE again later (60s, doubling to 5min) so a flapping server cannot cause a reconnect storm.
    Everything is cleaned up by stopLive() (main.js calls it on pagehide).
 
-   Exports: mmss, clockTime, hhmm, deriveView, countsView, titleWithCount, createFeed, initLive, stopLive, refreshLive.
+   Exports: mmss, clockTime, hhmm, deriveView, countsView, titleWithCount, jobsSignature, shouldRefreshTop, createTopRefresher, createFeed,
+            initLive, stopLive, refreshLive.
    Hooks (all optional; absent elements are skipped):
      [data-live]              status block. Gets data-state="waiting|checking|applying|paused|error" and class "sweep--<state>" (old ones removed).
        [data-live-dot]        left alone (css styles it from the block state); JS only makes sure it is aria-hidden.
@@ -18,11 +19,17 @@
      [data-alert-feed]        ul that new alerts are prepended to. Rows: li.alert.alert--loud|soft[data-id] > span.alert__when, strong.alert__title (a when
                               the alert has a local link), span.alert__msg. Elements with [data-empty] inside the feed are removed on first alert.
      <meta name="last-alert">   last seen alert id (older alerts are never replayed).
+     #dash-top                  dashboard Top fits section. When a status shows a different total / strong_total / new_today than the previous one
+                                (the first status only sets the baseline), the current page is fetched again 1.5 s later (never two at once) and the
+                                section is replaced in place, then jw:swap {preview: true} fires. Skipped while the tab is hidden (done once it is
+                                visible again), while focus is inside the section or one of its forms has aria-busy (retried every 5 s), and silently
+                                when the fetch fails, is not same-origin HTML or has no #dash-top.
    Hook additions: [data-live-big], [data-live-detail], [data-count="K"], [data-alert-feed], [data-empty] inside the feed, [data-state] and
-     class sweep--<state> on [data-live], rows classes above.
+     class sweep--<state> on [data-live], rows classes above, #dash-top.
    Document title gets a "(N) " prefix while N > 0 things need you. */
 
 import { api, meta } from "./dom.js";
+import { sameOrigin } from "./enhance.js";
 import { beep } from "./sound.js";
 import { normalizeAlert, showAlertToast } from "./toast.js";
 
@@ -99,6 +106,64 @@ export function countsView(status) {
 export function titleWithCount(baseTitle, needs) {
   const clean = String(baseTitle).replace(/^\(\d+\)\s+/, "");
   return needs > 0 ? `(${needs}) ${clean}` : clean;
+}
+
+/** "total|strong_total|new_today" from /api/status, or null when none of the three is a number. Pure. */
+export function jobsSignature(status) {
+  const c = status?.counts;
+  const parts = [c?.total, c?.strong_total, c?.new_today].map((v) => (Number.isFinite(v) ? String(v) : ""));
+  return parts.every((p) => p === "") ? null : parts.join("|");
+}
+
+/** True when both signatures are known and differ (prev is null until the first status has been seen). Pure. */
+export function shouldRefreshTop(prevSig, nextSig) {
+  return prevSig !== null && nextSig !== null && prevSig !== nextSig;
+}
+
+/**
+ * Debounced, one-at-a-time refresh of a page region, no DOM. Injected: load() -> Promise<node|null>, apply(node), isHidden(), isBusy(), timers.
+ * request() asks for a refresh (coalesced into one run delayMs later; a request during a fetch runs once more after it). A busy region
+ * is retried after retryMs; a hidden page waits for resume(). A failed or empty load drops the request: the next request retries.
+ * Returns { request, resume, cancel }.
+ */
+export function createTopRefresher({
+  load, apply, isHidden = () => false, isBusy = () => false,
+  timers = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) },
+  delayMs = 1500, retryMs = 5000,
+} = {}) {
+  let timer = null;
+  let inFlight = false;
+  let wanted = false;
+  let dead = false;
+
+  function schedule() {
+    if (dead || !wanted || timer !== null || inFlight || isHidden()) return;
+    timer = timers.setTimeout(run, isBusy() ? retryMs : delayMs);
+  }
+
+  async function run() {
+    timer = null;
+    if (dead || inFlight || !wanted) return;
+    if (isHidden() || isBusy()) { schedule(); return; }
+    inFlight = true;
+    wanted = false;
+    let node = null;
+    try { node = await load(); } catch { node = null; }
+    inFlight = false;
+    if (dead) return;
+    if (node && !isHidden() && !isBusy()) apply(node);
+    else if (node) wanted = true;
+    schedule();
+  }
+
+  return {
+    request() { wanted = true; schedule(); },
+    resume() { schedule(); },
+    cancel() {
+      dead = true;
+      if (timer !== null) { timers.clearTimeout(timer); timer = null; }
+    },
+  };
 }
 
 /**
@@ -265,6 +330,8 @@ let offline = false;
 let baseTitle = "";
 let pending = [];
 let stateClasses = [];
+let jobsSig = null;
+let topRefresher = null;
 
 function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
 
@@ -343,10 +410,43 @@ export function render() {
   if (document.title !== title) document.title = title;
 }
 
+const topNode = () => document.getElementById("dash-top");
+
+function topBusy() {
+  const top = topNode();
+  return Boolean(top && (top.contains(document.activeElement) || top.querySelector('[aria-busy="true"]')));
+}
+
+async function loadTop() {
+  if (!topNode()) return null;
+  const res = await api(globalThis.location.href, { headers: { "X-JW-Partial": "top" }, timeoutMs: 15000 });
+  if (!res.ok || !(res.headers.get("content-type") || "").includes("text/html") || !sameOrigin(res.url, globalThis.location.href)) return null;
+  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  return doc.getElementById("dash-top");
+}
+
+function applyTop(node) {
+  const current = topNode();
+  if (!current || current.isEqualNode(node)) return;
+  current.replaceWith(document.importNode(node, true));
+  document.dispatchEvent(new CustomEvent("jw:swap", { detail: { url: globalThis.location.href, preview: true } }));
+}
+
+function noteJobs(j) {
+  const sig = jobsSignature(j);
+  if (sig === null) return;
+  const changed = shouldRefreshTop(jobsSig, sig);
+  jobsSig = sig;
+  if (changed && topNode()) topRefresher?.request();
+}
+
+const resumeTop = () => { if (!document.hidden) topRefresher?.resume(); };
+
 function onStatus(j) {
   status = j;
   if (Number.isFinite(Number(j?.server_time))) offset = Number(j.server_time) - Date.now() / 1000;
   render();
+  noteJobs(j);
 }
 
 export function initLive() {
@@ -361,6 +461,8 @@ export function initLive() {
     onAlert: handleAlert,
     onReachable: (ok) => { if (offline === ok) { offline = !ok; render(); } },
   });
+  topRefresher = createTopRefresher({ load: loadTop, apply: applyTop, isHidden: () => document.hidden, isBusy: topBusy });
+  document.addEventListener("visibilitychange", resumeTop);
   feed.start();
   tickTimer = setInterval(render, 1000);
   render();
@@ -371,6 +473,9 @@ export function refreshLive(refetch = true) { render(); if (refetch) feed?.refre
 export function stopLive() {
   feed?.stop();
   feed = null;
+  topRefresher?.cancel();
+  topRefresher = null;
+  document.removeEventListener("visibilitychange", resumeTop);
   clearInterval(tickTimer);
   tickTimer = null;
 }

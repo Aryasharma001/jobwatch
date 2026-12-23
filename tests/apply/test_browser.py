@@ -1,6 +1,6 @@
 """Real-browser tests of the filler against the local HTML fixtures (served from a throwaway http.server on 127.0.0.1).
 
-Skipped unless JOBWATCH_BROWSER=1 and the `playwright` package is importable and an Edge/Chrome/Chromium can be launched.
+Skipped unless JOBWATCH_BROWSER=1 and the `playwright` package is importable and a Chrome/Chromium can be launched.
 Nothing here ever touches a real company: the pages are local, the submit handler just reveals a message.
 """
 from __future__ import annotations

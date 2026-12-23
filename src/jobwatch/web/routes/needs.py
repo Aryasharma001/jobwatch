@@ -227,16 +227,41 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
                     % len(ephemeral)) if ephemeral else ""
             app.flash("Saved. The job is back with the extension, which fills the form again with your answers." + left + lost,
                       "warn" if left or lost else "ok")
-    elif auto and not asked_mod.open_questions(app.store, j, asked_mod.with_rules(app._answers(), ephemeral), None) \
-            and engine.requeue_answered(app.store, [(jid_n, ephemeral)])["queued"]:
-        engine.hold_unparking(app.store, [jid_n], on=False)
-        engine.unpark_answered(app.store)
-        app.flash("Thanks. Applying to this job now, next to the others." + lost, "warn" if lost else "ok")
-    elif engine.APPLY.submit(app.store, jid_n, auto_submit=False, extra_rules=ephemeral, origin="ui"):
+    elif auto and not asked_mod.open_questions(app.store, j, asked_mod.with_rules(app._answers(), ephemeral), None):
+        res = engine.requeue_answered(app.store, [(jid_n, ephemeral)])
+        if res["queued"]:
+            engine.hold_unparking(app.store, [jid_n], on=False)
+            engine.unpark_answered(app.store)
+            app.flash("Thanks. Applying to this job now, next to the others." + lost, "warn" if lost else "ok")
+        elif res["waiting"]:
+            engine.hold_unparking(app.store, [jid_n], on=False)
+            _kick_soon(app)
+            app.flash("Thanks. Your answers are saved. This job goes out on its own as soon as the apply queue has room." + lost,
+                      "warn" if lost else "ok")
+        elif res["skipped"]:
+            why = (app.store.get_job(jid_n) or {}).get("app_note")
+            app.flash("This job was not applied to: %s." % why + lost, "warn")
+        else:
+            _try_again(app, jid_n, ephemeral, lost)
+    else:
+        _try_again(app, jid_n, ephemeral, lost)
+    return redirect("/needs-you")
+
+
+def _try_again(app: Any, jid: int, rules: list, lost: str) -> None:
+    """The job in the visible assist lane: it fills the form and you click Submit."""
+    if engine.APPLY.submit(app.store, jid, auto_submit=False, extra_rules=rules, origin="ui"):
         app.flash("Thanks. Trying the application again now; watch the status at the top." + lost, "warn" if lost else "ok")
     else:
         app.flash("That application is already running.", "info")
-    return redirect("/needs-you")
+
+
+def _kick_soon(app: Any) -> None:
+    """Ask for a queueing pass in the background, so an answered job that waits goes out as soon as the running pass ends."""
+    try:
+        engine.kick_auto_apply(app.store, reason="answered job waiting", wait=0)
+    except Exception:
+        pass
 
 
 def _typed(kind: str, raw: list, options: tuple) -> Any:
@@ -314,10 +339,12 @@ def needs_questions(app: Any, req: Req) -> Resp:
             left += 1
         else:
             ready.append((jid, extra.get(jid, [])))
-    res = engine.requeue_answered(app.store, ready) if ready else {"queued": [], "waiting": [], "kept": []}
+    res = engine.requeue_answered(app.store, ready) if ready else {"queued": [], "waiting": [], "kept": [], "skipped": []}
     engine.hold_unparking(app.store, skipped)
     engine.hold_unparking(app.store, touched - skipped, on=False)
     engine.unpark_answered(app.store)
+    if res["waiting"]:
+        _kick_soon(app)
     parts = []
     if saved:
         parts.append("Saved %d answer(s) for later jobs." % saved)
@@ -325,6 +352,9 @@ def needs_questions(app: Any, req: Req) -> Resp:
         parts.append("%d job(s) are applying again." % len(res["queued"]))
     if res["waiting"]:
         parts.append("%d job(s) wait for room in the apply queue and go out on their own." % len(res["waiting"]))
+    if res["skipped"]:
+        parts.append("%d job(s) were not applied to: the title holds a word you now exclude or you are not interested in the "
+                     "company any more (see each job's note)." % len(res["skipped"]))
     if res["kept"]:
         parts.append("%d job(s) stay in Needs you: open each one (applying may be off, the queue may be full for a job auto mode does "
                      "not apply to on its own, the job needs a person anyway, or the browser extension only uses remembered "
@@ -351,7 +381,8 @@ def needs_questions(app: Any, req: Req) -> Resp:
         parts.append("Not one of the choices, not saved: %s." % "; ".join(bad))
     if not parts:
         parts.append("Nothing was answered.")
-    app.flash(" ".join(parts), "warn" if unsaved or bad or res["kept"] or not_kept else "ok" if saved or res["queued"] else "info")
+    app.flash(" ".join(parts), "warn" if unsaved or bad or res["kept"] or res["skipped"] or not_kept else "ok" if saved or res["queued"]
+              else "info")
     return redirect("/needs-you")
 
 

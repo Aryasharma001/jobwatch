@@ -287,6 +287,19 @@ class StartApplyTests(Fakes, WebBase):
         self.assertIs(fn.call_args[0][0], self.store)
         self.assertIn("Applying has started: 3 queued", self.page_flash())
 
+    def test_start_apply_message_matches_the_mode(self):
+        for mode, said, unsaid in (("auto", "submitted only when every required answer is known", "click Submit"),
+                                   ("review", "click Submit", "submitted only when every required answer is known")):
+            profile = Profile(current_title="Engineer")
+            engine.set_auto_mode(profile, mode)
+            engine.save_profile(profile)
+            with mock.patch.object(engine, "start_initial_apply", create=True, return_value={"queued": 3, "reason": ""}):
+                self.post("/start/apply", {})
+            flash = self.page_flash()
+            self.assertIn("Applying has started: 3 queued", flash)
+            self.assertIn(said, flash)
+            self.assertNotIn(unsaid, flash)
+
     def test_start_apply_refusal_reason_is_shown_escaped(self):
         with mock.patch.object(engine, "start_initial_apply", create=True, return_value={"queued": 0, "reason": f"nope {HOSTILE}"}):
             self.post("/start/apply", {})

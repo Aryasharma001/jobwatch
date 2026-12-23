@@ -542,19 +542,20 @@ class LinkedInLane:
         with self._cond:
             run["abandoned"] = True
             clicked = "submitting" in proof
-            self._abandoned = (job_id, thread)
         try:
             store.log_event("warn", f"LinkedIn job {job_id}: the window stopped answering; LinkedIn jobs wait until it closes")
             if not clicked:     # a clicked job keeps its UNCONFIRMED row: it may have been sent
                 store.set_application(job_id, "ERROR", (TIMEOUT_NOTE % int(limit)) + "; the LinkedIn window stopped answering")
         except Exception:
             pass
+        with self._cond:        # the lane holds only once the row says why: whoever sees the hold sees the recorded outcome
+            self._abandoned = (job_id, thread)
         return clicked
 
     def _check(self, store, job_id: int, details: Dict[str, str], text: str, answers: dict, profile,
                auto: bool = True) -> Optional[tuple]:
         """Store what the page says about the job and score it again, then: still open, and for a job jobwatch queued itself
-        (`auto`) the queueing rules too: a strong fit at or above the minimum score, the company rules, not the same opening
+        (`auto`) the queueing rules too: a fit in the profile's scope (guards.recheck), the company rules, not the same opening
         applied to elsewhere. (status, note) when it must not be applied to (already recorded), else None. `text` is the job's
         top card (never its description)."""
         eng, aq = _engine(), _aq()
@@ -773,7 +774,7 @@ def add_link(store, profile, lead: str) -> dict:
         r["message"] = "This LinkedIn job is already in your jobs."
     elif LANE.submit(store, int(row["id"]), auto_submit=mode == "auto", origin="auto"):
         r["message"] = ("Added the LinkedIn job. jobwatch opens it in its own LinkedIn window, reads it, and applies if it is a "
-                        "strong fit.")
+                        "job you apply to automatically.")
     else:
         r["message"] = "This LinkedIn job is already waiting for jobwatch's LinkedIn window."
     return r

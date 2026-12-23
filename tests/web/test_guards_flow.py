@@ -17,7 +17,8 @@ TITLE = "Backend Engineer II"
 
 
 def mine(**over) -> Profile:
-    p = Profile(yoe=4.5, families=["backend"], locations=["India"], auto_min_score=70, auto_apply=True, auto_submit=True)
+    p = Profile(yoe=4.5, families=["backend"], locations=["India"], auto_min_score=70, auto_apply=True, auto_submit=True,
+                auto_scope="strong")
     for k, v in over.items():
         setattr(p, k, v)
     return p

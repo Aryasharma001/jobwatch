@@ -11,9 +11,10 @@ from ..html import Markup, classes, el
 STAMP_VARIANTS = ("strong", "stretch", "other", "signal", "ok", "muted")
 
 TIER_LABELS = {"strong": "Strong fit", "stretch": "Stretch", "other": "Other SDE job", "excluded": "Not engineering"}
-# Inside the strong tier (score 70-100) the label says how good the fit is. Stretch (40-69) is never applied to automatically.
+# Inside the strong tier (score 70-100) the label says how good the fit is. Stretch is 40-69.
 FIT_BANDS = ((90, "Excellent fit"), (80, "Strong fit"), (70, "Good fit"))
-STRETCH_NOTE = "not applied automatically"
+STRETCH_NOTE = "applied automatically unless your profile says strong fits only"
+AUTO_TITLE = "jobwatch can fill this form"   # the Auto chip: what jobwatch can do, not a promise that it applies
 TIER_VARIANT = {"strong": "strong", "stretch": "stretch", "other": "other", "excluded": "muted"}
 
 VERDICT_LABELS = {"auto": "Auto", "assist": "You click Submit", "alert": "Apply yourself"}
@@ -53,7 +54,7 @@ def fit_label(tier: str, score: Optional[float] = None) -> str:
 
 
 def tier_stamp(tier: str, score: Optional[float] = None) -> Markup:
-    """Fit label, with the score appended for scored tiers ("Excellent fit 91"). Stretch says it is not applied automatically."""
+    """Fit label, with the score appended for scored tiers ("Excellent fit 91"). Stretch says when it is applied automatically."""
     label = fit_label(tier, score)
     if isinstance(score, (int, float)) and not isinstance(score, bool) and tier in ("strong", "stretch", "other"):
         label = "%s %d" % (label, int(score))
@@ -64,7 +65,8 @@ def verdict_stamp(verdict: str, reason: str = "") -> Markup:
     """How applying works for this job (auto / assist / alert). Unknown verdicts render nothing."""
     if verdict not in VERDICT_LABELS:
         return Markup("")
-    return stamp(VERDICT_LABELS[verdict], VERDICT_VARIANT[verdict], title=reason)
+    return stamp(VERDICT_LABELS[verdict], VERDICT_VARIANT[verdict], title=AUTO_TITLE + (": " + reason if reason else "")
+                 if verdict == "auto" else reason)
 
 
 def verdict_note(verdict: str, reason: str = "") -> Markup:

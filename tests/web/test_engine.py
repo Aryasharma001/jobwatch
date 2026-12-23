@@ -149,7 +149,8 @@ class AutoApplyTests(Base):
         self.assertEqual(self.apply.runs, [])
         self.assertEqual(res.strong, 1)   # still alerts
 
-    def test_stretch_is_never_auto_applied(self):
+    def test_stretch_is_never_auto_applied_in_scope_strong(self):
+        self.profile.auto_scope = "strong"
         res = self.cycle([mk_job(1, "Platform Engineer")])
         self.assertEqual((res.stretch, res.queued_apply), (1, 0))
 
@@ -489,7 +490,7 @@ class JourneyTests(Base):
             self.assertEqual(items[key]["fix_url"], "/profile#answers")
 
     def test_stages_from_welcome_to_applying(self):
-        p = Profile(max_apply_per_day=5)
+        p = Profile(max_apply_per_day=5, auto_scope="strong")
         j = engine.journey(self.store, p)
         self.assertEqual((j["stage"], j["profile_done"], j["sweep_done"], j["sweep_running"]), ("welcome", False, False, False))
         self.store.set_setting("welcome_seen", True)
@@ -505,10 +506,10 @@ class JourneyTests(Base):
         self.assertTrue(j["sweep_done"])
         self.assertEqual(j["counts"], {"strong": 1, "stretch": 1, "applyable_strong": 1, "total": 3})
         self.assertEqual((j["mode"], j["ready_to_apply"]), ("off", False))
-        zero = {"auto_submitted": 0, "filled_waiting": 0, "needs_you": 0, "alert_only": 0, "unconfirmed": 0, "total": 0,
+        zero = {"auto_submitted": 0, "by_you": 0, "filled_waiting": 0, "needs_you": 0, "alert_only": 0, "unconfirmed": 0, "total": 0,
                 "applying_now": 0, "waiting": 0}
         self.assertEqual(j["apply"], {"started": False, "queued": 0, "done_today": 0, "cap": 5, "remaining": 5, "stats": zero,
-                                      "applying_now": 0, "waiting": 0, "parallel": 3})
+                                      "applying_now": 0, "waiting": 0, "parallel": 10})
         self.assertIsNone(j["progress"])
         engine.set_auto_mode(p, "review")
         self.apply.answers = ready_answers(self.tmp)
@@ -594,7 +595,7 @@ class InitialApplyTests(Base):
         super().setUp()
         self.store.set_setting("company_cooldown_days", 0)     # every job here is Acme Corp; the cooldown has its own tests
         self.apply.answers = ready_answers(self.tmp)
-        self.profile = Profile(max_apply_per_day=10)
+        self.profile = Profile(max_apply_per_day=10, auto_scope="strong")
         engine.set_auto_mode(self.profile, "review")
         jobs = [mk_job(i, f"Backend Engineer {i}") for i in range(1, 6)]
         fits = [engine.matching().score(j, self.profile) for j in jobs]
@@ -710,13 +711,13 @@ class AutoStartTests(Base):
         engine.set_auto_mode(p, "auto")
         engine.save_profile(p)
         res = self.sweep(p)
-        self.assertEqual(res.queued_apply, 2)
-        self.assertEqual(len(self.apply.runs), 2)
+        self.assertEqual(res.queued_apply, 3)                      # scope "all": the stretch job too
+        self.assertEqual(len(self.apply.runs), 3)
         self.assertTrue(all(r["auto_submit"] for r in self.apply.runs))
         self.assertEqual([a for a in notify.alerts_since(0) if "STRONG" in a["title"]], [])   # first sweep is a baseline
         self.assertTrue(self.store.get_setting("initial_apply_started"))
         self.sweep(p)
-        self.assertEqual(len(self.apply.runs), 2)                  # never again
+        self.assertEqual(len(self.apply.runs), 3)                  # never again
 
     def test_review_mode_never_starts_by_itself(self):
         p = Profile()
@@ -738,7 +739,7 @@ class AutoStartTests(Base):
         self.assertFalse(self.store.get_setting("initial_apply_started", False))
         self.apply.answers = ready_answers(self.tmp)
         self.sweep(p)
-        self.assertEqual(len(self.apply.runs), 2)
+        self.assertEqual(len(self.apply.runs), 3)
 
     def test_stopped_sweep_does_not_start(self):
         p = Profile()
@@ -990,8 +991,8 @@ class WorkerOutcomeTests(Round3bBase):
         self.assertFalse(a[0]["loud"])
         self.assertIn("confirmation email", a[0]["message"])
         for i, st in [(2, "SUBMITTED"), (3, "FILLED"), (4, "NEEDS_HUMAN")]:
-            self.store.set_application(self.add_job(i, f"Backend Engineer {i}"), st)
-        self.assertEqual(engine.apply_stats(self.store), {"auto_submitted": 1, "filled_waiting": 1, "needs_you": 1,
+            self.store.set_application(self.add_job(i, f"Backend Engineer {i}"), st, "auto-submitted" if st == "SUBMITTED" else "")
+        self.assertEqual(engine.apply_stats(self.store), {"auto_submitted": 1, "by_you": 0, "filled_waiting": 1, "needs_you": 1,
                                                           "alert_only": 0, "unconfirmed": 1, "total": 4,
                                                           "applying_now": 0, "waiting": 0})
         self.assertEqual(engine.journey(self.store, Profile())["apply"]["stats"]["unconfirmed"], 1)
@@ -1001,8 +1002,8 @@ class PacingTests(Base):
     def test_defaults_save_and_validation(self):
         p = Profile(max_apply_per_day=10)
         engine.save_profile(p)
-        auto = {"apply_workers": 3, "apply_headless": 1, "strict_captcha": 0, "apply_job_timeout_s": 300}
-        self.assertEqual(engine.get_pacing(self.store), dict(auto, company_cooldown_days=7, apply_gap_min=20, apply_gap_max=60,
+        auto = {"apply_workers": 10, "apply_headless": 1, "strict_captcha": 0, "apply_job_timeout_s": 300}
+        self.assertEqual(engine.get_pacing(self.store), dict(auto, company_cooldown_days=7, apply_gap_min=5, apply_gap_max=15,
                                                              max_apply_per_day=10))
         got = engine.save_pacing(self.store, p, company_cooldown_days="3", apply_gap_min=0, apply_gap_max="90",
                                  max_apply_per_day=25)         # only the older keys: the Auto-mode settings keep their values
@@ -1010,7 +1011,7 @@ class PacingTests(Base):
         self.assertEqual((p.max_apply_per_day, engine.load_profile().max_apply_per_day), (25, 25))
         self.assertEqual(engine.get_pacing(self.store), got)
         for bad in ({"company_cooldown_days": 61}, {"apply_gap_max": 601}, {"apply_gap_min": 100}, {"max_apply_per_day": -1},
-                    {"max_apply_per_day": 201}, {"company_cooldown_days": "abc"}, {"apply_gap_min": 1.5}):
+                    {"max_apply_per_day": 10001}, {"company_cooldown_days": "abc"}, {"apply_gap_min": 1.5}):
             with self.assertRaises(ValueError, msg=bad):
                 engine.save_pacing(self.store, p, **bad)
         self.assertEqual(engine.get_pacing(self.store), got)          # nothing saved on error

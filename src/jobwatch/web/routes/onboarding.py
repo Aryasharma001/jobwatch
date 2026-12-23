@@ -64,7 +64,10 @@ def start_apply(app: Any, req: Req) -> Resp:
         return redirect("/start")
     queued = int(res.get("queued") or 0)
     if queued:
-        app.flash("Applying has started: %d queued. A browser window opens for each one; check it and click Submit." % queued, "ok")
+        how = ("Each one is submitted only when every required answer is known, never on a CAPTCHA."
+               if engine.auto_mode(engine.load_profile()) == "auto"
+               else "A browser window opens for each one; check it and click Submit.")
+        app.flash("Applying has started: %d queued. %s" % (queued, how), "ok")
     else:
         app.flash(str(res.get("reason") or "Nothing was queued."), "warn")
     return redirect("/start")

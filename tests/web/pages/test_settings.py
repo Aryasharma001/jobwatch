@@ -50,8 +50,8 @@ class SettingsScenarios(unittest.TestCase):
 
     def test_new_pacing_settings_with_engine_defaults(self):
         body = self.pages[("full", "/settings")][2]
-        self.assertIn('value="3"', control(body, "apply_workers"))
-        self.assertIn('min="1" max="6"', control(body, "apply_workers"))
+        self.assertIn('value="10"', control(body, "apply_workers"))
+        self.assertIn('min="1" max="10"', control(body, "apply_workers"))
         self.assertRegex(control(body, "apply_headless"), r'<option value="1" selected>On</option>')
         self.assertRegex(control(body, "strict_captcha"), r'<option value="0" selected>Off</option>')
         for text in ("Applications at the same time", "Run Auto applications in a hidden window",
@@ -96,8 +96,8 @@ class SettingsFlow(WebBase):
 
     def test_pacing_validation(self):
         before = engine.get_pacing(self.store)
-        self.post("/settings/pacing", {"apply_workers": "9"})
-        self.assertIn("between 1 and 6", self.page_flash())
+        self.post("/settings/pacing", {"apply_workers": "11"})
+        self.assertIn("between 1 and 10", self.page_flash())
         self.post("/settings/pacing", {"strict_captcha": "2"})
         self.assertIn("on (1) or off (0)", self.page_flash())
         self.post("/settings/pacing", {"apply_headless": "<b>"})
@@ -109,24 +109,24 @@ class SettingsFlow(WebBase):
         self.post("/settings/pacing", {"apply_workers": "", "apply_headless": "1"})     # blank keeps a value
         self.assertEqual(engine.get_pacing(self.store)["apply_workers"], before["apply_workers"])
 
-    def test_daily_cap_limit_is_200_on_profile_settings_and_engine(self):
+    def test_daily_cap_limit_is_10000_on_profile_settings_and_engine(self):
         self.assertEqual(engine.get_pacing(self.store)["max_apply_per_day"], engine.load_profile().max_apply_per_day)
-        self.assertIn('max="200"', control(self.get("/settings")[2], "max_apply_per_day"))
-        self.assertIn('max="200"', control(self.get("/profile")[2], "max_apply_per_day"))
+        self.assertIn('max="10000"', control(self.get("/settings")[2], "max_apply_per_day"))
+        self.assertIn('max="10000"', control(self.get("/profile")[2], "max_apply_per_day"))
         self.post("/profile", {"yoe": "3", "families": ["backend"], "locations": "Pune", "auto_mode": "off",
                                "max_apply_per_day": "150"})
         self.assertEqual(engine.load_profile().max_apply_per_day, 150)
         body = self.get("/settings")[2]
         tag = control(body, "max_apply_per_day")
         self.assertIn('value="150"', tag)
-        self.post("/settings/pacing", {"max_apply_per_day": "200"})        # the whole form still saves with the Profile value
-        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
-        self.post("/settings/pacing", {"max_apply_per_day": "201"})
-        self.assertIn("between 0 and 200", self.page_flash())
-        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
+        self.post("/settings/pacing", {"max_apply_per_day": "10000"})      # the whole form still saves with the Profile value
+        self.assertEqual(engine.load_profile().max_apply_per_day, 10000)
+        self.post("/settings/pacing", {"max_apply_per_day": "10001"})
+        self.assertIn("between 0 and 10000", self.page_flash())
+        self.assertEqual(engine.load_profile().max_apply_per_day, 10000)
         self.post("/profile", {"yoe": "3", "families": ["backend"], "locations": "Pune", "auto_mode": "off",
-                               "max_apply_per_day": "999"})
-        self.assertEqual(engine.load_profile().max_apply_per_day, 200)
+                               "max_apply_per_day": "99999"})
+        self.assertEqual(engine.load_profile().max_apply_per_day, 10000)
 
     def test_no_key_or_account_fields_anywhere(self):
         body = self.get("/settings")[2]

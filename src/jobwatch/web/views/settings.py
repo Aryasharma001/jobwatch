@@ -28,13 +28,13 @@ NEXT = "/settings"
 # (key, label, min, max, default, hint)
 PACING_NUMBERS: Sequence[Tuple[str, str, int, int, int, str]] = (
     ("company_cooldown_days", "Days to wait before applying to the same company again", 0, 60, 7, ""),
-    ("apply_gap_min", "Shortest pause between applications (seconds)", 0, 600, 20, ""),
-    ("apply_gap_max", "Longest pause between applications (seconds)", 0, 600, 60, ""),
+    ("apply_gap_min", "Shortest pause between applications (seconds)", 0, 600, 5, ""),
+    ("apply_gap_max", "Longest pause between applications (seconds)", 0, 600, 15, ""),
     ("apply_job_timeout_s", "Longest time one application may take (seconds)", 30, 3600, 300,
      "A single application that does not finish in this time is stopped and marked as an error."),
     ("max_apply_per_day", "Most applications per day", 0, MAX_APPLY_PER_DAY, 10, "The same daily cap as in your profile."),
-    ("apply_workers", "Applications at the same time", 1, 6, 3,
-     "Auto mode only, 1 to 6. Each runs in its own browser; 1 means one after another."))
+    ("apply_workers", "Applications at the same time", 1, 10, 10,
+     "Auto mode only, 1 to 10. Each runs in its own browser; 1 means one after another."))
 # (key, label, default, hint)
 PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
     ("apply_headless", "Run Auto applications in a hidden window", 1,

@@ -109,7 +109,9 @@ rules from `legacy/jobwatch_v2.py::classify` (level tables, YOE regex, India cit
 # sources/__init__.py
 def list_sources() -> dict[str, SourceInfo]             # name -> info(name, kind "ats"|"feed", applyable: bool, notes)
 def fetch_company(c: Company) -> list[Job]               # description may be None
-def get_description(job: Job) -> str                     # fetch+clean description for one job (cached by caller)
+def get_description(job: Job) -> str                     # fetch+clean description for one job (cached by caller); "" when the source has
+                                                         # none or cannot be reached; raises net.HttpError only for 429/403 (stop asking
+                                                         # this site) and 404/410 (the posting is gone)
 def detect(text: str) -> list[Company]                   # company name or careers/ATS URL -> working boards (probes live)
 def market_companies() -> list[Company]                  # verified registry (sources/data/companies.json), tier="market"
 def fetch_market_feeds(profile: Profile) -> list[Job]    # broad public aggregator feeds (not tied to one company)
@@ -150,12 +152,14 @@ def resolve(question, answers, company: str = "") -> Fill | None   # company: th
 #   (required -> missing, why "no option is a clear match"). See docs/AUTOFILL.md.
 # apply/options.py: polarity(text), question_negated(label), bare_yes_no(options), leads_yes_no(text), pick_bool(value, options,
 #   label), score(a, b), pick_text, band
-# apply/location.py: target(answers), queries(target), score(option, target), pick(options, target, remembered)
+# apply/location.py: target(answers), queries(target), score(option, target), pick(options, target, remembered),
+#   spellings(text, country=None) (the text, then the same with each other name places.py lists for its city:
+#   Bangalore/Bengaluru, Bombay/Mumbai, Gurgaon/Gurugram, ...), place_of(text) (that city as a target, or None)
 # apply/labels.py: split_name, common_tokens, from_name, example_placeholder, rationalise (plan and runner field labels)
 # apply/runner.py
 def run_apply(job, answers, *, auto_submit: bool, on_event=lambda level, msg: None, headless: bool=False) -> tuple[str, str]
-    # returns (APP_STATUS, note). Never submits when plan.missing. Uses Playwright with the user's Edge/Chrome (channel msedge ->
-    # chrome -> bundled). Waits (up to 15 min) for the human on CAPTCHA / emailed security code / unfillable fields, never bypasses.
+    # returns (APP_STATUS, note). Never submits when plan.missing. Uses Playwright with the user's Chrome (channel chrome ->
+    # bundled Chromium; never Edge). Waits (up to 15 min) for the human on CAPTCHA / emailed security code / unfillable fields, never bypasses.
 ```
 Reuse and harden `legacy/jobwatch_v2.py` (STD label rules, `pick_option`, decline-to-self-identify for EEO, `__skip__` rules, hidden
 latitude/longitude fields skipped, Greenhouse Location combobox, Ashby Boolean buttons, success/security-code detection).
@@ -278,8 +282,8 @@ def journey(store, profile) -> dict
 #  "ready_to_apply": bool,               # every checklist item ok and mode != "off"
 #  "apply": {"started": bool, "queued": int, "done_today": int, "cap": int}}
 def start_initial_apply(store, profile, *, limit: int | None = None) -> dict
-# -> {"queued": int, "reason": str}. Queues the best strong, applyable, not-yet-applied, not-dismissed jobs (score desc) scoring at
-# least `profile.auto_min_score`, up to the room in the apply queue (see "Apply queue model") and `limit`. `auto_submit` follows the profile
+# -> {"queued": int, "reason": str}. Queues the best applyable, not-yet-applied, not-dismissed jobs (score desc) in the profile's
+# scope (`profile.auto_scope`, see "Apply scope"), up to the room in the apply queue (see "Apply queue model") and `limit`. `auto_submit` follows the profile
 # mode ("auto" -> True, "review" -> False = fill and wait for the human). Refuses (queued 0 + reason) when mode == "off" or the
 # checklist is incomplete. Idempotent: never queues a job that already has an application row or is already queued. Sets settings
 # key "initial_apply_started".
@@ -385,10 +389,10 @@ Read `forms.py`, `resolver.py`, `runner.py`, `answers.py` and the existing fixtu
 * **Engine**: `apply_order_key(row)` = best fit score first, then the newest posting (the earlier `apply_rank` was removed); used by
   `start_initial_apply` and by the auto-apply of newly found jobs. Per-company cooldown (default 1
   application per company per 7 days, setting `company_cooldown_days`), de-duplication of the same job across boards (company +
-  normalised title + location), randomised gaps between applications (setting `apply_gap_seconds`, default 20-60 s), daily cap.
+  normalised title + location), randomised gaps between applications (settings `apply_gap_min` / `apply_gap_max`, default 5-15 s), daily cap.
   Preflight verdict stored per job; `alert` verdicts raise a loud "apply now" alert with the deep link, `assist` goes to Needs you
   with the reason (captcha / code / essay / unknown question). `journey()["apply"]` and a new `engine.apply_stats(store)` report
-  {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed}. Lead ingestion: `engine.add_leads(store, profile, blob)` uses
+  {auto_submitted, by_you, filled_waiting, needs_you, alert_only, unconfirmed}. Lead ingestion: `engine.add_leads(store, profile, blob)` uses
   `sources.parse_leads/resolve_lead`, stores the found jobs (scored, tier-aware) and returns per-lead results.
 * **Web**: "Add leads" box on Dashboard/Jobs (paste links or "Title at Company" lines from alert emails; explains why LinkedIn/Indeed
   pages are never fetched), bulk company import on Companies, Settings for pacing,
@@ -417,12 +421,30 @@ def import_companies(store, blob: str) -> list[dict]
     # bulk watchlist import: one dict per name: {"name", "status": "added"|"exists"|"not_found", "boards": ["greenhouse:acme", ...]}
     # using sources.resolve_company; adds Company(tier="watch").
 def apply_stats(store) -> dict
-    # {"auto_submitted": n, "filled_waiting": n, "needs_you": n, "alert_only": n, "unconfirmed": n, "total": n}
+    # {"auto_submitted": n, "by_you": n, "filled_waiting": n, "needs_you": n, "alert_only": n, "unconfirmed": n, "total": n}
     # from applications rows + per-job apply verdicts (alert_only counts strong/stretch jobs whose verdict is "alert" and that have no
-    # application row). journey()["apply"] additionally carries this dict under "stats".
-def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "max_apply_per_day": int}
+    # application row). auto_submitted: latest row SUBMITTED with a note jobwatch writes for a Submit it clicked itself
+    # (engine.submitted_by_jobwatch: "auto-submitted", "browser extension: ...", "submitted with LinkedIn Easy Apply"); by_you:
+    # every other SUBMITTED row ("finished by hand", "submitted by you", "marked as applied by you", ...). total is the sum of the
+    # seven. journey()["apply"] additionally carries this dict under "stats".
+def coverage(store, profile=None) -> list[dict]
+    # "Where your jobs went" on the dashboard: [{"key", "label", "count", "href", "extra"}] in engine.COVERAGE_ROWS order. Every job
+    # that is not tier "excluded" and not dismissed / applied_manually counts in exactly ONE row, the first that fits, so the
+    # counts add up: auto_submitted, by_you, unconfirmed, queued (QUEUED, also stalled), needs_you, filled, errors (ERROR,
+    # NO_BROWSER), skipped (SKIPPED and any other status) by the latest row; then, with no application status: undecided (other +
+    # needs_description, no description), filters (other and its first stored reason is a hard mismatch: it breaks your own
+    # location, level or role filters or has an excluded word; never applied to, in any scope), outside (not in the scope, or an
+    # exclude word), unfillable (verdict alert or a board
+    # jobwatch does not apply on; extra = the top 5 (site, count)), suppressed, cooldown, duplicate (the _Pacer rules in their order;
+    # with a cooldown only the best open job of a company is ready, the others wait for it) and ready. href "" when no list shows
+    # exactly those jobs. Store.coverage_counts (one GROUP BY over jobs) + Store.coverage_open_jobs for companies with an applied
+    # identity; cached COVERAGE_TTL_S (30 s) on engine.clock per (store object, scope arguments, applyable sources, company cooldown
+    # days); save_profile and save_pacing clear it. A job without a company name never cools down (_Pacer.take).
+def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 5, "apply_gap_max": 15, "max_apply_per_day": int, ...}
+def migrate_pacing(store) -> bool    # once (setting pacing_defaults_v2), at startup: stored apply_workers 3 -> 10 and a 20-60 s gap
+                                     # (both ends) -> 5-15 s; any other stored value stays. Never raises.
 def save_pacing(store, profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None, max_apply_per_day=None) -> dict
-    # validates (0..60 days, 0..600 s, min<=max, 0..200/day (models.MAX_APPLY_PER_DAY)), persists in store settings (+ profile.max_apply_per_day), returns the new dict
+    # validates (0..60 days, 0..600 s, min<=max, 0..10000/day (models.MAX_APPLY_PER_DAY)), persists in store settings (+ profile.max_apply_per_day), returns the new dict
 ```
 Engine behaviour: store the preflight verdict and reason per job in new jobs columns `apply_verdict`, `apply_reason` (schema v3 with a
 backward-compatible migration; rows expose both; `list_jobs(verdict="alert")` filter); compute verdicts at ingest for strong/stretch jobs
@@ -449,21 +471,47 @@ POST /settings/pacing      fields company_cooldown_days, apply_gap_min, apply_ga
 UI: Dashboard and Jobs get an "Add leads" box; Companies gets "Import many"; Settings gets a Pacing section; Needs you groups
 by category (captcha, code, essay, unknown question, other) with the reason text; Jobs cards show an apply-verdict badge
 (Auto / You click Submit / Apply yourself) with the reason as title text, `verdict` filter; Applications page shows UNCONFIRMED with
-"check the confirmation email or the employer's page"; a stats card ("what jobwatch did by itself") on Dashboard and /start using
+"check the confirmation email or the employer's page"; a stats card ("where your applications stand") on Dashboard and /start using
 `apply_stats`, with the honest split and no inflated wording.
 
 ## Auto mode: parallel unattended applying (engine + apply runner)
 Auto mode starts applying as soon as it is enabled (the web layer calls `kick_auto_apply` on profile save), after every market
 sweep and at the end of every watch cycle. Order everywhere: best fit score first, then the newest posting time (first_seen when
 unknown) (`engine.apply_order_key`); a job found later is placed by that order among the waiting ones, so a new 98 starts before a
-waiting 87. Only strong jobs scoring at least `profile.auto_min_score` (default 70, 40-100) are ever auto-applied ("new fitting jobs today" means new STRONG fits; stretch never). Submit is clicked only
+waiting 87. Which jobs are auto-applied is the profile's scope (see "Apply scope"). Submit is clicked only
 when every required question is answered and filled, never on a CAPTCHA.
+
+### Apply scope (`Profile.auto_scope`, models.AUTO_SCOPES, default "all")
+* `strong`: strong fits scoring at least `profile.auto_min_score` (the old behaviour); `stretch`: strong and stretch fits, no score
+  floor; `all`: every software job that passes your own location, level and role filters (strong, stretch and other fits whose
+  gaps are only soft ones), no score floor, best fit first. A missing or unknown value loads as "all".
+* A hard mismatch is a job that breaks one of the user's own filters: its stored reasons start with `excluded word '..'`,
+  `role family .. not in your targets (..)`, `location: ..` (also `location: remote only (you excluded remote)`),
+  `management role`, `internship/apprenticeship`, `too senior: ..`, `too junior: ..` or `asks N+ yrs, you have X`. Such a job is
+  tier other and is NEVER applied to automatically, in any scope (a job you start yourself, or answer in Needs you, is yours to decide).
+  The soft lookalikes (`asks N+ yrs (stretch for X)`, `internship, you have X yrs`, `location not stated`, `location ok: ..`,
+  `any location`, `remote`, `remote role`) are not hard. `matching.py` is the one source of truth: `hard_reason_gate(text)` ->
+  "excluded" | "role" | "location" | "seniority" | "", `has_hard_mismatch(reasons)` (hard reasons come first in `Fit.reasons`, so only the
+  first one is read) and `HARD_FIRST_REASON_LIKES` (the same list as SQL LIKE patterns on the first element of the stored JSON array).
+* One source of truth in engine.py: `auto_scope(profile)`, `auto_tiers(profile)`, `auto_floor(profile)` (auto_min_score only in
+  scope strong), `undecided(row)` (tier other, needs_description, no description: it waits for the description check; a
+  `Store.latest_applications` row says so in `no_description`), `hard_mismatch(row)` (a stored row's first reason, or a queue row's
+  `hard_mismatch` flag), `excluded_word(profile, title)` and
+  `auto_fit_block(profile, tier, score, pending=False, hard=False)` -> "tier" | "filters" | "undecided" | "score" | "".
+  Used by `Store.apply_candidates(tiers=, min_score=, exclude_words=)` / `count_apply_candidates` (the SQL never returns tier
+  excluded, an other job waiting for its description, nor an other job whose first reason is hard), `_kick`, `_may_auto_apply`,
+  `_released`, `requeue_answered` (own_fit: a filter-breaking job you answered goes out as origin "answered"), `unpark_answered`
+  (leaves it to you) and `guards._fit`.
+* In every scope: never tier excluded, never dismissed / applied_manually, never an exclude word in the title (guard code
+  `excluded_word`), never a job that breaks your location, level or role filters, never an undecided job, never an alert verdict;
+  assist verdicts go to Needs you in Auto mode; the company cooldown, cross-board duplicates, daily cap, retries and
+  best-fit-first order are unchanged.
 ```python
 # engine.py
 def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None = 2.0, limit: int | None = None) -> dict
     # -> {"queued": int, "reason": str, "started": bool}. Off -> refused (started False); checklist incomplete -> refused with the
     # missing items; Review -> queues to the visible assist lane (like start_initial_apply); Auto -> queues the best eligible waiting
-    # strong jobs (apply_candidates with a LIMIT, alert verdicts / company cooldown / cross-board duplicates skipped) best fit first
+    # jobs in the profile's scope (apply_candidates with a LIMIT, alert verdicts / company cooldown / cross-board duplicates skipped) best fit first
     # on the unattended lane, up to AUTO_QUEUE_CAP in flight, and nothing while Needs you holds NEEDS_QUEUE_CAP jobs; an "assist" verdict is recorded NEEDS_HUMAN at once without a worker. Bounded retry: a job whose
     # latest result is ERROR / NO_BROWSER is queued again at most APPLY_RETRIES (2) more times, RETRY_BACKOFF_S (10 min) apart;
     # NEEDS_HUMAN and SKIPPED never. Runs in a background thread and waits at most `wait` s (None = inline); started True = the
@@ -471,7 +519,7 @@ def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None
 def refill_queue(store, lane) -> dict  # the queue calls this when a lane ran dry: Auto refills unattended, Review refills assist
 def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button: kick_auto_apply inline -> {"queued", "reason"}
 # settings (get_pacing / save_pacing keywords; older callers that only send the first four keep working)
-#   apply_workers 1..6 (default 3): unattended applications at the same time
+#   apply_workers 1..10 (applyqueue.MAX_WORKERS, default 10): unattended applications at the same time
 #   apply_headless 0/1 (default 1): unattended runs use a headless browser
 #   strict_captcha 0/1 (default 0): 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one;
 #                                   0 = an invisible/score-based CAPTCHA that never shows a challenge does not block, a visible one always does
@@ -480,8 +528,10 @@ def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button:
 
 # applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
 APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui") -> bool
-    # origin "auto" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, a heap on apply_order_key (best fit
-    # first). Everything else -> ASSIST lane: one visible browser, FIFO, waits for the human. The two lanes never wait for each
+    # origin "auto" or "answered" + auto_submit -> UNATTENDED lane: pool of apply_workers threads, a heap on apply_order_key
+    # (best fit first). "answered" (a job you answered in Needs you that auto mode would not pick by itself) skips the fit and the
+    # company-cooldown re-check only: a profile exclude word in its title and a company you are not interested in still block it
+    # (guards.answered_block); the LinkedIn lane gets it as "auto". Everything else -> ASSIST lane: one visible browser, FIFO, waits for the human. The two lanes never wait for each
     # other. Random gap apply_gap_min..max per thread between its consecutive automatic applications.
     # Auto-refill: whenever a slot frees (a job ends) or request_refill(store) is called (dismiss / applied by hand), one
     # background pass calls engine.refill_queue.
@@ -492,6 +542,7 @@ APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane"
                    "vendor", "resume_at" (only while pausing between applications)}],
                    "lanes": {"unattended": {"running", "queued", "threads", "max_threads", "refilling", "cap", "hold"},
                              "assist": {"running", "queued"}}}
+APPLY.heal() -> int  # threads started for waiting jobs no thread is left to take (engine.apply_tick calls it every minute)
 APPLY.live_ids() -> set[int]; APPLY.lane_load(lane) -> int; APPLY.release_orphans(store, older_than_s) -> list[int];
 APPLY.request_refill(store)
 
@@ -535,19 +586,19 @@ APPLY.request_refill(store)
   run ends in a submit or in Needs you; in Review mode it is the FILLED row and counts. A final result gives the job's lease back.
   A queued job whose page the extension cannot open (`ext.queue.site_url`) leaves the queue and waits in Needs you.
 * `engine.browser_missing()`: Playwright is not importable, or none of the browsers `runner.launch_browser` starts is on disk:
-  Edge or Chrome where Playwright looks for its `msedge` / `chrome` channels (`engine._browser_paths()`: `/Applications/... .app`
-  on macOS, `/opt/microsoft/msedge/msedge` and `/opt/google/chrome/chrome` on Linux, `%LOCALAPPDATA%` / `%PROGRAMFILES%` /
-  `%PROGRAMFILES(X86)%` `\Microsoft\Edge\Application\msedge.exe` and `\Google\Chrome\Application\chrome.exe` on Windows), or a
+  Chrome where Playwright looks for its `chrome` channel (`engine._browser_paths()`: `/Applications/Google Chrome.app/...`
+  on macOS, `/opt/google/chrome/chrome` on Linux, `%LOCALAPPDATA%` / `%PROGRAMFILES%` /
+  `%PROGRAMFILES(X86)%` `\Google\Chrome\Application\chrome.exe` on Windows; Edge is never used, so a computer with only Edge has no browser for jobwatch), or a
   `chromium*` folder in Playwright's browsers folder (`PLAYWRIGHT_BROWSERS_PATH`, `0` = inside the package, else the per-OS
   `ms-playwright` cache). Filesystem only: nothing is launched or downloaded. `engine.playwright_installed()`: the package alone is
   importable. The dashboard's Applying block (`routes/dashboard.runner_notice`) says nothing while a browser is found or a paired
   extension with routing on was heard within `EXT_SILENT_S` (or the start grace runs); else "Filling forms needs Playwright, which
-  is not installed..." when the package is missing, or "Playwright is installed, but no Edge or Chrome was found on this
-  computer..." (install Edge or Chrome, `python -m playwright install chromium`, or pair the extension) when only the browser is.
+  is not installed..." when the package is missing, or "Playwright is installed, but no Chrome was found on this
+  computer..." (install Chrome, `python -m playwright install chromium`, or pair the extension) when only the browser is.
 * Release (`engine._released`, at the top of every queueing pass, so the minute tick picks them up): jobs whose latest row is
   NEEDS_HUMAN with `NO_RUNNER_NOTE`, `NO_RUNNER_PAGE_NOTE`, `ANSWERED_NOTE` or one of the silent / paused / access notes above, or
   NO_BROWSER with a note starting "Playwright is not installed", go back among the candidates (same eligibility as
-  `apply_candidates`; not dismissed or applied by hand, strong, applyable, at least `auto_min_score`; not an assist verdict in Auto
+  `apply_candidates`; not dismissed or applied by hand, in the profile's scope (`auto_fit_block`, `excluded_word`), applyable; not an assist verdict in Auto
   mode) once something can run them: a browser for jobwatch, or `ext_route` "ext". They pass the alert-verdict and
   `company_block` tests (their own row does not cool their company), not the Needs you cap, and keep the queue's room limit.
 * `engine.ext_health(store)` -> `{"state", "text", "banner"}`: `unpaired` "Not paired", `permission` "Extension needs site access for
@@ -568,13 +619,14 @@ APPLY.request_refill(store)
   `journey` all read it. A NEEDS_HUMAN row of a dismissed or hand-applied job is shown nowhere in the tracker.
 * **Order.** Best fit score first, then the newest posting (first_seen when unknown), then id, in SQL (`apply_candidates`,
   `score DESC, sort_date DESC, id DESC`) and in `engine.apply_order_key`. The per-company cooldown goes to the best-scoring role of a
-  company in a queueing pass. `Profile.auto_min_score` (default 70, 40-100; strong fits start at 70) is the lowest score applied to
-  automatically (`_may_auto_apply`, `apply_candidates(min_score=)`, the retry path).
+  company in a queueing pass. In scope "strong", `Profile.auto_min_score` (default 70, 40-100; strong fits start at 70) is the lowest
+  score applied to automatically (`engine.auto_floor`: `_may_auto_apply`, `apply_candidates(min_score=)`, the retry path).
 * **Sizes.** `AUTO_QUEUE_CAP = 50`: jobs waiting or running in the unattended lane (Review mode is also held to the daily cap, because
   its forms open one at a time in your browser). `NEEDS_QUEUE_CAP = 50`: at that many jobs in Needs you nothing more is queued. The
   daily cap is checked when a worker is about to take a job: over it the rows stay QUEUED and resume after midnight
-  (`lanes.unattended.hold`). A worker looks `LOOKAHEAD` entries deep for a job whose form vendor has fewer than `VENDOR_LIMIT` (2)
-  running. A slot freeing, a dismiss or "I applied" asks for a refill pass.
+  (`lanes.unattended.hold`: "daily cap reached (N of M applied today), resumes at midnight"; also `/api/status` `applying.hold`
+  and the dashboard's Applying panel, "Waiting: ..."). A worker looks `LOOKAHEAD` (30) entries deep for a job whose form vendor
+  has fewer than `VENDOR_LIMIT` (5) running. A slot freeing, a dismiss or "I applied" asks for a refill pass.
 * **Not interested.** `jobs.state = 'dismissed'` is the flag (shown as "Not interested"); `Store.reject_job(id, reason)` saves the state
   to come back to (`dismissed_from`) and the reason (`dismiss_reason`: wrong_role, wrong_location, wrong_seniority, company, other)
   and appends a NOT_INTERESTED application row when the latest row is not final (SUBMITTED, UNCONFIRMED, NOT_INTERESTED), so the job
@@ -650,6 +702,9 @@ def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, 
     # polls the suggestions up to PLACE_WAIT_MS, clicks only location.pick's unique winner (or the place_choices entry for this
     # host and query) and remembers a pick made among several (answers.remember_place); otherwise FillError naming why
     # ("several places match your city: add your region") -> NEEDS_HUMAN "missing: Location (City) (...) [unfilled field]".
+    # A location box without that context (Lever's `_fill_lever_location`, `pick_in_combobox(loose=True)`) types each
+    # location.spellings entry in turn; for a city listed under several names only location.pick's winner for that city
+    # counts ("Bangalore" -> "Bengaluru, Karnataka, India", never "Bengaluru Rural, ..."), else "option not found: ...".
     # Right before Submit, _empty_required(before_submit=True) reads every visible, enabled control marked `required` or
     # aria-required="true" (native input / select / textarea, role radiogroup / combobox / textbox / checkbox); one that is
     # empty, unchosen or unticked -> NEEDS_HUMAN "missing: ... [unfilled field]". Each required checkbox counts alone; radios
@@ -699,8 +754,21 @@ scored and stored; `merged` upgrades go through `Store.upgrade_job` (a longer de
 reports the stored job. Boards are ingested before feeds, so a feed copy folds into the ATS row. `CycleResult.duplicates`
 counts unseen postings recognised as stored (never in `new`), summary "N duplicates merged". A dedupe error keeps the group.
 Unusual titles (`matching.title_signal == "unknown"`, fit needs a description) are fetched from their own budget
-(`UNUSUAL_DESC_BUDGET` 40, setting `unusual_desc_budget` 0..200), also on a first scan; a market sweep spends the rest on stored
-rows still waiting (`Store.unusual_pending`, newest first). A stored row re-scored into strong/stretch alerts once (state new,
+(`UNUSUAL_DESC_BUDGET` 300, setting `unusual_desc_budget` 0..2000), also on a first scan; a market sweep spends the rest on stored
+rows still waiting for a description check (`Store.unusual_pending`, newest first: every row `engine.undecided` calls waiting,
+tier other + needs_description + no description + not dismissed, so a normal title with two soft gaps is drained too; it skips
+the sources stopped this cycle in the query, the jobs tried this cycle and the jobs not due again). New jobs whose fit needs a
+description spend `DESC_BUDGET` (150 per cycle); an empty answer never becomes a description (the job keeps its first fit).
+Description fetches go through `_fetch_descriptions`: a pool of `DESC_WORKERS` (6) fetches at once, at most
+`DESC_PER_SOURCE` (3) per source and one at a time for `DESC_ONE_AT_A_TIME` sources (workable); a source that answers HTTP
+429/403 (an exception with `.status`) or fails `DESC_FAILS_IN_A_ROW` (3) fetches in a row (an error or an empty description)
+gets no further fetch that cycle and its jobs are left untouched. A posting that answers 404/410 (`sources.get_description` raises
+the `net.HttpError`) is gone: it says nothing about its source and is no failure. Every job whose fetch ended without text is
+remembered in `Store.desc_retry` (in memory, job key -> `engine.clock` time, at most `DESC_RETRY_MAX` 50,000, oldest dropped first)
+and not asked again for `DESC_RETRY_GONE_S` (24 h, gone) or `DESC_RETRY_FAILED_S` (6 h, 5xx, timeout, empty, a source without
+descriptions); 429/403 are not remembered by job. Only the fetch runs on the pool: budgets, `unusual_tried`
+(a failed or empty fetch is not retried in the cycle), re-scoring and every store write happen on the calling thread;
+`_score_new` still scores and lists jobs in input order; should_stop is honoured between completions. A stored row re-scored into strong/stretch alerts once (state new,
 no application) and goes through `_may_auto_apply` / `_queue_auto`.
 ```python
 def unusual_status(store) -> dict             # {"pending": int, "fetched_last_sweep": int}; never raises
@@ -708,7 +776,7 @@ def resume_suggestions(store) -> dict         # {"has_resume": bool, "items": [{
                                               #   confidence, evidence, needs_confirmation}]}; resume_infer.pending_suggestions
 def accept_resume_suggestions(store, keys: list) -> str   # applies only those keys (never over a set value), saves answers,
                                               # returns a flash sentence without values; unknown keys noted; never raises
-# db.py: Store.unusual_pending(limit=None) -> list[dict], Store.count_unusual_pending() -> int
+# db.py: Store.unusual_pending(limit=None, *, skip_sources=(), skip_keys=()) -> list[dict], Store.count_unusual_pending() -> int
 ```
 The resume location (`ResumeFacts.city`, `region`, `postal_code`, `country`; answers keys `city`, `region`, `postal_code`,
 `country`, labelled "City", "State or region", "Postal code", "Country") is the candidate's own: a labelled line ("Location:",
@@ -788,7 +856,8 @@ for that city: it keeps those whose first comma part is the city and whose other
 keeps those whose other parts name the region, by name or by its state code (USPS, Canada Post, Australian and ISO 3166-2:IN
 codes, so "IL" matches "Illinois"). More than one left means no pick: "More than one place matches your city: add your state or
 region to your answers." without a region, "More than one place matches your city and region." with one. Never the first one.
-That context also carries `queries` (location.queries: the city, then "City, Region", then "City, Country") and, when a
+That context also carries `queries` (location.queries: the city, then "City, Region", then "City, Country", each in the
+profile's spelling first and then the city's other listed names) and, when a
 suggestion was chosen before on the page's host for one of them, `remembered: {query: option text}` (answers `place_choices`).
 The extension does not read `context.remembered` yet (`content/fill.js`) and never stores a pick it makes, so remembered
 picks are used and saved by the server runner only.
@@ -938,9 +1007,18 @@ extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every
 skipped for any question of this POST (it stays in Needs you, named in the flash), whose stored questions
 are all answered now goes to `engine.requeue_answered(store, [(job id, extra rules)])` under the queueing lock: kept when it is no
 longer NEEDS_HUMAN, not interested or applied by hand, applying is off, an assist verdict in Auto mode, or it needs extra rules and
-`ext_route` is "ext" (the extension only uses saved answers); else `_send` (caps, routing, guards at take time); with no room, or the
-extension's daily cap used up, NEEDS_HUMAN `ANSWERED_NOTE` "Your answers are saved: this job waits for room in the apply queue"
-(released by the next queueing pass). Jobs still missing something stay in Needs you with what is left. jobwatch never ticks a
+`ext_route` is "ext" (the extension only uses saved answers) and no direct send applies; SKIPPED with the reason (and a log event;
+never requeued again) when a profile exclude word is in its title or you are not interested in its company (`guards.answered_block`,
+for every origin); else `_send` (caps, routing, guards at take time; nothing for a job already in a lane or the extension's queue); with no room, or the extension's daily cap used up, NEEDS_HUMAN `ANSWERED_NOTE` "Your answers are saved: this job
+waits for room in the apply queue" (released by the next queueing pass; the route asks for one at once). The stored verdict is
+first refreshed by `engine.fresh_verdict`: the "N required question(s) need you" assist verdict a job got when it was parked is
+worked out again without a plan (also in `_send`, `_released` and `_needs_blocked`), so an answered job is not treated as one that
+needs a person. A form with a visible CAPTCHA checkbox and open questions stores "<checkbox text>; N required question(s) need you
+(...)", which that refresh leaves as assist: answering offers the visible window with the answer carried. Direct send (Auto mode, a board jobwatch applies on, a browser for jobwatch): a job auto mode would not pick by
+itself (outside the scope of Profile.auto_scope, or below auto_min_score in scope strong) goes to the unattended lane with origin "answered", and a strong job with answers for
+this run only goes there with origin "auto" when the queueing lock is busy or the extension would take it; neither needs room.
+`POST /needs-you/<id>` in Auto mode never opens the visible window for a job requeue_answered queued or set waiting; only a "kept"
+job (a person is needed, a duplicate, ...) goes to the assist lane. Jobs still missing something stay in Needs you with what is left. jobwatch never ticks a
 consent on its own: a consent answer comes only from this explicit answer, for the jobs listed.
 
 Profile, Remembered answers: each rule as its question in words (`rule_label`, the pattern for a hand-written one), its
@@ -1100,9 +1178,12 @@ store, the scorer or the network failed) never blocks.
    (state applied_manually), `already_applied` (latest row SUBMITTED or UNCONFIRMED). Nothing is recorded: the job has its final say.
 2. the fit, only for jobs the engine queued (`auto`; a job you sent yourself is yours to decide) and with a store: the stored row is scored
    again with the saved profile by the scorer queueing uses (`engine.refit`) and tested by the test queueing uses (`engine.auto_fit_block`).
-   Codes `location_mismatch`, `excluded_word`, `seniority_mismatch`, `role_mismatch` (the first reason of the fit names the gate; the
-   words come from `matching.score`), `tier_dropped` (only strong jobs are applied to automatically), `score_below_min`
-   (below `profile.auto_min_score`). Recorded as SKIPPED with the reason as the note.
+   Codes `location_mismatch`, `excluded_word`, `seniority_mismatch`, `role_mismatch` (a job that breaks your own location, level or
+   role filters in any scope: the first reason of the fit is a hard one, `matching.hard_reason_gate` names the gate, and the message
+   quotes it; `excluded_word` is also checked first by `engine.excluded_word` in every scope),
+   `tier_dropped` (outside the profile's scope: "no longer a strong match" in scope strong, "outside what you apply to
+   automatically" otherwise; or still waiting for a description check), `score_below_min` (scope strong only: below
+   `profile.auto_min_score`). Recorded as SKIPPED with the reason as the note.
 3. the company, same conditions: `company_suppressed` (SKIPPED) and `company_cooldown` (NEEDS_HUMAN: a person may still decide), from
    `engine.company_block`, which is `_Pacer.company_why_not` with the cooldown counting only OTHER jobs of the company whose latest row is
    SUBMITTED or UNCONFIRMED (the job's own queued row, or another job that merely waits, never cools it).
@@ -1139,7 +1220,8 @@ Store.set_outcome(job_id, outcome, note="") -> bool
 Store.count_no_reply(before, after="") -> int   # latest row SUBMITTED/UNCONFIRMED at or before `before` (and after `after`),
                                                # no outcome, not dismissed
 Store.latest_since(since) -> [{job_id, status, note, state}]     # jobs whose latest row was written at or after `since`
-# latest_applications rows also carry outcome, outcome_at
+# latest_applications rows also carry outcome, outcome_at, no_description (1: no description stored) and hard_mismatch (1: tier other
+# with a hard first reason)
 # outcomes.py (pure): followup_days(store) (setting followup_days, default 10, 0 = off, at most 90), cutoff(days, now),
 #   parse_followup_days(raw) (ValueError for anything but a whole number 0..90, also inf / nan), is_no_reply(row, cut),
 #   matches(row, key, cut), counts(rows, cut), summary_line(counts, followup_on), nudge_message(n, days)

@@ -28,7 +28,7 @@ class BrowserCheck(RoutingBase):
     def test_missing_without_the_playwright_package(self):
         self.assertTrue(self.check(spec=None))
 
-    def test_missing_with_the_package_but_no_edge_chrome_or_chromium_on_disk(self):
+    def test_missing_with_the_package_but_no_chrome_or_chromium_on_disk(self):
         cache = os.path.join(self.tmp, "browsers")
         os.makedirs(os.path.join(cache, "ffmpeg-1"))
         self.assertTrue(self.check(spec=self.spec(), paths=[os.path.join(self.tmp, "no-chrome")], cache=cache))
@@ -48,9 +48,18 @@ class BrowserCheck(RoutingBase):
         with mock.patch.object(sys, "platform", "darwin"):
             self.assertIn("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", engine._browser_paths())
         with mock.patch.object(sys, "platform", "linux"):
-            self.assertIn("/opt/microsoft/msedge/msedge", engine._browser_paths())
+            self.assertIn("/opt/google/chrome/chrome", engine._browser_paths())
         with mock.patch.object(sys, "platform", "win32"), mock.patch.dict(os.environ, {"PROGRAMFILES": "C:\\Program Files"}):
             self.assertTrue(any(p.endswith("chrome.exe") for p in engine._browser_paths()))
+
+    def test_edge_is_not_a_browser_for_jobwatch_on_any_operating_system(self):
+        env = {"LOCALAPPDATA": "C:\\Users\\x\\AppData\\Local", "PROGRAMFILES": "C:\\Program Files",
+               "PROGRAMFILES(X86)": "C:\\Program Files (x86)"}
+        for platform in ("darwin", "win32", "linux"):
+            with mock.patch.object(sys, "platform", platform), mock.patch.dict(os.environ, env):
+                found = engine._browser_paths()
+            self.assertTrue(any("chrome" in p.lower() for p in found), platform)
+            self.assertFalse([p for p in found if "edge" in p.lower() or "msedge" in p.lower()], platform)
 
 
 class NoRunner(RoutingBase):

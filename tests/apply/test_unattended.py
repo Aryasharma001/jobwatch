@@ -71,7 +71,7 @@ class UnattendedRunTests(RunnerBase):
         with mock.patch.object(runner, "_fill_all", side_effect=RuntimeError("boom")):
             self.assertEqual(self.run_it()[0], "ERROR")
         self.assert_throwaway_profile_removed()
-        self.prepare(fail_channels=("msedge", "chrome", None))
+        self.prepare(fail_channels=("chrome", None))
         self.assertEqual(self.run_it()[0], "NO_BROWSER")
         self.assert_throwaway_profile_removed()
 

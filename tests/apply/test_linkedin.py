@@ -467,6 +467,28 @@ class SecondReviewTests(RunBase):
         self.assertFalse(site.confirm_open)
 
 
+class PlaceSuggestionTests(unittest.TestCase):
+    def _fill(self, want, shown):
+        from jobwatch.apply.resolver import Fill
+        ctrl = mock.Mock()
+        ctrl.input_value.return_value = shown
+        dialog = mock.Mock()
+        dialog.locator.return_value.first = ctrl
+        entry = {"type": "text", "combo": True, "value": "", "key": "city"}
+        fill = Fill("City", "text", "city", want)
+        with mock.patch.object(runner, "pick_in_combobox") as pick:
+            li.fill_entry(mock.Mock(), dialog, entry, fill)
+        return pick
+
+    def test_the_other_spelling_of_the_city_is_accepted(self):
+        pick = self._fill("Bangalore", "Bengaluru, Karnataka, India")
+        pick.assert_called_once()
+
+    def test_another_city_is_refused(self):
+        with self.assertRaises(runner.FillError):
+            self._fill("Bangalore", "Pune, Maharashtra, India")
+
+
 class LabelTests(unittest.TestCase):
     class Dialog:
         def __init__(self, entries):

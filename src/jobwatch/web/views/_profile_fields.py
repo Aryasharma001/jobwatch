@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
-from ...models import AUTO_MIN_SCORE_DEFAULT, AUTO_MIN_SCORE_LIMITS, FAMILIES, MAX_APPLY_PER_DAY
+from ...models import (AUTO_MIN_SCORE_DEFAULT, AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES,
+                       MAX_APPLY_PER_DAY)
 from ..ui.components import (Choice, button, check, choices, csrf, domain_chips, empty, field, fieldset, form_actions, hidden,
                              path_check, post_form)
 from ..ui.context import Ctx
@@ -83,6 +84,10 @@ MODE_CHOICES = (
     Choice("review", "Review", "jobwatch fills the form in your browser and stops. You read it and click Submit."),
     Choice("auto", "Auto", "jobwatch fills and submits when every required question is answered, never on a CAPTCHA, "
                            "and runs several applications at once."))
+# Profile.auto_scope: (value, label), in models.AUTO_SCOPES order.
+SCOPE_CHOICES = (("strong", "Strong fits only"), ("stretch", "Strong and stretch fits"),
+                 ("all", "Every software job that passes your location, level and role filters, best fit first"))
+SCOPE_TEXT = dict(SCOPE_CHOICES)
 DOMAIN_MODES = (
     Choice("prefer", "Prefer", "Jobs from your industries rank higher. Nothing is ever hidden or demoted."),
     Choice("focus", "Focus", "A strong fit from a different industry is shown as a stretch. Jobs with no clear industry are not affected."),
@@ -115,6 +120,7 @@ class ProfileForm:
     mode: str = "off"
     max_apply_per_day: int = 10
     auto_min_score: int = 70
+    auto_scope: str = AUTO_SCOPE_DEFAULT
 
 
 @dataclass(frozen=True)
@@ -148,12 +154,13 @@ def profile_form(profile: Any, mode: str) -> ProfileForm:
         min_score = int(g("auto_min_score", AUTO_MIN_SCORE_DEFAULT))
     except (TypeError, ValueError):
         min_score = AUTO_MIN_SCORE_DEFAULT
+    scope = g("auto_scope", AUTO_SCOPE_DEFAULT)
     return ProfileForm(current_title=str(g("current_title", "") or ""), yoe=_num_text(g("yoe", 2.0)),
                        past_employers=_joined(g("past_employers")), families=tuple(str(f) for f in (g("families") or ())),
                        locations=_joined(g("locations")), allow_remote=bool(g("allow_remote", True)),
                        allow_intern=bool(g("allow_intern", False)), exclude_words=_joined(g("exclude_words")),
                        mode=mode if mode in MODES else "off", max_apply_per_day=cap,
-                       auto_min_score=min_score)
+                       auto_min_score=min_score, auto_scope=scope if scope in AUTO_SCOPES else AUTO_SCOPE_DEFAULT)
 
 
 def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
@@ -217,10 +224,14 @@ def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                     field("max_apply_per_day", "Most applications per day", vm.max_apply_per_day, kind="number", min="0",
                           max=str(MAX_APPLY_PER_DAY), step="1", hint="The daily cap. Pauses, parallel applications and the hidden window are "
                                                     "under Settings, Pacing."),
+                    field("auto_scope", "Which jobs to apply to automatically", vm.auto_scope, kind="select",
+                          choices=SCOPE_CHOICES,
+                          hint="The lowest fit score below counts only with Strong fits only; in every choice the company "
+                               "cooldown (days, under Settings, Pacing) still limits how many roles at one company are applied to."),
                     field("auto_min_score", "Lowest fit score to apply to automatically", vm.auto_min_score, kind="number",
                           min=str(AUTO_MIN_SCORE_LIMITS[0]), max=str(AUTO_MIN_SCORE_LIMITS[1]), step="1",
-                          hint="Jobs below this score are never applied to for you. Only strong fits (70 and up) are applied "
-                               "to automatically, so a value under 70 changes nothing; raise it to apply only to the best fits."),
+                          hint="With Strong fits only, jobs below this score are never applied to for you. Strong fits score 70 "
+                               "and up, so a value under 70 changes nothing; raise it to apply only to the best fits."),
                     lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 
 

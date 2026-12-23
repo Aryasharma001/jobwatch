@@ -1,6 +1,6 @@
 """Dashboard (/): briefing, needs-you strip, four stats with a sparkline, top fits, recent alerts, live status, applying state,
-the last 24 hours, applications with no reply yet, the funnel, what jobwatch did by itself, add leads and the job-board search
-buttons. Pure: view-model in, Markup out.
+the last 24 hours, applications with no reply yet, the funnel, where your jobs went, where your applications stand, add leads and
+the job-board search buttons. Pure: view-model in, Markup out.
 
 Hooks used (kit only): stat(count_key="needs_you") -> [data-count]; alert_feed -> ul[data-alert-feed]; sweep(variant="panel") ->
 a second [data-live] block (live.js updates every block); the top-fits wire is ol[data-keynav]; forms are form[data-enhance].
@@ -19,13 +19,16 @@ from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
 from ._ext import health_banner
+from ._profile_fields import SCOPE_TEXT
 from .jobs import JobRow, leads_box, wire_job
 
 MODE_TEXT = {"off": "Auto-apply is off: you start each application yourself with Assisted apply.",
              "review": "Auto-apply is in Review mode: jobwatch fills the form, you click Submit.",
              "auto": "Auto-apply is in Auto mode: jobwatch submits only when every required answer is known."}
 # (key in apply_stats, label, what it means, where to look). No percentages: only counts jobwatch can back.
-DID_ROWS = (("auto_submitted", "submitted by jobwatch", "every required answer was known and a confirmation was seen",
+DID_ROWS = (("auto_submitted", "submitted by jobwatch", "jobwatch clicked Submit itself: every required answer was known and a "
+             "confirmation was seen", "/applications?status=SUBMITTED"),
+            ("by_you", "submitted by you", "you finished the form yourself or marked the job applied",
              "/applications?status=SUBMITTED"),
             ("filled_waiting", "filled, waiting for your Submit click", "you read the form and click Submit",
              "/applications?status=FILLED"),
@@ -54,8 +57,21 @@ class ApplyState:
     cap: int = 0
     current: str = ""                 # label of the job being applied right now
     browser_missing: bool = False     # nothing here can fill forms: no browser for jobwatch and no extension heard from lately
-    playwright_found: bool = False    # with browser_missing: the package is there, but no Edge, Chrome or Chromium was found
+    playwright_found: bool = False    # with browser_missing: the package is there, but no Chrome or Chromium was found
     no_browser: int = 0               # applications that stopped with NO_BROWSER
+    hold: str = ""                    # why waiting jobs do not start (daily cap, vendor limit), "" when they do
+    idle: str = ""                    # what the last queueing pass said (why nothing was queued)
+    scope: str = ""                   # Profile.auto_scope ("" leaves the line out)
+
+
+@dataclass(frozen=True)
+class CoverageRow:
+    """One row of engine.coverage: every stored software job counts in exactly one row."""
+    key: str
+    label: str
+    count: int = 0
+    href: str = ""                    # "" when no list shows exactly these jobs
+    extra: Tuple[Tuple[str, int], ...] = ()     # the unfillable sites with the most jobs: (site, count)
 
 
 @dataclass(frozen=True)
@@ -114,6 +130,7 @@ class DashboardVM:
     day: Optional[DayView] = None     # None: the numbers could not be read, the block is left out
     followup_days: int = 0            # 0: the follow-up is off
     no_reply: int = 0                 # applications sent followup_days or more ago with nothing recorded
+    coverage: Optional[Tuple[CoverageRow, ...]] = None     # None: the numbers could not be read, the block is left out
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -206,24 +223,37 @@ def desc_line(q: QueueLine) -> Markup:
     return line
 
 
+def _sentence(text: str) -> str:
+    text = str(text or "").strip()
+    return text[:1].upper() + text[1:] + ("" if not text or text.endswith(".") else ".")
+
+
 def _applying(vm: DashboardVM) -> Markup:
     a = vm.apply
     line = tpl("Applying now: {a}, waiting: {w}.", a=fig(a.applying_now), w=fig(a.waiting))
     if a.mode == "auto" and a.parallel:
         line = line + Markup(" ") + tpl("Up to {p} at a time.", p=fig(a.parallel))
     today = tpl("Applied today: {d} of {c} (your daily cap).", d=fig(a.done_today), c=fig(a.cap))
+    scope = SCOPE_TEXT.get(a.scope, "")
     parts = [el("p", MODE_TEXT.get(a.mode, MODE_TEXT["off"]), class_="dash-apply__mode"),
+             el("p", "Applying to: ", scope, ".", class_="dash-apply__line") if scope else None,
              el("p", line, class_="dash-apply__line"), el("p", today, class_="dash-apply__line"),
              el("p", "Now: ", a.current, class_="dash-apply__now") if a.current else None]
+    said = vm.queues.status_line
+    hold = _sentence(a.hold)
+    if hold and a.waiting and hold != said:
+        parts.append(el("p", hold, class_="dash-apply__line muted"))
+    elif a.idle and not a.applying_now and not a.waiting and a.idle != said:
+        parts.append(el("p", a.idle, class_="dash-apply__line muted"))
     if a.browser_missing and a.playwright_found:
-        parts.append(notice(Markup("Playwright is installed, but no Edge or Chrome was found on this computer. Install Edge or "
+        parts.append(notice(Markup("Playwright is installed, but no Chrome was found on this computer. Install "
                                    "Chrome, or run ")
                             + el("code", "python -m playwright install chromium")
                             + Markup("; or pair the browser extension (Settings, Browser extension)."), "warn"))
     elif a.browser_missing:
         parts.append(notice(Markup("Filling forms needs Playwright, which is not installed on this computer. Run ")
-                            + el("code", "pip install playwright") + Markup("; jobwatch then drives your own Edge or Chrome "
-                                                                             "(if you have neither, also run ")
+                            + el("code", "pip install playwright") + Markup("; jobwatch then drives your own Chrome "
+                                                                             "(without Chrome, also run ")
                             + el("code", "python -m playwright install chromium") + Markup(")."), "warn"))
     if a.no_browser:
         parts.append(notice(tpl("{n} {what} because no browser was available. {link}.", n=str(a.no_browser),
@@ -281,10 +311,29 @@ def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
     got = dict(did)
     rows = [el("li", el("a", el("strong", str(int(got.get(k, 0) or 0))), " ", label, href=href, class_="did__link"),
                el("span", note, class_="did__note"), class_="did__row") for k, label, note, href in DID_ROWS]
-    return section("What jobwatch did by itself", el("ul", rows, class_="did"),
+    return section("Where your applications stand", el("ul", rows, class_="did"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
                            "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
                            "Apply in Settings.", class_="note"), id="stats-card")
+
+
+def _coverage(rows: Optional[Tuple[CoverageRow, ...]]) -> Markup:
+    """Where your jobs went: every stored software job you have not turned down counts in exactly one row."""
+    if rows is None:
+        return Markup("")
+    total = sum(r.count for r in rows)
+    ready = sum(r.count for r in rows if r.key == "ready")
+    head = tpl("{t} software {jobs} stored; {r} ready now and not queued yet.", t=fig(total),
+               jobs=_plural(total, "job", "jobs"), r=fig(ready, ready > 0))
+    items = []
+    for r in rows:
+        label = join([el("strong", str(r.count)), Markup(" "), r.label])
+        sites = (el("p", "Most of them on ", "; ".join("%s (%d)" % (s, n) for s, n in r.extra), ".", class_="note muted")
+                 if r.extra else None)
+        local = r.href.startswith("/") and not r.href.startswith("//")
+        items.append(el("li", el("a", label, href=r.href, class_="did__link") if local else el("span", label), sites,
+                        class_="did__row"))
+    return section("Where your jobs went", el("ul", items, class_="did"), id="dash-coverage", lede=head)
 
 
 def _portals(ps: Tuple[Portal, ...]) -> Markup:
@@ -307,7 +356,7 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     grid = el("div",
               el("div", _top(ctx, vm), alerts, class_="dash-main"),
               el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), _day(vm.day),
-                 _followup(vm), pipeline, _did(vm.did), class_="dash-side"),
+                 _followup(vm), pipeline, _coverage(vm.coverage), _did(vm.did), class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
     body = join([head, _setup(vm.setup), net, health_banner(vm.ext_health), _briefing(vm), _needs(vm), _stats(vm), grid, foot])

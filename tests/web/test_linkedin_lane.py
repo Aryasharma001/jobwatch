@@ -163,6 +163,7 @@ class AddLinkTests(LaneBase):
         self.assertEqual(row["app_status"], "SUBMITTED")
 
     def test_below_a_strong_fit_is_skipped_before_easy_apply_opens(self):
+        engine.update_profile(lambda p: setattr(p, "auto_scope", "strong"))
         self.on()
         self.use_site(lambda: F.FakeLinkedIn(steps=[F.REVIEW], job={"title": "Senior Staff Engineer", "company": "Initech",
                                                                    "location": "Pune", "description": "Lead."}))
@@ -1089,6 +1090,9 @@ class ThirdReviewLaneTests(LaneBase):
         self.lane._next_at = time.time() + 100
         self.lane.runner = lambda *a, **k: self.fail("opened while off")
         self.add()
+        deadline = time.time() + 5
+        while self.lane._queue and time.time() < deadline:
+            time.sleep(0.01)
         b = self.add("https://www.linkedin.com/jobs/view/2234567890/")["jobs"][0]["id"]
         li.save_settings(self.store, linkedin_apply="0")
         self.assertEqual(self.lane.skip_waiting(), 1)

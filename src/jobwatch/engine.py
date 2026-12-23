@@ -18,15 +18,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta
 from typing import Callable, List, Optional
+from urllib.parse import urlsplit
 
 from . import domains as _domains
 from . import notify as _notify
 from . import paths
 from . import posting_time
-from .models import AUTO_MIN_SCORE_LIMITS, FAMILIES, FINAL_APP_STATUSES, MAX_APPLY_PER_DAY, Profile
+from .models import (AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES, FINAL_APP_STATUSES, MAX_APPLY_PER_DAY,
+                     Profile)
 
 MAX_WORKERS = 6
-DESC_BUDGET = 40          # description fetches per cycle (polite)
+DESC_BUDGET = 150         # description fetches per cycle for new jobs (DESC_WORKERS at a time, per-source limits below)
 EMPTY_BOARD_MIN = 3       # a board that returns nothing while this many of its jobs are stored is reported
 ALERT_OS_LIMIT = 3        # at most this many OS popups per cycle, then one summary
 DOMAIN_MODES = ("prefer", "focus", "off")
@@ -35,15 +37,24 @@ MAP_SAMPLE_JOBS = 40      # jobs per company used to build the company domain ma
 MAP_SAMPLE_CHARS = 6000   # description characters per job used for it
 VERDICTS = ("auto", "assist", "alert")       # apply.runner.preflight verdicts
 LEAD_DESC_BUDGET = 10     # description fetches per add_leads call
-UNUSUAL_DESC_BUDGET = 40
-UNUSUAL_BUDGET_LIMITS = (0, 200)
+UNUSUAL_DESC_BUDGET = 300  # unusual-title description fetches per cycle (setting unusual_desc_budget)
+UNUSUAL_BUDGET_LIMITS = (0, 2000)
+DESC_WORKERS = 6           # description fetches in flight at once
+DESC_PER_SOURCE = 3        # ... from one source
+DESC_ONE_AT_A_TIME = frozenset({"workable"})     # sources that answer bursts with HTTP 429 (docs/SOURCES.md)
+DESC_FAILS_IN_A_ROW = 3    # a source failing this many fetches in a row, or answering 429/403 once, is left for the cycle
+DESC_GONE_STATUSES = (404, 410)   # the posting is gone: not a failure of its source
+DESC_RETRY_GONE_S = 24 * 3600     # a gone posting is not asked for its description again for this long
+DESC_RETRY_FAILED_S = 6 * 3600    # nor one whose fetch failed or came back empty (5xx, timeout, a source without descriptions)
+DESC_RETRY_MAX = 50_000           # jobs remembered for that; the oldest are forgotten first
 UNUSUAL_LAST_KEY = "unusual_last"
 MAX_IMPORT_NAMES = 200
 LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold jobs added from pasted leads (not baselined)
 # apply_workers: parallel unattended applications (Auto mode); apply_headless: those run in a headless browser;
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
-PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 20, "apply_gap_max": 60, "apply_workers": 3, "apply_headless": 1,
+PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 5, "apply_gap_max": 15, "apply_workers": 10, "apply_headless": 1,
                    "strict_captcha": 0, "apply_job_timeout_s": 300}
+PACING_MIGRATION_KEY = "pacing_defaults_v2"   # settings: the old defaults (3 at a time, 20-60 s gap) were moved to the new ones
 ORPHAN_GRACE_S = 15 * 60          # a QUEUED row nothing works on is released as ERROR once it is this old (0 at startup)
 RECOVER_ORPHANS = True            # the command-line one-shot run turns this off: another process may own the queued rows
 CANDIDATE_WINDOW = 200            # best-fit candidates one queueing pass looks at (cooldown and duplicates thin them out)
@@ -120,6 +131,8 @@ def load_profile() -> Profile:
             continue
     if p.domain_mode not in DOMAIN_MODES:
         p.domain_mode = "prefer"
+    if p.auto_scope not in AUTO_SCOPES:
+        p.auto_scope = AUTO_SCOPE_DEFAULT
     p.domains = list(dict.fromkeys(d for d in p.domains if d in _domains.DOMAINS))
     p.past_employers = list(dict.fromkeys(e.strip() for e in p.past_employers if e.strip()))
     return p
@@ -140,6 +153,7 @@ def save_profile(p: Profile) -> None:
                 tmp.unlink()
             except OSError:
                 pass
+    _coverage_cache.clear()
 
 
 def update_profile(change: Callable[[Profile], None]) -> None:
@@ -193,6 +207,7 @@ def rescore_async(store, profile: Profile) -> threading.Thread:
             try:
                 score = _scorer(profile, company_domain_map(store))
                 n = store.rescore_all(score)
+                _coverage_cache.clear()
                 store.log_event("info", f"profile changed: re-scored {n} job(s)")
             except Exception as e:
                 try:
@@ -357,8 +372,9 @@ def _emitter(store, on_event: Optional[Callable], secrets=()) -> Callable:
 
 # ----------------------------------------------------------------------------------------- apply worker
 # The two-lane apply queue (unattended pool for Auto mode, one visible assist lane) lives in applyqueue.py; re-exported here.
-from .applyqueue import (APPLY, ASSIST, AUTO_QUEUE_CAP, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S, NEEDS_QUEUE_CAP,  # noqa: E402,F401
-                         UNATTENDED, ApplyWorker, unattended_block)
+from .applyqueue import (APPLY, ASSIST, AUTO_QUEUE_CAP, JOB_TIMEOUT_LIMITS, JOB_TIMEOUT_S,  # noqa: E402,F401
+                         MAX_WORKERS as APPLY_MAX_WORKERS, NEEDS_QUEUE_CAP, UNATTENDED, ApplyWorker, unattended_block)
+from . import guards as _guards  # noqa: E402
 from .ext import guard as _ext_guard  # noqa: E402
 from .ext import health as _ext_health  # noqa: E402
 from .ext import pairing as _ext_pairing  # noqa: E402
@@ -377,6 +393,27 @@ def _preflight(api, job, plan=None) -> tuple:
     except Exception:
         return "", ""
     return (verdict, str(why or "")) if verdict in VERDICTS else ("", "")
+
+
+_PARKED_VERDICT_RE = re.compile(r"^\d+ required question\(s\) need you\b")   # apply.runner.preflight: questions, no visible checkbox
+
+
+def fresh_verdict(store, row: dict) -> dict:
+    """A job parked for questions keeps the "assist" verdict its plan had then ("N required question(s) need you ..."), also once
+    they are answered. That verdict is worked out again without a plan (pure, no network), so the job is judged by its site as
+    it is now; every other verdict stays (a visible CAPTCHA checkbox, an assist-only or alert site). Updates `row` and the
+    store; returns `row`. Never raises."""
+    try:
+        if row.get("apply_verdict") != "assist" or not _PARKED_VERDICT_RE.match(str(row.get("apply_reason") or "")):
+            return row
+        jid = int(row["id"])
+        v, why = _preflight(apply_api(), store.get_job(jid) or row)
+        if v and (v, why) != ("assist", str(row.get("apply_reason") or "")):
+            store.set_verdict(jid, v, why)
+            row["apply_verdict"], row["apply_reason"] = v, why
+    except Exception:
+        pass
+    return row
 
 
 def _plan_categories(plan, missing) -> List[str]:
@@ -455,11 +492,13 @@ class _Ctx:
         self.fetched_ok = 0
         self.api = None
         self.pacer: Optional[_Pacer] = None
-        self.auto_rows: List[dict] = []     # new strong jobs cleared for auto-apply; queued in apply_order_key order at the end
+        self.auto_rows: List[dict] = []     # new jobs cleared for auto-apply; queued in apply_order_key order at the end
         self.ident: Optional[dict] = None
         self.unusual_budget = _unusual_budget(store)
         self.unusual_fetched = 0
         self.unusual_tried: set = set()
+        self.desc_fails: dict = {}          # source -> description fetches failed in a row
+        self.desc_blocked: set = set()      # sources left alone for the rest of the cycle (_fetch_descriptions)
         self.empty_names: List[str] = []
         self.alerted: set = set()
 
@@ -581,11 +620,41 @@ def daily_cap(store=None) -> int:
         return Profile().max_apply_per_day
 
 
-def daily_cap_reached(store, running: int = 0) -> bool:
-    """True when today's finished applications plus the `running` ones already counted on this cap reach the daily cap. Never
-    raises, and never takes a lock of the apply queue (the queue calls it while holding its own)."""
+SENT_STATUSES = ("SUBMITTED", "UNCONFIRMED")
+FILLED_OR_SENT = ("FILLED",) + SENT_STATUSES
+CAP_TEXT = ("Daily limit reached: {done} of {cap} applications today. jobwatch carries on at midnight, or raise Applications per "
+            "day in your profile.")
+
+
+def cap_statuses(profile: Optional[Profile] = None) -> tuple:
+    """The application statuses the daily cap counts: in Auto mode only applications that went out (SUBMITTED, UNCONFIRMED); in
+    Review mode also the forms filled for you (FILLED), because there the cap limits the forms opened for a person."""
     try:
-        return int(store.applications_today()) + max(0, int(running)) >= daily_cap(store)
+        if profile is None:
+            profile = load_profile() if profile_exists() else Profile()
+        return SENT_STATUSES if auto_mode(profile) == "auto" else FILLED_OR_SENT
+    except Exception:
+        return FILLED_OR_SENT
+
+
+def applied_today(store, profile: Optional[Profile] = None) -> int:
+    """Today's applications as the daily cap counts them (cap_statuses). The one count behind the cap and "Applied today"."""
+    return int(store.applications_today(cap_statuses(profile)))
+
+
+def cap_reason(store) -> str:
+    """CAP_TEXT with today's numbers. Never raises."""
+    try:
+        return CAP_TEXT.format(done=applied_today(store), cap=daily_cap(store))
+    except Exception:
+        return "Daily limit reached. jobwatch carries on at midnight, or raise Applications per day in your profile."
+
+
+def daily_cap_reached(store, running: int = 0) -> bool:
+    """True when today's applications (applied_today) plus the `running` ones already counted on this cap reach the daily cap.
+    Never raises, and never takes a lock of the apply queue (the queue calls it while holding its own)."""
+    try:
+        return applied_today(store) + max(0, int(running)) >= daily_cap(store)
     except Exception:
         return False
 
@@ -598,7 +667,7 @@ def _room(store, profile: Profile, planned: int = 0) -> int:
     if auto_mode(profile) == "auto":
         return AUTO_QUEUE_CAP - APPLY.lane_load(UNATTENDED) - waiting - planned
     try:
-        done = int(store.applications_today())
+        done = applied_today(store, profile)
     except Exception:
         done = 0
     return min(AUTO_QUEUE_CAP, int(profile.max_apply_per_day) - done) - APPLY.pending() - waiting - planned
@@ -611,12 +680,64 @@ def _needs_count(store) -> int:
         return 0
 
 
-def auto_fit_block(profile: Profile, tier, score) -> str:
-    """Why a job of this fit is not applied to automatically: "tier" (only strong ones are) or "score" (below the profile's
-    auto_min_score); "" when it may be. The one test of queueing time (_may_auto_apply) and of submit time (guards.recheck)."""
-    if tier != "strong":
+AUTO_TIERS = {"strong": ("strong",), "stretch": ("strong", "stretch"), "all": ("strong", "stretch", "other")}
+
+
+def auto_scope(profile: Profile) -> str:
+    """Which jobs auto mode applies to (Profile.auto_scope, one of models.AUTO_SCOPES; anything else is the default)."""
+    s = getattr(profile, "auto_scope", AUTO_SCOPE_DEFAULT)
+    return s if s in AUTO_SCOPES else AUTO_SCOPE_DEFAULT
+
+
+def auto_tiers(profile: Profile) -> tuple:
+    """The fit tiers auto mode applies to in the profile's scope. Never "excluded" (not a software engineering role)."""
+    return AUTO_TIERS[auto_scope(profile)]
+
+
+def auto_floor(profile: Profile) -> int:
+    """The lowest fit score auto mode applies to: auto_min_score in scope "strong", no floor in the others."""
+    return min_score(profile) if auto_scope(profile) == "strong" else 0
+
+
+def undecided(row: dict) -> bool:
+    """An "other" job the scorer cannot decide without its description (an unusual title, or two soft gaps) and whose
+    description is not fetched yet: it waits for the description check. `row`: a stored job, or a Store.latest_applications row
+    (which says so in `no_description`, instead of carrying the description)."""
+    no_description = bool(row["no_description"]) if "no_description" in row else row.get("description") is None
+    return row.get("tier") == "other" and bool(row.get("needs_description")) and no_description
+
+
+def hard_mismatch(row: dict) -> bool:
+    """An "other" job that breaks one of the user's own filters (location, level, role, excluded word: its first reason is a
+    hard one, see matching.has_hard_mismatch). `row`: a stored job, or a Store.latest_applications row (`hard_mismatch`)."""
+    if "hard_mismatch" in row:
+        return bool(row["hard_mismatch"])
+    from .matching import has_hard_mismatch
+    return row.get("tier") == "other" and has_hard_mismatch(row.get("reasons"))
+
+
+def excluded_word(profile: Profile, title) -> str:
+    """The first of the profile's exclude_words found in `title` (case-insensitive, as matching.score checks it), else ""."""
+    t = str(title or "").lower()
+    for w in getattr(profile, "exclude_words", None) or []:
+        if w and str(w).lower() in t:
+            return str(w)
+    return ""
+
+
+def auto_fit_block(profile: Profile, tier, score, pending: bool = False, hard: bool = False) -> str:
+    """Why a job of this fit is not applied to automatically: "tier" (outside the profile's scope, auto_tiers), "filters"
+    (`hard`: it breaks the user's own location, level or role filters, see hard_mismatch: in no scope), "undecided" (`pending`:
+    the job waits for its description check, see undecided) or "score" (scope "strong" only: below the profile's auto_min_score);
+    "" when it may be. The one test of queueing time (apply candidates, _may_auto_apply) and of submit time (guards.recheck).
+    The exclude words are checked by excluded_word."""
+    if tier not in auto_tiers(profile):
         return "tier"
-    return "score" if _num(score) < min_score(profile) else ""
+    if hard:
+        return "filters"
+    if pending:
+        return "undecided"
+    return "score" if _num(score) < auto_floor(profile) else ""
 
 
 def refit(store, profile: Profile, row: dict):
@@ -631,13 +752,14 @@ def company_block(store, row: dict) -> str:
 
 
 def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
-    """New strong job scoring at least auto_min_score on an applyable board, in Review/Auto mode, not alert-only, not cooling
-    down, not a duplicate, and with room in the apply queue (counting what this cycle already cleared). Reserves the
-    company/identity when it says yes."""
+    """New job in the profile's scope (auto_fit_block) on an applyable board, without an excluded word in its title, in
+    Review/Auto mode, not alert-only, not cooling down, not a duplicate, and with room in the apply queue (counting what this
+    cycle already cleared). Reserves the company/identity when it says yes."""
     p = ctx.profile
     if not p.auto_apply or not ctx.applyable(row.get("source", "")):
         return False
-    if auto_fit_block(p, row.get("tier"), row.get("score")):
+    if auto_fit_block(p, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)) \
+            or excluded_word(p, row.get("title")):
         return False
     try:
         if ctx.pacer is None:
@@ -654,8 +776,11 @@ def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
 def _needs_blocked(mode: str, row: dict, held: int, store=None) -> bool:
     """Needs you holds its limit and this job would add to it: every job in Review mode, only assist-verdict jobs in Auto mode
     (the others are submitted without a person, so a full Needs you never holds them back) and jobs nothing can run."""
-    return held >= NEEDS_QUEUE_CAP and (mode != "auto" or row.get("apply_verdict") == "assist"
-                                        or (store is not None and bool(_no_runner_note(store, row))))
+    if held < NEEDS_QUEUE_CAP:
+        return False
+    if store is not None:
+        fresh_verdict(store, row)
+    return mode != "auto" or row.get("apply_verdict") == "assist" or (store is not None and bool(_no_runner_note(store, row)))
 
 
 NO_RUNNER_NOTE = "Pair the browser extension (Settings, Browser extension) or install Playwright"
@@ -675,17 +800,18 @@ def _no_runner_note(store, row: dict) -> str:
     return NO_RUNNER_PAGE_NOTE if paired else NO_RUNNER_NOTE
 
 
-def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, priority: bool = False) -> str:
+def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, priority: bool = False, origin: str = "auto") -> str:
     """One cleared job -> "queued" (apply queue), "needs" (Auto mode, assist verdict, or nothing on this computer can run it:
-    recorded for a person, no worker spent) or "" (already queued, or waiting in the extension's queue where the server's browser
-    must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones).
+    recorded for a person, no worker spent) or "" (already queued or running in the apply queue, or waiting in the extension's
+    queue where the server's browser must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones).
     `priority`: a job you just answered: it starts before the waiting ones, without the pause between applications, in one of the
-    places the apply queue keeps for answered jobs."""
+    places the apply queue keeps for answered jobs. `origin`: the apply queue's origin for the run ("auto", or "answered")."""
     try:
-        if row["id"] in _ext_queue.list(store):
+        if row["id"] in _ext_queue.list(store) or row["id"] in APPLY.live_ids():
             return ""
     except Exception:
         pass
+    fresh_verdict(store, row)
     if mode == "auto" and row.get("apply_verdict") == "assist":
         note = unattended_block(None, "assist", str(row.get("apply_reason") or ""), False)
         try:
@@ -714,7 +840,7 @@ def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, prior
             return ""
         return "needs"
     extra = {"extra_rules": list(extra_rules)} if extra_rules else {}
-    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin="auto", priority=priority,
+    return "queued" if APPLY.submit(store, row["id"], auto_submit=(mode == "auto"), origin=origin, priority=priority,
                                     **extra) else ""
 
 
@@ -875,10 +1001,12 @@ def ext_refill(store) -> None:
 
 
 def apply_tick(store) -> None:
-    """The scheduler's minute tick: while applying is on and today's cap is not used up, ask for a queueing pass, so a lane that
-    ran dry (a retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass
-    already running makes this a no-op. Never raises."""
+    """The scheduler's minute tick: first the apply queue gets workers again if jobs wait and none is left to take them
+    (APPLY.heal); then, while applying is on and today's cap is not used up, ask for a queueing pass, so a lane that ran dry (a
+    retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass already
+    running makes the second step a no-op. Never raises."""
     try:
+        APPLY.heal()
         profile = load_profile() if profile_exists() else Profile()
         if auto_mode(profile) == "off" or _kick_lock.locked() or daily_cap_reached(store):
             return
@@ -886,6 +1014,30 @@ def apply_tick(store) -> None:
         kick_auto_apply(store, profile, reason="periodic check", wait=0)
     except Exception:
         pass
+
+
+def migrate_pacing(store) -> bool:
+    """Once per jobwatch home (PACING_MIGRATION_KEY): stored pacing still at the old defaults moves to the new ones, apply_workers
+    3 -> 10 and a 20-60 s gap (both ends) -> 5-15 s. A value you chose yourself stays. -> True when it ran now. Never raises."""
+    try:
+        if store.get_setting(PACING_MIGRATION_KEY, False):
+            return False
+
+        def stored(k):
+            try:
+                return int(store.get_setting(k, None))
+            except (TypeError, ValueError):
+                return None
+
+        if stored("apply_workers") == 3:
+            store.set_setting("apply_workers", 10)
+        if stored("apply_gap_min") == 20 and stored("apply_gap_max") == 60:
+            store.set_setting("apply_gap_min", 5)
+            store.set_setting("apply_gap_max", 15)
+        store.set_setting(PACING_MIGRATION_KEY, True)
+        return True
+    except Exception:
+        return False
 
 
 def ext_startup(store) -> None:
@@ -900,7 +1052,7 @@ def ext_startup(store) -> None:
 
 def _needs_notice(store, n: int) -> None:
     if n:
-        _notify.notify("Needs you", f"{n} strong match(es) need you to finish the form.", True, "Jobs need you.",
+        _notify.notify("Needs you", f"{n} job(s) need you to finish the form.", True, "Jobs need you.",
                        link="/needs-you", kind="needs")
         try:
             store.log_event("info", f"auto apply: {n} job(s) left for you (the form needs a person)")
@@ -909,7 +1061,7 @@ def _needs_notice(store, n: int) -> None:
 
 
 def _queue_auto(ctx: _Ctx) -> None:
-    """Send the cleared new strong jobs to the apply queue, best fit first (apply_order_key), while the queue has room and Needs
+    """Send the cleared new jobs to the apply queue, best fit first (apply_order_key), while the queue has room and Needs
     you is not full; the queue places them by the same order among the waiting ones. Serialised with kick_auto_apply so two
     queueing passes never both fill the same room."""
     rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_order_key), []
@@ -966,43 +1118,158 @@ def _unusual_title(job) -> bool:
         return False
 
 
-def _unusual_fetch(ctx: _Ctx, job) -> str:
-    """One description fetch from the unusual-title budget; '' when it failed or came back empty."""
+_desc_retry_lock = threading.Lock()
+
+
+def _desc_retry_later(store, key: str, seconds: float) -> None:
+    """Do not ask for the description of job `key` again for `seconds`: Store.desc_retry (job key -> clock() time, oldest
+    first, at most DESC_RETRY_MAX of them) is that memory, one per database."""
+    waits = getattr(store, "desc_retry", None)
+    if not isinstance(waits, dict):
+        return
+    with _desc_retry_lock:
+        waits.pop(key, None)
+        waits[key] = clock() + seconds
+        while len(waits) > DESC_RETRY_MAX:
+            del waits[next(iter(waits))]
+
+
+def _desc_retry_keys(store) -> set:
+    """The keys of the jobs whose description is not asked for yet (see _desc_retry_later); the expired ones are forgotten."""
+    waits = getattr(store, "desc_retry", None)
+    if not isinstance(waits, dict):
+        return set()
+    now = clock()
+    with _desc_retry_lock:
+        for k in [k for k, t in waits.items() if t <= now]:
+            del waits[k]
+        return set(waits)
+
+
+def _gone(err) -> bool:
+    return getattr(err, "status", None) in DESC_GONE_STATUSES
+
+
+def _description_of(src, job) -> tuple:
+    """(description, None) or (None, the error): the only part of a description fetch that runs on a pool thread."""
+    try:
+        return src.get_description(job), None
+    except Exception as e:
+        return None, e
+
+
+def _fetch_descriptions(ctx: _Ctx, jobs: list, start: Callable, done: Callable, should_stop: Optional[Callable] = None) -> None:
+    """Fetch the descriptions of `jobs` on a small pool; done(job, text, error) gets each one on the calling thread as it
+    arrives. Jobs are started in order, start(job) (calling thread, just before the fetch) spends the budget or refuses; at
+    most DESC_WORKERS fetches run at once, DESC_PER_SOURCE per source, one for DESC_ONE_AT_A_TIME sources. A source that
+    answers HTTP 429/403, or fails DESC_FAILS_IN_A_ROW fetches in a row, gets no further fetch this cycle (its jobs are left
+    as they are); a posting that answers 404/410 is gone, which says nothing about its source. A job whose fetch ended without
+    text is not asked again for DESC_RETRY_GONE_S (gone) or DESC_RETRY_FAILED_S. should_stop ends it between completions;
+    fetches still running then are dropped unread."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+    waiting = [j for j in jobs if j.source not in ctx.desc_blocked]
+    if not waiting:
+        return
+    src = sources()
+    running: dict = {}
+    per: dict = {}
+    ex = ThreadPoolExecutor(max_workers=DESC_WORKERS)
+    try:
+        while True:
+            i = 0
+            while i < len(waiting) and len(running) < DESC_WORKERS and not (should_stop and should_stop()):
+                j = waiting[i]
+                if j.source in ctx.desc_blocked:
+                    waiting.pop(i)
+                elif per.get(j.source, 0) >= (1 if j.source in DESC_ONE_AT_A_TIME else DESC_PER_SOURCE):
+                    i += 1
+                elif start(waiting.pop(i)):
+                    per[j.source] = per.get(j.source, 0) + 1
+                    running[ex.submit(_description_of, src, j)] = j
+            if not running or (should_stop and should_stop()):
+                return
+            finished, _ = wait(list(running), timeout=0.2, return_when=FIRST_COMPLETED)
+            for fut in [f for f in running if f in finished]:
+                if should_stop and should_stop():
+                    return
+                j = running.pop(fut)
+                per[j.source] -= 1
+                text, err = fut.result()
+                status = getattr(err, "status", None)
+                fails = ctx.desc_fails.get(j.source, 0)
+                n = fails if _gone(err) else (0 if text else fails + 1)
+                ctx.desc_fails[j.source] = n
+                if not text and status != 429:
+                    _desc_retry_later(ctx.store, j.key, DESC_RETRY_GONE_S if _gone(err) else DESC_RETRY_FAILED_S)
+                if (status in (429, 403) or n >= DESC_FAILS_IN_A_ROW) and j.source not in ctx.desc_blocked:
+                    ctx.desc_blocked.add(j.source)
+                    why = f"HTTP {status}" if status in (429, 403) else f"{n} failures in a row"
+                    ctx.emit("warn", f"description fetches from {j.source} stopped for this cycle ({why})")
+                done(j, text, err)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def _unusual_start(ctx: _Ctx, job) -> bool:
+    """Spend one unusual-title budget fetch; False when none is left."""
+    if ctx.unusual_budget <= 0:
+        return False
     ctx.unusual_budget -= 1
     ctx.unusual_fetched += 1
-    try:
-        text = sources().get_description(job) or ""
-    except Exception as e:
-        ctx.emit("warn", f"description fetch failed for {job.company}: {type(e).__name__}")
-        text = ""
+    return True
+
+
+def _unusual_done(ctx: _Ctx, job, text, err) -> str:
+    """The fetched text of a job waiting for its description; '' (and not retried this cycle) when it failed or came back empty."""
+    if err is not None and not _gone(err):
+        ctx.emit("warn", f"description fetch failed for {job.company}: {type(err).__name__}")
     if not text:
         ctx.unusual_tried.add(job.key)
-    return text
+    return text or ""
 
 
 def _score_new(ctx: _Ctx, new_jobs: list, fetch_desc: bool, should_stop: Optional[Callable] = None) -> list:
     """[(job, fit)] for unseen jobs; descriptions are fetched (within budget) only when the fit needs one. An unusual title
-    (matching.title_signal 'unknown') spends the unusual-title budget, also on a first scan: its title alone says nothing."""
-    score, fits = _score_fn(ctx), []
+    (matching.title_signal 'unknown') spends the unusual-title budget, also on a first scan: its title alone says nothing.
+    The fetches run together (_fetch_descriptions); every job is still scored, and listed, in input order."""
+    score, first, fits = _score_fn(ctx), [], []
     for j in new_jobs:
         try:
-            f = score(j)
-            need = f.needs_description and j.description is None and not (should_stop and should_stop())
-            if need and ctx.unusual_budget > 0 and _unusual_title(j):
-                text = _unusual_fetch(ctx, j)
-                if text:
-                    j.description = text
-                    f = score(j)
-            elif need and fetch_desc and ctx.desc_budget > 0:
-                ctx.desc_budget -= 1
-                try:
-                    j.description = sources().get_description(j)
-                    f = score(j)
-                except Exception as e:
-                    ctx.emit("warn", f"description fetch failed for {j.company}: {type(e).__name__}")
+            first.append((j, score(j)))
         except Exception as e:
             ctx.emit("error", f"scoring failed for {j.company}: {type(e).__name__}")
-            continue
+    unusual: set = set()
+    got: dict = {}
+
+    def start(j) -> bool:
+        if ctx.unusual_budget > 0 and _unusual_title(j):
+            unusual.add(id(j))
+            return _unusual_start(ctx, j)
+        if fetch_desc and ctx.desc_budget > 0:
+            ctx.desc_budget -= 1
+            return True
+        return False
+
+    _fetch_descriptions(ctx, [j for j, f in first if f.needs_description and j.description is None], start,
+                        lambda j, text, err: got.__setitem__(id(j), (text, err)), should_stop)
+    for j, f in first:
+        if id(j) in got:
+            text, err = got[id(j)]
+            try:
+                if id(j) in unusual:
+                    text = _unusual_done(ctx, j, text, err)
+                    if text:
+                        j.description = text
+                        f = score(j)
+                elif err is not None:
+                    if not _gone(err):
+                        ctx.emit("warn", f"description fetch failed for {j.company}: {type(err).__name__}")
+                elif text:
+                    j.description = text
+                    f = score(j)
+            except Exception as e:
+                ctx.emit("error", f"scoring failed for {j.company}: {type(e).__name__}")
+                continue
         fits.append((j, f))
     return fits
 
@@ -1296,29 +1563,53 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
     return _finish(ctx, res)
 
 
+def _without_descriptions(src) -> set:
+    """The sources that cannot be asked for a description (no `description` function): their waiting rows would only fail."""
+    ats = getattr(src, "ATS", None)
+    return {name for name, mod in ats.items() if getattr(mod, "description", None) is None} if isinstance(ats, dict) else set()
+
+
 def _unusual_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
-    """Spend what is left of the unusual-title budget on stored 'other' rows still waiting for a description, newest first."""
+    """Spend what is left of the unusual-title budget on the stored rows waiting for a description check (Store.unusual_pending:
+    unusual titles and two soft gaps alike), newest first, leaving out the sources stopped this cycle, the jobs tried this
+    cycle and those not due again (_desc_retry_later). The fetches run together (_fetch_descriptions); each result is re-scored
+    and stored here, on the calling thread."""
     if ctx.unusual_budget <= 0:
         return
-    rows = ctx.store.unusual_pending(ctx.unusual_budget + len(ctx.unusual_tried))
+    rows = ctx.store.unusual_pending(ctx.unusual_budget, skip_sources=set(ctx.desc_blocked) | _without_descriptions(sources()),
+                                     skip_keys=ctx.unusual_tried | _desc_retry_keys(ctx.store))
     promoted = 0
-    for row in rows:
-        if ctx.unusual_budget <= 0 or (should_stop and should_stop()):
-            break
-        if row.get("key") in ctx.unusual_tried:
-            continue
-        text = row.get("description") or _unusual_fetch(ctx, _row_job(row))
-        if not text:
-            continue
-        after = _rescore_stored(ctx, row["id"], text)
+    ids: dict = {}
+    jobs: list = []
+
+    def rescore(row_id: int, text: str) -> None:
+        nonlocal promoted
+        try:
+            after = _rescore_stored(ctx, row_id, text)
+        except Exception as e:
+            ctx.emit("warn", f"re-scoring a stored job failed: {type(e).__name__}")
+            return
         promoted += bool(after and after.get("tier") in ("strong", "stretch"))
+
+    def done(job, text, err) -> None:
+        text = _unusual_done(ctx, job, text, err)
+        if text:
+            rescore(ids[id(job)], text)
+
+    for row in rows:
+        if should_stop and should_stop():
+            break
+        job = _row_job(row)
+        ids[id(job)] = row["id"]
+        jobs.append(job)
+    _fetch_descriptions(ctx, jobs, lambda j: _unusual_start(ctx, j), done, should_stop)
     if ctx.unusual_fetched or promoted:
         ctx.emit("info", f"unusual titles: {ctx.unusual_fetched} description(s) fetched, {promoted} stored job(s) now fit")
 
 
 def unusual_status(store) -> dict:
-    """{"pending": stored rows with an unusual title waiting for a description, "fetched_last_sweep": descriptions fetched for
-    unusual titles by the latest market sweep}. Never raises."""
+    """{"pending": stored rows waiting for a description check, "fetched_last_sweep": descriptions fetched for them by the latest
+    market sweep}. Never raises."""
     try:
         pending = int(store.count_unusual_pending())
     except Exception:
@@ -1329,7 +1620,7 @@ def unusual_status(store) -> dict:
 
 def _after_sweep(ctx: _Ctx, res: CycleResult) -> None:
     """Un-stopped sweep: mark the first sweep done (when anything was fetched), refresh domains, and in Auto mode queue every
-    strong job that is waiting (kick_auto_apply; after every sweep, not only the first one)."""
+    waiting job in the profile's scope (kick_auto_apply; after every sweep, not only the first one)."""
     store, profile = ctx.store, ctx.profile
     if ctx.fetched_ok:
         store.set_setting("first_sweep_done", True)
@@ -1497,7 +1788,7 @@ def _remaining_today(store, profile: Profile) -> int:
     """Applications still allowed to start today: the daily cap minus the finished ones, the ones running now and the ones handed
     to the browser extension. Jobs that wait in the apply queue are not subtracted: they start as this room allows."""
     try:
-        done = int(store.applications_today())
+        done = applied_today(store, profile)
     except Exception:
         done = 0
     return max(0, int(profile.max_apply_per_day) - done - int(APPLY.status().get("running", 0)) - _ext_load(store))
@@ -1529,7 +1820,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
             running = True
             progress = progress or (list(st["progress"]) if st.get("progress") else None)
     try:
-        applyable_strong = len(store.apply_candidates(_applyable_sources(), min_score=min_score(profile)))
+        applyable_strong = store.count_apply_candidates(_applyable_sources(), **_scope_args(profile))
     except Exception:
         applyable_strong = 0
     counts = {"strong": count(tiers=["strong"]), "stretch": count(tiers=["stretch"]), "applyable_strong": applyable_strong,
@@ -1541,7 +1832,7 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
     queued = APPLY.pending()
     ap = APPLY.status()
     try:
-        done_today = int(store.applications_today())
+        done_today = applied_today(store, profile)
     except Exception:
         done_today = 0
     cap = int(profile.max_apply_per_day)
@@ -1569,14 +1860,17 @@ _initial_lock = _kick_lock
 
 def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "", wait: Optional[float] = KICK_WAIT_S,
                     limit: Optional[int] = None) -> dict:
-    """Start or top up applying: queue the best eligible strong jobs that are already waiting, best fit first. Called after every
+    """Start or top up applying: queue the best eligible jobs that are already waiting, best fit first. Called after every
     market sweep and watch cycle in Auto mode, by the Start page button (start_initial_apply), by the web layer when the
     profile is saved and by the apply queue itself when a lane runs dry (refill_queue). Safe to call repeatedly and
     concurrently (a lock; queued jobs get an application row, so they are never queued twice).
 
-    Eligible: strong tier (stretch is never auto-applied; "new fitting jobs" means new STRONG fits), an applyable board, not
-    dismissed or applied by hand, no application row yet (or a retry: latest ERROR / NO_BROWSER, at most APPLY_RETRIES more
-    attempts, RETRY_BACKOFF_S apart), scoring at least the profile's auto_min_score, not an alert-only verdict, outside the
+    Eligible: a tier of the profile's scope (auto_tiers: strong; strong and stretch; or strong, stretch and other, never
+    excluded), not an "other" job that breaks your own location, level or role filters (hard_mismatch: in no scope), not an
+    "other" job still waiting for its description check (undecided), no exclude word in the title
+    (excluded_word), an applyable board, not dismissed or applied by hand, no application row yet (or a retry: latest ERROR /
+    NO_BROWSER, at most APPLY_RETRIES more attempts, RETRY_BACKOFF_S apart), in scope "strong" scoring at least the profile's
+    auto_min_score (auto_floor), not an alert-only verdict, outside the
     per-company cooldown (given to the best-scoring role of a company), not the same opening already applied to on another
     board, best fit first (apply_order_key), up to the room left in the apply queue (AUTO_QUEUE_CAP in Auto mode; Review mode is
     also held to the daily cap) and `limit`. While Needs you holds NEEDS_QUEUE_CAP jobs nothing that would add to it is queued (every job in Review mode, only assist-verdict jobs in Auto mode). QUEUED rows that
@@ -1610,7 +1904,12 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
     t.join(max(0.0, float(wait)))
     if box:
         return dict(box)
-    return {"queued": 0, "reason": "Looking for waiting strong matches to apply to in the background.", "started": True}
+    return {"queued": 0, "reason": "Looking for waiting jobs to apply to in the background.", "started": True}
+
+
+def _scope_args(profile: Profile) -> dict:
+    """The fit part of the profile's scope as Store.apply_candidates / count_apply_candidates keywords."""
+    return {"tiers": auto_tiers(profile), "min_score": auto_floor(profile), "exclude_words": list(profile.exclude_words or [])}
 
 
 def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
@@ -1646,11 +1945,12 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             unsent = set(back)
             while True:
                 rows = [r for r in store.apply_candidates(_applyable_sources(), window, retry_before=retry_before,
-                                                          max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
+                                                          max_attempts=APPLY_RETRIES + 1, **_scope_args(profile))
                         if r["id"] not in seen and r["id"] not in back]
                 seen.update(r["id"] for r in rows)
+                rows = [r for r in rows if not excluded_word(profile, r.get("title"))]
                 for row in rows:
-                    if not row.get("apply_verdict"):           # stored before verdicts existed, or re-scored up to strong
+                    if not row.get("apply_verdict"):           # stored before verdicts existed, re-scored, or not strong/stretch
                         api = api or apply_api()
                         v, r = _preflight(api, row)
                         if v:
@@ -1680,25 +1980,25 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             _needs_notice(store, needs)
             if not queued:
                 if needs:
-                    return out(0, f"{needs} strong match(es) need you to finish the form (see Needs you); nothing else can "
+                    return out(0, f"{needs} job(s) need you to finish the form (see Needs you); nothing else can "
                                   "be applied to automatically right now.")
                 if held:
-                    return out(0, f"{held} strong match(es) need a person and wait because Needs you is full "
+                    return out(0, f"{held} job(s) need a person and wait because Needs you is full "
                                   f"({needs_now} of {NEEDS_QUEUE_CAP}). Jobs that need nobody are still queued.")
                 if skipped:
-                    return out(0, f"Nothing to queue right now: {skipped} strong match(es) wait for a company cooldown, were "
+                    return out(0, f"Nothing to queue right now: {skipped} job(s) wait for a company cooldown, were "
                                   "already applied to on another board, or must be applied to on the site itself.")
                 try:
                     later = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW,
                                                    retry_before=datetime.now().isoformat(timespec="seconds"),
-                                                   max_attempts=APPLY_RETRIES + 1, min_score=min_score(profile))
+                                                   max_attempts=APPLY_RETRIES + 1, **_scope_args(profile))
                     retrying = len({r["id"] for r in later} - seen)
                 except Exception:
                     retrying = 0
                 if retrying > 0:
                     return out(0, f"{retrying} job(s) that stopped earlier will be tried again within "
                                   f"{RETRY_BACKOFF_S // 60} minutes.")
-                return out(0, "No new strong matches that can be applied to automatically yet.")
+                return out(0, "No new jobs that can be applied to automatically yet.")
             store.set_setting("initial_apply_started", True)
             how = ("applying in the background and submitting only when every answer is known (never on a CAPTCHA)"
                    if mode == "auto" else "filling each form for you to check and submit")
@@ -1739,18 +2039,21 @@ def _released(store, profile: Profile, mode: str) -> List[dict]:
     notes = {NO_RUNNER_NOTE, NO_RUNNER_PAGE_NOTE, ANSWERED_NOTE, EXT_SILENT_NOTE, EXT_PAUSED_NOTE, EXT_ACCESS_NOTE}
     out: List[dict] = []
     try:
-        srcs, floor, missing = set(_applyable_sources()), min_score(profile), browser_missing()
+        srcs, missing = set(_applyable_sources()), browser_missing()
         for r in store.latest_applications():
             st, note = r.get("status"), str(r.get("note") or "")
             if not ((st == "NEEDS_HUMAN" and note in notes) or (st == "NO_BROWSER" and note.startswith(PLAYWRIGHT_MISSING))):
                 continue
-            if r.get("state") in ("dismissed", "applied_manually") or r.get("tier") != "strong" or r.get("source") not in srcs \
-                    or _num(r.get("score")) < floor or (mode == "auto" and r.get("apply_verdict") == "assist"):
+            r = fresh_verdict(store, dict(r, id=int(r["job_id"])))
+            if r.get("state") not in ("dismissed", "applied_manually") and _skip_if_blocked(store, r, profile):
                 continue
-            row = dict(r, id=int(r["job_id"]))
-            if missing and ext_route(store, row) != "ext":
+            if r.get("state") in ("dismissed", "applied_manually") or r.get("source") not in srcs \
+                    or auto_fit_block(profile, r.get("tier"), r.get("score"), undecided(r), hard_mismatch(r)) \
+                    or (mode == "auto" and r.get("apply_verdict") == "assist"):
                 continue
-            out.append(row)
+            if missing and ext_route(store, r) != "ext":
+                continue
+            out.append(r)
     except Exception:
         return out
     return out
@@ -1781,6 +2084,17 @@ def _li_claims(store, job) -> bool:
         return False
 
 
+def _skip_if_blocked(store, row: dict, profile: Profile) -> bool:
+    """A word the profile excludes in the job's title, or a company you are not interested in, ends it SKIPPED with that reason
+    (guards.answered_block) and a log event. True when it did."""
+    blocked = _guards.answered_block(row, profile, store)
+    if blocked.ok:
+        return False
+    store.set_application(int(row["id"]), _guards.status_for(blocked.code), blocked.reason)
+    store.log_event("info", f"not applied to {row.get('company', '')}: {row.get('title', '')}: {blocked.reason}")
+    return True
+
+
 def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
     takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
@@ -1788,12 +2102,17 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     that needs them and goes to the extension stays. With no room (or the extension's daily cap used up) a job waits in Needs
     you with ANSWERED_NOTE and the next queueing pass sends it. In Auto mode a job it applies to by itself never waits for
     room: it goes out at once, ahead of the waiting jobs and next to the running ones (applyqueue RESUME_EXTRA places, no pause
-    between applications). A job auto mode would not pick up by itself (not strong, below the
-    minimum score, a board it does not apply on) goes out as the per-job form sends it (the extension, marked fill only in
-    ext.queue so its plan never allows Submit, else the assist lane; never submitted unattended), and with no room stays in
-    Needs you ("kept"). -> {"queued", "waiting", "kept"}: job id lists. Never
-    raises."""
-    out: dict = {"queued": [], "waiting": [], "kept": []}
+    between applications). In Auto mode, with a browser for jobwatch, a job on a board it applies on that auto mode would not
+    pick by itself (outside the profile's scope, or waiting for its description check: auto_fit_block) runs there too,
+    unattended (origin "answered": the fit and the company cooldown are not checked again, everything else is), and so does a
+    job in the scope with answers for this run only that could otherwise not go out now (the kick lock is busy, or the
+    extension, which uses only saved answers, would take it). A job on a board auto mode does not apply on, a job that breaks
+    your location, level or role filters, and (without a browser, or in Review mode) one auto mode would not pick, goes out as
+    the per-job form sends it (the extension, marked fill only in ext.queue so its plan never allows Submit, else the assist
+    lane; never submitted unattended), and with no room stays in Needs you ("kept"). A job whose title holds a word the profile
+    now excludes, or whose company you are not interested in any more, is not sent in any of these ways: it ends SKIPPED with
+    the reason ("skipped"; guards.answered_block). -> {"queued", "waiting", "kept", "skipped"}: job id lists. Never raises."""
+    out: dict = {"queued": [], "waiting": [], "kept": [], "skipped": []}
     try:
         profile = load_profile() if profile_exists() else Profile()
     except Exception:
@@ -1805,19 +2124,37 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
             seen, unsent = _Pacer(store).seen, {int(j) for j, _e in jobs}
         except Exception:
             seen, unsent = {}, set()
+        applyable = set(_applyable_sources())
         for jid, extra in jobs:
             try:
                 row = store.get_job(int(jid))
+                if row:
+                    fresh_verdict(store, row)
                 if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
                         or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
-                        or (extra and _route(store, row, True) == "ext") or seen.get(_identity(row), set()) - {int(jid)} - unsent:
+                        or seen.get(_identity(row), set()) - {int(jid)} - unsent:
                     out["kept"].append(jid)
                     continue
-                own = bool(auto_fit_block(profile, row.get("tier"), row.get("score"))) \
-                    or row.get("source") not in set(_applyable_sources())
-                if _li_claims(store, row):
+                if _skip_if_blocked(store, row, profile):
+                    out["skipped"].append(jid)
+                    continue
+                own_fit = bool(auto_fit_block(profile, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)))
+                own_source = row.get("source") not in applyable
+                own = own_fit or own_source
+                li = _li_claims(store, row)
+                direct = mode == "auto" and not li and not own_source and not browser_missing() and not hard_mismatch(row) \
+                    and (own_fit or bool(extra and (not locked or _route(store, row, True) == "ext")))
+                if extra and not direct and _route(store, row, True) == "ext":
+                    out["kept"].append(jid)
+                    continue
+                if li:
                     sent = "queued" if APPLY.submit(store, int(jid), auto_submit=(mode == "auto"), extra_rules=extra,
                                                     origin="auto", priority=True) else "kept"
+                elif direct:
+                    if int(jid) in _ext_queue.list(store):
+                        _ext_queue.remove(store, int(jid))
+                    sent = "queued" if APPLY.submit(store, int(jid), auto_submit=True, extra_rules=extra,
+                                                    origin="answered" if own_fit else "auto", priority=True) else "kept"
                 elif not locked or (_room(store, profile) <= 0 and (own or mode != "auto")):
                     sent = ""
                 elif own:
@@ -1882,8 +2219,9 @@ def unpark_answered(store) -> List[int]:
             jid = int(job["id"])
             if jid in held or seen.get(str(jid)) == fp or not _asked.asked(store, job) or _asked.open_questions(store, job, answers, None, fp):
                 continue
-            if not _li_claims(store, job) and (auto_fit_block(profile, job.get("tier"), job.get("score"))
-                                               or job.get("source") not in applyable):
+            if not _li_claims(store, job) and (auto_fit_block(profile, job.get("tier"), job.get("score"), undecided(job),
+                                                              hard_mismatch(job))
+                                               or excluded_word(profile, job.get("title")) or job.get("source") not in applyable):
                 continue
             seen.pop(str(jid), None)
             seen[str(jid)] = fp
@@ -1930,7 +2268,7 @@ def queue_status(store) -> dict:
 
 def browser_missing() -> bool:
     """jobwatch's own browser cannot fill forms on this computer: Playwright is not importable, or none of the browsers the runner
-    starts (Edge, Chrome, a Chromium that Playwright installed) is on disk. Looks at the filesystem only; nothing is started."""
+    starts (Chrome, a Chromium that Playwright installed) is on disk. Looks at the filesystem only; nothing is started."""
     try:
         spec = importlib.util.find_spec("playwright")
     except (ImportError, ValueError):
@@ -1947,15 +2285,14 @@ def playwright_installed() -> bool:
 
 
 def _browser_paths() -> List[str]:
-    """Where Playwright looks for the Edge and Chrome channels the runner asks for (apply.runner.launch_browser)."""
+    """Where Playwright looks for the Chrome channel the runner asks for (apply.runner.launch_browser). Edge is never used."""
     if sys.platform == "darwin":
-        return ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+        return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
     if sys.platform.startswith("win"):
         bases = [os.environ.get(k) for k in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)")]
         return [os.path.join(b, *p) for b in bases if b
-                for p in (("Microsoft", "Edge", "Application", "msedge.exe"), ("Google", "Chrome", "Application", "chrome.exe"))]
-    return ["/opt/microsoft/msedge/msedge", "/opt/google/chrome/chrome"]
+                for p in (("Google", "Chrome", "Application", "chrome.exe"),)]
+    return ["/opt/google/chrome/chrome"]
 
 
 def _playwright_browsers_dir(spec=None) -> str:
@@ -1973,7 +2310,7 @@ def _playwright_browsers_dir(spec=None) -> str:
 
 
 def browser_installed(spec=None) -> bool:
-    """Edge or Chrome where Playwright finds them, or a Chromium that `python -m playwright install chromium` downloaded."""
+    """Chrome where Playwright finds it, or a Chromium that `python -m playwright install chromium` downloaded."""
     try:
         if any(os.path.isfile(p) for p in _browser_paths()):
             return True
@@ -1989,7 +2326,8 @@ def _midnight() -> datetime:
 
 def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
     """Why the apply queue is not moving, as one plain sentence: the first of applying off, checklist incomplete, no browser,
-    daily cap reached, Needs you full, pacing between applications, waiting for the browser extension, or what the last
+    daily cap reached, Needs you full, pacing between applications, the apply queue's own hold (the daily cap counting the running
+    jobs, or the per-vendor limit), waiting for the browser extension, or what the last
     queueing pass said. {"code", "text", "resume_at" (ISO time, when the wait ends by itself)}; None when nothing holds it back.
     Never raises."""
     try:
@@ -2007,11 +2345,10 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
             return {"code": "no_browser", "text": "No browser is installed on this computer and the browser extension has not "
                                                   "responded: open your browser."}
         cap = int(profile.max_apply_per_day)
-        done = int(store.applications_today())
+        done = applied_today(store, profile)
         if done >= cap:
             at = _midnight()
-            return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"),
-                    "text": f"Daily limit reached ({done} of {cap} today). Waiting jobs stay queued and start again at {at:%H:%M}."}
+            return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"), "text": CAP_TEXT.format(done=done, cap=cap)}
         needs = _needs_count(store)
         if needs >= NEEDS_QUEUE_CAP and auto_mode(profile) != "auto":
             return {"code": "needs_full", "text": f"Needs you is full ({needs} of {NEEDS_QUEUE_CAP}). Nothing more is queued "
@@ -2023,6 +2360,9 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
             at = datetime.fromtimestamp(min(pace))
             return {"code": "pacing", "resume_at": at.isoformat(timespec="seconds"),
                     "text": f"Pausing between applications until {at:%H:%M}."}
+        hold = str(st["lanes"][UNATTENDED].get("hold") or "")
+        if hold and st["lanes"][UNATTENDED]["queued"]:
+            return {"code": "hold", "text": hold[:1].upper() + hold[1:] + ("" if hold.endswith(".") else ".")}
         sent = _ext_queue.list(store)
         if sent and (_ext_pairing.status(store) or {}).get("paired"):
             h = ext_health(store)
@@ -2054,22 +2394,34 @@ def start_initial_apply(store, profile: Profile, *, limit: Optional[int] = None)
 
 
 # ------------------------------------------------------------------------------------------- apply statistics
+JOBWATCH_SUBMIT_NOTES = ("auto-submitted", "browser extension", "submitted with LinkedIn Easy Apply")
+
+
+def submitted_by_jobwatch(note) -> bool:
+    """A SUBMITTED row's note says jobwatch clicked Submit itself: "auto-submitted" (its own browser, apply.runner), "browser
+    extension: ..." (the extension only reports a submit it clicked) or the LinkedIn lane's Easy Apply note. Every other
+    SUBMITTED note ("finished by hand", "submitted by you", "marked as applied by you", ...) is a submit by you."""
+    return str(note or "").startswith(JOBWATCH_SUBMIT_NOTES)
+
+
 def apply_stats(store) -> dict:
-    """What jobwatch did by itself, from the latest application row per job plus the stored apply verdicts:
-    {auto_submitted, filled_waiting, needs_you, alert_only, unconfirmed, total} plus the live queue: applying_now (jobs being
-    applied right now, all lanes) and waiting (queued, not started); those two are not part of total. needs_you is the one set
-    queuesets.queue_sets gives every page. Never raises."""
+    """Where the applications stand (by jobwatch, by you), from the latest application row per job plus the stored apply verdicts:
+    {auto_submitted (SUBMITTED by jobwatch itself, submitted_by_jobwatch), by_you (the other SUBMITTED ones), filled_waiting,
+    needs_you, alert_only, unconfirmed, total} plus the live queue: applying_now (jobs being applied right now, all lanes) and
+    waiting (queued, not started); those two are not part of total. needs_you is the one set queuesets.queue_sets gives every
+    page. Never raises."""
     try:
         sets = queue_sets(store)
         c, needs, filled = sets.done, len(sets.needs_you_ids), len(sets.filled_ids)
+        own = sum(1 for r in sets.rows if r.get("chip") == "SUBMITTED" and submitted_by_jobwatch(r.get("note")))
     except Exception:
-        c, needs, filled = {}, 0, 0
+        c, needs, filled, own = {}, 0, 0, 0
     try:
         alert_only = int(store.count_alert_only())
     except Exception:
         alert_only = 0
-    d = {"auto_submitted": int(c.get("SUBMITTED", 0)), "filled_waiting": filled, "needs_you": needs, "alert_only": alert_only,
-         "unconfirmed": int(c.get("UNCONFIRMED", 0))}
+    d = {"auto_submitted": own, "by_you": max(0, int(c.get("SUBMITTED", 0)) - own), "filled_waiting": filled,
+         "needs_you": needs, "alert_only": alert_only, "unconfirmed": int(c.get("UNCONFIRMED", 0))}
     d["total"] = sum(d.values())
     try:
         st = APPLY.status()
@@ -2079,9 +2431,114 @@ def apply_stats(store) -> dict:
     return d
 
 
+# (key, label, href) of engine.coverage, in the order a job is counted: the first row that fits it.
+COVERAGE_ROWS = (("auto_submitted", "sent by jobwatch", "/applications?status=SUBMITTED"),
+                 ("by_you", "submitted by you", "/applications?status=SUBMITTED"),
+                 ("unconfirmed", "sent but not confirmed", "/applications?status=UNCONFIRMED"),
+                 ("queued", "running or waiting in the queues", "/applications?status=QUEUED"),
+                 ("needs_you", "waiting for you in Needs you", "/needs-you"),
+                 ("filled", "filled, waiting for your Submit click", "/applications?status=FILLED"),
+                 ("errors", "stopped with an error or without a browser", "/applications?status=ERROR"),
+                 ("skipped", "skipped", "/applications?status=SKIPPED"),
+                 ("undecided", "waiting for a description check", ""),
+                 ("filters", "outside your location, level or role filters", ""),
+                 ("outside", "outside what you apply to automatically", ""),
+                 ("unfillable", "on sites jobwatch cannot fill", "/jobs?verdict=alert"),
+                 ("suppressed", "at companies you are not interested in", ""),
+                 ("cooldown", "waiting for the company cooldown", ""),
+                 ("duplicate", "the same opening as a job already applied to on another board", ""),
+                 ("ready", "ready now, not queued yet", ""))
+COVERAGE_TTL_S = 30.0
+COVERAGE_HOSTS = 5
+_coverage_cache: dict = {}
+
+
+def _host(part) -> str:
+    """The site name of the address part after the scheme ("www.example.com:443?x" -> "example.com"), "" when there is none."""
+    try:
+        host = urlsplit("//" + str(part or "")).hostname or ""
+    except ValueError:
+        host = ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _split_open(store, profile: Profile, groups: dict, counts: dict) -> None:
+    """The jobs nothing has happened to yet ({lower-cased company: count}) by what a queueing pass does with them (_Pacer, the
+    same rules in the same order): the company is not of interest, it cools down, the same opening was applied to on another
+    board, else ready. Of the ready ones of one company only the best goes now when the company cooldown is on; the others wait
+    for it."""
+    pacer = _Pacer(store)
+    known = {ident[0] for ident in pacer.seen}
+    detail = set()
+    for company, n in groups.items():
+        why = pacer.company_why_not({"company": company})
+        if why:
+            counts["suppressed" if why == "suppressed" else "cooldown"] += n
+        elif _norm_words(company) in known or (pacer.days <= 0 and n > 1):
+            detail.add(company)
+        else:
+            cools = pacer.days > 0 and bool(company)         # _Pacer.take never cools a job without a company name
+            counts["ready"] += 1 if cools else n
+            counts["cooldown"] += n - 1 if cools else 0
+    if not detail:
+        return
+    taken: dict = {}
+    for row in store.coverage_open_jobs(_applyable_sources(), detail, **_scope_args(profile)):
+        ident, company = _identity(row), str(row.get("company") or "").lower()
+        if pacer.days > 0 and company and taken.get(company):
+            counts["cooldown"] += 1
+        elif pacer.seen.get(ident) or ident in taken.get(company, ()):
+            counts["duplicate"] += 1
+        else:
+            counts["ready"] += 1
+            taken.setdefault(company, set()).add(ident)
+
+
+def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
+    """Where the stored software jobs went: every job that is not "excluded" (not a software engineering role) and that you have
+    not marked not interested or applied to by hand counts in exactly one row of COVERAGE_ROWS, the first that fits it, so
+    the counts add up to that number of jobs. Rows up to "skipped" go by the job's latest application row; the rest have no
+    application yet: waiting for a description check (undecided), breaking your own location, level or role filters (hard_mismatch:
+    never applied to, in any scope), outside the profile's scope (auto_fit_block, excluded_word),
+    on a site jobwatch cannot fill (verdict alert, or a board it does not apply on), then the queueing rules (_split_open).
+    -> [{"key", "label", "count", "href" ("" when no list shows exactly these), "extra"}]: "extra" is, for "unfillable", the
+    COVERAGE_HOSTS sites with the most such jobs as (site, count), else (). A few SQL aggregates (Store.coverage_counts); the
+    result is kept COVERAGE_TTL_S seconds per store, scope arguments, applyable sources and company cooldown (`clock`;
+    save_profile and save_pacing clear it)."""
+    if profile is None:
+        profile = load_profile() if profile_exists() else Profile()
+    args = _scope_args(profile)
+    key = (store, args["tiers"], args["min_score"], tuple(args["exclude_words"]), tuple(_applyable_sources()),
+           _pacing(store)["company_cooldown_days"])
+    now = clock()
+    hit = _coverage_cache.get(key)
+    if hit is not None and 0 <= now - hit[0] < COVERAGE_TTL_S:
+        return [dict(r) for r in hit[1]]
+    counts = {k: 0 for k, _l, _h in COVERAGE_ROWS}
+    groups: dict = {}
+    hosts: dict = {}
+    for k, detail, n in store.coverage_counts(_applyable_sources(), own_notes=JOBWATCH_SUBMIT_NOTES, **args):
+        if k == "open":
+            groups[str(detail or "")] = groups.get(str(detail or ""), 0) + n
+            continue
+        counts[k] = counts.get(k, 0) + n
+        if k == "unfillable":
+            site = _host(detail) or "no link"
+            hosts[site] = hosts.get(site, 0) + n
+    if groups:
+        _split_open(store, profile, groups, counts)
+    top = tuple(sorted(hosts.items(), key=lambda kv: (-kv[1], kv[0]))[:COVERAGE_HOSTS])
+    rows = [{"key": k, "label": label, "count": counts[k], "href": href, "extra": top if k == "unfillable" else ()}
+            for k, label, href in COVERAGE_ROWS]
+    if len(_coverage_cache) > 16:
+        _coverage_cache.clear()
+    _coverage_cache[key] = (now, rows)
+    return [dict(r) for r in rows]
+
+
 # ----------------------------------------------------------------------------------------------------- pacing
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
-                  "max_apply_per_day": (0, MAX_APPLY_PER_DAY), "apply_workers": (1, 6), "apply_headless": (0, 1), "strict_captcha": (0, 1),
+                  "max_apply_per_day": (0, MAX_APPLY_PER_DAY), "apply_workers": (1, APPLY_MAX_WORKERS), "apply_headless": (0, 1), "strict_captcha": (0, 1),
                   "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS)}
 _PACING_CLAMPED = ("apply_job_timeout_s",)
 _PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
@@ -2107,7 +2564,7 @@ def _pacing(store) -> dict:
 
 
 def get_pacing(store, profile: Optional[Profile] = None) -> dict:
-    """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_workers" (1-6: unattended applications at the same
+    """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_workers" (1-10: unattended applications at the same
     time in Auto mode), "apply_headless" (0/1: those run in a headless browser), "strict_captcha" (0/1: 1 = never auto-submit a
     form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "apply_job_timeout_s"
     (30-3600: one application running longer is stopped), "max_apply_per_day"}."""
@@ -2128,7 +2585,7 @@ def _switch(v):
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
                 max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None,
                 apply_job_timeout_s=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..200 per day, 1..6 workers, 0/1 switches; apply_job_timeout_s is clamped
+    """Validate (0..60 days, 0..600 s, min <= max, 0..10000 per day, 1..10 workers, 0/1 switches; apply_job_timeout_s is clamped
     to 30..3600 s) and persist; None (or blank)
     keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
     saved) when a value is invalid. Returns the new get_pacing() dict."""
@@ -2169,6 +2626,8 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
         profile.max_apply_per_day = new["max_apply_per_day"]
         if profile_exists():
             update_profile(lambda disk: setattr(disk, "max_apply_per_day", new["max_apply_per_day"]))
+    _coverage_cache.clear()
+    APPLY.poke()
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
                                 "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "

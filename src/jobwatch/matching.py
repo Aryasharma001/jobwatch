@@ -27,7 +27,7 @@ from .models import FAMILIES, Fit, Job, Profile
 
 __all__ = ["score", "job_domain_strengths", "parse_required_yoe", "title_level", "title_families", "is_engineering_title",
            "title_signal", "classify_by_description", "DescriptionVerdict", "WEAK_TECH_HINT_RX", "parse_posted",
-           "location_variants", "TIER_RANK"]
+           "location_variants", "TIER_RANK", "hard_reason_gate", "has_hard_mismatch", "HARD_FIRST_REASON_LIKES"]
 
 TIER_RANK = {"excluded": 0, "other": 1, "stretch": 2, "strong": 3}
 
@@ -516,6 +516,30 @@ def job_domain_strengths(job: Job, company_domains: Optional[Dict[str, Dict[str,
         if k in _domains.LABELS and pv > out.get(k, 0.0):
             out[k] = round(pv, 3)
     return out
+
+
+# The reasons score() gives for a HARD mismatch: (gate they name, LIKE pattern, % = any text), exactly as score() words them. The
+# soft lookalikes ("asks N+ yrs (stretch for X)", "internship, you have X yrs", "location not stated", "location ok: ...") are not
+# in it. Hard reasons come first in Fit.reasons, so a job breaks one of the user's own filters exactly when its FIRST reason is
+# one of these (has_hard_mismatch); Store._scope_where asks the same of the stored JSON text (HARD_FIRST_REASON_LIKES).
+_HARD_REASONS = (("excluded", "excluded word '%"), ("role", "role family %"), ("location", "location: %"),
+                 ("seniority", "management role"), ("seniority", "internship/apprenticeship"), ("seniority", "too senior: %"),
+                 ("seniority", "too junior: %"), ("seniority", "asks %+ yrs, you have %"))
+_HARD_RX = tuple((gate, re.compile("".join(".*" if c == "%" else re.escape(c) for c in pat), re.I | re.S))
+                 for gate, pat in _HARD_REASONS)
+HARD_FIRST_REASON_LIKES = tuple('["' + pat + ("" if pat.endswith("%") else '"%') for _g, pat in _HARD_REASONS)
+
+
+def hard_reason_gate(reason: Any) -> str:
+    """"excluded", "role", "location" or "seniority" when `reason` is the text of a hard mismatch, else ""."""
+    text = str(reason or "")
+    return next((gate for gate, rx in _HARD_RX if rx.fullmatch(text)), "")
+
+
+def has_hard_mismatch(reasons: Any) -> bool:
+    """True when the job's reasons (Fit.reasons, hard ones first) start with a hard mismatch: it breaks the user's own location,
+    level, role or excluded-word filter, whatever tier it has."""
+    return isinstance(reasons, (list, tuple)) and bool(reasons) and bool(hard_reason_gate(reasons[0]))
 
 
 def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[str, float]]] = None) -> Fit:

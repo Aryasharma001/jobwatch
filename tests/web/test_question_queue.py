@@ -41,6 +41,9 @@ class QuestionQueueBase(WebBase):
         store.set_application(job_id, "QUEUED", "")
         return True
 
+    def strong_only(self):
+        engine.update_profile(lambda p: setattr(p, "auto_scope", "strong"))
+
     def park(self, i, company, questions, ext=True, title="Backend Engineer"):
         jid = self.add_job(i, title, company=company, token=company.lower().replace(" ", ""))
         rows = [dict(record.missing_row(label, "unknown question"), kind=kind, options=list(opts)) for label, kind, opts in questions]
@@ -222,10 +225,19 @@ class Answering(QuestionQueueBase):
             engine.kick_auto_apply(self.store, wait=None)
         self.assertEqual([j for j, _kw in self.sent], [jid])
 
-    def test_a_job_auto_mode_would_not_pick_goes_out_like_the_per_job_form(self):
+    def test_a_job_auto_mode_would_not_pick_runs_unattended_as_the_one_you_answered(self):
+        self.strong_only()
         jid = self.park(1, "Acme Corp", [NIGHT], ext=False, title="Platform Engineer")
         self.assertNotEqual(self.store.get_job(jid)["tier"], "strong")
         msg, _k = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
+        self.assertEqual(self.sent, [(jid, {"auto_submit": True, "extra_rules": [], "origin": "answered", "priority": True})])
+        self.assertNotIn("on their own", msg)
+
+    def test_without_a_browser_a_job_auto_mode_would_not_pick_goes_out_like_the_per_job_form(self):
+        self.strong_only()
+        jid = self.park(1, "Acme Corp", [NIGHT], ext=False, title="Platform Engineer")
+        with mock.patch.object(engine, "browser_missing", return_value=True):
+            msg, _k = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(self.sent, [(jid, {"auto_submit": False, "extra_rules": [], "origin": "ui"})])
         self.assertNotIn("on their own", msg)
 
@@ -252,17 +264,20 @@ class Answering(QuestionQueueBase):
         self.assertEqual(len(self.sent), 1, self.sent)
         self.assertIn("1 job(s) stay in Needs you", msg)
 
-    def test_a_job_auto_mode_would_not_pick_goes_back_to_a_paired_extension_as_your_own(self):
+    def test_a_job_auto_mode_would_not_pick_goes_back_to_a_paired_extension_as_your_own_without_a_browser(self):
+        self.strong_only()
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [NIGHT], title="Platform Engineer")
-        self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
+        with mock.patch.object(engine, "browser_missing", return_value=True):
+            self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(queue.list(self.store), [jid])
         self.assertEqual(self.status_of(jid), "NEEDS_HUMAN", "not QUEUED: the extension's plan must not re-check it as auto mode's")
         self.assertEqual(self.sent, [])
 
-    def test_with_no_room_a_job_auto_mode_would_not_pick_stays_in_needs_you_without_a_false_promise(self):
+    def test_with_no_room_and_no_browser_a_job_auto_mode_would_not_pick_stays_in_needs_you_without_a_false_promise(self):
+        self.strong_only()
         jid = self.park(1, "Acme Corp", [NIGHT], ext=False, title="Platform Engineer")
-        with mock.patch.object(engine, "_room", return_value=0):
+        with mock.patch.object(engine, "_room", return_value=0), mock.patch.object(engine, "browser_missing", return_value=True):
             msg, kind = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(self.sent, [])
         self.assertEqual(self.status_of(jid), "NEEDS_HUMAN")
@@ -286,13 +301,23 @@ class Answering(QuestionQueueBase):
         self.assertEqual(self.status_of(jid), "QUEUED")
         self.assertEqual(self.sent, [])
 
-    def test_an_answer_not_remembered_cannot_go_to_the_extension_so_the_job_stays(self):
+    def test_an_answer_not_remembered_cannot_go_to_the_extension_so_without_a_browser_the_job_stays(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [SPONSOR])
-        msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        with mock.patch.object(engine, "browser_missing", return_value=True):
+            msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
         self.assertEqual((queue.list(self.store), self.status_of(jid)), ([], "NEEDS_HUMAN"))
         self.assertIn("only uses remembered answers", msg)
         self.assertEqual(kind, "warn")
+
+    def test_an_answer_not_remembered_goes_to_jobwatchs_own_browser_unattended_when_the_extension_would_take_the_job(self):
+        pair_store(self.store, seen_ago=5)
+        jid = self.park(1, "Acme Corp", [SPONSOR])
+        msg, _k = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        self.assertEqual(queue.list(self.store), [])
+        self.assertEqual([(j, kw["auto_submit"], kw["origin"], kw["priority"], bool(kw["extra_rules"])) for j, kw in self.sent],
+                         [(jid, True, "auto", True, True)])
+        self.assertIn("1 job(s) are applying again", msg)
 
     def test_applying_off_keeps_the_jobs(self):
         p = engine.load_profile()

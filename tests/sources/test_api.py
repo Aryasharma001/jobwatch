@@ -91,6 +91,17 @@ class FetchCompany(unittest.TestCase):
             self.assertEqual(S.get_description(j), "")          # never raises
         self.assertEqual(S.get_description(Job("remoteok", "A", "remoteok", "1", "t")), "")
 
+    def test_get_description_raises_only_for_a_refusal_to_serve_or_a_gone_posting(self):
+        j = Job("greenhouse", "Acme", "acme", "1001", "SWE")
+        for status in (429, 403, 404, 410):
+            with mock.patch("jobwatch.net.get_json", side_effect=net.HttpError(status, "https://example.com")):
+                with self.assertRaises(net.HttpError) as caught:
+                    S.get_description(j)
+            self.assertEqual(caught.exception.status, status)
+        for status in (400, 500, 502, 503):
+            with mock.patch("jobwatch.net.get_json", side_effect=net.HttpError(status, "https://example.com")):
+                self.assertEqual(S.get_description(j), "")
+
 
 class Detect(unittest.TestCase):
     def _detect(self, text, page="", probe=lambda ats, tok: True):

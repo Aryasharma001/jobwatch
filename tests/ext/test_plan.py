@@ -92,14 +92,14 @@ class Mapping(PlanBase):
         fills = by_ref(self.plan("lever")["fills"])
         loc = fills["location-input"]
         self.assertEqual((loc["action"], loc["value"], loc["context"]), ("fill", "Bengaluru", {
-            "city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bengaluru, India"]}))
+            "city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bangalore", "Bengaluru, India", "Bangalore, India"]}))
         self.assertEqual([r for r, f in fills.items() if "context" in f], ["location-input"])
         self.assertEqual(by_ref(self.plan("greenhouse")["fills"])["candidate-location"]["context"],
-                         {"city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bengaluru, India"]})
+                         {"city": "Bengaluru", "country": "India", "queries": ["Bengaluru", "Bangalore", "Bengaluru, India", "Bangalore, India"]})
         self.apply.answers["region"] = " Karnataka "
         self.assertEqual(by_ref(self.plan("lever")["fills"])["location-input"]["context"],
                          {"city": "Bengaluru", "country": "India", "region": "Karnataka",
-                          "queries": ["Bengaluru", "Bengaluru, Karnataka", "Bengaluru, India"]})
+                          "queries": ["Bengaluru", "Bangalore", "Bengaluru, Karnataka", "Bangalore, Karnataka", "Bengaluru, India", "Bangalore, India"]})
         self.apply.answers["country"] = ""
         self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])   # a region alone is not enough
 
@@ -418,6 +418,10 @@ class FillOnly(PlanBase):
         self.assertTrue(self.plan("ashby")["submit_allowed"])
 
     def test_a_job_below_the_fit_answered_on_needs_you_is_never_submitted_by_the_extension(self):
+        engine.update_profile(lambda p: setattr(p, "auto_scope", "strong"))
+        missing = mock.patch.object(engine, "browser_missing", return_value=True)   # with a browser it runs in jobwatch's own
+        missing.start()
+        self.addCleanup(missing.stop)
         self.store.set_setting(health.SEEN_KEY, engine.clock())
         answered = self.add_job(20, "Platform Engineer", source="ashby")
         by_hand = self.add_job(21, "Platform Engineer", source="ashby", token="globex", company="Globex")

@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
+from .matching import hard_reason_gate
 from .models import Profile
 
 LIVE_TTL_S = 600.0
@@ -44,10 +45,8 @@ _STATE_CODES = {"dismissed": (NOT_INTERESTED, "you marked this job not intereste
 _ROW_CODES = {"SUBMITTED": (ALREADY_APPLIED, "this job was already applied to"),
               "UNCONFIRMED": (ALREADY_APPLIED, "this job was already applied to"),
               "NOT_INTERESTED": (NOT_INTERESTED, "you marked this job not interested")}
-_FIT_CODES = ((re.compile(r"^location:"), LOCATION, "your location filter"),
-              (re.compile(r"^excluded word"), EXCLUDED_WORD, "the words you exclude"),
-              (re.compile(r"^role family"), ROLE, "the roles you want"),
-              (re.compile(r"^(?:too senior|too junior|asks \d|management role|internship)"), SENIORITY, "your seniority"))
+_FIT_CODES = {"location": (LOCATION, "your location filter"), "excluded": (EXCLUDED_WORD, "the words you exclude"),
+              "role": (ROLE, "the roles you want"), "seniority": (SENIORITY, "your seniority")}     # by matching.hard_reason_gate
 
 
 class Verdict(NamedTuple):
@@ -167,20 +166,29 @@ def _own_state(job: Dict[str, Any]) -> Verdict:
 
 def _fit(job: Dict[str, Any], profile: Profile, store: Any) -> Verdict:
     from . import engine
+    word = engine.excluded_word(profile, job.get("title"))
+    if word:
+        return Verdict(False, EXCLUDED_WORD, f"no longer matches the words you exclude (excluded word '{word}')")
     try:
         fit = engine.refit(store, profile, job)
-        block = engine.auto_fit_block(profile, fit.tier, fit.score)
+        pending = fit.tier == "other" and bool(fit.needs_description) and job.get("description") is None
+        hard = engine.hard_mismatch({"tier": fit.tier, "reasons": fit.reasons})
+        block = engine.auto_fit_block(profile, fit.tier, fit.score, pending, hard)
     except Exception:
         return OK
     if not block:
         return OK
     if block == "score":
         return Verdict(False, SCORE, f"the fit score is now {int(fit.score)}, below your minimum of {engine.min_score(profile)}")
+    if block == "undecided":
+        return Verdict(False, TIER, "it waits for a description check: the title alone does not say whether it is a software role")
     first = str((fit.reasons or [""])[0])
-    for rx, code, what in _FIT_CODES:
-        if rx.match(first):
-            return Verdict(False, code, f"no longer matches {what} ({first})")
-    return Verdict(False, TIER, f"no longer a strong match ({first or fit.tier})")
+    code, what = _FIT_CODES.get(hard_reason_gate(first), ("", ""))
+    if code:
+        return Verdict(False, code, f"no longer matches {what} ({first})")
+    if engine.auto_scope(profile) == "strong":
+        return Verdict(False, TIER, f"no longer a strong match ({first or fit.tier})")
+    return Verdict(False, TIER, f"outside what you apply to automatically ({first or fit.tier})")
 
 
 def _company(job: Dict[str, Any], store: Any) -> Verdict:
@@ -197,20 +205,34 @@ def _company(job: Dict[str, Any], store: Any) -> Verdict:
     return OK
 
 
+def answered_block(job: Dict[str, Any], profile: Profile, store: Any) -> Verdict:
+    """The two rules that still hold for a job you started or parked yourself (origin "answered"): a word you exclude in the
+    title and a company you are not interested in. Its fit and the company cooldown stay yours to overrule."""
+    from . import engine
+    word = engine.excluded_word(profile, job.get("title"))
+    if word:
+        return Verdict(False, EXCLUDED_WORD, f"no longer matches the words you exclude (excluded word '{word}')")
+    v = _company(job, store)
+    return v if v.code == SUPPRESSED else OK
+
+
 def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, Any]], now: float,
             fetch_live: Optional[Callable[[str], Tuple[int, str, str]]] = None, *, store: Any = None, auto: bool = False,
-            live: bool = True, page_text: str = "") -> Verdict:
+            live: bool = True, page_text: str = "", answered: bool = False) -> Verdict:
     """May this stored job (a Store.get_job row, read just now) still be applied to? The first failing check wins:
     1 the job's state and latest application row (always); 2 the fit and 3 the company rules (only `auto`: jobs the engine queued;
-    a job you sent yourself is yours to decide, and both need `store`); 4 the posting itself (always): `page_text` (what the
+    a job you sent yourself is yours to decide, and both need `store`); for a job you answered (`answered`, and not `auto`) only
+    answered_block instead of 2 and 3; 4 the posting itself (always): `page_text` (what the
     browser shows now) when given, else, when `live`, one fetch of its own page (see posting_state). `answers` is the saved answers,
     kept in the signature for checks that depend on them. Never raises."""
     try:
         v = _own_state(job)
         if not v.ok:
             return v
-        if auto and store is not None:
-            for check in (lambda: _fit(job, profile, store), lambda: _company(job, store)):
+        if store is not None and (auto or answered):
+            checks = ((lambda: _fit(job, profile, store), lambda: _company(job, store)) if auto
+                      else (lambda: answered_block(job, profile, store),))
+            for check in checks:
                 v = check()
                 if not v.ok:
                     return v

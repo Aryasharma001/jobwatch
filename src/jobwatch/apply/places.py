@@ -275,6 +275,11 @@ def city_id(text: object, country: Optional[str] = None) -> Optional[str]:
     return None
 
 
+def city_names(cid: str) -> List[str]:
+    """Every spelled out name of a listed city, its main name first (short codes such as "SF" left out)."""
+    return [a for a, c, cs in _CITY_NAMES if c == cid and not cs]
+
+
 def distance_km(a: City, b: City) -> float:
     p1, p2 = math.radians(a.lat), math.radians(b.lat)
     dl = math.radians(b.lon - a.lon)

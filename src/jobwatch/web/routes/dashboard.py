@@ -18,6 +18,7 @@ from ..views import jobs as jobs_view
 from . import _shared
 
 NO_STORE = {"Cache-Control": "no-store"}
+PARTIAL_HEADER = "X-JW-Partial"
 SPARK_DAYS = 14
 T = TypeVar("T")
 
@@ -106,12 +107,18 @@ def browser_missing() -> bool:
 
 def runner_notice(store: Any) -> str:
     """"" when something here can fill forms (jobwatch's own browser, or a paired extension with routing on heard from lately),
-    else "playwright" (the package is missing) or "browser" (it is there, but no Edge, Chrome or Chromium was found)."""
+    else "playwright" (the package is missing) or "browser" (it is there, but no Chrome or Chromium was found)."""
     if not browser_missing():
         return ""
     if _safe(lambda: ext_health.paired(store) and ext_health.routing_on(store) and ext_health.alive(store, engine.clock()), False):
         return ""
     return "browser" if engine.playwright_installed() else "playwright"
+
+
+def _last_kick(store: Any) -> str:
+    """The plain sentence of the latest queueing pass (engine.LAST_KICK_KEY), "" when there is none."""
+    last = _safe(lambda: store.get_setting(engine.LAST_KICK_KEY), None)
+    return str(last.get("reason") or "")[:300] if isinstance(last, dict) else ""
 
 
 def queue_line(store: Any) -> view.QueueLine:
@@ -131,6 +138,12 @@ def last_day(store: Any) -> view.DayView:
 
 def no_reply(store: Any, days: int) -> int:
     return int(store.count_no_reply(outcomes.cutoff(days, engine.clock()))) if days else 0
+
+
+def coverage_rows(store: Any, profile: Any) -> Tuple[view.CoverageRow, ...]:
+    return tuple(view.CoverageRow(str(r["key"]), str(r["label"]), _int(r.get("count")), str(r.get("href") or ""),
+                                  tuple((str(s), _int(n)) for s, n in (r.get("extra") or ())))
+                 for r in engine.coverage(store, profile))
 
 
 def build(app: Any, profile: Any) -> view.DashboardVM:
@@ -159,7 +172,8 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         applying_now=_int(ja.get("applying_now", ap.get("running"))), waiting=_int(ja.get("waiting", ap.get("queued"))),
         parallel=_int(ja.get("parallel")), done_today=_int(counts.get("applied_today")), cap=_int(counts.get("cap")),
         current=str(cur.get("label") or ""), browser_missing=bool(runner), playwright_found=runner == "browser",
-        no_browser=_int(sets.chips.get("NO_BROWSER")))
+        no_browser=_int(sets.chips.get("NO_BROWSER")), hold=str(ap.get("hold") or ""), idle=_last_kick(store),
+        scope=_safe(lambda: engine.auto_scope(profile), ""))
     return view.DashboardVM(
         now=now,
         unseen_strong=_safe(lambda: int(store.count_jobs(tiers=["strong"], states=["new"])), 0),
@@ -184,14 +198,15 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         last_check=last_check(sched),
         portals=portal_links(profile),
         queues=queue_line(store), ext_health=_shared.ext_banner(store),
-        day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0))
+        day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0),
+        coverage=_safe(lambda: coverage_rows(store, profile), None))
 
 
 def dashboard(app: Any, req: Req) -> Resp:
     if not engine.profile_exists():
         return redirect("/welcome")
     vm = build(app, engine.load_profile())
-    ctx = app._ctx(req.path)
+    ctx = app._ctx(req.path, keep_flash=bool(req.header(PARTIAL_HEADER)))
     return Resp(200, view.render(ctx, vm), headers=NO_STORE)
 
 

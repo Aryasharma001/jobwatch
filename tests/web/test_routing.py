@@ -5,6 +5,7 @@ import re
 import socket
 import threading
 import unittest
+import urllib.request
 from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest import mock
@@ -222,6 +223,19 @@ class AppContext(WebBase):
         self.assertEqual(c.status["counts"]["needs_you"], 1)
         self.assertRegex(c.asset("app.css"), r"^/static/app\.css\?v=[0-9a-f]{8}$")
         self.assertEqual(self.app._ctx().flash, "", "the flash is shown once")
+
+    def test_a_partial_refresh_of_the_dashboard_leaves_the_flash_for_the_next_page_view(self):
+        self.app.flash("Saved", "ok")
+        status, _, _ = self._do(urllib.request.Request(self.url("/"), headers={"X-JW-Partial": "top"}))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.app._ctx("/jobs").flash, "Saved")
+        self.assertEqual(self.app._ctx("/jobs").flash, "")
+
+    def test_a_plain_dashboard_view_shows_and_clears_the_flash(self):
+        self.app.flash("Saved", "ok")
+        _, _, body = self.get("/")
+        self.assertIn("Saved", body)
+        self.assertEqual(self.app._ctx("/jobs").flash, "")
 
     def test_500_page_uses_the_ui_ctx(self):
         with mock.patch.object(webapp.App, "handle", side_effect=RuntimeError("boom")):

@@ -8,7 +8,7 @@ import threading
 import time
 from unittest import mock
 
-from jobwatch import engine
+from jobwatch import applyqueue, engine
 from jobwatch.models import Profile
 from jobwatch.scheduler import Scheduler
 
@@ -77,7 +77,7 @@ class AnsweredJobsRunNextToNewOnes(QueueBase):
         with mock.patch.object(engine, "AUTO_QUEUE_CAP", 2):
             self.assertEqual(engine._room(self.store, self.auto_profile()), 0)
             res = engine.requeue_answered(self.store, [(self.parked, [])])
-        self.assertEqual(res, {"queued": [self.parked], "waiting": [], "kept": []})
+        self.assertEqual(res, {"queued": [self.parked], "waiting": [], "kept": [], "skipped": []})
         self.assertTrue(wait_for(lambda: self.parked in self.rec.order()), "the answered job did not wait for a free worker")
         self.assertEqual(self.rec.max_active, 3, "it ran next to the two jobs that are still busy")
         self.assertEqual(self.slept, [], "and without the pause between applications")
@@ -354,6 +354,9 @@ class BatchesAreStillPaced(QueueBase):
 
 class ExtraPlacesAreForAnsweredJobs(QueueBase):
     def test_a_normal_job_never_takes_the_extra_place_when_the_answered_job_waits_for_its_vendor(self):
+        limit = mock.patch.object(applyqueue, "VENDOR_LIMIT", 2)
+        limit.start()
+        self.addCleanup(limit.stop)
         engine.save_profile(self.auto_profile())
         self.store.set_setting("apply_workers", 2)
         running = [self.strong(i, co, score=90, source="greenhouse") for i, co in enumerate(COMPANIES[:2])]

@@ -75,7 +75,7 @@ class OrderTests(QueueBase):
     def test_min_score_excludes_below_threshold_on_the_kick_path(self):
         self.store.set_setting("apply_workers", 1)
         ids = {s: self.strong(i, f"Min {s}", score=s) for i, s in enumerate((95, 82, 79, 71), 1)}
-        p = self.auto_profile()
+        p = self.auto_profile(scope="strong")
         p.auto_min_score = 80
         engine.save_profile(p)
         r = engine.kick_auto_apply(self.store, p, wait=None)
@@ -113,7 +113,7 @@ class TriggerMinScoreTests(QueueBase):
         engine.run_watch_cycle(self.store, Profile())
         for (token, title), n in zip((("alpha", "Role 95"), ("beta", "Role 79"), ("gamma", "Role 82")), range(3)):
             self.src.boards[("greenhouse", token)] = [mk_job(n, title, token=token, company=token.title())]
-        p = self.auto_profile()
+        p = self.auto_profile(scope="strong")
         p.auto_min_score = 80
         res = engine.run_watch_cycle(self.store, p)
         engine.APPLY.wait_idle(10)
@@ -257,18 +257,18 @@ class CapacityTests(QueueBase):
         self.assertEqual(engine.APPLY.lane_load(applyqueue.UNATTENDED), 3)
         self.gate.set()
 
-    def test_vendor_limit_is_two_and_lookahead_lets_others_pass(self):
-        self.store.set_setting("apply_workers", 4)
+    def test_vendor_limit_is_five_and_lookahead_lets_others_pass(self):
+        self.store.set_setting("apply_workers", 7)
         self.rec.hook = lambda job: (self.gate.wait(10) if job["title"].endswith("Hold") else None) and None
-        self.assertEqual(applyqueue.VENDOR_LIMIT, 2)
-        held =[self.strong(i, f"Same {i}", source="greenhouse", title="Backend Engineer Hold", score=99 - i) for i in range(4)]
+        self.assertEqual((applyqueue.VENDOR_LIMIT, applyqueue.LOOKAHEAD), (5, 30))
+        held =[self.strong(i, f"Same {i}", source="greenhouse", title="Backend Engineer Hold", score=99 - i) for i in range(7)]
         other = [self.strong(10 + i, f"Other {i}", source="ashby", score=60 + i) for i in range(2)]
         for j in held + other:
             self.auto(j)
         self.assertTrue(wait_for(lambda: all(self.status_of(j) == "SUBMITTED" for j in other)))
         running ={c["job_id"] for c in self.rec.calls} & set(held)
-        self.assertEqual(running, set(held[:2]))
-        self.assertEqual([self.status_of(j) for j in held[2:]], ["QUEUED", "QUEUED"])
+        self.assertEqual(running, set(held[:5]))
+        self.assertEqual([self.status_of(j) for j in held[5:]], ["QUEUED", "QUEUED"])
         self.gate.set()
         self.assertTrue(wait_for(lambda: all(self.status_of(j) == "SUBMITTED" for j in held)))
 
@@ -282,7 +282,8 @@ class DailyCapTests(QueueBase):
         for j in ids:
             self.auto(j)
         self.assertTrue(wait_for(lambda: self.store.applications_today() == 2))
-        self.assertTrue(wait_for(lambda: engine.APPLY.status()["lanes"]["unattended"]["hold"] == applyqueue.CAP_REASON))
+        capped = engine.CAP_TEXT.format(done=2, cap=2)
+        self.assertTrue(wait_for(lambda: engine.APPLY.status()["lanes"]["unattended"]["hold"] == capped))
         self.assertEqual(self.rec.order(), ids[:2])
         self.assertEqual([self.status_of(j) for j in ids[2:]], ["QUEUED"] * 3)
         self.assertEqual(len(queue_sets(self.store).queued_ids), 3)
@@ -291,7 +292,7 @@ class DailyCapTests(QueueBase):
         with self.store._tx() as db:
             db.execute("UPDATE applications SET time=? WHERE status='SUBMITTED'", (yesterday,))
         self.assertTrue(wait_for(lambda: self.rec.order() == ids[:4]))
-        self.assertTrue(wait_for(lambda: engine.APPLY.status()["lanes"]["unattended"]["hold"] == applyqueue.CAP_REASON))
+        self.assertTrue(wait_for(lambda: engine.APPLY.status()["lanes"]["unattended"]["hold"] == capped))
 
     def test_running_jobs_count_toward_the_cap(self):
         self.store.set_setting("apply_workers", 3)
@@ -751,3 +752,13 @@ class CliRecoveryTests(Base):
             cli.main(["--once"])
         self.assertFalse(engine.RECOVER_ORPHANS)
         self.assertEqual(self.store.get_job(jid)["app_status"], "QUEUED")
+
+    def test_once_moves_the_old_pacing_defaults_too(self):
+        from jobwatch import cli
+        for k, v in (("apply_workers", 3), ("apply_gap_min", 20), ("apply_gap_max", 60)):
+            self.store.set_setting(k, v)
+        saved = engine.RECOVER_ORPHANS
+        self.addCleanup(setattr, engine, "RECOVER_ORPHANS", saved)
+        with mock.patch.object(cli, "_open_store", lambda: self.store), mock.patch("builtins.print"):
+            cli.main(["--once"])
+        self.assertEqual([self.store.get_setting(k, None) for k in ("apply_workers", "apply_gap_min", "apply_gap_max")], [10, 5, 15])

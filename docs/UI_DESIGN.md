@@ -94,7 +94,7 @@ below 700px it becomes a bottom bar with the five main destinations and a "More"
 
 Welcome (editorial landing, 4 numbered ledger steps, honest limits, one CTA), Onboarding (ruled sections with a sticky progress
 index), Start (live ledger of the first sweep, checklist, Auto toggle), Dashboard (briefing, needs-you strip, four stats with
-sparkline, funnel, "what jobwatch did by itself", top fits as a short wire, recent alerts), Jobs (filter bar with chips + search,
+sparkline, funnel, "where your applications stand", top fits as a short wire, recent alerts), Jobs (filter bar with chips + search,
 wire list, master-detail, keyboard), Job detail (why this fit: matched skills / level / domain / verdict reason; actions; application
 timeline), Needs you (queue grouped by category, inline answer forms), Applications (ledger table, status filter, CSV),
 Companies (registry, add leads, import), Search (engine link-outs + paste results), Profile and answers (in-page index + sections),

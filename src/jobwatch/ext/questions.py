@@ -34,7 +34,8 @@ CONSENT = "consent or declaration"
 def category(note: object, reason: object = "") -> str:
     """Needs you's group key for a waiting job, from its note and stored preflight reason: captcha, code, essay, question, other."""
     t = ("%s %s" % (note or "", reason or "")).lower()
-    if "captcha" in t or ("human" in t and "verify" in t):
+    asks = "missing:" in t and bool(re.search(r"\d+ required question\(s\) need you", t))
+    if ("captcha" in t and not asks) or ("human" in t and "verify" in t):
         return "captcha"
     if re.search(r"security code|verification code|emailed code|code step", t):
         return "code"

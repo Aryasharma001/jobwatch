@@ -13,7 +13,7 @@ from typing import Any, List, Tuple
 from ... import engine
 from ...apply import answers as answers_mod
 from ...apply import pay, places, workauth
-from ...models import AUTO_MIN_SCORE_LIMITS, MAX_APPLY_PER_DAY
+from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import profile as profile_view
@@ -103,7 +103,7 @@ def profile_get(app: Any, req: Req) -> Resp:
 
 
 def kick_apply(app: Any, profile: Any, reason: str) -> str:
-    """Start applying to the strong jobs already waiting as soon as Auto is on. Runs after the answers are saved so the checklist
+    """Start applying to the jobs already waiting (in the profile's scope) as soon as Auto is on. Runs after the answers are saved so the checklist
     sees them. Returns a short sentence for the flash message, or ''. Never raises."""
     fn = getattr(engine, "kick_auto_apply", None)
     if fn is None or engine.auto_mode(profile) != "auto":   # Review mode waits for the Start page button, never opens forms on save
@@ -141,8 +141,11 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
     profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, MAX_APPLY_PER_DAY))
     profile.auto_min_score = int(to_float(req.f("auto_min_score", str(profile.auto_min_score)), profile.auto_min_score,
                                           *AUTO_MIN_SCORE_LIMITS))
+    scope = req.f("auto_scope", profile.auto_scope)
+    profile.auto_scope = scope if scope in AUTO_SCOPES else profile.auto_scope
     before = engine.load_profile()
     engine.save_profile(profile)
+    engine.APPLY.poke()
     if any(getattr(before, k) != getattr(profile, k) for k in
            ("yoe", "families", "locations", "allow_remote", "allow_intern", "exclude_words")):
         engine.rescore_async(app.store, profile)

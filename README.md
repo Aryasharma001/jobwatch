@@ -17,7 +17,7 @@ Leave it running. It checks your watchlist every 15 minutes and sweeps the wider
 ## Optional extras
 
 ```
-pip install playwright     # lets jobwatch fill application forms (uses your Edge or Chrome)
+pip install playwright     # lets jobwatch fill application forms (uses your Chrome)
 pip install truststore     # fixes HTTPS certificate errors on a work laptop
 ```
 
@@ -39,6 +39,7 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - **Off:** alerts only.
 - **Review:** it fills the form and stops. You read it and click Submit.
 - **Auto:** it also submits, but only when every required question is answered.
+- **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself.
 - Unanswered questions go to **Needs you**. You answer once and it remembers.
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
 - Naukri, Indeed and similar sites are alert-only, and so is LinkedIn unless you switch on LinkedIn Easy Apply. The dashboard gives you search links to open yourself.

@@ -78,7 +78,7 @@ class DiscoveryBase(QueueBase):
 class PastedResultsTests(DiscoveryBase):
     def test_pasted_results_are_stored_scored_and_strong_ones_auto_applied_newest_first(self):
         with no_network():
-            out = engine.discover_text(self.store, self.auto_profile(), PASTED, careers=self.careers)
+            out = engine.discover_text(self.store, self.auto_profile(scope="strong"), PASTED, careers=self.careers)
             engine.APPLY.wait_idle(10)
         self.assertEqual((out["jobs"], out["new"], out["age_unknown"]), (4, 4, 0))
         self.assertEqual(out["dead"], [{"url": DEAD, "company": "Initech", "title": "Platform Engineer"}])

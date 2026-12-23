@@ -1,6 +1,6 @@
 """Getting started (/start): the live ledger of the first run. Five ruled steps (profile saved, first market sweep, jobs found,
 strong fits waiting, applying), the setup checklist, the Auto mode switch (POST /start/mode), the Start applying button
-(POST /start/apply) and the honest split of what jobwatch did by itself.
+(POST /start/apply) and the honest split of where your applications stand (by jobwatch, by you).
 
 Hooks (forms.js): [data-journey][data-poll] polls /api/journey every 2 s while the first sweep runs and reloads the page when it
 is done; inside it progress[data-sweep-bar] and [data-sweep-text] are kept fresh. data-poll is left out once the sweep is done.
@@ -19,7 +19,9 @@ from ._profile_fields import MODES, DomainsForm, domain_tools, domains_form, mod
 
 TITLE = "Getting started"
 STATE_STAMPS = {"done": ("Done", "ok"), "current": ("In progress", ""), "todo": ("Not yet", "muted")}
-STATS_ROWS = (("auto_submitted", "submitted by jobwatch", "every required answer was known and a confirmation was seen",
+STATS_ROWS = (("auto_submitted", "submitted by jobwatch", "jobwatch clicked Submit itself: every required answer was known "
+               "and a confirmation was seen", "/applications?status=SUBMITTED"),
+              ("by_you", "submitted by you", "you finished the form yourself or marked the job applied",
                "/applications?status=SUBMITTED"),
               ("filled_waiting", "filled, waiting for your Submit click", "you read the form and click Submit",
                "/applications?status=FILLED"),
@@ -202,19 +204,19 @@ def _apply_body(ctx: Ctx, vm: StartVM) -> Markup:
         elif not vm.sweep_done:
             why = el("p", "Available when the sweep finishes.", class_="note")
         elif n == 0:
-            why = el("p", "No strong matches that jobwatch can fill yet. New ones will appear under Jobs.", class_="note")
+            why = el("p", "No jobs that jobwatch can apply to automatically yet. New ones will appear under Jobs.", class_="note")
         top = [el("p", intro), why, checks, el("div", action, class_="actions")]
     cap = el("p", "Today: %d of %d applications (the daily cap)." % (vm.done_today, vm.cap), class_="note") if vm.cap else None
     return join(top + [cap, _mode_form(ctx, vm)])
 
 
 def stats_card(stats: Optional[Mapping[str, int]]) -> Markup:
-    """What jobwatch did by itself: real counts only, no percentages."""
+    """Where your applications stand, by jobwatch and by you: real counts only, no percentages."""
     if stats is None:
         return Markup("")
     rows = [el("li", el("a", el("strong", str(stats.get(k, 0))), " ", label, href=href, class_="split__link"),
                el("span", note, class_="split__note"), class_="split__row") for k, label, note, href in STATS_ROWS]
-    return section("What jobwatch did by itself", el("ul", rows, class_="split"),
+    return section("Where your applications stand", el("ul", rows, class_="split"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
                            "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
                            "Apply in Settings.", class_="note"),

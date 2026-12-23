@@ -486,7 +486,7 @@ def fill_entry(page, dialog, e: Dict[str, Any], f: Fill) -> None:
     if e.get("combo"):
         runner.pick_in_combobox(page, ctrl, want, loose=True)
         got = ctrl.input_value(timeout=t)
-        if runner._norm(want.split(",")[0]) not in runner._norm(got):
+        if not runner._shows_place(want, got):
             raise runner.FillError("suggestion was not accepted")
         return
     ctrl.fill(want, timeout=t)

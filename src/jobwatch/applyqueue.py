@@ -1,8 +1,12 @@
 """The apply queue: applications run in background threads, in two independent lanes that never wait for each other.
 
-UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" with auto_submit=True)
-    A pool of up to `apply_workers` threads (setting, 1-6, default 3, read again after every job: lowering it shrinks the pool,
-    raising it grows it). Every job gets its own throwaway browser (headless unless the setting `apply_headless` is 0) and NEVER
+UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" or "answered" with auto_submit=True)
+    A pool of up to `apply_workers` threads (setting, 1-MAX_WORKERS, default DEFAULT_WORKERS = 10, read again after every job:
+    lowering it shrinks the pool, raising it grows it). Origin "answered" is a job you answered in Needs you that auto mode would
+    not pick by itself (not strong, below the minimum score): it runs here like the others, but the fit rules are
+    not checked again (it is your choice), and neither is the company cooldown; the user-state, exclude-word, not-interested-company,
+    posting-closed, CAPTCHA, missing-answer and daily-cap rules are. Every job gets its own throwaway browser (headless unless the
+    setting `apply_headless` is 0) and NEVER
     waits for a human: a CAPTCHA / human-verification challenge, an emailed security code step, a required question without an
     answer, a field that could not be filled, or a form the preflight calls "assist" (visible CAPTCHA checkbox, Workable, ...)
     ends the job at once as NEEDS_HUMAN and the worker goes on with the next job; the human finishes it later from the job page
@@ -12,7 +16,8 @@ UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" with auto_submit=True)
     Order: best fit score first, then the newest posting (first_seen when it is unknown) (engine.apply_order_key). A job queued
     while the lane is busy is placed by that order, so a new 98 starts before a waiting 87. At most AUTO_QUEUE_CAP jobs wait or run
     in this lane. The daily cap is checked when a worker is about to take a job: over it, the jobs stay QUEUED and start again
-    after midnight. At most VENDOR_LIMIT jobs of the same form vendor run at once; the worker looks LOOKAHEAD entries deep for one
+    after midnight. Why waiting jobs do not start (daily cap, vendor limit) is status()["lanes"]["unattended"]["hold"]. heal()
+    (the scheduler's minute tick) starts workers again when jobs wait and no thread is left to take them. At most VENDOR_LIMIT jobs of the same form vendor run at once; the worker looks LOOKAHEAD entries deep for one
     whose vendor has room.
     Watchdog: each job runs in its own daemon thread; one that runs longer than JOB_TIMEOUT_S (setting `apply_job_timeout_s`,
     30-3600) is recorded as ERROR and its slot goes to the next job. The hung thread is abandoned (Python cannot kill it), but
@@ -20,7 +25,7 @@ UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" with auto_submit=True)
     returns. A real result (e.g. UNCONFIRMED after a Submit click) is still recorded; the job is not queued again until it ended.
     Refill: whenever a slot frees (a job ends, or request_refill after a dismiss) one background pass (engine.refill_queue) queues
     the best eligible jobs up to AUTO_QUEUE_CAP. Rows left QUEUED by a process that ended are released as ERROR by release_orphans.
-ASSIST lane, the NEEDS-HUMAN queue (Review mode and every apply the user starts from the UI)
+ASSIST lane, the NEEDS-HUMAN queue (Review mode, every apply the user starts from the UI, and jobs that need a person)
     One thread and the user's own visible browser (persistent profile): fills the form and waits for the human, first come first
     served. After an automatic (Review mode) job it refills the same way; in Auto mode it only runs what the user starts.
 
@@ -55,15 +60,16 @@ from .models import FINAL_APP_STATUSES
 
 UNATTENDED, ASSIST = "unattended", "assist"
 IDLE_EXIT_S = 5.0
-DEFAULT_WORKERS = 3
+MAX_WORKERS = 10             # most unattended applications at the same time (setting apply_workers)
+DEFAULT_WORKERS = 10
 JOB_TIMEOUT_S = 300.0
 JOB_TIMEOUT_LIMITS = (30, 3600)
 AUTO_QUEUE_CAP = 50          # jobs waiting or running in the unattended lane
 NEEDS_QUEUE_CAP = 50         # jobs waiting in Needs you before nothing more is queued
 RESUME_EXTRA = 2             # places beyond the pool for jobs you just answered, so they run next to the new ones at once
 PACED = ("SUBMITTED", "UNCONFIRMED", "FILLED")   # outcomes that count for the pause between applications
-VENDOR_LIMIT = 2             # unattended jobs of the same form vendor running at once
-LOOKAHEAD = 12               # waiting jobs looked at (best first) to find one whose vendor has room
+VENDOR_LIMIT = 5             # unattended jobs of the same form vendor running at once
+LOOKAHEAD = 30               # waiting jobs looked at (best first) to find one whose vendor has room
 CAP_POLL_S = 30.0            # how often a worker looks again while the daily cap or a vendor limit holds the queue
 CAP_REASON = "daily cap reached, resumes at midnight"
 GONE_NOTE = "the employer has taken this posting down"
@@ -87,7 +93,7 @@ def _linkedin_lane():
 
 class ApplyWorker:
     """Queued applications with status for the UI. Public API: submit, pending, auto_pending, live_ids, lane_load, release_orphans,
-    request_refill, status, wait_idle, set_workers, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
+    request_refill, status, wait_idle, set_workers, poke, heal, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
     job_timeout_s."""
 
     def __init__(self):
@@ -132,15 +138,17 @@ class ApplyWorker:
     def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui",
                priority: bool = False) -> bool:
         """Queue one job; False when it is already queued or running (or applying is stopping) or when the user is not interested
-        in it. origin "auto" + auto_submit -> the unattended lane (best fit first); everything else -> the assist lane.
+        in it. origin "auto" or "answered" + auto_submit -> the unattended lane (best fit first); everything else -> the assist
+        lane. "answered" skips the fit and the company cooldown re-check (a job you answered yourself) but not the words you exclude
+        and a company you are not interested in; it is "auto" for the LinkedIn lane.
         `priority` (unattended lane only): a job you just answered. It goes before every waiting job, starts without the pause
         between applications and may use one of RESUME_EXTRA places beyond the pool, so it runs next to the new jobs at once."""
-        lane = UNATTENDED if origin == "auto" and auto_submit else ASSIST
+        lane = UNATTENDED if auto_submit and origin in ("auto", "answered") else ASSIST
         if _rejected(store, job_id):
             return False
         if _linkedin_lane().claims(store, store.get_job(job_id)):
-            return _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules, origin=origin,
-                                                priority=priority)
+            return _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
+                                                origin=_li_origin(origin), priority=priority)
         with self._lock:
             if self._stop.is_set() or job_id in self._queued_ids or job_id in self._abandoned:
                 return False
@@ -180,9 +188,34 @@ class ApplyWorker:
     def set_workers(self, n: int) -> None:
         """Resize the unattended pool now (the setting is also read again after every job)."""
         with self._cond:
-            self._max_workers = max(1, min(6, int(n)))
+            self._max_workers = max(1, min(MAX_WORKERS, int(n)))
             self._spawn_locked()
             self._cond.notify_all()
+
+    def poke(self) -> None:
+        """Wake every waiting worker, so a raised daily cap or a freed vendor slot is seen at once (not after cap_poll_s)."""
+        with self._cond:
+            self._cond.notify_all()
+
+    def heal(self) -> int:
+        """Start the threads waiting jobs need when none is left to take them (a worker or the assist thread that died or exited
+        while jobs waited), and wake every waiting worker, so a raised daily cap or a freed vendor slot is seen at once. -> how many
+        threads it started. Never raises."""
+        try:
+            with self._cond:
+                if self._stop.is_set():
+                    return 0
+                before = set(self._workers)
+                self._spawn_locked()
+                started = len(set(self._workers) - before)
+                if self._assist_ids and (self._thread is None or not self._thread.is_alive()):
+                    self._thread = threading.Thread(target=self._assist_loop, name="jobwatch-apply", daemon=True)
+                    self._thread.start()
+                    started += 1
+                self._cond.notify_all()
+                return started
+        except Exception:
+            return 0
 
     def cancel(self, job_id: int) -> bool:
         """The user is not interested in this job any more: a job still waiting in either lane is dropped on the spot (its place,
@@ -199,6 +232,8 @@ class ApplyWorker:
             hit = bool(dropped) or waiting is not None
             for entry in dropped:
                 self._done_locked(job_id, entry[-1][4])
+            if not self._heap:
+                self._hold = ""
             if waiting is not None:
                 self._done_locked(job_id, waiting[4])
             running = self._stops.get(job_id)
@@ -218,6 +253,7 @@ class ApplyWorker:
         with self._cond:
             dropped += [e[-1] for e in self._heap]
             self._heap.clear()
+            self._hold = ""
             while True:
                 try:
                     item = self._q.get_nowait()
@@ -459,7 +495,7 @@ class ApplyWorker:
         running. `only_answered`: the pool is full, so only a job you just answered may use the extra places."""
         store = self._heap[0][-1][0]
         if _engine().daily_cap_reached(store, self._running(UNATTENDED)):
-            return None, CAP_REASON
+            return None, _cap_reason(store)
         if only_answered and self._heap[0][-1][1] not in self._prio:
             return None, ""
         skipped, pick = [], None
@@ -604,7 +640,8 @@ class ApplyWorker:
             _log(store, f"skipped a waiting application: you marked job {job_id} not interested")
             return
         if _linkedin_lane().claims(store, job):     # LinkedIn Easy Apply has its own lane and window (linkedinlane.py)
-            _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules, origin=origin)
+            _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
+                                         origin=_li_origin(origin))
             return
         label = f"{job.get('company', '')}: {job.get('title', '')}"
         with self._lock:
@@ -658,7 +695,7 @@ class ApplyWorker:
             answers = dict(answers)
             answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
         set_detail("checking that the job still fits and is still open")
-        found = _recheck(store, job_id, origin == "auto", answers, eng.clock())
+        found = _recheck(store, job_id, origin == "auto", answers, eng.clock(), answered=origin == "answered")
         if not found.ok:
             _block(store, job_id, job, found)
             return
@@ -712,7 +749,7 @@ class ApplyWorker:
             held: Dict[str, bool] = {}
 
             def pre_submit(page_text: str):
-                again = _recheck(store, job_id, origin == "auto", answers, eng.clock(), page_text)
+                again = _recheck(store, job_id, origin == "auto", answers, eng.clock(), page_text, origin == "answered")
                 if again.ok:
                     return None
                 held["blocked"] = True
@@ -770,13 +807,15 @@ def _notify_outcome(job: dict, job_id: int, status: str, note: str) -> None:
                        link="/needs-you" if status == "NEEDS_HUMAN" else f"/job/{job_id}", job_id=job_id, kind="needs")
 
 
-def _recheck(store, job_id: int, auto: bool, answers: dict, now: float, page_text: str = "") -> "_guards.Verdict":
+def _recheck(store, job_id: int, auto: bool, answers: dict, now: float, page_text: str = "",
+             answered: bool = False) -> "_guards.Verdict":
     """guards.recheck of the job as the store holds it now, with the profile as it is saved now."""
     try:
         job = store.get_job(job_id)
         if not job:
             return _guards.OK
-        return _guards.recheck(job, _guards.fresh_profile(), answers, now, store=store, auto=auto, page_text=page_text)
+        return _guards.recheck(job, _guards.fresh_profile(), answers, now, store=store, auto=auto, page_text=page_text,
+                               answered=answered)
     except Exception:
         return _guards.OK
 
@@ -907,12 +946,25 @@ def _job_timeout(store, default: float) -> float:
 
 def _workers_setting(store) -> int:
     try:
-        return max(1, min(6, int(_engine()._pacing(store)["apply_workers"])))
+        return max(1, min(MAX_WORKERS, int(_engine()._pacing(store)["apply_workers"])))
     except Exception:
         return DEFAULT_WORKERS
 
 
+def _li_origin(origin: str) -> str:
+    """The LinkedIn lane knows "auto" and the user's own origins; a job you answered is checked there as auto mode's."""
+    return "auto" if origin == "answered" else origin
+
+
+def _cap_reason(store) -> str:
+    """The daily cap hold text with today's numbers (engine.cap_reason), CAP_REASON when the engine cannot give it."""
+    try:
+        return str(_engine().cap_reason(store)) or CAP_REASON
+    except Exception:
+        return CAP_REASON
+
+
 APPLY = ApplyWorker()
 
-__all__: List[str] = ["APPLY", "AUTO_QUEUE_CAP", "ApplyWorker", "ASSIST", "JOB_TIMEOUT_S", "NEEDS_QUEUE_CAP", "UNATTENDED",
-                      "unattended_block"]
+__all__: List[str] = ["APPLY", "AUTO_QUEUE_CAP", "ApplyWorker", "ASSIST", "JOB_TIMEOUT_S", "MAX_WORKERS", "NEEDS_QUEUE_CAP",
+                      "UNATTENDED", "unattended_block"]

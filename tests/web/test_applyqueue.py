@@ -114,8 +114,8 @@ class QueueBase(Base):
     def status_of(self, jid):
         return self.store.get_job(jid)["app_status"]
 
-    def auto_profile(self, cap=10, mode="auto"):
-        p = Profile(max_apply_per_day=cap)
+    def auto_profile(self, cap=10, mode="auto", scope=None):
+        p = Profile(max_apply_per_day=cap) if scope is None else Profile(max_apply_per_day=cap, auto_scope=scope)
         engine.set_auto_mode(p, mode)
         return p
 
@@ -441,7 +441,7 @@ class KickTests(QueueBase):
     def test_nothing_waiting(self):
         r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
         self.assertEqual((r["queued"], r["started"]), (0, True))
-        self.assertIn("No new strong matches", r["reason"])
+        self.assertIn("No new jobs that can be applied to automatically", r["reason"])
         self.assertFalse(self.store.get_setting("initial_apply_started", False))
 
     def test_cap_reached(self):
@@ -453,9 +453,9 @@ class KickTests(QueueBase):
     def test_queues_all_waiting_strong_jobs_in_rank_order_on_the_unattended_lane(self):
         self.store.set_setting("apply_workers", 1)
         ids = [self.strong(i, co, score=70 + 5 * i) for i, co in enumerate(COMPANIES[:4])]
-        self.strong(10, "Sample Co", title="Platform Engineer")           # stretch: never auto-applied
+        self.strong(10, "Sample Co", title="Platform Engineer")           # stretch: not auto-applied in scope strong
         with mock.patch.object(engine.APPLY, "submit", wraps=engine.APPLY.submit) as sub:
-            r = engine.kick_auto_apply(self.store, self.auto_profile(), reason="profile saved")      # default: background
+            r = engine.kick_auto_apply(self.store, self.auto_profile(scope="strong"), reason="profile saved")   # background
         self.assertEqual((r["queued"], r["started"]), (4, True))
         self.assertIn("never on a CAPTCHA", r["reason"])
         self.assertTrue(all("stage" not in c.kwargs and c.kwargs["origin"] == "auto" and c.kwargs["auto_submit"]
@@ -637,7 +637,7 @@ class TriggerTests(QueueBase):
     def test_switching_to_auto_applies_the_backlog_on_the_next_watch_cycle(self):
         self.store.set_setting("initial_apply_started", True)             # an older run already started once
         waiting = [self.strong(i + 1, co) for i, co in enumerate(COMPANIES[1:3])]
-        res = engine.run_watch_cycle(self.store, self.auto_profile())
+        res = engine.run_watch_cycle(self.store, self.auto_profile(scope="strong"))     # the stretch seed job stays out
         engine.APPLY.wait_idle(10)
         self.assertEqual(res.queued_apply, 2)
         self.assertEqual(sorted(self.rec.order()), sorted(waiting))
@@ -655,7 +655,7 @@ class TriggerTests(QueueBase):
     def test_backlog_continues_after_the_daily_cap_resets(self):
         for i, co in enumerate(COMPANIES[1:4]):
             self.strong(i + 1, co)
-        p = self.auto_profile(cap=1)
+        p = self.auto_profile(cap=1, scope="strong")
         engine.save_profile(p)
         self.assertEqual(engine.run_watch_cycle(self.store, p).queued_apply, 3)       # all wait; one runs today
         self.assertTrue(wait_for(lambda: self.store.applications_today() == 1))
@@ -668,7 +668,7 @@ class TriggerTests(QueueBase):
         self.assertTrue(wait_for(lambda: len(self.rec.calls) == 2))                   # the waiting jobs resume without a trigger
 
     def test_every_market_sweep_kicks_in_auto_mode(self):
-        p = self.auto_profile()
+        p = self.auto_profile(scope="strong")
         engine.run_market_sweep(self.store, p)
         engine.APPLY.wait_idle(10)
         self.assertEqual(self.rec.calls, [])
@@ -692,10 +692,12 @@ class PacingSettingsTests(Base):
         p = Profile(max_apply_per_day=10)
         got = engine.save_pacing(self.store, p, apply_workers="6", apply_headless="off", strict_captcha=True)
         self.assertEqual((got["apply_workers"], got["apply_headless"], got["strict_captcha"]), (6, 0, 1))
-        for bad in ({"apply_workers": 0}, {"apply_workers": 7}, {"apply_headless": 2}, {"strict_captcha": "maybe"},
+        self.assertEqual(engine.save_pacing(self.store, p, apply_workers=10)["apply_workers"], 10)
+        engine.save_pacing(self.store, p, apply_workers=6)
+        for bad in ({"apply_workers": 0}, {"apply_workers": 11}, {"apply_headless": 2}, {"strict_captcha": "maybe"},
                     {"apply_workers": "two"}):
             with self.assertRaises(ValueError, msg=bad):
                 engine.save_pacing(self.store, p, **bad)
         self.assertEqual(engine.get_pacing(self.store, p)["apply_workers"], 6)          # nothing saved on error
         self.store.set_setting("apply_workers", 99)                                        # bad stored value -> default
-        self.assertEqual(engine.get_pacing(self.store, p)["apply_workers"], 3)
+        self.assertEqual(engine.get_pacing(self.store, p)["apply_workers"], 10)

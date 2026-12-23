@@ -1,4 +1,4 @@
-"""Browser filling with Playwright, in the user's own Edge/Chrome (persistent profile), for Greenhouse, Ashby, Lever, Workable and
+"""Browser filling with Playwright, in the user's own Chrome (persistent profile), for Greenhouse, Ashby, Lever, Workable and
 Recruitee applications.
 
 Safety rules (enforced here, covered by tests):
@@ -51,8 +51,8 @@ POLL_S = 2.0
 PLACE_WAIT_MS = 6000         # how long location suggestions may take to arrive after typing
 PLACE_POLL_MS = 300
 ACTION_TIMEOUT_MS = 8000     # each locator action (fill, select, click, type, upload, read-back) fails after this
-PLAYWRIGHT_HINT = ("Playwright is not installed. Run: pip install playwright   (jobwatch drives your own Edge/Chrome; "
-                   "if you have neither, also run: python -m playwright install chromium)")
+PLAYWRIGHT_HINT = ("Playwright is not installed. Run: pip install playwright   (jobwatch drives your own Chrome; "
+                   "without Chrome, also run: python -m playwright install chromium)")
 
 # Confirmation text. "Thank you for your interest" is NOT here: posting pages say it before anyone has applied.
 SUCCESS_RE = re.compile(r"thank you for (applying|your application|submitting)|application (has been |was )?(submitted|received|sent)|"
@@ -222,24 +222,26 @@ def _bool_container(page, f: Fill):
 def pick_in_combobox(page, ctrl, option: str, *, loose: bool = False) -> None:
     """Open a react-select style combobox and click the option whose text matches `option`. Never "the first suggestion":
     if nothing matches, raise. loose=True (the free-text Location autocomplete) also accepts a suggestion that merely contains
-    the typed city, e.g. "Bengaluru" -> "Bengaluru, Karnataka, India"."""
+    the typed city, e.g. "Bengaluru" -> "Bengaluru, Karnataka, India", and types each other spelling of the city in turn
+    (_place_suggestion)."""
     def options_texts() -> List[str]:
         opts = page.get_by_role("option")
         return [opts.nth(i).inner_text(timeout=ACTION_TIMEOUT_MS).strip() for i in range(min(opts.count(), 120))]
 
-    for typed in (True, False):                              # first with the filter typed in, then the unfiltered list
+    queries: List[Optional[str]] = [*(location.spellings(option) if loose else [option]), None]
+    for i, typed in enumerate(queries):                      # each spelling typed as the filter, then the unfiltered list
         ctrl.click(timeout=ACTION_TIMEOUT_MS)
-        if typed:
-            page.keyboard.type(option[:25])
+        if typed is not None:
+            if i:
+                ctrl.fill("", timeout=ACTION_TIMEOUT_MS)
+            page.keyboard.type(typed[:25])
         texts: List[str] = []
         for _ in range(8 if loose else 3):                   # suggestions can arrive late
             page.wait_for_timeout(350)
             texts = options_texts()
             if texts:
                 break
-        choice = pick_option(option, texts) if texts else None
-        if choice is None and texts and loose:
-            choice = _loose_suggestion(option, texts)
+        choice = (_place_suggestion(option, texts) if loose else pick_option(option, texts)) if texts else None
         if choice is not None:
             page.get_by_role("option").nth(texts.index(choice)).click(timeout=ACTION_TIMEOUT_MS)
             return
@@ -254,6 +256,29 @@ def _loose_suggestion(want: str, texts: List[str]) -> Optional[str]:
     if len(hits) > 1:
         hits = [t for t in hits if _norm(t.split(",")[0]) == _norm(want.split(",")[0])]
     return hits[0] if len(hits) == 1 else None
+
+
+def _place_suggestion(want: str, texts: List[str]) -> Optional[str]:
+    """The suggestion that is the typed place. A city places.py lists under several names: the suggestion location.pick finds for
+    that city ("Bangalore" -> "Bengaluru, Karnataka, India"), else what pick_option or _loose_suggestion find under each spelling
+    of the city ("Bengaluru (Hybrid)", or "Bengaluru" next to "Bangalore": the typed spelling wins), kept only when it is that
+    city (never "Bengaluru Rural, ..." or another city). Any other text: pick_option, else _loose_suggestion."""
+    t = location.place_of(want)
+    if t is None:
+        return pick_option(want, texts) or _loose_suggestion(want, texts)
+    picked = location.pick(texts, t)[0]
+    if picked is not None:
+        return picked
+    for name in location.spellings(want):
+        for found in (pick_option(name, texts), _loose_suggestion(name, texts)):
+            if found is not None and location.names_place(found, t):
+                return found
+    return None
+
+
+def _shows_place(want: str, got: str) -> bool:
+    """The box shows the typed city in one of its spellings."""
+    return any(_norm(s.split(",")[0]) in _norm(got) for s in location.spellings(want))
 
 
 def _upload(page, f: Fill) -> str:
@@ -330,28 +355,31 @@ def _fill_group(page, f: Fill) -> str:
 
 def _fill_lever_location(page, f: Fill) -> str:
     """Lever's location box (public /js/retrieveLocations.js): typing (keydown) searches, a `.dropdown-location` must be
-    clicked (mousedown sets #selected-location), and leaving the box without choosing clears it."""
+    clicked (mousedown sets #selected-location), and leaving the box without choosing clears it. Each spelling of the city
+    (location.spellings) is typed in turn until one brings a suggestion that is the place (_place_suggestion)."""
     ctrl = find_control(page, f)
     want = str(f.value)
-    ctrl.click(timeout=ACTION_TIMEOUT_MS)
-    ctrl.fill("", timeout=ACTION_TIMEOUT_MS)
-    page.keyboard.type(want[:40])
-    texts: List[str] = []
     opts = page.locator(".dropdown-location")
-    for _ in range(12):                                      # 500 ms debounce + a network round trip
-        page.wait_for_timeout(400)
-        texts = [opts.nth(i).inner_text(timeout=ACTION_TIMEOUT_MS).strip() for i in range(min(opts.count(), 50))]
-        if texts:
-            break
-    choice = (pick_option(want, texts) or _loose_suggestion(want, texts)) if texts else None
-    if choice is None:
-        raise FillError(f"option not found: {want[:50]}")
-    opts.nth(texts.index(choice)).click(timeout=ACTION_TIMEOUT_MS)
-    page.wait_for_timeout(200)
-    sel = page.locator(_attr_sel("id", "selected-location"))
-    if _norm(want.split(",")[0]) not in _norm(ctrl.input_value(timeout=ACTION_TIMEOUT_MS)) or (sel.count() and not sel.first.input_value(timeout=ACTION_TIMEOUT_MS)):
-        raise FillError("location suggestion was not accepted")
-    return ""
+    for query in location.spellings(want):
+        ctrl.click(timeout=ACTION_TIMEOUT_MS)
+        ctrl.fill("", timeout=ACTION_TIMEOUT_MS)
+        page.keyboard.type(query[:40])
+        texts: List[str] = []
+        for _ in range(12):                                  # 500 ms debounce + a network round trip
+            page.wait_for_timeout(400)
+            texts = [opts.nth(i).inner_text(timeout=ACTION_TIMEOUT_MS).strip() for i in range(min(opts.count(), 50))]
+            if texts:
+                break
+        choice = _place_suggestion(want, texts) if texts else None
+        if choice is None:
+            continue
+        opts.nth(texts.index(choice)).click(timeout=ACTION_TIMEOUT_MS)
+        page.wait_for_timeout(200)
+        sel = page.locator(_attr_sel("id", "selected-location"))
+        if not _shows_place(want, ctrl.input_value(timeout=ACTION_TIMEOUT_MS)) or (sel.count() and not sel.first.input_value(timeout=ACTION_TIMEOUT_MS)):
+            raise FillError("location suggestion was not accepted")
+        return ""
+    raise FillError(f"option not found: {want[:50]}")
 
 
 def _type_keys(page, ctrl, text: str) -> None:
@@ -446,7 +474,7 @@ def fill_one(page, f: Fill) -> str:
             pick_in_combobox(page, ctrl, want, loose=True)
             page.wait_for_timeout(200)
             got = ctrl.input_value(timeout=ACTION_TIMEOUT_MS) or str(ctrl.evaluate(_COMBO_TEXT_JS, timeout=ACTION_TIMEOUT_MS) or "")
-            if not got or _norm(want.split(",")[0]) not in _norm(got):
+            if not got or not _shows_place(want, got):
                 raise FillError("location suggestion was not accepted")
             return ""
         ctrl.fill(want, timeout=ACTION_TIMEOUT_MS)
@@ -737,10 +765,10 @@ def _load_playwright():
 
 def launch_browser(pw, headless: bool, profile_dir: Optional[str] = None):
     """Persistent profile in the jobwatch home (logins/cookies survive), or `profile_dir` (a throwaway directory for unattended
-    runs: the shared profile can only be open in one browser at a time). Order: Edge, Chrome, bundled Chromium."""
+    runs: the shared profile can only be open in one browser at a time). Order: Chrome, then the bundled Chromium. Never Edge."""
     last: Optional[BaseException] = None
     user_dir = str(profile_dir) if profile_dir else str(paths.browser_profile_dir())
-    for channel in ("msedge", "chrome", None):
+    for channel in ("chrome", None):
         kw: Dict[str, Any] = {"headless": headless, "viewport": None, "args": ["--start-maximized"]}
         if channel:
             kw["channel"] = channel
@@ -748,8 +776,8 @@ def launch_browser(pw, headless: bool, profile_dir: Optional[str] = None):
             return pw.chromium.launch_persistent_context(user_dir, **kw)
         except Exception as e:
             last = e
-    raise RuntimeError(f"could not start Edge/Chrome/Chromium ({str(last)[:160]}). Close any other jobwatch browser window, install "
-                       f"Chrome or Edge, or run: python -m playwright install chromium")
+    raise RuntimeError(f"could not start Chrome/Chromium ({str(last)[:160]}). Close any other jobwatch browser window, install "
+                       f"Chrome, or run: python -m playwright install chromium")
 
 
 def _still_on_form(page) -> bool:
@@ -1073,13 +1101,16 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
     if plan_or_none is None:
         return ("assist", ASSIST_ONLY_SOURCES[src]) if src in ASSIST_ONLY_SOURCES else ("auto", "")
     plan = plan_or_none
+    box = (f"the form has a visible CAPTCHA checkbox ({plan.captcha.split('-')[0]}): you tick it and click Submit"
+           if (plan.captcha or "").endswith("-checkbox") else "")
     if plan.missing:
         cats = plan.categories() if hasattr(plan, "categories") else {}
         parts = [f"{c}: " + "; ".join(x[:50] for x in labels) for c, labels in cats.items()] or \
             ["; ".join(q.label[:50] for q in plan.missing)]
-        return "assist", f"{len(plan.missing)} required question(s) need you ({' | '.join(parts)})"
-    if (plan.captcha or "").endswith("-checkbox"):
-        return "assist", f"the form has a visible CAPTCHA checkbox ({plan.captcha.split('-')[0]}): you tick it and click Submit"
+        asked = f"{len(plan.missing)} required question(s) need you ({' | '.join(parts)})"
+        return "assist", f"{box}; {asked}" if box else asked
+    if box:
+        return "assist", box
     if src in ASSIST_ONLY_SOURCES:
         return "assist", ASSIST_ONLY_SOURCES[src]
     return "auto", ""

@@ -96,7 +96,8 @@ def fetch_company(c: Company) -> List[Job]:
 
 
 def get_description(job: Job) -> str:
-    """Plain-text description of one job ('' when the source has none or cannot be reached; never raises)."""
+    """Plain-text description of one job ('' when the source has none or cannot be reached). The errors it raises are the HTTP
+    answers net.HttpError 429 or 403 (the caller stops asking that site for descriptions) and 404 or 410 (the posting is gone)."""
     if job.description:
         return job.description
     mod = ATS.get(job.source)
@@ -105,6 +106,10 @@ def get_description(job: Job) -> str:
         return ""
     try:
         return fn(job) or ""
+    except net.HttpError as e:
+        if e.status in (403, 404, 410, 429):
+            raise
+        return ""
     except Exception:
         return ""
 

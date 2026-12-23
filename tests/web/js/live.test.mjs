@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mmss, deriveView, countsView, titleWithCount, createFeed, hhmm } from "../../../src/jobwatch/web/static/js/modules/live.js";
+import { mmss, deriveView, countsView, titleWithCount, createFeed, hhmm, jobsSignature, shouldRefreshTop, createTopRefresher } from "../../../src/jobwatch/web/static/js/modules/live.js";
 import { FakeTimers, FakeES } from "./support.mjs";
 
 test("mmss formats minutes, hours and clamps", () => {
@@ -313,4 +313,187 @@ test("feed: constructor throwing falls back to polling; stop is idempotent; no c
   feed.stop(); feed.stop();
   await timers.advance(20000);
   assert.equal(seen.length, 1, "only the initial fetch");
+});
+
+/* ---------------------------------------------------------------- top fits refresh */
+
+const st = (total, strong, fresh) => ({ counts: { total, strong_total: strong, new_today: fresh } });
+
+test("jobsSignature: joins the three job counts, null when none is a number", () => {
+  assert.equal(jobsSignature(st(220, 9, 4)), "220|9|4");
+  assert.equal(jobsSignature(st(0, 0, 0)), "0|0|0");
+  assert.equal(jobsSignature({ counts: { total: 5 } }), "5||");
+  for (const bad of [null, undefined, {}, { counts: null }, { counts: {} }, { counts: { total: NaN, strong_total: "x", new_today: null } }, "oops", 7]) {
+    assert.equal(jobsSignature(bad), null);
+  }
+});
+
+test("shouldRefreshTop: the first status never triggers, an unchanged signature does not, any job count change does", () => {
+  assert.equal(shouldRefreshTop(null, jobsSignature(st(10, 2, 1))), false);
+  assert.equal(shouldRefreshTop(jobsSignature(st(10, 2, 1)), jobsSignature(st(10, 2, 1))), false);
+  assert.equal(shouldRefreshTop(jobsSignature(st(10, 2, 1)), jobsSignature(st(11, 2, 1))), true);
+  assert.equal(shouldRefreshTop(jobsSignature(st(10, 2, 1)), jobsSignature(st(10, 3, 1))), true);
+  assert.equal(shouldRefreshTop(jobsSignature(st(10, 2, 1)), jobsSignature(st(10, 2, 2))), true);
+  assert.equal(shouldRefreshTop(jobsSignature(st(10, 2, 1)), jobsSignature(st(9, 2, 1))), true);
+});
+
+test("shouldRefreshTop: missing or NaN counts neither throw nor trigger", () => {
+  const known = jobsSignature(st(10, 2, 1));
+  assert.equal(shouldRefreshTop(known, jobsSignature({})), false);
+  assert.equal(shouldRefreshTop(known, jobsSignature(st(NaN, undefined, null))), false);
+  assert.equal(shouldRefreshTop(jobsSignature({}), known), false);
+  assert.equal(shouldRefreshTop(null, null), false);
+});
+
+function topRig(over = {}) {
+  const timers = new FakeTimers();
+  const log = { loads: 0, applied: [] };
+  const state = { hidden: false, busy: false, node: { id: "n1" }, release: null, fail: false };
+  const r = createTopRefresher({
+    timers,
+    load: () => {
+      log.loads += 1;
+      if (state.fail) return Promise.reject(new Error("down"));
+      if (state.release === "hold") return new Promise((resolve) => { state.release = () => resolve(state.node); });
+      return Promise.resolve(state.node);
+    },
+    apply: (n) => log.applied.push(n),
+    isHidden: () => state.hidden, isBusy: () => state.busy,
+    ...over,
+  });
+  return { r, timers, log, state };
+}
+
+test("top refresher: a burst of requests becomes one load after the delay", async () => {
+  const { r, timers, log } = topRig();
+  r.request(); r.request(); r.request();
+  await timers.advance(1499);
+  assert.equal(log.loads, 0);
+  await timers.advance(1);
+  assert.equal(log.loads, 1);
+  assert.deepEqual(log.applied, [{ id: "n1" }]);
+  await timers.advance(60000);
+  assert.equal(log.loads, 1, "nothing more without a new request");
+  assert.equal(timers.pending(), 0);
+});
+
+test("top refresher: a request during a fetch never starts a second fetch, it runs once more afterwards", async () => {
+  const { r, timers, log, state } = topRig();
+  state.release = "hold";
+  r.request();
+  await timers.advance(1500);
+  assert.equal(log.loads, 1);
+  r.request(); r.request();
+  await timers.advance(10000);
+  assert.equal(log.loads, 1, "still in flight");
+  assert.equal(timers.pending(), 0);
+  state.release();
+  await timers.flush();
+  assert.equal(log.applied.length, 1);
+  assert.equal(timers.pending(), 1, "one follow-up scheduled");
+  await timers.advance(1500);
+  assert.equal(log.loads, 2);
+  assert.equal(log.applied.length, 2);
+});
+
+test("top refresher: a busy region is retried after retryMs and swapped once it is free", async () => {
+  const { r, timers, log, state } = topRig();
+  state.busy = true;
+  r.request();
+  await timers.advance(5000);
+  assert.equal(log.loads, 0);
+  await timers.advance(5000);
+  assert.equal(log.loads, 0);
+  state.busy = false;
+  await timers.advance(5000);
+  assert.equal(log.loads, 1);
+  assert.equal(log.applied.length, 1);
+});
+
+test("top refresher: becoming busy during the fetch drops that result and retries later", async () => {
+  const { r, timers, log, state } = topRig();
+  state.release = "hold";
+  r.request();
+  await timers.advance(1500);
+  state.busy = true;
+  state.release();
+  await timers.flush();
+  assert.equal(log.applied.length, 0);
+  state.busy = false;
+  state.release = null;
+  await timers.advance(5000);
+  assert.equal(log.loads, 2);
+  assert.equal(log.applied.length, 1);
+});
+
+test("top refresher: nothing happens while hidden, resume runs it once when visible again", async () => {
+  const { r, timers, log, state } = topRig();
+  state.hidden = true;
+  r.request(); r.request();
+  assert.equal(timers.pending(), 0);
+  await timers.advance(60000);
+  assert.equal(log.loads, 0);
+  r.resume();
+  assert.equal(timers.pending(), 0, "still hidden");
+  state.hidden = false;
+  r.resume();
+  await timers.advance(1500);
+  assert.equal(log.loads, 1);
+  assert.equal(log.applied.length, 1);
+  r.resume();
+  assert.equal(timers.pending(), 0, "nothing missed, nothing to do");
+});
+
+test("top refresher: hiding while the delay runs defers the load until resume", async () => {
+  const { r, timers, log, state } = topRig();
+  r.request();
+  await timers.advance(1000);
+  state.hidden = true;
+  await timers.advance(1000);
+  assert.equal(log.loads, 0);
+  state.hidden = false;
+  r.resume();
+  await timers.advance(1500);
+  assert.equal(log.loads, 1);
+});
+
+test("top refresher: a failed or empty load is dropped quietly and the next request retries", async () => {
+  const { r, timers, log, state } = topRig();
+  state.fail = true;
+  r.request();
+  await timers.advance(1500);
+  assert.equal(log.loads, 1);
+  await timers.advance(60000);
+  assert.equal(log.loads, 1, "no retry loop");
+  state.fail = false;
+  state.node = null;
+  r.request();
+  await timers.advance(1500);
+  assert.equal(log.loads, 2);
+  assert.equal(log.applied.length, 0);
+  state.node = { id: "n2" };
+  r.request();
+  await timers.advance(1500);
+  assert.deepEqual(log.applied, [{ id: "n2" }]);
+});
+
+test("top refresher: cancel stops timers and discards an in-flight result", async () => {
+  const { r, timers, log, state } = topRig();
+  r.request();
+  r.cancel();
+  assert.equal(timers.pending(), 0);
+  await timers.advance(5000);
+  assert.equal(log.loads, 0);
+  r.request(); r.resume();
+  assert.equal(timers.pending(), 0);
+
+  const b = topRig();
+  b.state.release = "hold";
+  b.r.request();
+  await b.timers.advance(1500);
+  b.r.cancel();
+  b.state.release();
+  await b.timers.flush();
+  assert.equal(b.log.applied.length, 0);
+  assert.equal(b.timers.pending(), 0);
 });

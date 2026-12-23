@@ -82,7 +82,7 @@ def save_followup(app: Any, req: Req) -> Resp:
 
 
 def save_pacing(app: Any, req: Req) -> Resp:
-    """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-6), apply_headless and strict_captcha (0/1).
+    """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-10), apply_headless and strict_captcha (0/1).
     Blank keeps a value; the engine validates ranges and raises ValueError with a plain sentence, which is flashed (escaped by
     the page)."""
     fn = getattr(engine, "save_pacing", None)

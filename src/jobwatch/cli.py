@@ -102,6 +102,7 @@ def main(argv=None) -> int:
         return 0
     store = _open_store()
     _apply_saved_settings(store, args.insecure)
+    engine.migrate_pacing(store)
     if args.once:
         engine.RECOVER_ORPHANS = False       # a running jobwatch may own the QUEUED rows of its own waiting jobs
         profile = engine.load_profile()

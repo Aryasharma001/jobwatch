@@ -1,6 +1,6 @@
 """run_apply / fill_one against a strict fake of Playwright's sync API driven by the real HTML fixtures (see fakes.py).
 
-NOT a real browser. The identical scenarios against Chrome/Edge are in test_browser.py (JOBWATCH_BROWSER=1).
+NOT a real browser. The identical scenarios against Chrome are in test_browser.py (JOBWATCH_BROWSER=1).
 """
 from __future__ import annotations
 
@@ -361,26 +361,33 @@ class BrowserLaunchTests(RunnerBase):
         except ImportError:
             self.assertIsNone(runner._load_playwright())
 
-    def test_channel_order_msedge_chrome_chromium_and_persistent_profile(self):
-        self.prepare(fail_channels=("msedge", "chrome"))
+    def test_channel_order_chrome_then_chromium_and_persistent_profile(self):
+        self.prepare(fail_channels=("chrome",))
         self.assertEqual(self.run_it(auto_submit=True)[0], "SUBMITTED")
         launches = self.pw.chromium.launches
-        self.assertEqual([ch for _, ch, _ in launches], ["msedge", "chrome", None])
+        self.assertEqual([ch for _, ch, _ in launches], ["chrome", None])
         self.assertEqual(launches[0][0], str(paths.browser_profile_dir()))
-        self.assertNotIn("channel", launches[2][2])                              # bundled Chromium: no channel kwarg
+        self.assertNotIn("channel", launches[1][2])                              # bundled Chromium: no channel kwarg
         self.assertFalse(launches[0][2]["headless"])
 
-    def test_edge_is_preferred_when_present(self):
+    def test_chrome_is_used_when_present(self):
         self.prepare()
         self.run_it(auto_submit=True)
-        self.assertEqual([ch for _, ch, _ in self.pw.chromium.launches], ["msedge"])
+        self.assertEqual([ch for _, ch, _ in self.pw.chromium.launches], ["chrome"])
 
     def test_no_browser_can_start(self):
-        self.prepare(fail_channels=("msedge", "chrome", None))
+        self.prepare(fail_channels=("chrome", None))
         status, note = self.run_it(auto_submit=True)
         self.assertEqual(status, "NO_BROWSER")
         self.assertIn("playwright install chromium", note)
+        self.assertNotIn("Edge", note)
         self.assertEqual(self.page.submits, 0)
+
+    def test_edge_is_never_requested_even_when_chrome_and_chromium_fail(self):
+        self.prepare(fail_channels=("msedge", "chrome", None))
+        self.assertEqual(self.run_it(auto_submit=True)[0], "NO_BROWSER")
+        self.assertNotIn("msedge", [ch for _, ch, _ in self.pw.chromium.launches])
+        self.assertEqual([ch for _, ch, _ in self.pw.chromium.launches], ["chrome", None])
 
     def test_non_applyable_source_is_skipped_without_network(self):
         self.job = Job(source="remoteok", company="Acme Corp", token="acme", id="1", title="x", url="https://example.com/job")

@@ -133,10 +133,10 @@ class StampTest(unittest.TestCase):
         self.assertEqual(c.fit_label("strong", None), "Strong fit")
         self.assertEqual((c.fit_label("stretch", 69), c.fit_label("other", 20)), ("Stretch", "Other SDE job"))
 
-    def test_stretch_says_it_is_not_applied_automatically(self):
+    def test_stretch_says_when_it_is_applied_automatically(self):
         out = c.tier_stamp("stretch", 64)
         self.assertIn("Stretch 64", out)
-        self.assertIn('title="Not applied automatically"', out)
+        self.assertIn('title="Applied automatically unless your profile says strong fits only"', out)
         self.assertNotIn("title=", c.tier_stamp("strong", 64))
 
     def test_count_badge(self):

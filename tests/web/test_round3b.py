@@ -210,7 +210,7 @@ class VerdictTests(WebBase):
         self._jobs()
         self._patch_store()
         _, _, body = self.get("/jobs?tier=all")
-        self.assertIn('class="stamp stamp--ok" title="why &lt;auto&gt;">Auto<', body)     # verdict stamp with the reason
+        self.assertIn('class="stamp stamp--ok" title="jobwatch can fill this form: why &lt;auto&gt;">Auto<', body)     # verdict stamp with the reason
         self.assertIn(">Apply yourself<", body)
         self.assertIn('name="verdict"', body)
         _, _, body = self.get("/jobs?tier=all&verdict=alert")
@@ -248,7 +248,7 @@ class StatsCardTests(WebBase):
         with patch_engine(apply_stats=lambda store: dict(STATS)):
             for path in ("/", "/start"):
                 _, _, body = self.get(path)
-                self.assertIn("What jobwatch did by itself", body, path)
+                self.assertIn("Where your applications stand", body, path)
                 for k in ("auto_submitted", "filled_waiting", "needs_you", "unconfirmed", "alert_only"):
                     self.assertIn(f"<strong>{STATS[k]}</strong>", body, (path, k))
                 self.assertIn("stay with you", body)
@@ -258,14 +258,14 @@ class StatsCardTests(WebBase):
 
     def test_card_left_out_when_engine_lacks_it_or_fails(self):
         with patch_engine(apply_stats=None):
-            self.assertNotIn("What jobwatch did by itself", self.get("/")[2])
+            self.assertNotIn("Where your applications stand", self.get("/")[2])
 
         def boom(store):
             raise RuntimeError("x")
         with patch_engine(apply_stats=boom):
             s, _, body = self.get("/start")
             self.assertEqual(s, 200)
-            self.assertNotIn("What jobwatch did by itself", body)
+            self.assertNotIn("Where your applications stand", body)
 
 
 class CsrfTests(WebBase):

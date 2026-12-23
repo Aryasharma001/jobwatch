@@ -18,10 +18,15 @@ JOB_STATES = ("new", "seen", "saved", "applied_manually", "dismissed")
 FAMILIES = ("backend", "fullstack", "frontend", "fde", "ml", "data", "devops", "mobile", "security", "qa", "embedded", "generic")
 LEVELS = ("intern", "entry", "mid", "senior", "staff", "management")
 # Highest "most applications per day" the profile page, Settings and the engine accept.
-MAX_APPLY_PER_DAY = 200
+MAX_APPLY_PER_DAY = 10000
 # Lowest fit score jobwatch applies to by itself (Profile.auto_min_score): the strong band starts at 70, so lower values change nothing.
 AUTO_MIN_SCORE_LIMITS = (40, 100)
 AUTO_MIN_SCORE_DEFAULT = 70
+# Which jobs auto mode applies to (Profile.auto_scope): "strong" = strong fits scoring at least auto_min_score; "stretch" = strong
+# and stretch fits; "all" = every software job jobwatch can fill that passes the profile's own location, level and role filters
+# (strong, stretch and other fits with only soft gaps), best fit first. In no scope does a job that breaks those filters qualify.
+AUTO_SCOPES = ("strong", "stretch", "all")
+AUTO_SCOPE_DEFAULT = "all"
 
 
 @dataclass
@@ -77,7 +82,8 @@ class Profile:
     auto_apply: bool = False
     auto_submit: bool = False            # False = fill the form and wait for the human to click Submit
     max_apply_per_day: int = 10
-    auto_min_score: int = AUTO_MIN_SCORE_DEFAULT   # only jobs scoring at least this are applied to automatically (40-100)
+    auto_min_score: int = AUTO_MIN_SCORE_DEFAULT   # scope "strong": only jobs scoring at least this are applied to automatically
+    auto_scope: str = AUTO_SCOPE_DEFAULT  # one of AUTO_SCOPES
     past_employers: List[str] = field(default_factory=list)   # free text, optional; used only to infer domains
     domains: List[str] = field(default_factory=list)          # keys of domains.DOMAINS; filled automatically, user may edit
     domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"

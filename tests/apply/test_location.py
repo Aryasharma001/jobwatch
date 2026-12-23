@@ -20,8 +20,10 @@ def t(city, country, region=""):
 
 class Queries(unittest.TestCase):
     def test_city_first_then_with_region_then_with_country(self):
-        self.assertEqual(location.queries(BLR), ["Bengaluru", "Bengaluru, Karnataka", "Bengaluru, India"])
-        self.assertEqual(location.queries(t("Bengaluru", "India")), ["Bengaluru", "Bengaluru, India"])
+        self.assertEqual(location.queries(t("Pune", "India", "Maharashtra")), ["Pune", "Pune, Maharashtra", "Pune, India"])
+        self.assertEqual(location.queries(t("Pune", "India")), ["Pune", "Pune, India"])
+        self.assertEqual(location.queries(BLR), ["Bengaluru", "Bangalore", "Bengaluru, Karnataka", "Bangalore, Karnataka",
+                                                 "Bengaluru, India", "Bangalore, India"])
         self.assertEqual(location.queries(t("Springfield", "United States", "IL")),
                          ["Springfield", "Springfield, Illinois", "Springfield, United States"])
         self.assertEqual(location.queries(t("", "India")), [])

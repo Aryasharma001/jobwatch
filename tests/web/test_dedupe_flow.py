@@ -137,16 +137,17 @@ class UnusualTitleTests(Base):
         ids = [self.stored(i, f"Code Wrangler {i}", ago(days=i)) for i in range(45)]
         self.descs = {f"Code Wrangler {i}": SALES_DESC for i in range(45)}
         self.assertEqual(engine.unusual_status(self.store), {"pending": 45, "fetched_last_sweep": 0})
+        self.store.set_setting("unusual_desc_budget", 40)
         engine.run_market_sweep(self.store, Profile())
-        self.assertEqual(len(self.src.desc_calls), engine.UNUSUAL_DESC_BUDGET)
-        self.assertEqual(self.src.desc_calls, [f"greenhouse:acme:{i}" for i in range(40)])
+        self.assertEqual(len(self.src.desc_calls), 40)
+        self.assertEqual(sorted(self.src.desc_calls), sorted(f"greenhouse:acme:{i}" for i in range(40)))
         self.assertEqual(self.store.get_job(ids[0])["tier"], "excluded")
         self.assertEqual(self.store.get_job(ids[44])["tier"], "other")
         self.assertEqual(engine.unusual_status(self.store), {"pending": 5, "fetched_last_sweep": 40})
         self.assertEqual(notify.alerts_since(0), [])
 
     def test_budget_setting_is_clamped(self):
-        for raw, want in ((500, 200), (-3, 0), ("x", engine.UNUSUAL_DESC_BUDGET), (7, 7)):
+        for raw, want in ((5000, 2000), (500, 500), (-3, 0), ("x", engine.UNUSUAL_DESC_BUDGET), (7, 7)):
             self.store.set_setting("unusual_desc_budget", raw)
             self.assertEqual(engine._unusual_budget(self.store), want)
         self.store.set_setting("unusual_desc_budget", 0)

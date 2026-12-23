@@ -67,9 +67,11 @@ class App:
         with self._flash_lock:
             self._flash = (msg, kind, undo) if undo else (msg, kind)
 
-    def _ctx(self, path: str = "/") -> Ctx:
+    def _ctx(self, path: str = "/", keep_flash: bool = False) -> Ctx:
         with self._flash_lock:
-            fl, self._flash = self._flash, None
+            fl = self._flash
+            if not keep_flash:
+                self._flash = None
         st = self.status()
         try:
             last = notify.latest_id()
@@ -97,7 +99,7 @@ class App:
         except Exception:
             needs = queued = running = 0
         try:
-            done = self.store.applications_today()
+            done = engine.applied_today(self.store)
         except Exception:
             done = 0
         try:
@@ -186,6 +188,7 @@ class App:
         sched.setdefault("server_time", time.time())
         try:
             ap = engine.APPLY.status()
+            ap["hold"] = str(ap.get("lanes", {}).get("unattended", {}).get("hold") or "")
         except Exception:
             ap = {}
         return {"server_time": time.time(), "scheduler": sched, "applying": ap, "counts": self.counts(),

@@ -21,7 +21,7 @@ class AutoFlowTests(QueueBase):
         self.src.boards[("greenhouse", "acme")] = [mk_job(0, "Seed Platform")]
         engine.run_watch_cycle(self.store, Profile())                     # baseline, Off mode
         self.store.set_setting("apply_workers", 1)
-        self.profile = self.auto_profile(cap=10)
+        self.profile = self.auto_profile(cap=10, scope="strong")           # the stretch seed job stays out of the backlog
         engine.save_profile(self.profile)
         self.flaky_runs = 0
 

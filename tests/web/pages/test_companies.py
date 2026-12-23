@@ -176,7 +176,7 @@ class CompaniesRoutesTest(WebBase):
             self.assertIn(">%s</span>" % word, body)
         self.assertIn("LinkedIn pages are never fetched by jobwatch", body)
         self.assertIn('href="/job/7"', body)
-        self.assertIn('<span class="stamp stamp--ok">Auto</span>', body)
+        self.assertIn('<span class="stamp stamp--ok" title="jobwatch can fill this form">Auto</span>', body)
         self.assertIn('aria-current="page"', body.split('href="/jobs"', 1)[1].split("</a>", 1)[0] + ">")   # rail marks Jobs
         assert_classes_styled(self, body)
         self.assertEqual((self.src.fetch_calls, self.src.desc_calls), (0, []))

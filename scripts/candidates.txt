@@ -350,7 +350,6 @@ Anyscale
 Weights & Biases | wandb
 Hugging Face | huggingface
 OpenAI
-Anthropic
 Cohere
 Mistral AI | mistral
 Scale AI | scaleai

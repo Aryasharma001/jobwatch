@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from jobwatch import applyqueue, engine
 from jobwatch.discovery import boards
 from jobwatch.models import Profile
 from jobwatch.web.routes import dashboard as route
@@ -84,10 +85,11 @@ class DashboardViewTest(unittest.TestCase):
         t = text_of(out)
         self.assertIn("No jobs stored yet.", t)
         self.assertIn("No strong or stretch fits yet.", t)
+        self.assertIn('id="dash-top"', out)
         self.assertIn("No alerts yet.", t)
         self.assertIn("No check has finished yet.", t)
         self.assertNotIn("need you", t.split("Applying")[0])             # no needs-you strip at zero
-        self.assertNotIn("What jobwatch did by itself", t)               # engine without apply_stats: block left out
+        self.assertNotIn("Where your applications stand", t)             # engine without apply_stats: block left out
         self.assertNotIn("Finish setup", t)
 
     def test_briefing_wording_follows_the_numbers(self):
@@ -112,6 +114,26 @@ class DashboardViewTest(unittest.TestCase):
         self.assertNotIn("at a time", t)
         self.assertNotRegex(t, r"\d+ ?%")                                # no percentages we cannot back
 
+    def test_the_applying_block_says_why_waiting_jobs_do_not_start(self):
+        why = engine.CAP_TEXT.format(done=10, cap=10)
+        t = text_of(str(dv.render(self.ctx, full_vm(apply=dv.ApplyState("auto", 0, 4, 10, 10, 10, hold=why)))))
+        self.assertIn(why, t)
+        t = text_of(str(dv.render(self.ctx, full_vm(apply=dv.ApplyState("auto", 3, 4, 10, 1, 10, hold=applyqueue.VENDOR_REASON)))))
+        self.assertIn("Waiting for other applications to the same site to finish.", t)
+        out = str(dv.render(self.ctx, full_vm(apply=dv.ApplyState("auto", 0, 4, 10, 10, 10, hold=hostile("why")))))
+        assert_no_injection(out)
+        for quiet in (dv.ApplyState("auto", 0, 0, 10, 10, 10, hold=why), dv.ApplyState("auto", 2, 3, 10, 1, 10)):
+            self.assertNotIn("Daily limit reached", text_of(str(dv.render(self.ctx, full_vm(apply=quiet)))))
+        said = full_vm(apply=dv.ApplyState("auto", 0, 4, 10, 10, 10, hold=why), queues=dv.QueueLine(status_line=why))
+        self.assertEqual(text_of(str(dv.render(self.ctx, said))).count("Daily limit reached"), 1, "said once, not twice")
+
+    def test_an_idle_queue_always_says_why(self):
+        idle = "No new jobs that can be applied to automatically yet."
+        t = text_of(str(dv.render(self.ctx, full_vm(apply=dv.ApplyState("auto", 0, 0, 10, 1, 10, idle=idle)))))
+        self.assertIn(idle, t)
+        t = text_of(str(dv.render(self.ctx, full_vm(apply=dv.ApplyState("auto", 1, 0, 10, 1, 10, idle=idle)))))
+        self.assertNotIn(idle, t)
+
     def test_every_class_is_styled(self):
         out = str(dv.render(self.ctx, full_vm())) + str(dv.render(self.ctx, dv.DashboardVM(now=time.time())))
         self.assertEqual(unstyled(out), [])
@@ -129,8 +151,9 @@ class Scenarios(unittest.TestCase):
             needs = p.store.stats()["applications_by_status"]["NEEDS_HUMAN"]
             self.assertIn("Since you last looked, %d new strong fits arrived and %d things need you." % (unseen, needs), text_of(body))
             self.assertIn('class="needs-strip"', body)
-            self.assertIn("What jobwatch did by itself", body)
+            self.assertIn("Where your applications stand", body)
             self.assertEqual(body.count('class="wire__row'), 5)            # top five fits
+            self.assertEqual(body.count('id="dash-top"'), 1)
             self.assertRegex(body, r"<title>Jobs found per day, last 14 days: (\d+, ){13}\d+</title>")
             self.assertEqual(unstyled(body), [])
 
@@ -143,6 +166,7 @@ class Scenarios(unittest.TestCase):
             self.assertIn("Finish setup.", t)
             self.assertIn("No jobs stored yet.", t)
             self.assertIn("No strong or stretch fits yet.", t)
+            self.assertEqual(body.count('id="dash-top"'), 1)
             self.assertNotIn('class="needs-strip"', body)
 
     def test_fresh_redirects_to_welcome(self):

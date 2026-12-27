@@ -1,10 +1,10 @@
 {
  "generated": "2026-12-23",
- "count": 2919,
+ "count": 2920,
  "per_ats": {
   "amazon": 1,
   "ashby": 952,
-  "greenhouse": 1560,
+  "greenhouse": 1561,
   "lever": 325,
   "radancy": 1,
   "rippling": 1,
@@ -966,6 +966,12 @@
    "name": "Anteris Technologies",
    "ats": "greenhouse",
    "token": "anteristech",
+   "tier": "market"
+  },
+  {
+   "name": "Anthropic",
+   "ats": "greenhouse",
+   "token": "anthropic",
    "tier": "market"
   },
   {

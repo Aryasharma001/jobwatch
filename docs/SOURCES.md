@@ -53,11 +53,11 @@ Built on 2026-12-12 by `scripts/build_registry.py` from `scripts/candidates.txt`
 then grown on 2026-12-23 with harvested board tokens (below). Every entry is `{name, ats, token, tier: "market"}` and its board
 returned live jobs with at least one engineering title when probed.
 
-* **2,919 boards.** Per ATS: greenhouse 1,560, ashby 952, lever 325, workday 44, smartrecruiters 35, amazon 1, rippling 1,
-  radancy 1. 2,837 boards (greenhouse + ashby + lever) are applyable.
+* **2,920 boards.** Per ATS: greenhouse 1,561, ashby 952, lever 325, workday 44, smartrecruiters 35, amazon 1, rippling 1,
+  radancy 1. 2,838 boards (greenhouse + ashby + lever) are applyable.
 * Seen across the registry: **50,930 engineering-titled postings, of which 4,970 list an Indian location** (Bengaluru, Hyderabad,
   Pune, Mumbai, Gurugram, Noida, Chennai, Delhi, Kolkata, Ahmedabad, Kochi or "India"): 18,239 / 1,802 on 2026-12-12 for the
-  original 527 boards (one of them since removed) plus 32,691 / 3,168 on 2026-12-23 for the 2,393 added boards; the totals are
+  original 527 boards plus 32,691 / 3,168 on 2026-12-23 for the 2,393 added boards; the totals are
   those seen when each board was probed. Workday postings whose location reads
   "N Locations" are not counted as India, so the real India figure is higher. These are title-level counts; the fit scorer
   decides which are right for a profile.

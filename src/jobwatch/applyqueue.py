@@ -19,6 +19,17 @@ UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" or "answered" with aut
     after midnight. Why waiting jobs do not start (daily cap, vendor limit) is status()["lanes"]["unattended"]["hold"]. heal()
     (the scheduler's minute tick) starts workers again when jobs wait and no thread is left to take them. At most VENDOR_LIMIT jobs of the same form vendor run at once; the worker looks LOOKAHEAD entries deep for one
     whose vendor has room.
+    Applying hours (settings apply_hours_start, apply_hours_end, apply_days; engine.apply_window_open): outside them no unattended job
+    starts. Running jobs finish, waiting ones stay QUEUED (the hold is engine.apply_window_text) and start when the window opens. The
+    assist lane is never held by them. A worker that picked a job looks again after the pause between applications: a window that
+    closed meanwhile, or a vendor paused meanwhile, puts the job back in the heap (_held_after_gap).
+    Circuit breaker, per form vendor (the key of the vendor limit): BREAKER_FAILS runs in a row that ended ERROR because of the site
+    (FORM_FAILURES: the note says the form could not be read or did not load, or the page did not respond; an ERROR that is jobwatch's
+    own counts neither way) pause that vendor's waiting jobs for BREAKER_HOLD_S (engine.clock; the other vendors keep going, the jobs
+    stay QUEUED, and they do not count toward the queue's room: paused_vendors(), lane_load()). Then exactly one job of the vendor is
+    let through as a probe: SUBMITTED, UNCONFIRMED or FILLED closes the breaker, a failure of the site pauses the vendor again. Only
+    unattended runs count; NEEDS_HUMAN, SKIPPED, a cancel and NO_BROWSER count neither way. State is in memory (breakers());
+    stop() and a restart clear it. The assist lane is never held by it.
     Watchdog: each job runs in its own daemon thread; one that runs longer than JOB_TIMEOUT_S (setting `apply_job_timeout_s`,
     30-3600) is recorded as ERROR and its slot goes to the next job. The hung thread is abandoned (Python cannot kill it), but
     its stop flag is set: run_apply(should_stop=...) checks it between steps and in every wait loop, closes the browser and
@@ -44,6 +55,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import math
 import queue
 import random
 import threading
@@ -74,6 +86,10 @@ CAP_POLL_S = 30.0            # how often a worker looks again while the daily ca
 CAP_REASON = "daily cap reached, resumes at midnight"
 GONE_NOTE = "the employer has taken this posting down"
 VENDOR_REASON = "waiting for other applications to the same site to finish"
+BREAKER_FAILS = 5            # failed runs in a row after which a vendor's jobs are paused
+BREAKER_HOLD_S = 30 * 60     # how long they are paused, then one job of that vendor is let through to try again
+FORM_FAILURES = ("could not read the", "the application form did not load", "stopped", "TimeoutError", "TargetClosedError",
+                 "Error:")      # the notes of an ERROR that is the site's, not ours (see _form_failure)
 SUBMIT_CLICKED_NOTE = ("Submit was clicked but jobwatch stopped before the result was seen: check the employer's confirmation "
                        "email before applying again")
 STATE_POLL_S = 0.2           # how often a running application looks again at whether the job was marked not interested
@@ -92,8 +108,8 @@ def _linkedin_lane():
 
 
 class ApplyWorker:
-    """Queued applications with status for the UI. Public API: submit, pending, auto_pending, live_ids, lane_load, release_orphans,
-    request_refill, status, wait_idle, set_workers, poke, heal, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
+    """Queued applications with status for the UI. Public API: submit, pending, auto_pending, live_ids, lane_load, breakers,
+    paused_vendors, release_orphans, request_refill, status, wait_idle, set_workers, poke, heal, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
     job_timeout_s."""
 
     def __init__(self):
@@ -123,6 +139,7 @@ class ApplyWorker:
         self._prio: set = set()                   # waiting or running unattended jobs the person just answered
         self._vendor: Dict[int, str] = {}         # waiting or running unattended job id -> form vendor
         self._hold = ""                           # why waiting jobs are not starting (daily cap, vendor limit), "" when they are
+        self._breakers: Dict[str, dict] = {}      # form vendor -> {"fails": failed runs in a row, "until": epoch, "probe": job id or None}
         # refill
         self._refill_lanes: set = set()
         self._refilling = False
@@ -199,8 +216,8 @@ class ApplyWorker:
 
     def heal(self) -> int:
         """Start the threads waiting jobs need when none is left to take them (a worker or the assist thread that died or exited
-        while jobs waited), and wake every waiting worker, so a raised daily cap or a freed vendor slot is seen at once. -> how many
-        threads it started. Never raises."""
+        while jobs waited), and wake every waiting worker, so a raised daily cap, a freed vendor slot or an applying window that just
+        opened is seen at once. -> how many threads it started. Never raises."""
         try:
             with self._cond:
                 if self._stop.is_set():
@@ -254,6 +271,7 @@ class ApplyWorker:
             dropped += [e[-1] for e in self._heap]
             self._heap.clear()
             self._hold = ""
+            self._breakers.clear()
             while True:
                 try:
                     item = self._q.get_nowait()
@@ -298,9 +316,25 @@ class ApplyWorker:
         return mine | _linkedin_lane().LANE.live_ids()
 
     def lane_load(self, lane: str) -> int:
-        """Jobs waiting or running in `lane`: the number the lane's cap (AUTO_QUEUE_CAP) is measured against."""
+        """Jobs waiting or running in `lane`: the number the lane's cap (AUTO_QUEUE_CAP) is measured against. The waiting jobs of a
+        vendor its breaker pauses are left out: they cannot start, and must not use up the room the other vendors' jobs need."""
+        now = _engine().clock()
         with self._lock:
-            return len(self._heap) + self._running(UNATTENDED) if lane == UNATTENDED else len(self._assist_ids)
+            return self._load_locked(now) if lane == UNATTENDED else len(self._assist_ids)
+
+    def paused_vendors(self) -> set:
+        """The form vendors whose waiting jobs cannot start now: their breaker is open, or its one probe job is running."""
+        now = _engine().clock()
+        with self._lock:
+            return {v for v in self._breakers if self._paused_locked(v, now)}
+
+    def breakers(self) -> Dict[str, dict]:
+        """{vendor: {"fails": failed runs in a row, "until": epoch the pause ends, 0 when the vendor is not paused now}} for every
+        vendor whose latest runs failed. A vendor whose pause ended stays here (until 0) while its probe has not succeeded."""
+        now = _engine().clock()
+        with self._lock:
+            return {v: {"fails": b["fails"], "until": b["until"] if b["fails"] >= BREAKER_FAILS and b["until"] > now else 0}
+                    for v, b in self._breakers.items() if b["fails"] > 0}
 
     def release_orphans(self, store, older_than_s: float = 0.0) -> List[int]:
         """Mark QUEUED rows nothing in this process is working on as ERROR (see Store.reset_stale_queued); returns the job ids."""
@@ -317,14 +351,21 @@ class ApplyWorker:
 
     def status(self) -> dict:
         """{"current", "detail", "queued"} as before, plus "running" (jobs being applied now), "workers" (one dict per running job:
-        lane, worker, job_id, label, since, detail) and "lanes" ({lane: {"running", "queued", ...}})."""
+        lane, worker, job_id, label, since, detail) and "lanes" ({lane: {"running", "queued", ...}}). The unattended lane's "hold"
+        also says which vendors a breaker pauses while their jobs wait, and "breakers" lists the open ones."""
+        now = _engine().clock()
         with self._lock:
             workers = [dict(s) for s in sorted(self._slots.values(), key=lambda s: (s["lane"] != ASSIST, s["since"]))]
             running_u = self._running(UNATTENDED)
             assist_running = 1 if ASSIST in self._slots else 0
+            waiting = [self._vendor.get(e[-1][1], "") for e in self._heap]
             lanes = {UNATTENDED: {"running": running_u, "queued": len(self._heap), "threads": len(self._workers),
                                   "max_threads": self._max_workers, "refilling": self._refilling, "cap": AUTO_QUEUE_CAP,
-                                  "hold": self._hold},
+                                  "hold": self._hold or self._breaker_text_locked(waiting, now),
+                                  "breakers": [{"vendor": v, "label": _vendor_label(v), "fails": b["fails"], "until": b["until"],
+                                                "text": _breaker_sentence(v, b, now)}
+                                               for v, b in sorted(self._breakers.items())
+                                               if b["fails"] >= BREAKER_FAILS and b["until"] > now]},
                      ASSIST: {"running": assist_running, "queued": max(0, len(self._assist_ids) - assist_running)}}
             queued = max(0, len(self._queued_ids) - len(workers))
         li = _linkedin_lane().LANE.status()
@@ -489,31 +530,120 @@ class ApplyWorker:
     def _vendor_running_locked(self, vendor: str) -> int:
         return sum(1 for sl in self._slots.values() if sl["lane"] == UNATTENDED and sl.get("vendor") == vendor)
 
-    def _pick_locked(self, only_answered: bool = False):
-        """(heap entry, "") for the best waiting job that may start now, else (None, why not). Over the daily cap nothing starts
-        (the rows stay QUEUED); otherwise the best of the first LOOKAHEAD entries whose vendor has fewer than VENDOR_LIMIT
-        running. `only_answered`: the pool is full, so only a job you just answered may use the extra places."""
+    def _pick_locked(self, only_answered: bool = False, closed: str = ""):
+        """(heap entry, "") for the best waiting job that may start now, else (None, why not). Over the daily cap or outside the
+        applying hours (`closed`: their text, read by the caller without the lock) nothing starts (the rows stay QUEUED); otherwise
+        the best of the first LOOKAHEAD entries whose vendor has fewer than VENDOR_LIMIT running and is not paused by its breaker
+        (a paused vendor's entries do not use up the lookahead). A vendor whose pause is over lets exactly one job through as its
+        probe. `only_answered`: the pool is full, so only a job you just answered may use the extra places."""
         store = self._heap[0][-1][0]
-        if _engine().daily_cap_reached(store, self._running(UNATTENDED)):
+        eng = _engine()
+        if eng.daily_cap_reached(store, self._running(UNATTENDED)):
             return None, _cap_reason(store)
+        if closed:
+            return None, closed
         if only_answered and self._heap[0][-1][1] not in self._prio:
             return None, ""
-        skipped, pick = [], None
+        now = eng.clock()
+        skipped, pick, looked, paused = [], None, 0, []
         try:
-            while self._heap and len(skipped) < LOOKAHEAD:
+            while self._heap and looked < LOOKAHEAD:
                 entry = heapq.heappop(self._heap)
                 if only_answered and entry[-1][1] not in self._prio:
                     skipped.append(entry)
                     break
                 vendor = self._vendor.get(entry[-1][1], "")
+                if self._paused_locked(vendor, now):
+                    skipped.append(entry)
+                    paused.append(vendor)
+                    continue
                 if not vendor or self._vendor_running_locked(vendor) < VENDOR_LIMIT:
                     pick = entry
                     break
                 skipped.append(entry)
+                looked += 1
         finally:
             for entry in skipped:
                 heapq.heappush(self._heap, entry)
-        return (pick, "") if pick is not None else (None, VENDOR_REASON)
+        if pick is None:
+            return None, self._breaker_text_locked(paused, now) or VENDOR_REASON
+        breaker = self._breakers.get(self._vendor.get(pick[-1][1], ""))
+        if breaker and breaker["fails"] >= BREAKER_FAILS:
+            breaker["probe"] = pick[-1][1]
+        return pick, ""
+
+    def _paused_locked(self, vendor: str, now: float) -> bool:
+        """The vendor's breaker is open (its pause has not ended) or its one probe job is still running."""
+        b = self._breakers.get(vendor)
+        return bool(b) and b["fails"] >= BREAKER_FAILS and (b["until"] > now or b["probe"] is not None)
+
+    def _note_locked(self, vendor: str, job_id: int, status: str, now: float) -> None:
+        """Count one finished unattended run for its vendor: ERROR is a failure; SUBMITTED, UNCONFIRMED and FILLED reset the count;
+        anything else (a question for you, SKIPPED, a cancel, no browser, an ERROR that is not the site's, see _counted_result)
+        counts neither way and frees a probe slot."""
+        if not vendor:
+            return
+        b = self._breakers.get(vendor)
+        if status in PACED:
+            self._breakers.pop(vendor, None)
+        elif status == "ERROR":
+            b = self._breakers.setdefault(vendor, {"fails": 0, "until": 0.0, "probe": None})
+            probing = b["probe"] == job_id
+            b["fails"] += 1
+            if probing:
+                b["probe"] = None
+            if b["fails"] >= BREAKER_FAILS and (probing or b["until"] <= now):
+                b["until"] = now + BREAKER_HOLD_S
+        elif b and b["probe"] == job_id:
+            b["probe"] = None
+
+    def _breaker_text_locked(self, vendors, now: float) -> str:
+        """One sentence per vendor of `vendors` whose breaker is open, joined; "" when none is."""
+        parts = [_breaker_sentence(v, self._breakers[v], now) for v in dict.fromkeys(vendors)
+                 if v in self._breakers and self._breakers[v]["fails"] >= BREAKER_FAILS and self._breakers[v]["until"] > now]
+        return " ".join(parts) + " Other sites keep going." if parts else ""
+
+    def _load_locked(self, now: float) -> int:
+        waiting = sum(1 for e in self._heap if not self._paused_locked(self._vendor.get(e[-1][1], ""), now))
+        return waiting + self._running(UNATTENDED)
+
+    def _window_hold(self, store) -> str:
+        """The applying-hours hold ("" while open). It is a handful of database reads, so the queue lock is released while they
+        run: status() and the other workers must not wait for them."""
+        eng = _engine()
+        self._lock.release()
+        try:
+            return eng.apply_window_text(store)
+        finally:
+            self._lock.acquire()
+
+    def _put_back_locked(self, entry, key: str, why: str) -> None:
+        """A picked job that must not start after all (the window closed or its vendor was paused while this worker paused between
+        applications): back in the heap with its place, its slot released. It stays QUEUED; nothing is recorded."""
+        job_id = entry[-1][1]
+        heapq.heappush(self._heap, entry)
+        self._slots.pop(key, None)
+        b = self._breakers.get(self._vendor.get(job_id, ""))
+        if b and b["probe"] == job_id:
+            b["probe"] = None
+        self._hold = why
+        self._cond.notify_all()
+
+    def _held_after_gap(self, store, entry, key: str) -> bool:
+        """After the pause between applications: when the applying hours have closed or the job's vendor was paused meanwhile, the job
+        goes back in the heap and True is returned (the pause can be minutes long)."""
+        eng = _engine()
+        closed = eng.apply_window_text(store)
+        now = eng.clock()
+        job_id = entry[-1][1]
+        with self._cond:
+            vendor = self._vendor.get(job_id, "")
+            b = self._breakers.get(vendor)
+            paused = bool(b) and b["fails"] >= BREAKER_FAILS and (b["until"] > now or b["probe"] not in (None, job_id))
+            if not closed and not paused:
+                return False
+            self._put_back_locked(entry, key, closed or self._breaker_text_locked([vendor], now) or VENDOR_REASON)
+            return True
 
     def _take_locked(self, wnum: int):
         """The next heap entry for this worker, or None when it must exit (stopping, pool too big, idle too long). A worker
@@ -523,7 +653,10 @@ class ApplyWorker:
             if self._stop.is_set() or len(self._workers) > self._places_locked():
                 break
             if self._heap and self._running(UNATTENDED) < self._places_locked():
-                entry, why = self._pick_locked(self._running(UNATTENDED) >= self._max_workers)
+                closed = self._window_hold(self._heap[0][-1][0])
+                if self._stop.is_set() or not self._heap or self._running(UNATTENDED) >= self._places_locked():
+                    continue                    # the queue changed while the lock was released
+                entry, why = self._pick_locked(self._running(UNATTENDED) >= self._max_workers, closed)
                 self._hold = why
                 if entry is not None:
                     return entry
@@ -552,17 +685,25 @@ class ApplyWorker:
                     slot = {"lane": UNATTENDED, "worker": wnum, "job_id": job_id, "label": "", "since": time.time(),
                             "detail": "starting", "vendor": self._vendor.get(job_id, "")}
                     self._slots[key] = slot
+                back = False
                 try:
                     if last_end is not None and not (answered and not after_answered):
                         self._gap(store, last_end, slot)
-                    self._guarded(store, job_id, auto_submit, rules, slot, wnum, origin)
+                        back = self._held_after_gap(store, entry, key)
+                    if not back:
+                        self._guarded(store, job_id, auto_submit, rules, slot, wnum, origin)
                 except Exception as e:
                     _record_error(store, job_id, e)
                 finally:
+                    if back:
+                        continue
                     workers = _workers_setting(store)
+                    result = _counted_result(store, job_id)
+                    now = _engine().clock()
                     with self._cond:
                         self._slots.pop(key, None)
-                        free = AUTO_QUEUE_CAP - len(self._heap) - self._running(UNATTENDED)
+                        self._note_locked(slot["vendor"], job_id, result, now)
+                        free = AUTO_QUEUE_CAP - self._load_locked(now)
                         start = free > 0 and self._refill_locked(UNATTENDED)
                         self._done_locked(job_id, origin)
                         self._max_workers = workers
@@ -933,6 +1074,34 @@ def _vendor_of(store, job_id: int) -> str:
         return _reasons.vendor_of(row) if row else ""
     except Exception:
         return ""
+
+
+def _counted_result(store, job_id: int) -> str:
+    """The job's latest application status as the vendor's breaker counts it. An ERROR counts only when the site is the reason (its
+    note starts with one of FORM_FAILURES: the form could not be read or did not load, the page did not respond in time, a
+    browser timeout or page error). An ERROR that is jobwatch's own (an exception it recorded itself, a local crash) comes back as
+    "", like a status that cannot be read, so a bug here never pauses a vendor."""
+    try:
+        last = (store.application_history(job_id, 1) or [{}])[0]
+    except Exception:
+        return ""
+    status = str(last.get("status") or "")
+    if status == "ERROR" and not str(last.get("note") or "").startswith(FORM_FAILURES):
+        return ""
+    return status
+
+
+def _vendor_label(vendor: str) -> str:
+    try:
+        from .sites import label_of
+        return label_of(vendor)
+    except Exception:
+        return vendor
+
+
+def _breaker_sentence(vendor: str, breaker: dict, now: float) -> str:
+    mins = max(1, int(math.ceil((breaker["until"] - now) / 60.0)))
+    return f"Applications to {_vendor_label(vendor)} failed {breaker['fails']} times in a row and are paused for {mins} min."
 
 
 def _job_timeout(store, default: float) -> float:

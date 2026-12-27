@@ -16,7 +16,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional
 from urllib.parse import urlsplit
 
@@ -25,7 +25,7 @@ from . import notify as _notify
 from . import paths
 from . import posting_time
 from .models import (AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES, FINAL_APP_STATUSES, MAX_APPLY_PER_DAY,
-                     Profile)
+                     POSTING_AGE_LIMITS, Profile)
 
 MAX_WORKERS = 6
 DESC_BUDGET = 150         # description fetches per cycle for new jobs (DESC_WORKERS at a time, per-source limits below)
@@ -52,8 +52,10 @@ MAX_IMPORT_NAMES = 200
 LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold jobs added from pasted leads (not baselined)
 # apply_workers: parallel unattended applications (Auto mode); apply_headless: those run in a headless browser;
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
+# apply_hours_start / apply_hours_end: whole hours (this computer's local time) between which jobwatch applies on its own; equal = all
+# day, start > end crosses midnight. apply_days: the weekdays it applies on, a bitmask (bit 0 Monday ... bit 6 Sunday), 127 = every day.
 PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 5, "apply_gap_max": 15, "apply_workers": 10, "apply_headless": 1,
-                   "strict_captcha": 0, "apply_job_timeout_s": 300}
+                   "strict_captcha": 0, "apply_job_timeout_s": 300, "apply_hours_start": 0, "apply_hours_end": 0, "apply_days": 127}
 PACING_MIGRATION_KEY = "pacing_defaults_v2"   # settings: the old defaults (3 at a time, 20-60 s gap) were moved to the new ones
 ORPHAN_GRACE_S = 15 * 60          # a QUEUED row nothing works on is released as ERROR once it is this old (0 at startup)
 RECOVER_ORPHANS = True            # the command-line one-shot run turns this off: another process may own the queued rows
@@ -113,6 +115,8 @@ def load_profile() -> Profile:
         if f is None:
             continue
         try:
+            if k == "max_posting_age_days" and isinstance(v, bool):
+                continue
             cur = getattr(p, k)
             if isinstance(cur, bool):
                 v = bool(v)
@@ -127,12 +131,13 @@ def load_profile() -> Profile:
             elif isinstance(cur, str):
                 v = str(v)
             setattr(p, k, v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     if p.domain_mode not in DOMAIN_MODES:
         p.domain_mode = "prefer"
     if p.auto_scope not in AUTO_SCOPES:
         p.auto_scope = AUTO_SCOPE_DEFAULT
+    p.max_posting_age_days = max_posting_age(p)
     p.domains = list(dict.fromkeys(d for d in p.domains if d in _domains.DOMAINS))
     p.past_employers = list(dict.fromkeys(e.strip() for e in p.past_employers if e.strip()))
     return p
@@ -699,6 +704,61 @@ def auto_floor(profile: Profile) -> int:
     return min_score(profile) if auto_scope(profile) == "strong" else 0
 
 
+def max_posting_age(profile: Profile) -> int:
+    """The oldest posting, in days, that auto mode applies to (Profile.max_posting_age_days, clamped to POSTING_AGE_LIMITS; a bool,
+    text that is no number, or a number that is not finite is invalid and counts as 0); 0 = no limit."""
+    lo, hi = POSTING_AGE_LIMITS
+    days = getattr(profile, "max_posting_age_days", 0)
+    try:
+        return 0 if isinstance(days, bool) else max(lo, min(hi, int(days)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+_UTC_TEXT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_UTC_TEXT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def posted_since(profile: Profile, now: float) -> Optional[str]:
+    """The earliest posting date auto mode applies to, as the UTC text jobs.sort_date holds ("YYYY-MM-DDT00:00:00Z"): the start of
+    the UTC day max_posting_age(profile) days before `now`, so a posting from that day still counts and age is whole days. None
+    when there is no limit."""
+    days = max_posting_age(profile)
+    if not days:
+        return None
+    try:
+        day = datetime.fromtimestamp(now, timezone.utc) - timedelta(days=days)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return day.strftime("%Y-%m-%dT00:00:00Z")
+
+
+def posting_dated(row: dict) -> bool:
+    """The stored row has a posting time (`posted_ts`): too_old judges it by that, else by `first_seen`."""
+    try:
+        return bool(_UTC_TEXT.fullmatch(str(row.get("posted_ts") or "")))
+    except AttributeError:
+        return False
+
+
+def too_old(row: dict, profile: Profile, now: float) -> bool:
+    """A stored job posted before posted_since(profile, now), by the date the apply order uses (jobs.sort_date: the posting time
+    `posted_ts`, else `first_seen` read as local time and turned to UTC). False without a limit, in the future, or without a usable
+    date. The same test as the SQL of Store._scope_where. Never raises."""
+    since = posted_since(profile, now)
+    if since is None:
+        return False
+    try:
+        when = str(row.get("posted_ts") or "")
+        if not posting_dated(row):
+            seen = str(row.get("first_seen") or "").strip()
+            when = datetime.fromisoformat(seen[:-1] + "+00:00" if seen.endswith("Z") else seen).astimezone(timezone.utc) \
+                .strftime(_UTC_TEXT_FORMAT)
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return False
+    return when < since
+
+
 def undecided(row: dict) -> bool:
     """An "other" job the scorer cannot decide without its description (an unusual title, or two soft gaps) and whose
     description is not fetched yet: it waits for the description check. `row`: a stored job, or a Store.latest_applications row
@@ -752,14 +812,14 @@ def company_block(store, row: dict) -> str:
 
 
 def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
-    """New job in the profile's scope (auto_fit_block) on an applyable board, without an excluded word in its title, in
-    Review/Auto mode, not alert-only, not cooling down, not a duplicate, and with room in the apply queue (counting what this
-    cycle already cleared). Reserves the company/identity when it says yes."""
+    """New job in the profile's scope (auto_fit_block) on an applyable board, without an excluded word in its title, not posted
+    before the profile's posting-age limit (too_old), in Review/Auto mode, not alert-only, not cooling down, not a duplicate, and
+    with room in the apply queue (counting what this cycle already cleared). Reserves the company/identity when it says yes."""
     p = ctx.profile
     if not p.auto_apply or not ctx.applyable(row.get("source", "")):
         return False
     if auto_fit_block(p, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)) \
-            or excluded_word(p, row.get("title")):
+            or excluded_word(p, row.get("title")) or too_old(row, p, clock()):
         return False
     try:
         if ctx.pacer is None:
@@ -821,6 +881,8 @@ def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, prior
             return ""
         return "needs"
     route = _route(store, row, priority)
+    if origin == "answered" and route == "ext" and not browser_missing():
+        route = ""                  # the extension's plan would hold it to the fit again: jobwatch's browser runs a job you answered
     if route == "ext":
         return _send_ext(store, row)
     if route == "silent" and browser_missing():
@@ -1868,7 +1930,8 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
     Eligible: a tier of the profile's scope (auto_tiers: strong; strong and stretch; or strong, stretch and other, never
     excluded), not an "other" job that breaks your own location, level or role filters (hard_mismatch: in no scope), not an
     "other" job still waiting for its description check (undecided), no exclude word in the title
-    (excluded_word), an applyable board, not dismissed or applied by hand, no application row yet (or a retry: latest ERROR /
+    (excluded_word), not posted before the profile's posting-age limit (too_old), an applyable board, not dismissed or applied by
+    hand, no application row yet (or a retry: latest ERROR /
     NO_BROWSER, at most APPLY_RETRIES more attempts, RETRY_BACKOFF_S apart), in scope "strong" scoring at least the profile's
     auto_min_score (auto_floor), not an alert-only verdict, outside the
     per-company cooldown (given to the best-scoring role of a company), not the same opening already applied to on another
@@ -1877,7 +1940,8 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
     nothing works on any more are first released as ERROR (recover_interrupted).
     Auto mode -> the unattended lane (parallel, submits only when everything is answered, never on a CAPTCHA); a job whose
     verdict is "assist" is recorded as NEEDS_HUMAN at once (it needs a person) without spending a worker. Review mode -> the
-    visible assist lane (fills, you submit); Off -> nothing.
+    visible assist lane (fills, you submit); Off -> nothing. Auto mode outside the applying hours (apply_window_open) queues
+    nothing: the reason is the window text.
 
     `wait`: seconds the caller waits for the pass, which runs in a background thread so a web request never blocks on the
     database (default 2 s); None runs it in the calling thread (sweeps and watch cycles are background work already).
@@ -1908,8 +1972,10 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
 
 
 def _scope_args(profile: Profile) -> dict:
-    """The fit part of the profile's scope as Store.apply_candidates / count_apply_candidates keywords."""
-    return {"tiers": auto_tiers(profile), "min_score": auto_floor(profile), "exclude_words": list(profile.exclude_words or [])}
+    """The profile's scope as Store.apply_candidates / count_apply_candidates / coverage keywords: the fit, the exclude words and
+    the earliest posting date (posted_since at `clock`; None without a limit)."""
+    return {"tiers": auto_tiers(profile), "min_score": auto_floor(profile), "exclude_words": list(profile.exclude_words or []),
+            "posted_since": posted_since(profile, clock())}
 
 
 def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
@@ -1927,6 +1993,8 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                 _reroute_ext(store, mode)
             if int(profile.max_apply_per_day) <= 0:
                 return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
+            if mode == "auto" and not apply_window_open(store):
+                return out(0, apply_window_text(store))
             needs_now = _needs_count(store)
             if needs_now >= NEEDS_QUEUE_CAP and mode != "auto":
                 return out(0, f"Needs you is full ({needs_now} of {NEEDS_QUEUE_CAP}). Nothing more is queued until you clear some.")
@@ -1939,6 +2007,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
             if n <= 0:
                 return out(0, "Nothing to queue (limit is 0).")
             queued, skipped, held, needs, pacer, api = 0, 0, 0, 0, _Pacer(store), None
+            paused, waiting_site = (APPLY.paused_vendors() if mode == "auto" else set()), 0
             retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
             window, seen = CANDIDATE_WINDOW, set()
             back = {r["id"]: r for r in _released(store, profile, mode)}
@@ -1960,6 +2029,10 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     if queued >= n:
                         break
                     again = row["id"] in back
+                    if paused and reasons.vendor_of(row) in paused:     # its breaker holds that site's jobs: leave the room to the others
+                        skipped += 1
+                        waiting_site += 1
+                        continue
                     if not again and _needs_blocked(mode, row, needs_now + needs, store):
                         held += 1
                         continue
@@ -1967,7 +2040,9 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                             or pacer.seen.get(_identity(row), set()) - {row["id"]} - unsent) if again else pacer.why_not(row):
                         skipped += 1
                         continue
-                    sent = _send(store, row, mode, priority=again and str(row.get("note") or "") == ANSWERED_NOTE)
+                    answered = again and str(row.get("note") or "") == ANSWERED_NOTE
+                    sent = _send(store, row, mode, priority=answered,
+                                 origin="answered" if answered and too_old(row, profile, clock()) else "auto")
                     if sent:
                         pacer.take(row)
                         unsent.discard(row["id"])
@@ -1985,6 +2060,9 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                 if held:
                     return out(0, f"{held} job(s) need a person and wait because Needs you is full "
                                   f"({needs_now} of {NEEDS_QUEUE_CAP}). Jobs that need nobody are still queued.")
+                if waiting_site:
+                    return out(0, f"{waiting_site} job(s) wait because applications to their site keep failing and are paused. "
+                                  "Jobs on other sites are queued as usual.")
                 if skipped:
                     return out(0, f"Nothing to queue right now: {skipped} job(s) wait for a company cooldown, were "
                                   "already applied to on another board, or must be applied to on the site itself.")
@@ -2035,7 +2113,8 @@ PLAYWRIGHT_MISSING = "Playwright is not installed"
 def _released(store, profile: Profile, mode: str) -> List[dict]:
     """Jobs set aside only because nothing could run them (no browser for jobwatch and no extension that takes them, the
     extension silent or paused, Playwright missing) or answered on Needs you and waiting for room: back among the queueing
-    candidates once something on this computer can run them. The same eligibility as apply_candidates. Never raises."""
+    candidates once something on this computer can run them. The same eligibility as apply_candidates, except that a job you
+    answered (ANSWERED_NOTE) stays eligible past the posting-age limit: _kick sends it as yours (origin "answered"). Never raises."""
     notes = {NO_RUNNER_NOTE, NO_RUNNER_PAGE_NOTE, ANSWERED_NOTE, EXT_SILENT_NOTE, EXT_PAUSED_NOTE, EXT_ACCESS_NOTE}
     out: List[dict] = []
     try:
@@ -2049,6 +2128,7 @@ def _released(store, profile: Profile, mode: str) -> List[dict]:
                 continue
             if r.get("state") in ("dismissed", "applied_manually") or r.get("source") not in srcs \
                     or auto_fit_block(profile, r.get("tier"), r.get("score"), undecided(r), hard_mismatch(r)) \
+                    or (note != ANSWERED_NOTE and too_old(r, profile, clock())) \
                     or (mode == "auto" and r.get("apply_verdict") == "assist"):
                 continue
             if missing and ext_route(store, r) != "ext":
@@ -2103,7 +2183,8 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     you with ANSWERED_NOTE and the next queueing pass sends it. In Auto mode a job it applies to by itself never waits for
     room: it goes out at once, ahead of the waiting jobs and next to the running ones (applyqueue RESUME_EXTRA places, no pause
     between applications). In Auto mode, with a browser for jobwatch, a job on a board it applies on that auto mode would not
-    pick by itself (outside the profile's scope, or waiting for its description check: auto_fit_block) runs there too,
+    pick by itself (outside the profile's scope, or waiting for its description check: auto_fit_block, or posted before the
+    profile's posting-age limit: too_old) runs there too,
     unattended (origin "answered": the fit and the company cooldown are not checked again, everything else is), and so does a
     job in the scope with answers for this run only that could otherwise not go out now (the kick lock is busy, or the
     extension, which uses only saved answers, would take it). A job on a board auto mode does not apply on, a job that breaks
@@ -2118,6 +2199,7 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     except Exception:
         profile = Profile()
     mode = auto_mode(profile)
+    closed = mode == "auto" and not apply_window_open(store)
     locked = _kick_lock.acquire(timeout=lock_timeout)
     try:
         try:
@@ -2138,7 +2220,8 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
                 if _skip_if_blocked(store, row, profile):
                     out["skipped"].append(jid)
                     continue
-                own_fit = bool(auto_fit_block(profile, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)))
+                own_fit = bool(auto_fit_block(profile, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row))) \
+                    or too_old(row, profile, clock())
                 own_source = row.get("source") not in applyable
                 own = own_fit or own_source
                 li = _li_claims(store, row)
@@ -2146,6 +2229,13 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
                     and (own_fit or bool(extra and (not locked or _route(store, row, True) == "ext")))
                 if extra and not direct and _route(store, row, True) == "ext":
                     out["kept"].append(jid)
+                    continue
+                if closed and (li or (not direct and not own and _route(store, row, True) == "ext")):
+                    if extra or li:         # the LinkedIn lane has no hours of its own; this run's answers are not remembered
+                        out["kept"].append(jid)
+                    else:
+                        store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
+                        out["waiting"].append(jid)
                     continue
                 if li:
                     sent = "queued" if APPLY.submit(store, int(jid), auto_submit=(mode == "auto"), extra_rules=extra,
@@ -2214,10 +2304,15 @@ def unpark_answered(store) -> List[int]:
         held = store.get_setting(UNPARK_HOLD_KEY, [])
         held = {int(j) for j in held} if isinstance(held, list) else set()
         applyable = set(_applyable_sources())
+        closed = not apply_window_open(store)
         ready = []
         for job in _asked.waiting_jobs(store, queue_sets(store)):
             jid = int(job["id"])
             if jid in held or seen.get(str(jid)) == fp or not _asked.asked(store, job) or _asked.open_questions(store, job, answers, None, fp):
+                continue
+            if too_old(job, profile, clock()):                      # the LinkedIn lane would skip it at submit time
+                continue
+            if closed and _li_claims(store, job):                   # not sent outside the applying hours: tried again when they open
                 continue
             if not _li_claims(store, job) and (auto_fit_block(profile, job.get("tier"), job.get("score"), undecided(job),
                                                               hard_mismatch(job))
@@ -2326,8 +2421,8 @@ def _midnight() -> datetime:
 
 def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
     """Why the apply queue is not moving, as one plain sentence: the first of applying off, checklist incomplete, no browser,
-    daily cap reached, Needs you full, pacing between applications, the apply queue's own hold (the daily cap counting the running
-    jobs, or the per-vendor limit), waiting for the browser extension, or what the last
+    daily cap reached, Needs you full, applying hours closed (Auto mode), pacing between applications, the apply queue's own hold (the
+    daily cap counting the running jobs, the per-vendor limit, a vendor paused by its circuit breaker), waiting for the browser extension, or what the last
     queueing pass said. {"code", "text", "resume_at" (ISO time, when the wait ends by itself)}; None when nothing holds it back.
     Never raises."""
     try:
@@ -2353,6 +2448,8 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
         if needs >= NEEDS_QUEUE_CAP and auto_mode(profile) != "auto":
             return {"code": "needs_full", "text": f"Needs you is full ({needs} of {NEEDS_QUEUE_CAP}). Nothing more is queued "
                                                    "until you clear some."}
+        if auto_mode(profile) == "auto" and not apply_window_open(store):
+            return {"code": "window", "text": apply_window_text(store)}
         st = APPLY.status()
         pace = [w["resume_at"] for w in st["workers"] if w["lane"] == UNATTENDED and w.get("resume_at")]
         busy = [w for w in st["workers"] if w["lane"] == UNATTENDED]
@@ -2499,7 +2596,7 @@ def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
     not marked not interested or applied to by hand counts in exactly one row of COVERAGE_ROWS, the first that fits it, so
     the counts add up to that number of jobs. Rows up to "skipped" go by the job's latest application row; the rest have no
     application yet: waiting for a description check (undecided), breaking your own location, level or role filters (hard_mismatch:
-    never applied to, in any scope), outside the profile's scope (auto_fit_block, excluded_word),
+    never applied to, in any scope), outside the profile's scope (auto_fit_block, excluded_word, too_old),
     on a site jobwatch cannot fill (verdict alert, or a board it does not apply on), then the queueing rules (_split_open).
     -> [{"key", "label", "count", "href" ("" when no list shows exactly these), "extra"}]: "extra" is, for "unfillable", the
     COVERAGE_HOSTS sites with the most such jobs as (site, count), else (). A few SQL aggregates (Store.coverage_counts); the
@@ -2508,7 +2605,7 @@ def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
     if profile is None:
         profile = load_profile() if profile_exists() else Profile()
     args = _scope_args(profile)
-    key = (store, args["tiers"], args["min_score"], tuple(args["exclude_words"]), tuple(_applyable_sources()),
+    key = (store, args["tiers"], args["min_score"], tuple(args["exclude_words"]), args["posted_since"], tuple(_applyable_sources()),
            _pacing(store)["company_cooldown_days"])
     now = clock()
     hit = _coverage_cache.get(key)
@@ -2539,13 +2636,15 @@ def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
 # ----------------------------------------------------------------------------------------------------- pacing
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
                   "max_apply_per_day": (0, MAX_APPLY_PER_DAY), "apply_workers": (1, APPLY_MAX_WORKERS), "apply_headless": (0, 1), "strict_captcha": (0, 1),
-                  "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS)}
+                  "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS), "apply_hours_start": (0, 23), "apply_hours_end": (0, 23),
+                  "apply_days": (1, 127)}
 _PACING_CLAMPED = ("apply_job_timeout_s",)
 _PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
 _PACING_LABELS = {"company_cooldown_days": "Company cooldown (days)", "apply_gap_min": "Shortest gap (seconds)",
                   "apply_gap_max": "Longest gap (seconds)", "max_apply_per_day": "Applications per day",
                   "apply_workers": "Applications at the same time", "apply_headless": "Background browser (headless)",
-                  "strict_captcha": "Strict CAPTCHA rule", "apply_job_timeout_s": "Longest time for one application (seconds)"}
+                  "strict_captcha": "Strict CAPTCHA rule", "apply_job_timeout_s": "Longest time for one application (seconds)",
+                  "apply_hours_start": "Applying hours start", "apply_hours_end": "Applying hours end", "apply_days": "Applying days"}
 
 
 def _pacing(store) -> dict:
@@ -2567,7 +2666,8 @@ def get_pacing(store, profile: Optional[Profile] = None) -> dict:
     """{"company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_workers" (1-10: unattended applications at the same
     time in Auto mode), "apply_headless" (0/1: those run in a headless browser), "strict_captcha" (0/1: 1 = never auto-submit a
     form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "apply_job_timeout_s"
-    (30-3600: one application running longer is stopped), "max_apply_per_day"}."""
+    (30-3600: one application running longer is stopped), "apply_hours_start" and "apply_hours_end" (0-23: the hours jobwatch applies
+    on its own, equal = all day), "apply_days" (1-127: the weekdays, bit 0 Monday ... bit 6 Sunday), "max_apply_per_day"}."""
     d = _pacing(store)
     if profile is None:
         profile = load_profile() if profile_exists() else Profile()
@@ -2584,15 +2684,16 @@ def _switch(v):
 
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
                 max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None,
-                apply_job_timeout_s=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..10000 per day, 1..10 workers, 0/1 switches; apply_job_timeout_s is clamped
-    to 30..3600 s) and persist; None (or blank)
+                apply_job_timeout_s=None, apply_hours_start=None, apply_hours_end=None, apply_days=None) -> dict:
+    """Validate (0..60 days, 0..600 s, min <= max, 0..10000 per day, 1..10 workers, 0/1 switches, applying hours 0..23, applying
+    days 1..127 (a weekday bitmask); apply_job_timeout_s is clamped to 30..3600 s) and persist; None (or blank)
     keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
     saved) when a value is invalid. Returns the new get_pacing() dict."""
     cur = get_pacing(store, profile)
     given = {"company_cooldown_days": company_cooldown_days, "apply_gap_min": apply_gap_min, "apply_gap_max": apply_gap_max,
              "max_apply_per_day": max_apply_per_day, "apply_workers": apply_workers, "apply_headless": apply_headless,
-             "strict_captcha": strict_captcha, "apply_job_timeout_s": apply_job_timeout_s}
+             "strict_captcha": strict_captcha, "apply_job_timeout_s": apply_job_timeout_s, "apply_hours_start": apply_hours_start,
+             "apply_hours_end": apply_hours_end, "apply_days": apply_days}
     new = dict(cur)
     for k, v in given.items():
         if v is None or (isinstance(v, str) and not v.strip()):
@@ -2614,6 +2715,9 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
         if not lo <= n <= hi:
             if k in _PACING_SWITCHES:
                 raise ValueError(f"{_PACING_LABELS[k]} must be on (1) or off (0).")
+            if k == "apply_days":
+                raise ValueError("Choose at least one day of the week for applying." if n == 0
+                                 else f"{_PACING_LABELS[k]} must be between {lo} and {hi}.")
             raise ValueError(f"{_PACING_LABELS[k]} must be between {lo} and {hi}.")
         new[k] = n
     if new["apply_gap_min"] > new["apply_gap_max"]:
@@ -2631,10 +2735,75 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
                                 "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "
-                                "strict CAPTCHA {strict_captcha}, {apply_job_timeout_s} s per application".format(**new))
+                                "strict CAPTCHA {strict_captcha}, {apply_job_timeout_s} s per application, applying hours "
+                                "{apply_hours_start}-{apply_hours_end}, days {apply_days}".format(**new))
     except Exception:
         pass
     return get_pacing(store, profile)
+
+
+# ------------------------------------------------------------------------------------------------------ applying hours
+WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _local(when) -> datetime:
+    """`when` (a datetime, aware or naive local time, epoch seconds, or None for clock()) as naive local time on this computer."""
+    if isinstance(when, datetime):
+        return when.astimezone().replace(tzinfo=None) if when.tzinfo is not None else when
+    return datetime.fromtimestamp(clock() if when is None else float(when))
+
+
+def _window_open_at(start: int, end: int, days: int, now: datetime) -> bool:
+    """start == end: the whole day. start < end: from start to end on one day. start > end: the window crosses midnight and
+    belongs to the day it started on, so the weekday of its early hours is yesterday's."""
+    def on(day: datetime) -> bool:
+        return bool(days >> day.weekday() & 1)
+
+    if start == end:
+        return on(now)
+    if start < end:
+        return start <= now.hour < end and on(now)
+    if now.hour >= start:
+        return on(now)
+    return now.hour < end and on(now - timedelta(days=1))
+
+
+def _next_start(start: int, end: int, days: int, now: datetime) -> datetime:
+    hour = 0 if start == end else start
+    for offset in range(8):
+        day = datetime.combine(now.date() + timedelta(days=offset), datetime.min.time()).replace(hour=hour)
+        if day > now and days >> day.weekday() & 1:
+            return day
+    return now
+
+
+def apply_window_open(store, when=None) -> bool:
+    """True when jobwatch may start an application on its own at `when` (a datetime or epoch seconds; default clock()): inside the
+    applying hours of an applying day (settings apply_hours_start, apply_hours_end, apply_days). Always True with the defaults.
+    Never raises."""
+    try:
+        p = _pacing(store)
+        return _window_open_at(p["apply_hours_start"], p["apply_hours_end"], p["apply_days"], _local(when))
+    except Exception:
+        return True
+
+
+def apply_window_text(store, when=None) -> str:
+    """"" while jobwatch may apply on its own (see apply_window_open), else one plain sentence with the hours and the next start.
+    Never raises."""
+    try:
+        p = _pacing(store)
+        start, end, days, now = p["apply_hours_start"], p["apply_hours_end"], p["apply_days"], _local(when)
+        if _window_open_at(start, end, days, now):
+            return ""
+        nxt = _next_start(start, end, days, now)
+        span = "all day" if start == end else f"between {start:02d}:00 and {end:02d}:00"
+        names = "" if days == 127 else " on " + ", ".join(n[:3] for i, n in enumerate(WEEKDAY_NAMES) if days >> i & 1)
+        gap = (nxt.date() - now.date()).days
+        at = f"{nxt:%H:%M} today" if gap == 0 else f"{nxt:%H:%M} tomorrow" if gap == 1 else f"{WEEKDAY_NAMES[nxt.weekday()]} {nxt:%H:%M}"
+        return f"Applying hours: jobwatch applies {span}{names}. Next start {at}."
+    except Exception:
+        return ""
 
 
 # --------------------------------------------------------------------------------------------------------- discovery

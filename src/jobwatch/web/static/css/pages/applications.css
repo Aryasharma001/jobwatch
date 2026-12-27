@@ -23,6 +23,8 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .apps__insights { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
+
   /* inside the scrolling table the reasons open in the cell, not over the neighbouring rows */
   .apps .reject__panel { position: static; margin-block-start: var(--s-1); }
 

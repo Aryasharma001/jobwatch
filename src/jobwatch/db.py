@@ -101,6 +101,7 @@ _MAX_APP_EVENTS_PER_JOB = 200
 _MAX_EVENT_DATA = 40000
 _WAITING_WHERE = "tier='other' AND needs_description=1 AND description IS NULL AND state != 'dismissed'"
 _HARD_SQL = "(" + " OR ".join("reasons LIKE ?" for _ in HARD_FIRST_REASON_LIKES) + ")"
+_UTC_TEXT_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z"   # the shape of jobs.sort_date
 
 
 def _now() -> str:
@@ -598,12 +599,14 @@ class Store:
         return out
 
     @staticmethod
-    def _scope_where(srcs: Optional[List[str]], tiers, min_score: int, exclude_words) -> tuple:
+    def _scope_where(srcs: Optional[List[str]], tiers, min_score: int, exclude_words, posted_since: Optional[str] = None) -> tuple:
         """(SQL condition, args): a job auto mode may apply to by its fit: one of `tiers` (never 'excluded'), from `srcs` (None:
         any source), scoring at least `min_score`, not an 'other' job still waiting for its description check, and no exclude
         word in the title (SQLite matches ASCII case-insensitively; engine.excluded_word is the exact check), and no 'other' job
         that breaks one of the user's own location, level or role filters (matching.has_hard_mismatch: its first stored reason
-        is a hard one; every scope leaves those alone). (None, []) when nothing can match."""
+        is a hard one; every scope leaves those alone). `posted_since` (UTC text of jobs.sort_date, engine.posted_since): nothing
+        sorted before it (a sort_date that is not UTC text counts as recent; engine.too_old is the Python test). (None, []) when
+        nothing can match."""
         tiers = [t for t in dict.fromkeys(tiers or ()) if t in TIERS and t != "excluded"]
         if not tiers or (srcs is not None and not srcs):
             return None, []
@@ -619,21 +622,24 @@ class Store:
         for w in dict.fromkeys(str(w).strip() for w in (exclude_words or ()) if str(w).strip()):
             parts.append("title NOT LIKE ? ESCAPE '\\'")
             args.append(_like(w))
+        if posted_since:
+            parts.append("(sort_date >= ? OR sort_date NOT GLOB ?)")
+            args += [str(posted_since), _UTC_TEXT_GLOB]
         return " AND ".join(parts), args
 
     def apply_candidates(self, sources: List[str], limit: Optional[int] = None, *, retry_before: Optional[str] = None,
-                         max_attempts: int = 3, min_score: int = 0, tiers=("strong",),
-                         exclude_words=()) -> List[Dict[str, Any]]:
+                         max_attempts: int = 3, min_score: int = 0, tiers=("strong",), exclude_words=(),
+                         posted_since: Optional[str] = None) -> List[Dict[str, Any]]:
         """Jobs of `tiers` (default strong only; 'excluded' is never one) from `sources` (applyable boards) scoring at least
         `min_score`, without one of `exclude_words` in the title and not an 'other' job still waiting for its description check,
-        that the user has not dismissed or applied to and that have no application row yet: best fit score first, then newest
-        posting (posting time, else first_seen).
+        not posted before `posted_since` (see _scope_where), that the user has not dismissed or applied to and that have no
+        application row yet: best fit score first, then newest posting (posting time, else first_seen).
 
         With `retry_before` (ISO local time) also jobs whose latest row is ERROR or NO_BROWSER written at or before that time
         and that were queued (QUEUED rows) fewer than `max_attempts` times. NEEDS_HUMAN and SKIPPED are never retried.
         A job a closed or restarted jobwatch only had waiting (latest row ERROR with STALE_QUEUED_NOTE) is back at once, and
         that wait is not an attempt."""
-        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words)
+        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words, posted_since)
         if scope is None:
             return []
         fresh = "NOT EXISTS (SELECT 1 FROM applications a WHERE a.job_id = jobs.id)"
@@ -652,9 +658,10 @@ class Store:
             rows = self._conn.execute(sql, args).fetchall()
         return [self._row(r) for r in rows]
 
-    def count_apply_candidates(self, sources: List[str], *, min_score: int = 0, tiers=("strong",), exclude_words=()) -> int:
+    def count_apply_candidates(self, sources: List[str], *, min_score: int = 0, tiers=("strong",), exclude_words=(),
+                               posted_since: Optional[str] = None) -> int:
         """How many jobs apply_candidates (without retries) would return, without loading them."""
-        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words)
+        scope, args = self._scope_where([s for s in (sources or []) if s], tiers, min_score, exclude_words, posted_since)
         if scope is None:
             return 0
         sql = (f"SELECT COUNT(*) FROM jobs WHERE {scope} AND state NOT IN ('dismissed','applied_manually') "
@@ -662,26 +669,26 @@ class Store:
         with self._lock:
             return int(self._conn.execute(sql, args).fetchone()[0])
 
-    def _open_where(self, sources: List[str], tiers, min_score: int, exclude_words) -> tuple:
+    def _open_where(self, sources: List[str], tiers, min_score: int, exclude_words, posted_since: Optional[str]) -> tuple:
         """(in scope, its args, fillable, its args) of coverage_counts: SQL conditions ("0" when nothing can match)."""
-        in_scope, sargs = self._scope_where(None, tiers, min_score, exclude_words)
+        in_scope, sargs = self._scope_where(None, tiers, min_score, exclude_words, posted_since)
         srcs = [s for s in (sources or []) if s]
         fillable = "apply_verdict != 'alert' AND source IN (%s)" % ",".join("?" * len(srcs)) if srcs else "0"
         return in_scope or "0", sargs, fillable, srcs
 
-    def coverage_counts(self, sources: List[str], *, tiers, min_score: int = 0, exclude_words=(),
-                        own_notes=()) -> List[tuple]:
+    def coverage_counts(self, sources: List[str], *, tiers, min_score: int = 0, exclude_words=(), own_notes=(),
+                        posted_since: Optional[str] = None) -> List[tuple]:
         """Every stored software job the user has not dismissed or applied to by hand (tier not 'excluded', state not dismissed
         or applied_manually), in exactly one group by the first that fits: "auto_submitted" (latest row SUBMITTED with a note
         starting with one of `own_notes`), "by_you" (other SUBMITTED), "unconfirmed", "queued", "needs_you" (NEEDS_HUMAN),
         "filled", "errors" (ERROR, NO_BROWSER), "skipped" (SKIPPED and any other status), then, for jobs with no application
         status: "undecided" ('other' and waiting for its description check), "filters" ('other' and breaking the
         user's own location, level or role filters, see _scope_where: never applied to in any scope), "outside" (not in the scope
-        of `tiers`, `min_score` and `exclude_words`, see _scope_where), "unfillable" (apply verdict alert, or not from `sources`) and "open".
+        of `tiers`, `min_score`, `exclude_words` and `posted_since`, see _scope_where), "unfillable" (apply verdict alert, or not from `sources`) and "open".
         -> [(group, detail, count)]: detail is the lower-cased company for "open", the address part after the scheme (up to the
         first "/") for "unfillable", else None. One query over the jobs table (jobs.app_status mirrors the latest application
         row)."""
-        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words)
+        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words, posted_since)
         own = [str(n) for n in (own_notes or ()) if str(n)]
         own_sql = " OR ".join("app_note LIKE ? ESCAPE '\\'" for _ in own) or "0"
         group = ("CASE WHEN app_status = 'SUBMITTED' AND (%s) THEN 'auto_submitted' WHEN app_status = 'SUBMITTED' THEN 'by_you' "
@@ -702,12 +709,12 @@ class Store:
             rows = self._conn.execute(sql, args).fetchall()
         return [(r["k"], r["detail"], int(r["n"])) for r in rows]
 
-    def coverage_open_jobs(self, sources: List[str], companies, *, tiers, min_score: int = 0,
-                           exclude_words=()) -> List[Dict[str, Any]]:
+    def coverage_open_jobs(self, sources: List[str], companies, *, tiers, min_score: int = 0, exclude_words=(),
+                           posted_since: Optional[str] = None) -> List[Dict[str, Any]]:
         """{id, company, title, location} of the "open" jobs of coverage_counts whose lower-cased company is in `companies` (NOCASE
         folds ASCII like lower() and uses ix_jobs_company)."""
         names = sorted({str(c) for c in (companies or ())})
-        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words)
+        in_scope, sargs, fillable, srcs = self._open_where(sources, tiers, min_score, exclude_words, posted_since)
         out: List[Dict[str, Any]] = []
         for i in range(0, len(names), 500):
             part = names[i:i + 500]
@@ -1024,6 +1031,34 @@ class Store:
                 "SELECT a.job_id, a.status, a.note, j.state FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.time >= ? "
                 "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(since),)).fetchall()
         return [dict(r) for r in rows]
+
+    def applied_for_insights(self, limit: int = 20000) -> List[Dict[str, Any]]:
+        """{job_id, status, time, state, tier, score, source, outcome, variant} of the jobs whose latest application row is SUBMITTED
+        or UNCONFIRMED, newest first, at most `limit`: what outcomes.insights reads. `variant` is the resume variant named by the
+        newest answer_summary event that has one ("default resume" when none fit), "" when none was recorded. It only reads the
+        applications table and those jobs' own log rows (index job_id, id), never the whole jobs table."""
+        prefix = "resume file ("
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.job_id, a.status, a.time, j.state, j.tier, j.score, j.source, j.outcome, (SELECT e.data FROM "
+                "application_events e WHERE e.job_id = a.job_id AND e.kind = 'answer_summary' AND e.data LIKE '%\"basis\":\"" + prefix +
+                "%' ORDER BY e.id DESC LIMIT 1) AS summary FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN "
+                "('SUBMITTED','UNCONFIRMED') AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id) "
+                "ORDER BY a.id DESC LIMIT ?", (max(0, int(limit)),)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["variant"] = ""
+            try:
+                for row in json.loads(d.pop("summary") or "{}").get("rows") or []:
+                    basis = str(row.get("basis") or "")
+                    if row.get("source") == "resume" and basis.startswith(prefix) and basis.endswith(")"):
+                        d["variant"] = basis[len(prefix):-1]
+                        break
+            except (ValueError, AttributeError, TypeError):
+                pass
+            out.append(d)
+        return out
 
     def applications_today(self, statuses=("FILLED", "SUBMITTED", "UNCONFIRMED")) -> int:
         """Jobs with an application row of one of `statuses` today (local date); by default filled, submitted or submitted

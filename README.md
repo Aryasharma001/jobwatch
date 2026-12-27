@@ -39,12 +39,14 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - **Off:** alerts only.
 - **Review:** it fills the form and stops. You read it and click Submit.
 - **Auto:** it also submits, but only when every required question is answered.
-- **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself.
+- **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself. An optional limit also skips postings older than the number of days you choose.
 - Unanswered questions go to **Needs you**. You answer once and it remembers.
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
 - Naukri, Indeed and similar sites are alert-only, and so is LinkedIn unless you switch on LinkedIn Easy Apply. The dashboard gives you search links to open yourself.
 - **LinkedIn Easy Apply** (Settings, LinkedIn) is off by default. When on, jobwatch opens only the LinkedIn job links you add, in its own browser window where you signed in yourself; it does not read search results. LinkedIn's terms restrict automation, so LinkedIn may limit your account. See [docs/LINKEDIN.md](docs/LINKEDIN.md).
 - **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched; with LinkedIn Easy Apply on, a LinkedIn job link you add is opened in jobwatch's LinkedIn window instead.
+- **Applying hours** (Settings, Pacing): choose when jobwatch applies on its own, for example 22:00 to 07:00 so it works while you sleep, optionally only on some weekdays. The default is all day. Applications you start yourself from a job page are not held back, but jobs you answer in Needs you in Auto mode wait for these hours too.
+- **Vendor pause:** when five applications in a row fail on one applicant-tracking site (usually because the form changed), jobwatch pauses that site for 30 minutes, says so, and keeps going with the others. Then it tries one application to see if the site works again. A fault of jobwatch's own does not count against a site.
 - Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No account, API key or sign-up is needed anywhere.
 
 ## Development

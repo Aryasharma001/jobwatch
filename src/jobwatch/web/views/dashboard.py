@@ -62,6 +62,7 @@ class ApplyState:
     hold: str = ""                    # why waiting jobs do not start (daily cap, vendor limit), "" when they do
     idle: str = ""                    # what the last queueing pass said (why nothing was queued)
     scope: str = ""                   # Profile.auto_scope ("" leaves the line out)
+    max_age: int = 0                  # Profile.max_posting_age_days (0 = no limit)
 
 
 @dataclass(frozen=True)
@@ -235,6 +236,8 @@ def _applying(vm: DashboardVM) -> Markup:
         line = line + Markup(" ") + tpl("Up to {p} at a time.", p=fig(a.parallel))
     today = tpl("Applied today: {d} of {c} (your daily cap).", d=fig(a.done_today), c=fig(a.cap))
     scope = SCOPE_TEXT.get(a.scope, "")
+    if scope and a.max_age > 0:
+        scope += ", posted within the last " + ("day" if a.max_age == 1 else f"{a.max_age} days")
     parts = [el("p", MODE_TEXT.get(a.mode, MODE_TEXT["off"]), class_="dash-apply__mode"),
              el("p", "Applying to: ", scope, ".", class_="dash-apply__line") if scope else None,
              el("p", line, class_="dash-apply__line"), el("p", today, class_="dash-apply__line"),

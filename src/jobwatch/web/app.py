@@ -189,6 +189,7 @@ class App:
         try:
             ap = engine.APPLY.status()
             ap["hold"] = str(ap.get("lanes", {}).get("unattended", {}).get("hold") or "")
+            ap["breakers"] = list(ap.get("lanes", {}).get("unattended", {}).get("breakers") or [])
         except Exception:
             ap = {}
         return {"server_time": time.time(), "scheduler": sched, "applying": ap, "counts": self.counts(),

@@ -25,7 +25,7 @@ from .profile import NO_STORE
 PAIR_CODE = "ext_pair_code"
 
 PACING_KEYS = ("company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_job_timeout_s", "max_apply_per_day",
-               "apply_workers", "apply_headless", "strict_captcha")
+               "apply_workers", "apply_headless", "strict_captcha", "apply_hours_start", "apply_hours_end")
 
 
 def settings_get(app: Any, req: Req) -> Resp:
@@ -82,9 +82,10 @@ def save_followup(app: Any, req: Req) -> Resp:
 
 
 def save_pacing(app: Any, req: Req) -> Resp:
-    """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-10), apply_headless and strict_captcha (0/1).
-    Blank keeps a value; the engine validates ranges and raises ValueError with a plain sentence, which is flashed (escaped by
-    the page)."""
+    """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-10), apply_headless and strict_captcha (0/1),
+    and the applying hours (apply_hours_start, apply_hours_end: 0-23) and days (the apply_days checkboxes, 0 Monday ... 6 Sunday,
+    read only when the form says it carried them: apply_days_form). Blank keeps a value; the engine validates ranges and raises
+    ValueError with a plain sentence, which is flashed (escaped by the page)."""
     fn = getattr(engine, "save_pacing", None)
     if fn is None:
         app.flash("Pacing settings are not available in this install.", "warn")
@@ -99,6 +100,8 @@ def save_pacing(app: Any, req: Req) -> Resp:
         except (ValueError, OverflowError):
             app.flash("Pacing values must be whole numbers.", "warn")
             return redirect("/settings#pacing")
+    if req.f("apply_days_form"):
+        vals["apply_days"] = sum(1 << int(d) for d in set(req.fl("apply_days")) if d in tuple("0123456"))
     try:
         fn(app.store, engine.load_profile(), **vals)
     except ValueError as e:

@@ -27,6 +27,13 @@ def _row(r: dict, ext_note: str = "", cut: str = "") -> view.AppRow:
                        outcome_at=str(r.get("outcome_at") or ""), no_reply=outcomes.is_no_reply(r, cut))
 
 
+def _insights(app: Any, days: int) -> Any:
+    try:
+        return outcomes.insights(app.store.applied_for_insights(), engine.clock(), days)
+    except Exception:
+        return None
+
+
 def applications_page(app: Any, req: Req) -> Resp:
     """The tracker. Chips and rows come from one queuesets snapshot, so a chip's number is the length of its list. A queued row that
     nothing works on is listed as Stalled, never as Queued."""
@@ -51,7 +58,8 @@ def applications_page(app: Any, req: Req) -> Resp:
                              submitted_today=sum(1 for d in done if d == today), submitted_week=sum(1 for d in done if d >= week),
                              ext_health=health if health["banner"] else None, next_url=safe_next(req.raw_target),
                              status_line=_shared.queue_status_line(app.store), outcome=outcome,
-                             outcome_counts=outcomes.counts(sets.rows_for(), cut), followup_days=days)
+                             outcome_counts=outcomes.counts(sets.rows_for(), cut), followup_days=days,
+                             insights=_insights(app, days))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 

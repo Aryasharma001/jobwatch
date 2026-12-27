@@ -433,17 +433,22 @@ def coverage(store, profile=None) -> list[dict]
     # counts add up: auto_submitted, by_you, unconfirmed, queued (QUEUED, also stalled), needs_you, filled, errors (ERROR,
     # NO_BROWSER), skipped (SKIPPED and any other status) by the latest row; then, with no application status: undecided (other +
     # needs_description, no description), filters (other and its first stored reason is a hard mismatch: it breaks your own
-    # location, level or role filters or has an excluded word; never applied to, in any scope), outside (not in the scope, or an
-    # exclude word), unfillable (verdict alert or a board
+    # location, level or role filters or has an excluded word; never applied to, in any scope), outside (not in the scope, an
+    # exclude word, or posted before the posting-age limit), unfillable (verdict alert or a board
     # jobwatch does not apply on; extra = the top 5 (site, count)), suppressed, cooldown, duplicate (the _Pacer rules in their order;
     # with a cooldown only the best open job of a company is ready, the others wait for it) and ready. href "" when no list shows
     # exactly those jobs. Store.coverage_counts (one GROUP BY over jobs) + Store.coverage_open_jobs for companies with an applied
-    # identity; cached COVERAGE_TTL_S (30 s) on engine.clock per (store object, scope arguments, applyable sources, company cooldown
+    # identity; cached COVERAGE_TTL_S (30 s) on engine.clock per (store object, scope arguments including the posting-age cutoff, applyable sources, company cooldown
     # days); save_profile and save_pacing clear it. A job without a company name never cools down (_Pacer.take).
 def get_pacing(store) -> dict        # {"company_cooldown_days": 7, "apply_gap_min": 5, "apply_gap_max": 15, "max_apply_per_day": int, ...}
 def migrate_pacing(store) -> bool    # once (setting pacing_defaults_v2), at startup: stored apply_workers 3 -> 10 and a 20-60 s gap
                                      # (both ends) -> 5-15 s; any other stored value stays. Never raises.
 def save_pacing(store, profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None, max_apply_per_day=None) -> dict
+    # (more keywords below: apply_workers, apply_headless, strict_captcha, apply_job_timeout_s, apply_hours_start, apply_hours_end, apply_days)
+def apply_window_open(store, when=None) -> bool   # may jobwatch START an application on its own at `when` (datetime, epoch seconds,
+                                     # default engine.clock())? True with the default settings. Never raises (True on an error).
+def apply_window_text(store, when=None) -> str    # "" while open or off, else "Applying hours: jobwatch applies between 22:00 and 07:00.
+                                     # Next start 22:00 today." (also "... on Mon, Tue ...", "all day", "tomorrow", "Monday 22:00").
     # validates (0..60 days, 0..600 s, min<=max, 0..10000/day (models.MAX_APPLY_PER_DAY)), persists in store settings (+ profile.max_apply_per_day), returns the new dict
 ```
 Engine behaviour: store the preflight verdict and reason per job in new jobs columns `apply_verdict`, `apply_reason` (schema v3 with a
@@ -467,6 +472,8 @@ POST /leads/add            field "leads" (textarea) -> engine.add_leads; renders
                            off-limits message explains: that site is never fetched; paste "Title at Company" or the employer's own link.
 POST /companies/import     field "names" -> engine.import_companies; shows per-name result
 POST /settings/pacing      fields company_cooldown_days, apply_gap_min, apply_gap_max, max_apply_per_day -> engine.save_pacing
+                           (also apply_workers, apply_headless, strict_captcha, apply_job_timeout_s, apply_hours_start, apply_hours_end,
+                           and the apply_days checkboxes (0 Monday ... 6 Sunday), read only when apply_days_form is posted with them)
 ```
 UI: Dashboard and Jobs get an "Add leads" box; Companies gets "Import many"; Settings gets a Pacing section; Needs you groups
 by category (captcha, code, essay, unknown question, other) with the reason text; Jobs cards show an apply-verdict badge
@@ -506,6 +513,25 @@ when every required question is answered and filled, never on a CAPTCHA.
   `excluded_word`), never a job that breaks your location, level or role filters, never an undecided job, never an alert verdict;
   assist verdicts go to Needs you in Auto mode; the company cooldown, cross-board duplicates, daily cap, retries and
   best-fit-first order are unchanged.
+* Posting age (`Profile.max_posting_age_days`, int, default 0 = no limit; clamped to `models.POSTING_AGE_LIMITS` 0..365; a missing or invalid
+  saved value loads as 0: a bool, text that is no number, or a number that is not finite): auto mode also skips a job posted before `engine.posted_since(profile, engine.clock())`, the start of the UTC
+  day that many days before now, so ages are whole UTC days and a posting from the boundary day still counts. The date is the one the apply
+  order uses, `jobs.sort_date` (UTC text `YYYY-MM-DDTHH:MM:SSZ`): the posting time (`posted_ts`, offsets already applied; a date without a
+  time is midnight UTC), else `first_seen` (local time turned to UTC). A date in the future is never too old and a job without a usable
+  date is not skipped. `engine.too_old(row, profile, now)` is the Python test of a stored row (needs `posted_ts` and `first_seen`; never
+  raises); `Store._scope_where(..., posted_since=)` is the SQL test behind `apply_candidates`, `count_apply_candidates`,
+  `coverage_counts` and `coverage_open_jobs` (`engine._scope_args` passes it), so a too-old job falls in the coverage row "outside" and
+  the Start page count leaves it out; both tests agree on the same rows. Also held to it: `_may_auto_apply`, `_released`,
+  `unpark_answered` (a LinkedIn job too: the LinkedIn lane would skip it at submit time) and, at submit time, `guards._fit` (code
+  `posting_too_old`, SKIPPED, "too old to apply to automatically (posted more than N day(s) ago)", "first seen" instead of "posted"
+  for a job with no posting time; checked after the exclude word and before the scorer). A job you answered in Needs you is yours and
+  stays exempt, like one outside the scope: `requeue_answered` sends it as origin "answered" in Auto mode and fills it for you in
+  Review mode, and `_released` keeps an ANSWERED_NOTE row (waiting for room) eligible past the limit and `_kick` sends it as origin
+  "answered" (through jobwatch's browser when it has one: the extension's plan holds a queued job to the fit); the exclude-word and
+  not-interested rules still apply. Known gap: the LinkedIn lane checks an answered job as auto mode's (`applyqueue._li_origin`), so an
+  answered LinkedIn job past the limit ends SKIPPED there with the reason. Profile page: "Skip postings older than (days)" (number,
+  0..365, clamped; a missing, blank, non-numeric or non-finite POST value such as nan or inf keeps the saved one); the dashboard line
+  reads "Applying to: <scope>, posted within the last N days."
 ```python
 # engine.py
 def kick_auto_apply(store, profile=None, *, reason: str = "", wait: float | None = 2.0, limit: int | None = None) -> dict
@@ -524,6 +550,11 @@ def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button:
 #   strict_captcha 0/1 (default 0): 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one;
 #                                   0 = an invisible/score-based CAPTCHA that never shows a challenge does not block, a visible one always does
 #   apply_job_timeout_s 30..3600 (default 300): one application running longer is stopped; out-of-range values are clamped
+#   apply_hours_start, apply_hours_end 0..23 (default 0, 0): whole hours, this computer's local time, between which jobwatch applies
+#                                   on its own; equal = all day (the default: no change for existing users); start > end crosses midnight
+#   apply_days 1..127 (default 127): the weekdays it applies on, a bitmask (bit 0 Monday ... bit 6 Sunday). The weekday belongs to the
+#                                   day a window STARTED: 22:00 to 07:00 on Mon-Fri covers Saturday 00:00-07:00. Invalid stored values
+#                                   fall back to the default; save_pacing refuses hours outside 0..23 and no day at all
 # journey()["apply"] adds "applying_now", "waiting", "parallel"; apply_stats() adds "applying_now", "waiting" (not in "total").
 
 # applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
@@ -540,9 +571,13 @@ APPLY.submit(store, job_id, *, auto_submit=False, extra_rules=None, origin="ui")
     # run_apply(should_stop=...) closes the browser at the next step or wait. The job is not queued again until its thread ended.
 APPLY.status() -> {"current", "detail", "queued", "running", "workers": [{"lane", "worker", "job_id", "label", "since", "detail",
                    "vendor", "resume_at" (only while pausing between applications)}],
-                   "lanes": {"unattended": {"running", "queued", "threads", "max_threads", "refilling", "cap", "hold"},
+                   "lanes": {"unattended": {"running", "queued", "threads", "max_threads", "refilling", "cap", "hold",
+                                            "breakers": [{"vendor", "label", "fails", "until", "text"}]},
                              "assist": {"running", "queued"}}}
-APPLY.heal() -> int  # threads started for waiting jobs no thread is left to take (engine.apply_tick calls it every minute)
+APPLY.heal() -> int  # threads started for waiting jobs no thread is left to take, and every waiting worker woken, so a window that
+                     # just opened, a raised cap or a freed vendor slot is seen at once (engine.apply_tick calls it every minute)
+APPLY.breakers() -> {vendor: {"fails": int, "until": epoch the pause ends, 0 when not paused now}}   # in memory; stop() / restart clear it
+APPLY.paused_vendors() -> set[str]   # vendors whose waiting jobs cannot start: breaker open, or its probe job running
 APPLY.live_ids() -> set[int]; APPLY.lane_load(lane) -> int; APPLY.release_orphans(store, older_than_s) -> list[int];
 APPLY.request_refill(store)
 
@@ -598,7 +633,7 @@ APPLY.request_refill(store)
 * Release (`engine._released`, at the top of every queueing pass, so the minute tick picks them up): jobs whose latest row is
   NEEDS_HUMAN with `NO_RUNNER_NOTE`, `NO_RUNNER_PAGE_NOTE`, `ANSWERED_NOTE` or one of the silent / paused / access notes above, or
   NO_BROWSER with a note starting "Playwright is not installed", go back among the candidates (same eligibility as
-  `apply_candidates`; not dismissed or applied by hand, in the profile's scope (`auto_fit_block`, `excluded_word`), applyable; not an assist verdict in Auto
+  `apply_candidates`; not dismissed or applied by hand, in the profile's scope (`auto_fit_block`, `excluded_word`, `too_old`), applyable; not an assist verdict in Auto
   mode) once something can run them: a browser for jobwatch, or `ext_route` "ext". They pass the alert-verdict and
   `company_block` tests (their own row does not cool their company), not the Needs you cap, and keep the queue's room limit.
 * `engine.ext_health(store)` -> `{"state", "text", "banner"}`: `unpaired` "Not paired", `permission` "Extension needs site access for
@@ -627,6 +662,44 @@ APPLY.request_refill(store)
   (`lanes.unattended.hold`: "daily cap reached (N of M applied today), resumes at midnight"; also `/api/status` `applying.hold`
   and the dashboard's Applying panel, "Waiting: ..."). A worker looks `LOOKAHEAD` (30) entries deep for a job whose form vendor
   has fewer than `VENDOR_LIMIT` (5) running. A slot freeing, a dismiss or "I applied" asks for a refill pass.
+* **Applying hours.** Settings `apply_hours_start`, `apply_hours_end`, `apply_days` (see "settings" above; default always on).
+  `engine.apply_window_open(store)` false means: `ApplyWorker._pick_locked` takes nothing from the unattended heap (origin "auto" and
+  "answered", so a job you answered in Needs you waits too); running jobs finish, waiting jobs stay QUEUED (not failed, not orphaned)
+  and start when the window opens (`apply_tick` calls `APPLY.heal()` every minute, which wakes every worker; saving the settings
+  pokes them); the hold is `engine.apply_window_text`. The daily cap is said before the window, in `_pick_locked` and in
+  `queue_blockers` alike. The workers read the settings with the queue lock released (`ApplyWorker._window_hold`), so `status()` never
+  waits for them. A worker that picked a job and then paused between applications looks again after the pause: a window that closed
+  meanwhile (or a vendor that was paused) puts the job back in the heap, still QUEUED, its slot released. In Auto mode `_kick` /
+  `kick_auto_apply` / `refill_queue` queue nothing while the window is closed (the reason, `{"queued": 0, "reason": <window text>}`,
+  is also the `last_kick` line), so the 50-job cap does not fill with jobs that cannot start (that includes the jobs the pass would
+  have routed to the browser extension or the LinkedIn lane). `requeue_answered`, which `apply_tick` reaches every minute through
+  `unpark_answered`, does not hand an answered job to the extension (where Auto mode submits) or to the LinkedIn lane while the
+  window is closed: a job the extension would take waits in Needs you with `ANSWERED_NOTE` and the first `_kick` after the window
+  opens sends it; a LinkedIn job (which `_kick` never queues) is "kept", and `unpark_answered` leaves it out until the window opens, so
+  the minute tick sends it then. Jobs for jobwatch's own browser are queued and wait in the heap. Never held by the window: the
+  assist lane (a job you start yourself, Review mode), jobs already in the extension's queue, fill-only jobs and the LinkedIn lane's
+  own paths. `queue_blockers` says it (code `window`, Auto mode) even with nothing queued, after the daily cap.
+* **Circuit breaker** (`applyqueue.BREAKER_FAILS = 5`, `BREAKER_HOLD_S = 30 * 60`, `engine.clock`). Per form vendor (the key of
+  `VENDOR_LIMIT`), unattended runs only. Only the site's failures count: a run whose latest row is ERROR with a note that starts with
+  one of `applyqueue.FORM_FAILURES` (the form could not be read or did not load, the watchdog stopped the run because the page did not
+  respond, a browser `TimeoutError`, `TargetClosedError` or Playwright `Error:`) adds one to the vendor's count. Any other ERROR is
+  jobwatch's own or this computer's (an exception `_record_error` wrote, a crash, a database or file error) and counts neither way,
+  so a bug here never pauses a vendor; NO_BROWSER is the same. SUBMITTED, UNCONFIRMED and FILLED reset the count; NEEDS_HUMAN, SKIPPED
+  and a cancel change nothing. At five in a row the vendor's waiting jobs are skipped by `_pick_locked` for `BREAKER_HOLD_S` (other
+  vendors keep going, the skipped jobs stay QUEUED, and they do not use up `LOOKAHEAD`). When the pause is over exactly one job of the
+  vendor is let through (the probe; the vendor's other jobs wait while it runs): SUBMITTED / UNCONFIRMED / FILLED closes the breaker,
+  a failure of the site opens it again for another `BREAKER_HOLD_S`, any other result frees the probe's place for the next job. A job
+  already running when the breaker opens finishes normally; its failure is counted but does not lengthen the pause. State is in
+  memory (`APPLY.breakers()`); a restart and `APPLY.stop()` clear it. The assist lane is never held by it and its results are not
+  counted.
+  A paused vendor does not use up the places of the others: `APPLY.paused_vendors()` (breaker open, or its probe running) and
+  `APPLY.lane_load` leave the paused vendor's waiting jobs out of the count `engine._room` measures against `AUTO_QUEUE_CAP` (and the
+  worker's refill check), and `_kick` queues no new candidate (also no retry of a failed job) of a paused vendor in Auto mode, by the
+  same vendor key as the pool (`ext.reasons.vendor_of`); when nothing else is left its reason says so. Review mode ignores breakers.
+  The hold says it: one sentence per open breaker ("Applications to Greenhouse failed 5 times in a row and are paused for 30 min.",
+  minutes left), joined, then "Other sites keep going." once; it is `lanes.unattended.hold` while jobs of a paused vendor wait (also
+  when other vendors' jobs are running), so `/api/status` `applying.hold`, Applications, Needs you and the dashboard show it through
+  the existing hold line. `/api/status` `applying.breakers` and `lanes.unattended.breakers` list the open ones.
 * **Not interested.** `jobs.state = 'dismissed'` is the flag (shown as "Not interested"); `Store.reject_job(id, reason)` saves the state
   to come back to (`dismissed_from`) and the reason (`dismiss_reason`: wrong_role, wrong_location, wrong_seniority, company, other)
   and appends a NOT_INTERESTED application row when the latest row is not final (SUBMITTED, UNCONFIRMED, NOT_INTERESTED), so the job
@@ -664,7 +737,8 @@ APPLY.request_refill(store)
   stores last, and while the thread runs the job sits in `_abandoned`, so no queueing pass retries it. Only a process crash in
   that gap of a few milliseconds would leave the ERROR row. This is not guarded further.
 * **Status line.** `engine.queue_blockers(store, profile=None) -> {"code", "text", "resume_at"?} | None`: applying off, checklist
-  incomplete, no browser, daily cap reached (with the resume time), Needs you full, pacing until HH:MM, waiting for the extension,
+  incomplete, no browser, daily cap reached (with the resume time), Needs you full, applying hours closed (Auto mode, code `window`),
+  pacing until HH:MM, the apply queue's hold (code `hold`: vendor limit, a paused vendor), waiting for the extension,
   else the last queueing pass (settings key `last_kick`). Shown on Needs you and the dashboard Queues. "No browser" is said only
   when the extension cannot stand in: not paired or routing off ("pair the browser extension (Settings, Browser extension) or
   install Playwright"), or paired but not heard within `EXT_SILENT_S` ("...the browser extension has not responded: open your
@@ -1015,7 +1089,7 @@ first refreshed by `engine.fresh_verdict`: the "N required question(s) need you"
 worked out again without a plan (also in `_send`, `_released` and `_needs_blocked`), so an answered job is not treated as one that
 needs a person. A form with a visible CAPTCHA checkbox and open questions stores "<checkbox text>; N required question(s) need you
 (...)", which that refresh leaves as assist: answering offers the visible window with the answer carried. Direct send (Auto mode, a board jobwatch applies on, a browser for jobwatch): a job auto mode would not pick by
-itself (outside the scope of Profile.auto_scope, or below auto_min_score in scope strong) goes to the unattended lane with origin "answered", and a strong job with answers for
+itself (outside the scope of Profile.auto_scope, below auto_min_score in scope strong, or posted before Profile.max_posting_age_days) goes to the unattended lane with origin "answered", and a strong job with answers for
 this run only goes there with origin "auto" when the queueing lock is busy or the extension would take it; neither needs room.
 `POST /needs-you/<id>` in Auto mode never opens the visible window for a job requeue_answered queued or set waiting; only a "kept"
 job (a person is needed, a duplicate, ...) goes to the assist lane. Jobs still missing something stay in Needs you with what is left. jobwatch never ticks a
@@ -1183,7 +1257,8 @@ store, the scorer or the network failed) never blocks.
    quotes it; `excluded_word` is also checked first by `engine.excluded_word` in every scope),
    `tier_dropped` (outside the profile's scope: "no longer a strong match" in scope strong, "outside what you apply to
    automatically" otherwise; or still waiting for a description check), `score_below_min` (scope strong only: below
-   `profile.auto_min_score`). Recorded as SKIPPED with the reason as the note.
+   `profile.auto_min_score`), `posting_too_old` (posted before the profile's posting-age limit as of `now`, see "Apply scope"; judged
+   before the scorer runs). Recorded as SKIPPED with the reason as the note.
 3. the company, same conditions: `company_suppressed` (SKIPPED) and `company_cooldown` (NEEDS_HUMAN: a person may still decide), from
    `engine.company_block`, which is `_Pacer.company_why_not` with the cooldown counting only OTHER jobs of the company whose latest row is
    SUBMITTED or UNCONFIRMED (the job's own queued row, or another job that merely waits, never cools it).
@@ -1220,11 +1295,43 @@ Store.set_outcome(job_id, outcome, note="") -> bool
 Store.count_no_reply(before, after="") -> int   # latest row SUBMITTED/UNCONFIRMED at or before `before` (and after `after`),
                                                # no outcome, not dismissed
 Store.latest_since(since) -> [{job_id, status, note, state}]     # jobs whose latest row was written at or after `since`
+Store.applied_for_insights(limit=20000) -> [{job_id, status, time, state, tier, score, source, outcome, variant}]
+    # read only; the jobs whose latest row is SUBMITTED or UNCONFIRMED, newest first, driven from `applications` (the jobs table is
+    # reached by primary key, never scanned: the same cost at 150000 jobs). `variant` is the resume variant named by the newest
+    # answer_summary log entry whose row has source "resume" and basis "resume file (<label>)" ("default resume" when none fit),
+    # "" when none was recorded (no variants saved, an extension run before variants, a log trimmed past that entry).
 # latest_applications rows also carry outcome, outcome_at, no_description (1: no description stored) and hard_mismatch (1: tier other
 # with a hard first reason)
 # outcomes.py (pure): followup_days(store) (setting followup_days, default 10, 0 = off, at most 90), cutoff(days, now),
 #   parse_followup_days(raw) (ValueError for anything but a whole number 0..90, also inf / nan), is_no_reply(row, cut),
 #   matches(row, key, cut), counts(rows, cut), summary_line(counts, followup_on), nudge_message(n, days)
+# outcomes.insights(rows, now, followup_days) -> {wait_days, applied, recorded, dimensions: [{key, title, groups}]}   (pure; "What
+#   gets replies"; no mailbox, no guessing, nothing ranked or advised). Rows are tracker rows (Store.applied_for_insights or
+#   latest_applications) with status, time, outcome, state, tier, score, source and optionally variant.
+#   Rows: only APPLIED_STATUSES; a job marked not interested (state dismissed) with no outcome is left out, as it is no "No reply yet".
+#   Waiting time: followup_days, or FOLLOWUP_DEFAULT (10) when the follow-up is off (0) or unreadable; `cutoff` as for No reply yet.
+#   Cohort rule: an application sent after the cutoff (less than the waiting time ago) is too_new WHATEVER is recorded on it, so
+#   a reply recorded early cannot lift the rate over the applications that have had their time; too_new_replied counts those of
+#   them with interview/offer/rejected. Of the rest (sent at or before the cutoff): outcome interview/offer/rejected = replied
+#   (interview/offer also positive); withdrawn = the person's own act, not a reply and not counted; no outcome = no_reply_yet.
+#   An unknown outcome text is no outcome.
+#   Group {key, label, applied, too_new, too_new_replied, replied, positive, withdrawn, no_reply_yet, counted = replied +
+#   no_reply_yet (= applied - too_new - withdrawn), reply_rate = replied / counted, positive_rate = positive / counted}: whole
+#   percents rounded half up, None when counted < MIN_GROUP (10) ("too few to say"; also when counted is 0). `recorded` counts
+#   every application with an outcome of any age, withdrawn too; `applied` is every application the rows hold (dismissed with
+#   nothing recorded left out). Groups with no application are omitted; their order is fixed
+#   (never by rate): tier strong, stretch, other, then "Not scored" (key "unscored") for any other tier, "excluded" included
+#   (such a job still counts in the source and volume dimensions); fit score band 90+, 80-89, 70-79, Below 70, then
+#   "Not scored" (key "unscored") for a missing or non-numeric score; source by number of applications then name, blank last
+#   ("Unknown source"); resume variant likewise ("Not recorded" last), a dimension that exists only when some row has one;
+#   volume: "All applications" first, then the ISO weeks (Monday to Sunday, from the sent time) that held 1-9, 10-24 or 25 or more
+#   applications, each application counted under the bucket of its own week (`weeks`: how many weeks). The week `now` falls in is
+#   not over, so it and later weeks are left out of the buckets (not of "All"); an unreadable time is in no bucket.
+#   Tier and score are the job's now (a profile change re-scores every stored job), not at sending time: the two tables are titled
+#   "Fit (as scored now)" and "Fit score (as scored now)" with one caveat line under them. The Resume table has a caveat line too:
+#   the application log keeps only the newest entries, so "Not recorded" leans toward older applications.
+#   MIN_APPLIED (20): below it the page shows a sentence instead of tables. A job applied to by hand through Mark applied has no
+#   application row, so no sent time: it is not in the tracker rows and is not counted.
 # daily.py
 def last_24h(store, now=None) -> dict
     # jobs whose latest row was written in the 24 h before now, by where they stand: submitted, needs_you (NEEDS_HUMAN or
@@ -1249,3 +1356,14 @@ can never pick an outcome (the outcome_note column stays, set only through Store
 chips (`?outcome=<key>` or `noreply`, the last only while the follow-up is on) beside the status chips and the summary line
 (`.apps__outcomes`); dashboard "Last 24 hours" (`#dash-day`) and "No reply yet" (`#dash-followup`, link
 `/applications?outcome=noreply`); Settings "Follow-ups and daily summary" (`#followup`, `POST /settings/followup`: a bad followup_days saves nothing, blank keeps it).
+Applications card "What gets replies" (`#apps-insights`, below the list, on every status and outcome filter of the page; absent
+when nothing was applied to): "N of M applications have an outcome recorded." and the caveat "Only outcomes you record are
+counted. Replies you did not record show as no reply." first. With fewer than MIN_APPLIED applications, or none with an outcome,
+an empty state says how to record one instead of tables. Otherwise one table per dimension (Fit (as scored now), Fit score (as
+scored now), Source, Resume only when a variant is recorded, Applications sent per week; columns Group, Applied, Replied, Interview
+or offer, Reply rate shown as "44% (12 of 27)", replies out of the applications counted, or "too few to say") and notes: what a
+reply is and the waiting days used ("out of the applications sent at least N days ago that you did not withdraw"), how many
+applications sent less than N days ago are left out of the rates and how many of them already have a reply recorded, and that the
+numbers describe the person's own applications, not why groups differ. No links, no advice, no ranking words. Read on every page
+load: one `applied_for_insights` query (about 0.1 s for 1500 applied jobs with 17 kB log entries among 150000 jobs). Any exception
+in the query or the calculation leaves the card out (the rest of the page is unaffected).

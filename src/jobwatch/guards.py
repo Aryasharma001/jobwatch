@@ -9,6 +9,7 @@ Codes (Verdict.code), each with the application status its failure is recorded a
 already has its final say):
   not_interested, applied_by_hand, already_applied   the job's own state or latest application row   ""
   location_mismatch, excluded_word, seniority_mismatch, role_mismatch, tier_dropped   the profile no longer fits   SKIPPED
+  posting_too_old                                    posted before the profile's posting-age limit    SKIPPED
   score_below_min                                    below the profile's auto_min_score               SKIPPED
   company_suppressed                                 the company is on the not interested list        SKIPPED
   company_cooldown                                   another opening of the company was applied to    NEEDS_HUMAN
@@ -38,8 +39,9 @@ NOT_INTERESTED, APPLIED_BY_HAND, ALREADY_APPLIED = "not_interested", "applied_by
 LOCATION, EXCLUDED_WORD, SENIORITY, ROLE, TIER = ("location_mismatch", "excluded_word", "seniority_mismatch", "role_mismatch",
                                                   "tier_dropped")
 SCORE, SUPPRESSED, COOLDOWN, POSTING_CLOSED = "score_below_min", "company_suppressed", "company_cooldown", "posting_closed"
+TOO_OLD = "posting_too_old"
 STATUS_FOR = {LOCATION: "SKIPPED", EXCLUDED_WORD: "SKIPPED", SENIORITY: "SKIPPED", ROLE: "SKIPPED", TIER: "SKIPPED",
-              SCORE: "SKIPPED", SUPPRESSED: "SKIPPED", COOLDOWN: "NEEDS_HUMAN", POSTING_CLOSED: "SKIPPED"}
+              SCORE: "SKIPPED", SUPPRESSED: "SKIPPED", COOLDOWN: "NEEDS_HUMAN", POSTING_CLOSED: "SKIPPED", TOO_OLD: "SKIPPED"}
 _STATE_CODES = {"dismissed": (NOT_INTERESTED, "you marked this job not interested"),
                 "applied_manually": (APPLIED_BY_HAND, "you already applied to this job yourself")}
 _ROW_CODES = {"SUBMITTED": (ALREADY_APPLIED, "this job was already applied to"),
@@ -164,11 +166,14 @@ def _own_state(job: Dict[str, Any]) -> Verdict:
     return Verdict(False, *hit) if hit else OK
 
 
-def _fit(job: Dict[str, Any], profile: Profile, store: Any) -> Verdict:
+def _fit(job: Dict[str, Any], profile: Profile, store: Any, now: float) -> Verdict:
     from . import engine
     word = engine.excluded_word(profile, job.get("title"))
     if word:
         return Verdict(False, EXCLUDED_WORD, f"no longer matches the words you exclude (excluded word '{word}')")
+    if engine.too_old(job, profile, now):
+        return Verdict(False, TOO_OLD, "too old to apply to automatically (%s more than %d day(s) ago)"
+                                       % ("posted" if engine.posting_dated(job) else "first seen", engine.max_posting_age(profile)))
     try:
         fit = engine.refit(store, profile, job)
         pending = fit.tier == "other" and bool(fit.needs_description) and job.get("description") is None
@@ -230,7 +235,7 @@ def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, A
         if not v.ok:
             return v
         if store is not None and (auto or answered):
-            checks = ((lambda: _fit(job, profile, store), lambda: _company(job, store)) if auto
+            checks = ((lambda: _fit(job, profile, store, now), lambda: _company(job, store)) if auto
                       else (lambda: answered_block(job, profile, store),))
             for check in checks:
                 v = check()

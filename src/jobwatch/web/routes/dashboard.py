@@ -173,7 +173,8 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         parallel=_int(ja.get("parallel")), done_today=_int(counts.get("applied_today")), cap=_int(counts.get("cap")),
         current=str(cur.get("label") or ""), browser_missing=bool(runner), playwright_found=runner == "browser",
         no_browser=_int(sets.chips.get("NO_BROWSER")), hold=str(ap.get("hold") or ""), idle=_last_kick(store),
-        scope=_safe(lambda: engine.auto_scope(profile), ""))
+        scope=_safe(lambda: engine.auto_scope(profile), ""),
+        max_age=_safe(lambda: engine.max_posting_age(profile), 0))
     return view.DashboardVM(
         now=now,
         unseen_strong=_safe(lambda: int(store.count_jobs(tiers=["strong"], states=["new"])), 0),

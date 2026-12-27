@@ -11,8 +11,8 @@ from typing import Any, List, Mapping, Optional, Sequence, Union
 from ..ui import shell
 from ... import outcomes
 from ..ui.components import (STATUS_LABELS, TIER_LABELS, ChipLink, Column, Row, chip_bar, empty, external_link, fig,
-                             fit_label, ledger, link_button, page_head, reject_menu, restore_button, stamp, status_stamp,
-                             verdict_stamp)
+                             fit_label, ledger, link_button, page_head, reject_menu, restore_button, section, stamp,
+                             status_stamp, verdict_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ._ext import health_banner
@@ -22,6 +22,11 @@ STALLED_HINT = "Nothing is working on this. jobwatch was closed before it starte
 NOT_INTERESTED = "NOT_INTERESTED"
 FINAL_STATUSES = ("SUBMITTED", "UNCONFIRMED")       # no action column: nothing left to turn down
 OUTCOME_VARIANT = {"interview": "ok", "offer": "ok", "rejected": "muted", "withdrawn": "muted"}
+INSIGHTS_CAVEAT = "Only outcomes you record are counted. Replies you did not record show as no reply."
+INSIGHT_NOTES = {"score": "Fit and fit score are as jobs are scored now. Changing your profile re-scores every stored job, so they can "
+                          "differ from the score when you applied.",
+                 "variant": "The resume is read from each application's log, which keeps only the newest entries, so Not recorded "
+                            "leans toward older applications."}
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,7 @@ class ApplicationsVM:
     outcome: str = ""               # the active outcome filter (outcomes.FILTERS), "" for none
     outcome_counts: Mapping[str, int] = field(default_factory=dict)   # outcomes.counts over the tracker
     followup_days: int = 0          # 0: the follow-up is off and No reply yet is not shown
+    insights: Optional[Mapping[str, Any]] = None    # outcomes.insights over the applied jobs; None or applied 0: no card
 
 
 def outcome_stamp(key: str, when: str = "") -> Markup:
@@ -141,11 +147,65 @@ def _empty(vm: ApplicationsVM) -> Markup:
                                           "tracked here.", link_button("/jobs", "Browse jobs"))
 
 
+INSIGHT_COLUMNS = (Column("Group"), Column("Applied", numeric=True), Column("Replied", numeric=True),
+                   Column("Interview or offer", numeric=True), Column("Reply rate", numeric=True))
+
+
+def _rate(g: Mapping[str, Any], days: int) -> Union[Markup, str]:
+    if g["reply_rate"] is None:
+        return el("span", "too few to say", class_="is-missing",
+                  title="Fewer than %d applications sent at least %d days ago and not withdrawn" % (outcomes.MIN_GROUP, days))
+    return "%d%% (%d of %d)" % (g["reply_rate"], g["replied"], g["counted"])
+
+
+def _insight_row(g: Mapping[str, Any], days: int) -> Row:
+    label = g["label"] + (" (%d %s)" % (g["weeks"], "week" if g["weeks"] == 1 else "weeks") if "weeks" in g else "")
+    return Row(cells=[label, str(g["applied"]), str(g["replied"]), str(g["positive"]), _rate(g, days)])
+
+
+def _insight_tables(ins: Mapping[str, Any]) -> Markup:
+    days = int(ins["wait_days"])
+    parts: List[Markup] = []
+    for d in ins["dimensions"]:
+        if d["groups"]:
+            parts.append(ledger(INSIGHT_COLUMNS, [_insight_row(g, days) for g in d["groups"]], d["title"], caption_visible=True))
+            if d["key"] in INSIGHT_NOTES:
+                parts.append(el("p", INSIGHT_NOTES[d["key"]], class_="note"))
+    notes = ["Reply rate counts Interview, Offer and Rejected as replies, out of the applications sent at least %d days ago "
+             "that you did not withdraw. A group with fewer than %d of them shows too few to say." % (days, outcomes.MIN_GROUP)]
+    overall = next(g for d in ins["dimensions"] if d["key"] == "volume" for g in d["groups"] if g["key"] == "all")
+    if overall["too_new"]:
+        notes.append("Applications sent less than %d days ago are left out of the rates, whatever is recorded on them: %d now, "
+                     "%d of them with a reply recorded." % (days, overall["too_new"], overall["too_new_replied"]))
+    notes.append("Weeks run Monday to Sunday; this week is left out of the weekly groups until it is over. These are numbers "
+                 "about your own applications: they do not say why one group differs from another.")
+    return join(parts + [el("p", n, class_="note") for n in notes])
+
+
+def _insights(vm: ApplicationsVM) -> Optional[Markup]:
+    ins = vm.insights
+    if not ins or not ins.get("applied"):
+        return None
+    done, total = int(ins["recorded"]), int(ins["applied"])
+    head = el("p", tpl("{done} of {total} {what} {has} an outcome recorded. ", done=fig(done), total=fig(total),
+                       what="application" if total == 1 else "applications", has="has" if total == 1 else "have"),
+              INSIGHTS_CAVEAT, class_="note")
+    if total < outcomes.MIN_APPLIED:
+        body = empty("Too few applications to compare yet.", "This view starts at %d applications. When you hear back, record "
+                     "Interview, Offer, Rejected or Withdrawn on the job's page, under After applying." % outcomes.MIN_APPLIED)
+    elif not done:
+        body = empty("No outcome is recorded yet.", "When you hear back, record Interview, Offer, Rejected or Withdrawn on the "
+                     "job's page, under After applying. The numbers appear here once you have.")
+    else:
+        body = _insight_tables(ins)
+    return section("What gets replies", el("div", head, body, class_="apps__insights"), id="apps-insights", eyebrow="Your own outcomes")
+
+
 def render(ctx: Ctx, vm: ApplicationsVM) -> Markup:
     csv = link_button("/applications.csv", "Download CSV", icon_name="download", palette="Download applications as CSV")
     table = ledger(COLUMNS, [_row(ctx, r, vm) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
     status = el("p", vm.status_line, class_="note", id="apps-status") if vm.status_line else None
     line = el("p", outcomes.summary_line(vm.outcome_counts, bool(vm.followup_days)), class_="apps__outcomes")
     body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]), health_banner(vm.ext_health),
-                 status, line, _filters(vm), _outcome_filters(vm), el("div", table, class_="apps")])
+                 status, line, _filters(vm), _outcome_filters(vm), el("div", table, class_="apps"), _insights(vm)])
     return shell.document(ctx, "Applications", body, active="/applications", heading=False)

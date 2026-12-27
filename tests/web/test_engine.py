@@ -1002,7 +1002,8 @@ class PacingTests(Base):
     def test_defaults_save_and_validation(self):
         p = Profile(max_apply_per_day=10)
         engine.save_profile(p)
-        auto = {"apply_workers": 10, "apply_headless": 1, "strict_captcha": 0, "apply_job_timeout_s": 300}
+        auto = {"apply_workers": 10, "apply_headless": 1, "strict_captcha": 0, "apply_job_timeout_s": 300, "apply_hours_start": 0,
+                "apply_hours_end": 0, "apply_days": 127}
         self.assertEqual(engine.get_pacing(self.store), dict(auto, company_cooldown_days=7, apply_gap_min=5, apply_gap_max=15,
                                                              max_apply_per_day=10))
         got = engine.save_pacing(self.store, p, company_cooldown_days="3", apply_gap_min=0, apply_gap_max="90",

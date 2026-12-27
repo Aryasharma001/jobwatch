@@ -11,7 +11,7 @@ from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from ...models import (AUTO_MIN_SCORE_DEFAULT, AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES,
-                       MAX_APPLY_PER_DAY)
+                       MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS)
 from ..ui.components import (Choice, button, check, choices, csrf, domain_chips, empty, field, fieldset, form_actions, hidden,
                              path_check, post_form)
 from ..ui.context import Ctx
@@ -121,6 +121,7 @@ class ProfileForm:
     max_apply_per_day: int = 10
     auto_min_score: int = 70
     auto_scope: str = AUTO_SCOPE_DEFAULT
+    max_posting_age_days: int = 0
 
 
 @dataclass(frozen=True)
@@ -155,12 +156,18 @@ def profile_form(profile: Any, mode: str) -> ProfileForm:
     except (TypeError, ValueError):
         min_score = AUTO_MIN_SCORE_DEFAULT
     scope = g("auto_scope", AUTO_SCOPE_DEFAULT)
+    age = g("max_posting_age_days", 0)
+    try:
+        max_age = 0 if isinstance(age, bool) else max(POSTING_AGE_LIMITS[0], min(POSTING_AGE_LIMITS[1], int(age)))
+    except (TypeError, ValueError, OverflowError):
+        max_age = 0
     return ProfileForm(current_title=str(g("current_title", "") or ""), yoe=_num_text(g("yoe", 2.0)),
                        past_employers=_joined(g("past_employers")), families=tuple(str(f) for f in (g("families") or ())),
                        locations=_joined(g("locations")), allow_remote=bool(g("allow_remote", True)),
                        allow_intern=bool(g("allow_intern", False)), exclude_words=_joined(g("exclude_words")),
                        mode=mode if mode in MODES else "off", max_apply_per_day=cap,
-                       auto_min_score=min_score, auto_scope=scope if scope in AUTO_SCOPES else AUTO_SCOPE_DEFAULT)
+                       auto_min_score=min_score, auto_scope=scope if scope in AUTO_SCOPES else AUTO_SCOPE_DEFAULT,
+                       max_posting_age_days=max_age)
 
 
 def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
@@ -232,6 +239,10 @@ def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                           min=str(AUTO_MIN_SCORE_LIMITS[0]), max=str(AUTO_MIN_SCORE_LIMITS[1]), step="1",
                           hint="With Strong fits only, jobs below this score are never applied to for you. Strong fits score 70 "
                                "and up, so a value under 70 changes nothing; raise it to apply only to the best fits."),
+                    field("max_posting_age_days", "Skip postings older than (days)", vm.max_posting_age_days, kind="number",
+                          min=str(POSTING_AGE_LIMITS[0]), max=str(POSTING_AGE_LIMITS[1]), step="1",
+                          hint="Skip postings older than this many days when applying automatically. 0 means no limit. Postings "
+                               "with no date count from the day jobwatch first saw them."),
                     lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 
 

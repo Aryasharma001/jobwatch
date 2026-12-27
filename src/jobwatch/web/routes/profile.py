@@ -6,6 +6,7 @@ Privacy: answers and personal details are never logged; the resume path is only 
 from __future__ import annotations
 
 import datetime
+import math
 import os
 import re
 from typing import Any, List, Tuple
@@ -13,7 +14,7 @@ from typing import Any, List, Tuple
 from ... import engine
 from ...apply import answers as answers_mod
 from ...apply import pay, places, workauth
-from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY
+from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS
 from .. import app as webapp
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import profile as profile_view
@@ -143,6 +144,12 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
                                           *AUTO_MIN_SCORE_LIMITS))
     scope = req.f("auto_scope", profile.auto_scope)
     profile.auto_scope = scope if scope in AUTO_SCOPES else profile.auto_scope
+    try:
+        age = float(req.f("max_posting_age_days").strip())
+        if math.isfinite(age):
+            profile.max_posting_age_days = int(max(POSTING_AGE_LIMITS[0], min(POSTING_AGE_LIMITS[1], age)))
+    except ValueError:
+        pass
     before = engine.load_profile()
     engine.save_profile(profile)
     engine.APPLY.poke()

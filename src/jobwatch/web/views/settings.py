@@ -1,7 +1,7 @@
 """Settings (/settings): grouped, ruled sections with an in-page index. Checking and alerts (POST /settings), follow-ups and the
 daily summary (POST /settings/followup), run-now tools
-(POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window and strict
-CAPTCHA rule (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
+(POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window, strict
+CAPTCHA rule and applying hours and days (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
 /settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder,
 LinkedIn Easy Apply (views/_linkedin.py, POST /settings/linkedin and /settings/linkedin/sign-in) and recent events.
 
@@ -16,8 +16,8 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 from ... import outcomes
 from ... import sites as site_table
 from ...models import MAX_APPLY_PER_DAY
-from ..ui.components import (Column, button, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check, page_head,
-                             page_index, post_form, section, stamp)
+from ..ui.components import (Choice, Column, button, choices, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check,
+                             page_head, page_index, post_form, section, stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
@@ -42,6 +42,9 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
     ("strict_captcha", "Never auto-submit a form that embeds any CAPTCHA, even an invisible one", 0,
      "Off: only a CAPTCHA that shows a challenge stops Auto. On: any CAPTCHA on the form stops it and the job waits on Needs you."))
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
+HOUR_CHOICES = tuple((str(h), "%02d:00" % h) for h in range(24))
+DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+ALL_DAYS = 127
 LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT: "signal", site_table.STOPS: "stretch",
                site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
@@ -170,6 +173,15 @@ def _run(ctx: Ctx, vm: SettingsVM) -> Markup:
                    lede="Nothing here waits for the timer. A market sweep can take several minutes; the status in the rail shows it.")
 
 
+def _apply_days(p: Mapping[str, Any]) -> Sequence[str]:
+    """The weekday numbers (0 Monday ... 6 Sunday) in the saved apply_days bitmask; every day when it is missing or unreadable."""
+    try:
+        mask = int(p.get("apply_days", ALL_DAYS))
+    except (TypeError, ValueError):
+        mask = ALL_DAYS
+    return [str(i) for i in range(7) if mask >> i & 1]
+
+
 def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
     p = vm.pacing
     numbers = [field(k, label, p.get(k, d), kind="number", min=str(lo), max=str(hi), step="1", hint=hint)
@@ -180,6 +192,17 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
               el("div", numbers, class_="settings__grid"),
               el("h3", "Auto mode", class_="settings__sub"),
               el("div", switches, class_="settings__grid"),
+              el("h3", "Applying hours", class_="settings__sub"),
+              el("p", "jobwatch applies on its own only between these times, by this computer's clock; leave both "
+                      "the same for all day. A window that crosses midnight, such as 22:00 to 07:00, works, and it counts as the "
+                      "day it started on. Applications you start yourself from a job page are not held back, but jobs you answer in "
+                      "Needs you in Auto mode wait for these hours too.", class_="field__hint"),
+              el("div", [field(k, label, str(p.get(k, 0)), kind="select", choices=HOUR_CHOICES)
+                         for k, label in (("apply_hours_start", "Start applying at"), ("apply_hours_end", "Stop applying at"))],
+                 class_="settings__grid"),
+              choices("Days jobwatch applies on", "apply_days", [Choice(str(i), n) for i, n in enumerate(DAY_NAMES)],
+                      current=_apply_days(p), kind="checkbox"),
+              hidden("apply_days_form", "1"),
               form_actions(button("Save pacing", "primary", type_="submit")),
               method="post", action="/settings/pacing", class_="form settings__form")
     return section("Pacing", form, id="pacing",

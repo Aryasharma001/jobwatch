@@ -27,6 +27,8 @@ AUTO_MIN_SCORE_DEFAULT = 70
 # (strong, stretch and other fits with only soft gaps), best fit first. In no scope does a job that breaks those filters qualify.
 AUTO_SCOPES = ("strong", "stretch", "all")
 AUTO_SCOPE_DEFAULT = "all"
+# Oldest posting (days) auto mode applies to (Profile.max_posting_age_days): 0 = no limit, else clamped to this range.
+POSTING_AGE_LIMITS = (0, 365)
 
 
 @dataclass
@@ -84,6 +86,7 @@ class Profile:
     max_apply_per_day: int = 10
     auto_min_score: int = AUTO_MIN_SCORE_DEFAULT   # scope "strong": only jobs scoring at least this are applied to automatically
     auto_scope: str = AUTO_SCOPE_DEFAULT  # one of AUTO_SCOPES
+    max_posting_age_days: int = 0        # auto mode skips postings older than this many days; 0 = no limit
     past_employers: List[str] = field(default_factory=list)   # free text, optional; used only to infer domains
     domains: List[str] = field(default_factory=list)          # keys of domains.DOMAINS; filled automatically, user may edit
     domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"

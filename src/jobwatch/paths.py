@@ -69,6 +69,13 @@ def linkedin_profile_dir() -> Path:
     return d
 
 
+def site_profile_dir(name: str) -> Path:
+    """jobwatch's own browser profile for one signed-in site (sessions.profile_dir makes `name` a safe folder name)."""
+    d = home() / "site-browsers" / name
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _gone(p: Path) -> bool:
     try:
         p.unlink()

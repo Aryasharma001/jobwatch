@@ -18,8 +18,8 @@ from typing import Callable, Dict, List, Optional
 
 from jobwatch import dedupe, net
 from jobwatch.models import Company, Job, Profile
-from jobwatch.sources import (ats_amazon, ats_ashby, ats_bamboohr, ats_breezy, ats_freshteam, ats_gem, ats_greenhouse, ats_jazzhr,
-                              ats_jobvite, ats_keka, ats_lever, ats_personio, ats_pinpoint, ats_radancy, ats_recruitee, ats_rippling,
+from jobwatch.sources import (ats_amazon, ats_ashby, ats_atlassian, ats_bamboohr, ats_breezy, ats_freshteam, ats_gem, ats_greenhouse,
+                              ats_jazzhr, ats_jobvite, ats_keka, ats_lever, ats_personio, ats_pinpoint, ats_radancy, ats_recruitee, ats_rippling,
                               ats_smartrecruiters, ats_teamtailor, ats_workable, ats_workday, ats_zohorecruit,
                               feed_arbeitnow, feed_himalayas, feed_hn, feed_jobicy, feed_remoteok, feed_remotive,
                               feed_workingnomads, feed_wwr)
@@ -30,14 +30,15 @@ __all__ = ["SourceError", "SourceInfo", "list_sources", "fetch_company", "get_de
 
 ATS = {m.NAME: m for m in (ats_greenhouse, ats_lever, ats_ashby, ats_rippling, ats_radancy, ats_smartrecruiters, ats_amazon,
                            ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_bamboohr, ats_workday,
-                           ats_pinpoint, ats_keka, ats_freshteam, ats_jobvite, ats_jazzhr, ats_zohorecruit)}
+                           ats_pinpoint, ats_keka, ats_freshteam, ats_jobvite, ats_jazzhr, ats_zohorecruit, ats_atlassian)}
 FEEDS = {m.NAME: m for m in (feed_hn, feed_himalayas, feed_remoteok, feed_wwr, feed_jobicy, feed_workingnomads, feed_remotive,
                              feed_arbeitnow)}
 APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # forms.APPLY_SOURCES (core/test_sites keeps them equal)
 REGISTRY_PATH = Path(__file__).parent / "data" / "companies.json"
 
 # company names that need a special adapter instead of a slug probe
-KNOWN_SPECIAL = {"amazon": ("Amazon", "amazon", "software development engineer")}
+KNOWN_SPECIAL = {"amazon": ("Amazon", "amazon", "software development engineer"),
+                 "atlassian": ("Atlassian", "atlassian", "atlassian")}
 
 # URL patterns for detect(): (ats, regex with the board token as group 1)
 URL_PATTERNS = [
@@ -61,6 +62,7 @@ URL_PATTERNS = [
     ("jobvite", r"jobs\.jobvite\.com/([\w-]+)"),
     ("jazzhr", r"([\w-]+)\.applytojob\.com"),
     ("zohorecruit", r"([\w-]+)\.zohorecruit\.com"),
+    ("atlassian", r"(atlassian)\.com/company/careers/(?:details/\d+|all-jobs)"),
 ]
 _WORKDAY_RE = re.compile(r"([\w-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([\w-]+)")
 _SLUG_ATS = ("greenhouse", "lever", "ashby", "rippling", "smartrecruiters", "workable", "recruitee", "teamtailor", "breezy", "gem", "personio", "bamboohr",

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Site Reliability Engineer - Acme careers</title>
+<!-- SYNTHETIC (safety review 3, P0-2: another job of the same site that the queued job's address redirected to) -->
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Site Reliability Engineer",
+"hiringOrganization":{"@type":"Organization","name":"Initech"},"jobLocation":{"@type":"Place","address":{"@type":"PostalAddress","addressLocality":"Bengaluru","addressCountry":"India"}}}</script>
+</head>
+<body><main><h1>Site Reliability Engineer</h1><p>Initech, Bengaluru, India.</p>
+<button type="button" id="b-apply" data-one-click>Apply</button></main>
+<script>
+document.getElementById("b-apply").addEventListener("click", () => {
+  fetch("/__api/apply?b=job-b", {method: "POST", body: "b=job-b"}).then(() => { document.getElementById("b-apply").textContent = "Applied"; });
+});
+</script></body>
+</html>

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Backend Engineer - Globex careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block} .nav{margin-top:12px}</style></head>
+<body>
+<header><nav><a href="#">Globex careers</a></nav></header>
+<main>
+  <h1>Backend Engineer</h1>
+  <form id="application-form" novalidate>
+    <section id="step-1" data-step>
+      <h2>Step 1 of 3: Your details</h2>
+      <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+      <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+      <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+      <div class="field"><label for="phone">Phone</label><input id="phone" name="phone" type="tel"></div>
+      <div class="nav"><button type="button" id="cancel-1">Cancel</button> <button type="button" id="next-1" data-next="step-2">Next</button></div>
+    </section>
+    <section id="step-2" data-step hidden>
+      <h2>Step 2 of 3: Experience</h2>
+      <div class="field"><label for="resume">Resume *</label><input id="resume" name="resume" type="file" required></div>
+      <div class="field"><label for="years">Years of professional experience *</label>
+        <select id="years" name="years" required><option value="">Choose...</option><option>Less than 2</option><option>2 to 5</option><option>More than 5</option></select></div>
+      <div class="nav"><button type="button" id="back-2" data-back="step-1">Back</button> <button type="button" id="draft-2">Save draft</button> <button type="button" id="next-2" data-next="step-3">Continue</button></div>
+    </section>
+    <section id="step-3" data-step hidden>
+      <h2>Step 3 of 3: Work authorisation</h2>
+      <fieldset><legend>Will you now or in the future require visa sponsorship? *</legend>
+        <label><input type="radio" name="sponsor" value="y" required> Yes</label>
+        <label><input type="radio" name="sponsor" value="n"> No</label></fieldset>
+      <div class="nav"><button type="button" id="back-3" data-back="step-2">Back</button> <button type="submit" id="submit-app">Submit application</button></div>
+    </section>
+  </form>
+  <div id="errors" role="alert" hidden>Please fill in the required fields.</div>
+  <div id="result" hidden>Thank you for applying! Your application has been received.</div>
+</main>
+<script>
+  const form = document.getElementById("application-form");
+  const show = (id) => { form.querySelectorAll("[data-step]").forEach((s) => { s.hidden = s.id !== id; }); };
+  const filled = (step) => Array.from(step.querySelectorAll("[required]")).every((c) =>
+    c.type === "radio" ? step.querySelector(`input[name="${c.name}"]:checked`) : c.type === "file" ? c.files.length : c.value.trim());
+  form.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    if (b.type !== "submit") fetch("/__pressed?b=" + b.id);
+    if (b.dataset.next) {
+      const step = b.closest("[data-step]");
+      if (!filled(step)) { document.getElementById("errors").hidden = false; return; }
+      document.getElementById("errors").hidden = true;
+      show(b.dataset.next);
+    } else if (b.dataset.back) show(b.dataset.back);
+  }));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    fetch("/__api/apply", { method: "POST", body: new FormData(form) }).then(() => {
+      form.hidden = true;
+      document.getElementById("result").hidden = false;
+    });
+  });
+</script>
+</body></html>

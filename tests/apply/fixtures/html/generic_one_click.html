@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Platform Engineer - jobs board</title>
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<header><nav><a href="#">Jobs board</a> <a href="#">My applications</a></nav></header>
+<main id="job">
+  <h1>Platform Engineer</h1>
+  <p>Globex, Hyderabad, India. Posted 2 days ago.</p>
+  <button type="button" id="quick-apply" data-one-click>Apply</button>
+  <button type="button" id="save-job">Save job</button>
+  <div id="toast" role="status" hidden>Application sent</div>
+</main>
+<aside><h2>Similar jobs</h2><button type="button" id="similar">Apply to similar jobs</button></aside>
+<script>
+  const btn = document.getElementById("quick-apply");
+  btn.addEventListener("click", () => {
+    fetch("/__api/quick-apply", { method: "POST", body: "job=1" }).then(() => {
+      btn.textContent = "Applied";
+      btn.disabled = true;
+      document.getElementById("toast").hidden = false;
+    });
+  });
+  ["save-job", "similar"].forEach((id) => document.getElementById(id).addEventListener("click", () => fetch("/__pressed?b=" + id)));
+</script>
+</body></html>

@@ -20,10 +20,11 @@ from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, c
                              ledger, link_button, notice, page_head, post_form, reject_menu, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
+from ... import sites as site_table
 from ...apply.resolver import follow_up
 from ...ext import reasons as reason_codes
 from ...ext.questions import category
-from . import _again, _status
+from . import _again, _sessions, _status
 from ._ext import ExtState, send_control
 from ._resume import HREF as RESUME_HREF
 
@@ -169,9 +170,10 @@ class NeedsVM:
     status_line: str = ""       # why the queue is not moving (engine.queue_blockers), "" when nothing holds it
     next_url: str = "/needs-you"
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
-    sites_summary: str = ""     # sites.summary: how many sites apply by themselves, hand off or are alert only
+    sites_summary: str = ""     # sites_summary(): how many sites apply by themselves, in your session, hand off, ...
     asked: Tuple[AskedGroup, ...] = ()      # the questions blocking jobs in Needs you, the one blocking most jobs first
     status_code: str = ""       # its engine.queue_blockers code
+    sessions: Tuple[_sessions.Pending, ...] = ()   # sessions.pending: sites where jobs wait for you to sign in
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -467,6 +469,21 @@ def alerts_section(ctx: Ctx, vm: NeedsVM) -> Optional[Markup]:
                    id="needs-apply-yourself", lede=lede, actions=[el("span", "%d to apply" % len(vm.alerts), class_="needs__count")])
 
 
+def sites_summary(rows: Sequence[Any]) -> str:
+    """One sentence from the Where jobwatch applies rows (sites.site_levels): how many sites apply by themselves, apply in your
+    signed-in session, fill and hand off, are alert only and ask you to sign in (a signed-in row names several sites)."""
+    c: Dict[str, int] = {}
+    for r in rows:
+        c[r.level] = c.get(r.level, 0) + (max(1, len(r.sources)) if r.level in (site_table.SIGNED_IN, site_table.ASKS) else 1)
+    parts = [(c.get(site_table.APPLIES, 0), "site applies by itself", "sites apply by themselves", True),
+             (c.get(site_table.SIGNED_IN, 0), "applies in your signed-in session", "apply in your signed-in session", False),
+             (c.get(site_table.FILLS, 0), "fills the form and hands off", "fill the form and hand off", True),
+             (c.get(site_table.ALERT, 0), "is alert only", "are alert only", True),
+             (c.get(site_table.ASKS, 0), "asks you to sign in", "ask you to sign in", False)]
+    words = ["%d %s" % (n, one if n == 1 else many) for n, one, many, always in parts if n or always]
+    return ", ".join(words[:-1]) + " and " + words[-1] + "."
+
+
 def sites_line(vm: NeedsVM) -> Optional[Markup]:
     if not vm.sites_summary:
         return None
@@ -482,7 +499,8 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), status_card(vm), sites_line(vm), queues(ctx, vm.queues),
+        body = join([page_head("Needs you", eyebrow="Queue"), status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url),
+                     sites_line(vm), queues(ctx, vm.queues),
                      asked_section(ctx, vm.asked), learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does.", link_button("/jobs", "Browse jobs")), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
@@ -491,7 +509,8 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
-                           status_card(vm), sites_line(vm), queues(ctx, vm.queues),
+                           status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm),
+                           queues(ctx, vm.queues),
                            asked_section(ctx, vm.asked), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:

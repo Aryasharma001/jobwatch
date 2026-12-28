@@ -192,9 +192,15 @@ class App:
             ap["breakers"] = list(ap.get("lanes", {}).get("unattended", {}).get("breakers") or [])
         except Exception:
             ap = {}
+        try:
+            from .. import sessionlane
+            sessions = sessionlane.status_rows(self.store)
+        except Exception:
+            sessions = []
         return {"server_time": time.time(), "scheduler": sched, "applying": ap, "counts": self.counts(),
                 "practice": engine.practice_status(self.store), "learned": engine.learned_status(self.store),
-                "network": {"ok": self.network[0], "message": self.network[1]} if self.network else None}
+                "network": {"ok": self.network[0], "message": self.network[1]} if self.network else None,
+                "sessions": sessions}
 
     def os_alerts_on(self) -> bool:
         try:

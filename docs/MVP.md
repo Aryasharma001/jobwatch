@@ -5,12 +5,16 @@ Every claim is tied to code or to a measurement; "S" marks a suspicion that was 
 
 ## 1. The product in one paragraph
 
-jobwatch is a local app (`python run.py`, stdlib only, Windows 11 + Chrome in mind) that reads software jobs from public ATS boards
-and feeds, scores them against the owner's own location, level and role filters, alerts, and applies: by itself with a pool of up to
-ten headless browsers on Greenhouse, Ashby, Lever and Recruitee (Workable fills and hands over), through a browser extension on other
-sites, and through an opt-in LinkedIn Easy Apply lane. It answers questions from the owner's declared facts and remembered answers,
-never guesses legal, equal-opportunity, work-authorisation, pay or essay answers, never solves a CAPTCHA or logs in, and reports
-SUBMITTED only when a confirmation is recognised.
+jobwatch is a local app (`python run.py`, stdlib only, Windows 11 + Chrome in mind) that reads software jobs from public ATS boards,
+feeds and a few employers' public careers lists, scores them against the owner's own location, level and role filters, alerts, and
+applies: by itself with a pool of up to ten headless browsers on Greenhouse, Ashby, Lever and Recruitee (Workable and eight more
+vendors fill and hand over), through a browser extension on other sites, through an opt-in LinkedIn Easy Apply lane, and on the
+signed-in sites the owner turns on (LinkedIn, Naukri, Indeed, Glassdoor, Instahyre, Wellfound, Cutshort and other sites without a
+form filler, such as a Workday or iCIMS employer): there, in its own window where the owner signed in, it searches the seven boards
+for the owner's roles in Auto mode and applies, in every fit tier, within the owner's filters and each site's daily limit. It
+answers questions from the owner's declared facts and remembered answers, never guesses legal, equal-opportunity,
+work-authorisation, pay or essay answers, never solves a CAPTCHA or a security check, never types a password, logs in or creates an
+account for the owner, and reports SUBMITTED only when a confirmation is recognised.
 
 ## 2. The owner's goal and what the evidence says about it
 
@@ -18,10 +22,11 @@ Goal: "auto apply all the 10,000+ jobs overnight". Measured and reviewed limits 
 
 * Defaults: 10 applications a day, one application per company per 7 days (`models.py`, `engine.PACING_DEFAULTS`).
 * Real forms: on a seeded sample of 108 live India-located software postings (seed 11; jobwatch's real form reader and planner, a
-  complete fake profile, no browser, nothing sent) 34% were fully fillable at cold start after iteration 1 (37 of 108; Greenhouse
-  28%, Ashby 29%, Lever 46%), up from 28% (30 of 108; Greenhouse 22%, Ashby 16%, Lever 43%) on the same sample before it. The rest
-  stop on company-specific questions, essays (never invented) and skill-specific years; the Ashby `Url` field gap is closed.
-  Questions answered once are remembered, so the share grows with use.
+  complete fake profile, no browser, nothing sent) 33 of 108 (31%) are fully fillable at cold start, measured after the iteration 3
+  safety fixes. On the same sample: 30 of 108 (28%; Greenhouse 22%, Ashby 16%, Lever 43%) before iteration 1, 37 of 108 (34%;
+  Greenhouse 28%, Ashby 29%, Lever 46%) after it, then 33 of 108 (31%) after iteration 3, because each posting it lost had relied on
+  an answer that was wrong or a guess. The rest stop on company-specific questions, essays (never invented) and skill-specific
+  years; the Ashby `Url` field gap is closed. Questions answered once are remembered, so the share grows with use.
 * Throughput ceiling of the pool: about 600 applications an hour, about 5,000 in an 8-hour night, before any stop.
 * Outside evidence: bulk volume yields little, and ATS vendors and employers are adding bot and fraud signals; quality, honest
   statuses and answered-once memory matter more than raw volume.
@@ -45,7 +50,7 @@ misbehave, and read an honest report in the morning.
 
 ## 4. What is done (before this loop), with evidence
 
-* Discover: 20+ sources, a 2,920-board registry, leads, search hand-off, off-limits sites never fetched (`sources/`, docs/SOURCES.md).
+* Discover: 20+ sources, a 2,921-board registry, leads, search hand-off, off-limits sites never fetched (`sources/`, docs/SOURCES.md).
 * Score: tiers, hard/soft gates, scope (`matching.py`, `Profile.auto_scope`), posting-age gate, applying hours.
 * Apply: ten-worker unattended pool, vendor limit, circuit breaker, answered jobs, submit marker written before the click,
   confirmation-only SUBMITTED (`applyqueue.py`, `apply/runner.py`).
@@ -104,18 +109,76 @@ threshold is never answered from total years; limit wordings ("no more than") st
 answers removed; the extension never submits on a page that is not the job's own vendor domain, nor for a promoted vendor; Review mode
 releases LinkedIn jobs without Submit; launch failures hold the pool instead of burning attempts; every page reads the one bucket
 table (iteration 2) so a number means the same thing everywhere, labelled with its period. Coverage audit after the safety fixes:
-33 of 108 fully fillable (down from 37: each lost posting lost an answer that was wrong or a guess).
+33 of 108 (31%) fully fillable (down from 37: each lost posting lost an answer that was wrong or a guess).
+
+### Iteration 4 (2026-12-29): signed-in sites and Atlassian postings
+
+The owner's request of 2026-12-28 (docs/SESSIONS.md is the binding contract). Built: Settings, Signed-in sites, one row per site
+(the seven boards LinkedIn, Naukri, Indeed, Glassdoor, Instahyre, Wellfound and Cutshort, and any other site without a form filler
+where jobs wait), one notification per site, and jobwatch's own window per site on its own browser profile, where the owner signs
+in (jobwatch never types or stores a password and never creates an account). Then one lane per site (one window, one job at a
+time, the site's daily limit of 20, 15 for LinkedIn or 10, the global daily limit, the applying hours, the company cooldown and
+duplicate checks) applies in every fit tier within the owner's own filters: a site flow finds the job's own Apply control and a
+generic applier fills any form, with the Submit marker before every final press (a one-click Apply counts as Submit). In Auto mode
+during the applying hours it searches the seven boards for the owner's roles (at most 4 runs a day, 6 hours apart, 20 s between
+pages, 10 minutes a run; Search now on a site's row). A security check pauses a site for 6 hours; a window found signed out holds
+its jobs and asks again; Workday and iCIMS employers get their tenant steps ("Apply Manually", never "Autofill with Resume" or "Use
+My Last Application"); an iCIMS employer site that does not answer holds for an hour with nothing sent. Recon of every board signed out
+(guarded headless browser, nothing submitted): the search and job-link shapes of Glassdoor, Instahyre, Wellfound and Cutshort were
+seen; LinkedIn, Naukri and Indeed answered with bot walls, so their searches are UNVERIFIED; no signed-in page of any site was seen,
+so every press, panel and form on them is UNVERIFIED. Atlassian: an adapter for Atlassian's public careers list (one request, 201
+postings on 2026-12-28; a list with no rows is reported as a layout change, not as no jobs), its jobs ranked like every other
+employer's; its Apply button leads to an iCIMS employer site that needs an account, so each posting belongs to that iCIMS site
+(alert only until the owner turns it on and signs in or creates the account there).
+
+Third product review (2026-12-29): M1 met in code and tests (not tried on Windows), M2, M3, M5 (was met) and M8 partial, M4 and M7
+met, M6 not met, M9 not verified. Findings: jobwatch's own submits on a signed-in site were counted as marked applied by the owner
+(P0); the notification never fired for the known boards, because no job of an off board could exist; alert-only employers
+(Atlassian, SmartRecruiters) asked for a sign-in that leads nowhere; Last night showed none of the sites' events, garbled a reason
+line and counted an offline employer site as a failure; practice fills on signed-in sites were never applied to afterwards; parked
+jobs never went out again after a sign-in and their note named a "Try again" button that does not exist; the Tonight card and the
+queue chip left out the sites' lanes; LinkedIn's day followed the calendar date instead of the cap day; no Search now button;
+stale copy and docs.
+
+Fixed in this round, as the code reads at the end of it. Engine and lanes: a lane's own submission is written with jobwatch's
+submit note, so it counts as sent and confirmed by the site; each board jobwatch can search is invited once the first time Auto
+mode runs; an Atlassian job belongs to the iCIMS site its Apply button leads to (never to the careers page) and SmartRecruiters
+jobs ask nobody (a bot wall jobwatch never works around); practice fills on a signed-in site go back to its lane once
+practice is off; jobs parked for a sign-in or a security check go back in line by themselves once the owner signed in or the
+pause ended (Auto mode); an Apply button that leads to another host offers that host; LinkedIn's daily count follows the cap
+day; the Tonight card counts the lanes; the global daily limit is read again at every Submit marker across the lanes (a run
+refused there is "not sent ... before Submit", no attempt), the mode and the hours too; at most three signed-in sites apply at
+once besides LinkedIn; one notification per tenant vendor (Workday, iCIMS); a search page that never answers ends its run and
+holds the lane. Site flows and the generic applier: a page on another host or another job is never filled or pressed; a button
+that says Submit is a final control in every mode; another job's Apply is never pressed; a sign-in, one-time-code or
+create-account box ends the run as signed out with nothing typed, and a field that turns into a password field is never typed
+into; a press that opens a questionnaire is never submitted; on a site whose signed-in pages were never seen the first
+automatic application is a probe, after which an unconfirmed site fills and hands over. UI, report and docs: Last night lists
+the signed-in sites' searches, stopped searches, unrecognised search pages, security-check pauses, sign-ins, windows found
+signed out, sign-in asks and invitations, resumed parks, probes, runs stopped before Submit and offline holds with plain
+labels, and names the sites in its headlines; a reason taken from a note is its first clause (an apostrophe is no quote) and a
+signed-in site's note reads as its kind ("jobwatch's Wellfound window was signed out"); a job whose site was offline or whose
+run stopped before Submit is its own line (nothing sent, no attempt spent) and no failure, and a job stored from another
+site's link is named by its host. Settings, Signed-in sites has Search now on the row of every site jobwatch can search; a
+paused row says why; the card asks a site that is on and signed out to "Sign in again" without Not this site; a job page says
+what already happened to the job; Limits names each signed-in site's daily limit. The LinkedIn, Add leads, stats card and
+Needs you sentences and README, OVERNIGHT (signed-in sites in the checklist), SOURCES, LINKEDIN and SESSIONS match the code.
+Status at the end of this round (2026-12-29): the full suites pass on both interpreters (4,275 tests each; the one failure was an older test that did not expect the new Signed-in sites line in Limits, updated), the Node tests 358 of 358, and the third safety review's own reproduction scripts no longer reproduce any of its five P0: a page that moves to another host or to another job is not filled, a submit-worded step is never pressed in practice or Review and is a final control in Auto, another job's Apply is not pressed, and a sign-in box is never typed into. Real signed-in pages of every site stay unseen (see section 6).
 
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by
-  itself after a Windows restart.
+  itself after a Windows restart. One visible Chrome window per signed-in site on top of the pool, and whether the sites' own
+  browser profiles keep the owner signed in across nights and restarts, were not tried on Windows.
 * M5: no vendor's real confirmation page was observed (nothing may be submitted in testing); hand-over vendors stay hand-over until
-  the owner completes one and opts in (Workable, Breezy).
-* M9: a third independent review of the iteration 3 fixes has not been run.
-* New request (2026-12-28): signed-in sites (LinkedIn, Naukri and any site jobwatch cannot fill): one sign-in notification per site,
-  then jobwatch searches the site in that session and applies to every job that passes the owner's location, level and role filters,
-  submitting by itself. Being designed and built in iteration 4.
+  the owner completes one and opts in (Workable, Breezy). No signed-in page of any signed-in site was seen: every press, panel and
+  form there is UNVERIFIED (docs/SESSIONS.md), and the LinkedIn, Naukri and Indeed searches are UNVERIFIED; the owner's first
+  night on each site is its test.
+* M6: the Auto queue chip counts the unattended lane only, not the signed-in sites' lanes (`engine.queue_status`); the LinkedIn
+  row of Settings, Where jobwatch applies, still says jobwatch opens only the links you add and never reads LinkedIn search
+  results, and its account-wall row calls Workday and iCIMS alert only (`sites.py`); the LinkedIn and Workday or iCIMS parking
+  notes still say "then press Try again", a button that does not exist (`apply/linkedin.py`, `apply/siteflows.py`).
+* M9: the review of the iteration 4 fixes has not been run.
 
 ## 7. Not doing, on purpose
 

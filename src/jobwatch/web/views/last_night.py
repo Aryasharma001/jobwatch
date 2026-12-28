@@ -2,7 +2,8 @@
 then, when jobwatch did not run all of it, how long it ran and the gaps (before any count), one headline, the counts as a ledger
 with one row per counts bucket (counts.LABELS wording: every row's number is its bucket, so the rows add up to the jobs), the
 questions that held the most jobs (linked to their answer on Needs you), one line per application site and the sleep, restart,
-stall and pause events with the first automatic application on a site you completed by hand and a site's drop-back. A job
+stall and pause events with the first automatic application on a site you completed by hand, a site's drop-back and the
+signed-in sites' searches, sign-ins, sign-outs, security checks and offline holds (report.EVENT_KINDS). A job
 that was sent but not confirmed is never called an error and never counted as confirmed; a job you marked as applied is never
 called confirmed by the site. Pure: view-model in, Markup out. No hooks.
 """
@@ -13,6 +14,7 @@ from datetime import datetime
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from ... import counts as _counts
+from ... import report
 from ..ui.components import Column, Row, empty, fig, ledger, link_button, page_head, section
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
@@ -22,7 +24,12 @@ TITLE = "Last night"
 HREF = "/last-night"
 KIND_LABELS = {"sleep": "Asleep", "awake": "Kept awake", "stall": "Stalled", "restart": "Restarted", "not_running": "Not running",
                "watchdog": "Hung application stopped", "cap": "Daily limit", "window": "Applying hours", "breaker": "Site paused",
-               "learned": "First automatic application", "demoted": "Back to you submitting"}
+               "learned": "First automatic application", "demoted": "Back to you submitting",
+               "search": "Searched a site", "search_stopped": "Search stopped", "layout": "Search page not recognised",
+               "site_check": "Security check, site paused", "signed_out": "Signed out", "signed_in": "Signed in",
+               "asked": "Asked you to sign in", "offline": "Site offline, nothing sent", "resumed": "Parked jobs back in line",
+               "probe": "First application on a site", "unsent": "Stopped before Submit",
+               "hung": "Window stopped answering"}
 DETAIL_TOP = 3
 
 
@@ -114,11 +121,14 @@ def vendor_line(v: Mapping[str, Any]) -> str:
             (v.get("marked_by_you"), "marked as applied by you", "marked as applied by you"),
             (v.get("unconfirmed"), "sent but not confirmed", "sent but not confirmed"),
             (v.get("filled"), "filled, not sent", "filled, not sent"), (v.get("needs_you"), "needs you", "need you"),
-            (v.get("errors"), "failed", "failed"), (v.get("no_browser"), "could not start a browser", "could not start a browser"),
+            (v.get("errors"), "failed", "failed"),
+            (v.get("offline"), "not sent: the site was offline", "not sent: the site was offline"),
+            (v.get("unsent"), "stopped before Submit", "stopped before Submit"),
+            (v.get("no_browser"), "could not start a browser", "could not start a browser"),
             (v.get("skipped"), "skipped", "skipped")]
     parts = ["%d %s" % (_int(n), one if _int(n) == 1 else many) for n, one, many in figs if _int(n)]
     head = str(v.get("vendor") or "other")
-    head = head[:1].upper() + head[1:]
+    head = head if "." in head else head[:1].upper() + head[1:]       # a site's host is written as it is
     tries = _int(v.get("attempts"))
     line = head + ": " + (_n(tries, "attempt", "attempts") + ("; " if parts else "") if tries else "") + ", ".join(parts)
     if not tries and not parts:
@@ -153,10 +163,20 @@ def _rows(r: Mapping[str, Any]) -> Tuple[Count, ...]:
     """One row per counts bucket of the report (r["buckets"]), its number exactly the bucket's."""
     b = r.get("buckets") if isinstance(r.get("buckets"), Mapping) else {}
     needs, errors, skipped = r.get("needs_you") or {}, r.get("errors") or {}, r.get("skipped") or {}
-    by_site = ", ".join("%s %d" % (str(v), _int(n)) for v, n in list(errors.get("by_vendor") or ())[:DETAIL_TOP])
-    why = "; ".join("%s: %s (%d)" % (str(v), str(w), _int(n)) for v, w, n in list(errors.get("by_reason") or ())[:DETAIL_TOP])
+    offline = r.get("offline") if isinstance(r.get("offline"), Mapping) else {}
+    unsent = r.get("unsent") if isinstance(r.get("unsent"), Mapping) else {}
+    off_n, held_n = _int(offline.get("total")), _int(unsent.get("total"))
+    failed_sites = errors.get("failed_by_vendor") if "failed_by_vendor" in errors else errors.get("by_vendor")
+    by_site = ", ".join("%s %d" % (str(v), _int(n)) for v, n in list(failed_sites or ())[:DETAIL_TOP])
+    apart = {report.OFFLINE_WORDS: off_n, report.UNSENT_WORDS: held_n}      # told in their own sentence below
+    reasons = [(v, w, n) for v, w, n in list(errors.get("by_reason") or ()) if not apart.get(w)]
+    why = "; ".join("%s: %s (%d)" % (str(v), str(w), _int(n)) for v, w, n in reasons[:DETAIL_TOP])
+    off = ("%s not sent because the site was offline (%s): nothing was sent and no attempt was spent."
+           % (_n(off_n, "job was", "jobs were"), ", ".join(str(h) for h, _x in offline.get("by_site") or ()))) if off_n else ""
+    held = ("%s stopped before Submit and not sent (%s): no attempt was spent."
+            % (_n(held_n, "job was", "jobs were"), "; ".join(str(w) for w, _x in unsent.get("by_reason") or ()))) if held_n else ""
     detail = {"needs_you": ("Mostly: " + _top(needs.get("by_reason") or ()) + ".") if needs.get("by_reason") else "",
-              "error": " ".join(x for x in (("By site: " + by_site + ".") if by_site else "",
+              "error": " ".join(x for x in (off, held, ("By site: " + by_site + ".") if by_site else "",
                                             ("Why: " + why + ".") if why else "") if x),
               "skipped": ("By reason: " + _top(skipped.get("by_reason") or ()) + ".") if skipped.get("by_reason") else ""}
     out = []
@@ -233,13 +253,14 @@ def _asked(vm: NightVM) -> Optional[Markup]:
 
 def _events(vm: NightVM) -> Markup:
     if not vm.events:
-        return section("What happened overnight", el("p", "No sleep, restart, stall or pause was recorded in this period.",
-                                                      class_="note"), id="night-events")
+        return section("What happened overnight", el("p", "No sleep, restart, stall, paused site, sign-in or search was recorded "
+                                                          "in this period.", class_="note"), id="night-events")
     rows = [el("li", el("time", _when(e.time), datetime=e.time[:19], class_="night__when"),
                el("span", KIND_LABELS.get(e.kind, e.kind), class_="night__kind"), el("span", e.text, class_="night__text"),
                class_="night__event") for e in vm.events]
     return section("What happened overnight", el("ol", rows, class_="night__events"), id="night-events",
-                   lede="Sleep, restarts, stalls, paused sites and limits, in the order they happened.")
+                   lede="Sleep, restarts, stalls, paused sites, limits, and the signed-in sites' searches, sign-ins and security "
+                        "checks, in the order they happened.")
 
 
 def coverage_block(vm: NightVM) -> Optional[Markup]:
@@ -260,8 +281,11 @@ def render(ctx: Ctx, vm: NightVM) -> Markup:
     lede = vm.period + (" (still running)" if vm.open_now and vm.period else "") + "." if vm.period else ""
     head = page_head(TITLE, eyebrow="Your morning report", lede=lede)
     if not vm.jobs:
+        nothing = ("Nothing was applied to while jobwatch was running." if vm.coverage else
+                   "Nothing was applied to in this period." if vm.events else "Nothing ran in this period.")
         body = [coverage_block(vm), None if vm.period else headline_block(vm),
-                empty("Nothing was applied to while jobwatch was running." if vm.coverage else "Nothing ran in this period.", "jobwatch applies on its own in Auto mode during your applying hours. Get "
+                el("ul", [el("li", h) for h in vm.more], class_="night__more") if vm.period and vm.more else None,
+                empty(nothing, "jobwatch applies on its own in Auto mode during your applying hours. Get "
                       "the top questions answered and check the limits before tonight.",
                       link_button("/before-tonight", "Before tonight", "primary", icon_name="chevron-right")),
                 _events(vm) if vm.events else None]

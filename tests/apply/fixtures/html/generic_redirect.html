@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Acme Corp careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<main>
+  <form id="application-form" method="post" action="/__apply">
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <div class="field"><label for="resume">Resume *</label><input id="resume" name="resume" type="file" required></div>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</main>
+<script>
+  // The site moves the page to another host (localhost) as soon as the first answer is typed.
+  document.getElementById("first_name").addEventListener("input", () => {
+    location.replace(location.href.replace("//127.0.0.1:", "//localhost:").replace("generic_redirect.html", "generic_landed.html"));
+  }, { once: true });
+</script>
+</body></html>

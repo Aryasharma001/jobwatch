@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Full Stack Engineer - Apply</title>
+<!-- SYNTHETIC: a Workday-style create-account page shown after Apply Manually to someone not signed in to that tenant.
+     Not observed (UNVERIFIED). -->
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<main id="mainContent">
+  <div data-automation-id="createAccountContent">
+    <h2>Create Account</h2>
+    <form id="create-account">
+      <div class="field"><label for="ca-email">Email Address *</label><input id="ca-email" name="email" type="email" required></div>
+      <div class="field"><label for="ca-password">Password *</label><input id="ca-password" name="password" type="password" required></div>
+      <div class="field"><label for="ca-verify">Verify New Password *</label><input id="ca-verify" name="verify" type="password" required></div>
+      <button type="submit" data-automation-id="createAccountSubmitButton">Create Account</button>
+    </form>
+    <p>Already have an account? <button type="button" data-automation-id="signInLink">Sign In</button></p>
+  </div>
+</main>
+<script>
+  document.getElementById("create-account").addEventListener("submit", (e) => { e.preventDefault(); fetch("/__pressed?b=create"); });
+</script>
+</body></html>

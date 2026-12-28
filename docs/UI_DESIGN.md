@@ -137,6 +137,28 @@ Settings (grouped sections), error and result pages. Each page has a proper `<h1
   `apps-status`), the extension banner (`engine.ext_health`, left out when the blocker is already about the browser) and, on the
   dashboard, why nothing here can fill forms (Playwright or Chrome missing, applications stopped with No browser). Every fact is
   said once and the card has at most one action (a link button; an action that points at the page itself is left out).
+* **Signed-in sites** (docs/SESSIONS.md; `views/_sessions.py`, `routes/sessions.py`). The notification is its own card, right
+  under the status card on Dashboard and Needs you, never part of it: `div.notice.sessions-card` with `.sessions-card__head`
+  (one sentence: you sign in yourself, jobwatch never types or stores your password), `ul.sessions-card__list` of at most 3
+  `li.sessions-card__site` from `sessions.pending` ("<N> jobs wait on <Label>. Sign in there once and jobwatch applies to them.",
+  the site's terms note in `.sessions-card__terms`, and the notification's two POST forms "Sign in and let jobwatch apply"
+  (`/sessions/<key>/accept`) and "Not this site" (`/dismiss`); a site that is on and signed out reads "jobwatch's <Label> window
+  is signed out. ... Sign in there again" with only "Sign in again" (`/signin`)), then `.sessions-card__more` "and N more sites" linking to
+  `/settings#sessions`. No card when nothing waits. Settings > Signed-in sites (`#sessions`, group Applying, after `#sites`;
+  shown open under Limits while a site asked you, is signed out or has its sign-in window open; `#signed-in-sites` inside it is the
+  address the core's alert opens): the explanation as lede, the terms sentence once as a warn notice, then a `.ledger` with one
+  row per site (`sessionlane.status_rows`): Site (a host breaks only after a dot), State (a stamp: Off, Asked you, On: signed in,
+  On: signed out, sign in again, On: not checked yet, Paused until HH:MM, Dismissed; `.sessions__detail` what the window does;
+  `.sessions__search` the last search), "Applied today, per day" (`.sessions__today` "N of M today" and `form.sessions__cap`, a
+  number field bounded by `sessions.CAP_LIMITS` with its own Save) and the actions of the state (off or asked: Turn on, Not this
+  site; dismissed: Turn on, Ask me again; on: I'm signed in while its window is open, else Sign in, then Search now on a site
+  jobwatch can search while it is not signed out or paused, then Turn off; a paused row also says why in `.sessions__detail`).
+  The section is its own size container: under 44rem the table reflows to one labelled block per site. Every action is a POST
+  with CSRF and `next` (accept, dismiss, off, signin, signed-in, search, cap); an unknown key is a 404; the core's sentence is
+  the flash. A job page whose site asks you or applies in your session carries `.sessions-job` under the site line (what
+  happened to this job, from its latest row's counts bucket, or what will happen, and its one action); there an "Apply yourself" verdict is not shown once the site's session applies. The compact wire marks such jobs
+  "Signed-in site" or "Sign in to apply" (`SITE_MARKS`) instead of the alert verdict word. A pasted link to an off board shows
+  the core's sign-in sentence on its own line with a link to `/settings#sessions`.
 * **Settings** opens with **Limits** (`views/_limits.py`, `#limits`, `ul.limits` of `.limits__row`): one sentence per limit the
   engine enforces (applications per day or per night, per company, applying hours, workers, per application site, posting age),
   built from the engine's getters, then "Right now": "N applied since 22:00 on Sunday" (`counts.today_counts`, the cap day named by
@@ -185,8 +207,12 @@ Settings (grouped sections), error and result pages. Each page has a proper `<h1
   per application site (`.night__vendors`) and "What happened overnight" (`.night__events`: the sleep, awake, restart, stall,
   watchdog, cap, window and breaker events in time order, and two for sites you completed by hand: `learned`, "First automatic
   application" (the first automatic application on a site that applies by itself) and `demoted`, "Back to you submitting" (a
-  site went back to filling the form after an automatic application showed no confirmation); `report.EVENT_KINDS` matches the
-  texts applyqueue logs and `last_night.KIND_LABELS` names each kind). Nothing ran: the `.empty` state with a link to Before tonight.
+  site went back to filling the form after an automatic application showed no confirmation), and the signed-in sites' `search`,
+  `search_stopped`, `layout`, `site_check`, `signed_out`, `signed_in`, `asked` (also an invitation), `resumed`, `probe`,
+  `unsent`, `hung` and `offline` events; `report.EVENT_KINDS` matches
+  the texts applyqueue and the lanes log and `last_night.KIND_LABELS` names each kind). A job whose site was offline, or whose run
+  stopped before Submit (nothing sent, no attempt spent), has its own headline and is not counted as failed there. Nothing applied: the `.empty` state with a
+  link to Before tonight, after the period's events and their headlines.
 * **Before tonight** (`/before-tonight`, rail "Before tonight", `views/before_tonight.py`): the Tonight card,
   `routes/overnight.unblockers` (forecast.unblockers' list from `_shared.question_groups`, the one grouping Needs you shows, with
   the form plans read in the last two minutes) as `ol.before` (label linked to its Needs you answer, "frees N jobs", a sensitive question carries "Only you" and says jobwatch
@@ -269,9 +295,9 @@ Final tree on disk (`src/jobwatch/web/`; the JSON/SSE API endpoints live on `App
 web/
   __init__.py  app.py  assets.py  events.py  routing.py  server.py
   routes/      __init__.py _shared.py applications.py companies.py dashboard.py ext.py jobs.py needs.py onboarding.py overnight.py
-               profile.py search.py settings.py
+               profile.py search.py sessions.py settings.py
   views/       __init__.py _again.py _discovery.py _ext.py _limits.py _linkedin.py _once.py _overnight.py _profile_fields.py
-               _resume.py _status.py _tonight.py applications.py before_tonight.py companies.py dashboard.py errors.py
+               _resume.py _sessions.py _status.py _tonight.py applications.py before_tonight.py companies.py dashboard.py errors.py
                job_detail.py jobs.py last_night.py needs.py onboarding.py profile.py search.py settings.py start.py welcome.py
   ui/          __init__.py context.py gallery.py html.py shell.py
   ui/components/  __init__.py buttons.py chips.py data.py feedback.py fit.py forms.py icons.py layout.py ledger.py stamps.py

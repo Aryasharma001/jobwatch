@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Platform Engineer - jobs board</title>
+<!-- SYNTHETIC: Apply buttons that open the application in a new tab: on this host, and on another host (localhost). -->
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<main id="job">
+  <h1>Platform Engineer</h1>
+  <p>Globex, Hyderabad, India. Posted 2 days ago.</p>
+  <button type="button" id="tab-same">Apply</button>
+  <button type="button" id="tab-other">Apply</button>
+</main>
+<script>
+  const here = (name) => location.href.replace(/[^/]*$/, name);
+  document.getElementById("tab-same").addEventListener("click", () => window.open(here("generic_one_page.html"), "_blank"));
+  document.getElementById("tab-other").addEventListener("click",
+    () => window.open(here("generic_landed.html").replace("//127.0.0.1:", "//localhost:"), "_blank"));
+</script>
+</body></html>

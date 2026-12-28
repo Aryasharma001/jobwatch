@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Full Stack Engineer - Apply</title>
+<!-- SYNTHETIC: a 3-step Workday-style application (My Information, Application Questions, Review) with Workday's button words.
+     Not observed (UNVERIFIED). -->
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<div data-automation-id="header"><header><a href="/External">Acme Corp careers</a></header></div>
+<main id="mainContent">
+  <h2 data-automation-id="jobPostingHeader">Full Stack Engineer</h2>
+  <form id="application-form" novalidate>
+    <section id="step-1" data-step>
+      <h3>My Information</h3>
+      <div class="field"><label for="legalName--firstName">First Name *</label><input id="legalName--firstName" name="legalName--firstName" required></div>
+      <div class="field"><label for="legalName--lastName">Last Name *</label><input id="legalName--lastName" name="legalName--lastName" required></div>
+      <div class="field"><label for="email">Email Address *</label><input id="email" name="email" type="email" required></div>
+      <div class="field"><label for="phoneNumber--phoneNumber">Phone Number *</label><input id="phoneNumber--phoneNumber" name="phoneNumber--phoneNumber" type="tel" required></div>
+      <div><button type="button" id="next-1" data-automation-id="bottom-navigation-next-button" data-next="step-2">Save and Continue</button></div>
+    </section>
+    <section id="step-2" data-step hidden>
+      <h3>Application Questions</h3>
+      <div class="field"><label for="auth">Are you legally authorized to work in India? *</label>
+        <select id="auth" name="auth" required><option value="">Select One</option><option value="1">Yes</option><option value="0">No</option></select></div>
+      <fieldset><legend>Will you now or in the future require visa sponsorship? *</legend>
+        <label><input type="radio" name="sponsor" value="y" required> Yes</label>
+        <label><input type="radio" name="sponsor" value="n"> No</label></fieldset>
+      <div><button type="button" id="back-2" data-automation-id="bottom-navigation-back-button" data-back="step-1">Back</button>
+        <button type="button" id="next-2" data-automation-id="bottom-navigation-next-button" data-next="step-3">Save and Continue</button></div>
+    </section>
+    <section id="step-3" data-step hidden>
+      <h3>Review</h3>
+      <p>Check your answers, then submit.</p>
+      <div><button type="button" id="back-3" data-automation-id="bottom-navigation-back-button" data-back="step-2">Back</button>
+        <button type="submit" id="submit-app" data-automation-id="bottom-navigation-next-button">Submit</button></div>
+    </section>
+  </form>
+  <div id="errors" role="alert" hidden>Errors found: fill in the required fields.</div>
+  <div id="result" hidden>Thank you for applying! Your application has been submitted.</div>
+</main>
+<script>
+  const form = document.getElementById("application-form");
+  const show = (id) => { form.querySelectorAll("[data-step]").forEach((s) => { s.hidden = s.id !== id; }); };
+  const filled = (step) => Array.from(step.querySelectorAll("[required]")).every((c) =>
+    c.type === "radio" ? step.querySelector(`input[name="${c.name}"]:checked`) : c.value.trim());
+  form.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+    if (b.type !== "submit") fetch("/__pressed?b=" + b.id);
+    if (b.dataset.next) {
+      const step = b.closest("[data-step]");
+      if (!filled(step)) { document.getElementById("errors").hidden = false; return; }
+      document.getElementById("errors").hidden = true;
+      show(b.dataset.next);
+    } else if (b.dataset.back) show(b.dataset.back);
+  }));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    fetch("/__api/apply", { method: "POST", body: new FormData(form) }).then(() => {
+      form.hidden = true;
+      document.getElementById("result").hidden = false;
+    });
+  });
+</script>
+</body></html>

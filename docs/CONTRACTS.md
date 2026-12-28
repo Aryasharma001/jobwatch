@@ -131,8 +131,15 @@ SQLite with WAL, thread-safe (one connection per call or a lock): the web server
   `marked_by_you` (never called confirmed by the site), `submitted` (both), `went_out`, `no_browser {total, by_vendor}`, `queued`,
   needs-you and error and skipped groups, top 10 unanswered question labels by jobs blocked, per-vendor attempts and outcomes
   (also confirmed, marked_by_you, no_browser) and breaker pauses, sleep/awake/stall/restart/not_running/watchdog/cap/window/breaker
-  events, `coverage`, first and last application, headlines: the coverage sentence first when jobwatch did not run all of the
-  period, "Sent N: X confirmed by the site, Y marked as applied by you, Z sent but not confirmed", a NO_BROWSER line). A sleep or a
+  events and the signed-in sites' search/search_stopped/layout/site_check/signed_out/signed_in/asked/resumed/probe/unsent/hung/
+  offline events
+  (`site_events`: the sites named by the site_check, signed_out, asked and search events), `offline {total, by_site}` (ERROR rows
+  of a site that was offline: nothing sent, no attempt spent), `unsent {total, by_reason}` (ERROR rows of a run stopped at its
+  Submit marker, `linkedinlane.UNSENT_NOTE`: the same; `errors.failed` leaves both out), `coverage`, first and last
+  application, headlines: the coverage sentence first when jobwatch did not run all of the period, "Sent N: X confirmed by the
+  site, Y marked as applied by you, Z sent but not confirmed", a NO_BROWSER line, the offline line, a line per signed-in event
+  kind). A reason that is a free-text note is its first clause (`_short`; a signed-in site's note is its kind with the site's
+  name, as "jobwatch's Wellfound window was signed out"). A sleep or a
   not-running stretch counts when it overlaps the period (`down_span`: a sleep ends at its event time), also when it ended after it.
   `coverage_of_period(store, since, until=None, now=None) -> {minutes_total, minutes_running, gaps [{from, to}], complete, headline}`
   or None without a heartbeat ("jobwatch was running for 3 h 10 min of the 9 h window: the rest it was not running or the computer
@@ -1632,3 +1639,28 @@ Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read tod
   changes. `sites` rows: a promoted vendor is "Applies by itself" with `sites.LEARNED_NOTE` ("Learned from your own application on
   <date>: ..."); an unpromoted one keeps its ASSIST_ONLY reason.
 
+
+## Signed-in sites (sessions.py, sessionlane.py; docs/SESSIONS.md is binding)
+
+* `sessions`: `SITES`, `site_key(url)`, `site_for_job(job)`, `address(job)`, `label_of(key)`, `get/accept/dismiss/turn_off/
+  mark_signed_in/mark_signed_out/mark_asked/mark_searched(store, key)`, `pause(store, key, now)`, `paused`, `cap`, `set_cap`,
+  `today`, `is_on`, `is_signed_out`, `on_keys`, `states`, `profile_dir(key)`, `wide(profile)`, `pending(store)`,
+  `ask_due`, `alert`, `note_signed_out`, `rows(store)`, `job_link`, `link_job`.
+* `sessionlane`: `claims(store, job)`; `LANES.submit(store, job_id, *, auto_submit, extra_rules, origin, priority)`, `cancel`,
+  `live_ids`, `load(site)`, `status()`, `begin_stop`, `stop`, `wait_idle`, `skip_waiting(site)`, `sign_in(store, site, url="")`,
+  `signed_in(store, site, url="")`; `status_rows(store)` (`/api/status` `sessions`); `add_link(store, profile, lead, site)`;
+  `search_now(store, key) -> str` (Settings, Signed-in sites, Search now: POST `/sessions/<key>/search`).
+* Seams on `LANES` (tests/apply/session_fakes.py drives them): `opener(profile_dir)` -> context manager of a visible persistent
+  context; `flow(page, job, answers, *, site, auto_submit, practice, on_event, on_record, should_stop, check_job)` -> `Result`
+  or `(status, note)` (default `apply.siteflows.run` when that module exists); `runner`, `signer`, `checker`.
+* A flow must: press a final control only after `runner._emit(on_record, "submitting", {...})` answered True (a one-click Apply
+  is that press); call `check_job(details, text)` with the page's title, company, location and description once it read them,
+  and stop with its answer when it gives one; poll `should_stop()` between steps and stop when it is True; never type into a
+  password field; return `Result(status, note, external=<address>)` for an Apply control that leads to another site, and
+  `pause=True` / `signed_out=True` when it saw a security check or a sign-in page.
+* `apply.sitesearch.signed_in_markers(key)` -> `{"signed_in": (css, ...), "signed_out": (css, ...)}`: a signed-out marker makes
+  a page signed out; with signed-in markers, check_signed_in needs one of them. Search results: `sessions.mark_searched`, found
+  LinkedIn jobs via `linkedinlane.add_link(store, profile, url, wide=True)`, other found jobs stored then
+  `sessionlane.LANES.submit(store, job_id, auto_submit=True, origin="auto")`.
+* applyqueue routes a claimed job to `LANES.submit` right after LinkedIn's check (submit and `_do`); `cancel`, `stop`,
+  `pending`, `live_ids` and `status()["lanes"]["session:<site>"]` include the lanes.

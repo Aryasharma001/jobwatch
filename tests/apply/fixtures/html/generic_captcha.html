@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Globex careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<main>
+  <form id="application-form" method="post" action="/__apply">
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <iframe id="captcha-frame" title="hcaptcha challenge" src="generic_captcha_widget.html#hcaptcha" width="320" height="90"></iframe>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</main>
+<script>
+  ["first_name", "email"].forEach((id) => document.getElementById(id).addEventListener("input", () => fetch("/__typed?f=" + id)));
+</script>
+</body></html>

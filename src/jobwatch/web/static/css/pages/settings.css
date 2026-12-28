@@ -30,7 +30,7 @@
   @media (max-width: 559.98px) { .limits__row { grid-template-columns: minmax(0, 1fr); } }
 
   /* sections waiting for the person sit open under Limits; the rest are grouped in native disclosures */
-  .settings__waiting { display: grid; }
+  .settings__waiting { display: grid; grid-template-columns: minmax(0, 1fr); }
 
   .settings__group { border-block-end: 1px solid var(--rule-strong); }
 
@@ -185,6 +185,81 @@
   #sites .ledger td:nth-child(1) { min-inline-size: 7rem; overflow-wrap: normal; }
   #sites .ledger td:nth-child(2) { min-inline-size: 10rem; }
   #sites .ledger td:nth-child(3), #sites .ledger td:nth-child(4) { min-inline-size: 11rem; }
+
+  /* signed-in sites: one ledger row per site; the section is the container its table reflows by */
+  #sessions { container-type: inline-size; }
+  #sessions .ledger .stamp { white-space: normal; overflow-wrap: normal; }
+  #sessions .ledger td:nth-child(1) { min-inline-size: 7rem; }
+  #sessions .ledger td:nth-child(2) { min-inline-size: 11rem; }
+
+  .sessions__state, .sessions__limit { display: grid; gap: var(--s-1); justify-items: start; }
+  .sessions__detail { color: var(--ink-2); font-size: var(--t-xs); overflow-wrap: break-word; }
+  .sessions__search { color: var(--ink-3); font-size: var(--t-xs); }
+  .sessions__today { font-family: var(--font-mono); font-size: var(--t-xs); white-space: nowrap; }
+  .sessions__cap { display: flex; align-items: center; gap: var(--s-2); }
+  .sessions__cap-input { inline-size: 4.5rem; font-variant-numeric: tabular-nums; }
+  .sessions__actions { flex-direction: column; align-items: flex-start; gap: var(--s-1); }
+
+  /* Narrower than the four columns need: one block per site, each cell labelled by its column. */
+  @container (max-width: 44rem) {
+    #sessions .ledger, #sessions .ledger tbody { display: block; }
+
+    #sessions .ledger thead {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    #sessions .ledger tr { display: block; padding-block: var(--s-3); border-block-end: 1px solid var(--rule-strong); }
+
+    #sessions .ledger tr.is-attention { border-inline-start: 3px solid var(--signal); }
+
+    #sessions .ledger td:nth-child(n),
+    #sessions .ledger tr.is-attention td:first-child {
+      display: grid;
+      grid-template-columns: 7rem minmax(0, 1fr);
+      justify-items: start;
+      align-items: baseline;
+      gap: var(--s-2);
+      min-inline-size: 0;
+      padding: var(--s-1) var(--s-3);
+      border: 0;
+      text-align: start;
+    }
+
+    #sessions .ledger td > * { grid-column: 2; }
+
+    #sessions .ledger td::before {
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+      font-size: var(--t-label);
+      letter-spacing: var(--track-label);
+      text-transform: uppercase;
+    }
+
+    #sessions .ledger td:nth-child(1)::before { content: "Site"; }
+    #sessions .ledger td:nth-child(2)::before { content: "State"; }
+    #sessions .ledger td:nth-child(3)::before { content: "Per day"; }
+    #sessions .ledger td:nth-child(4)::before { content: ""; }
+
+    .sessions__actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  }
+
+  .sessions-job {
+    display: grid;
+    gap: var(--s-2);
+    max-inline-size: var(--prose);
+    margin-block-end: var(--s-4);
+    padding: var(--s-3) var(--s-4);
+    border-inline-start: 3px solid var(--ink);
+    background: var(--sunken);
+    font-size: var(--t-s);
+  }
+
+  .sessions-job__text { color: var(--ink); }
+  .sessions-job__terms { color: var(--ink-2); font-size: var(--t-xs); }
 
   .needs__sites { margin-block-end: var(--s-4); }
 

@@ -904,6 +904,7 @@ Epic Games | epicgames
 Hired.com | hired
 # ---- explicit boards (ATS:token), not guessable from the name
 Amazon = amazon:software development engineer
+Atlassian = atlassian:atlassian
 ServiceNow = radancy:https://careers.servicenow.com
 Rippling = rippling:rippling
 Nvidia = workday:nvidia/wd5/NVIDIAExternalCareerSite

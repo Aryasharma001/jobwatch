@@ -13,7 +13,8 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ... import applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, outcomes, paths, sites
+from ... import (applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, outcomes, paths, sessionlane,
+                sessions, sites)
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
@@ -21,6 +22,7 @@ from ..routing import Req, Resp, redirect, safe_next, to_float
 from ..views import _discovery, _limits, _linkedin, _resume
 from ..views import settings as settings_view
 from . import _shared
+from . import sessions as sessions_routes
 from .profile import NO_STORE
 
 PAIR_CODE = "ext_pair_code"
@@ -55,7 +57,9 @@ def limits_vm(store: Any, profile: Any, pacing: Any) -> Any:
         window_text=_try(lambda: engine.apply_window_text(store), ""),
         since=_try(lambda: _limits.since_text(counts.cap_day(store, now), now), ""),
         practice=_try(lambda: engine.practice_on(store), False), left=cap.get("left") if plan else None,
-        open_now=bool(win.get("open_now")), begin=str(win.get("begin") or "")[11:16], end=str(win.get("end") or "")[11:16])
+        open_now=bool(win.get("open_now")), begin=str(win.get("begin") or "")[11:16], end=str(win.get("end") or "")[11:16],
+        sites=_try(lambda: tuple((sessions.label_of(k), sessions.cap(store, k)) for k in sessions.on_keys(store)), ()),
+        sites_at_once=int(getattr(sessionlane, "SITES_AT_ONCE", 0) or 0))
 
 
 def seen_vm(store: Any) -> tuple:
@@ -80,12 +84,14 @@ def settings_get(app: Any, req: Req) -> Resp:
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
                                    discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
                                    suppressed=_shared.suppressed_vm(app.store),
-                                   sites=sites.site_levels(linkedin=linkedin.enabled(app.store)),
+                                   sites=sites.site_levels(linkedin=linkedin.enabled(app.store),
+                                                           sessions=sessions_routes.states(app.store)),
                                    sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
                                                              engine.ext_health(app.store)),
                                    linkedin=linkedin_vm(app.store), followup_days=outcomes.followup_days(app.store),
                                    daily_summary=daily.enabled(app.store),
-                                   limits=limits_vm(app.store, profile, pacing), seen=seen_vm(app.store))
+                                   limits=limits_vm(app.store, profile, pacing), seen=seen_vm(app.store),
+                                   sessions=sessions_routes.state_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 

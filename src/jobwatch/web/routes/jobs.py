@@ -23,6 +23,7 @@ from ..views import _again
 from ..views import job_detail as detail_view
 from ..views import jobs as jobs_view
 from . import _shared
+from . import sessions as sessions_routes
 
 PER_PAGE = 25
 TIER_SETS = {"fit": ["strong", "stretch"], "strong": ["strong"], "stretch": ["stretch"], "all": ["strong", "stretch", "other"]}
@@ -172,12 +173,13 @@ def job_page(app: Any, req: Req, jid: str) -> Resp:
     row = jobs_view.job_row(j, mine, app.applyable(str(j.get("source") or "")))
     paired = bool(_shared.ext_status(app.store).get("paired"))
     log, sent = application_log(app.store, j)
+    site, session = sessions_routes.job_site(app.store, j)
     vm = detail_view.JobDetail(job=row, now=time.time(), description=str(j.get("description") or "").strip(),
                                timeline=timeline(app.store, j), related=related(app.store, j, mine),
                                ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)), log=log, sent=sent,
                                outcome=detail_view.OutcomeState(can_set=applied(j), key=str(j.get("outcome") or ""),
                                                                 when=str(j.get("outcome_at") or "")),
-                               clicked=engine.submit_clicked(app.store, int(jid)))
+                               clicked=engine.submit_clicked(app.store, int(jid)), site=site, session=session)
     ctx = app._ctx(req.path)
     return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
 

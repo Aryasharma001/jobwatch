@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer - Acme Corp careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<header>
+  <nav><a href="#jobs">Jobs</a> <a href="#teams">Teams</a> <a href="#signin">Sign in</a></nav>
+  <form role="search" id="site-search"><input type="search" name="q" id="q" aria-label="Search jobs"><button type="submit">Search</button></form>
+</header>
+<main>
+  <h1>Software Engineer</h1>
+  <p>Acme Corp, Bengaluru, India. Build reliable services with a small team.</p>
+  <form id="application-form" method="post" action="/__apply">
+    <h2>Apply for this job</h2>
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label>Last name * <input name="last_name" required></label></div>
+    <div class="field"><span id="email-label">Email address *</span><input type="email" name="contact_email" aria-labelledby="email-label" required></div>
+    <div class="field"><input type="tel" name="phone" aria-label="Phone number" required></div>
+    <div class="field"><label for="resume">Resume / CV *</label><input type="file" id="resume" name="resume" required></div>
+    <div class="field"><label for="exp">Total years of experience</label>
+      <select id="exp" name="exp"><option value="">Select...</option><option value="a">0-2 years</option><option value="b">3-5 years</option><option value="c">6+ years</option></select></div>
+    <fieldset><legend>Are you legally authorized to work in India? *</legend>
+      <label><input type="radio" name="auth" value="1" required> Yes</label>
+      <label><input type="radio" name="auth" value="0"> No</label></fieldset>
+    <div class="field"><label for="notes">Anything else you want us to know?</label><textarea id="notes" name="notes"></textarea></div>
+    <button type="button" id="save-draft">Save draft</button>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+  <div id="result" hidden>Thank you for applying!</div>
+</main>
+<footer>
+  <form id="newsletter"><label for="news-email">Get job alerts by email</label><input id="news-email" type="email" name="news_email" required><button type="button">Subscribe</button></form>
+</footer>
+<script>
+  document.getElementById("save-draft").addEventListener("click", () => fetch("/__pressed?b=save-draft"));
+  document.getElementById("q").addEventListener("input", () => fetch("/__typed?f=search"));
+  document.getElementById("news-email").addEventListener("input", () => fetch("/__typed?f=newsletter"));
+</script>
+</body></html>

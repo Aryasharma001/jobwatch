@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Developer - Initech</title>
+<!-- SYNTHETIC: a board job page showing both the board's own Apply and "Apply on company site". Never observed (the real board
+     blocked the recon browser), so jobwatch cannot tell which one is the job's application. -->
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<header><nav><a href="/">Jobs</a> <a href="/mnjuser/profile">Test User</a></nav></header>
+<main>
+  <section id="job-header">
+    <h1>Backend Developer</h1>
+    <p>Initech, Pune, 3-6 years</p>
+    <div class="apply-buttons">
+      <button type="button" id="apply-button" data-one-click>Apply</button>
+      <button type="button" id="company-site-button">Apply on company site</button>
+      <button type="button" id="save-job">Save</button>
+    </div>
+  </section>
+  <section><h2>Job description</h2><p>Build and run backend services.</p></section>
+</main>
+<script>
+  for (const id of ["apply-button", "company-site-button", "save-job"]) {
+    document.getElementById(id).addEventListener("click", () => fetch("/__pressed?b=" + id));
+  }
+</script>
+</body></html>

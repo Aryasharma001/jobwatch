@@ -9,12 +9,15 @@ from jobwatch import engine, sites
 from jobwatch.models import Profile
 from jobwatch.web.ui.context import Ctx
 from jobwatch.web.views import job_detail, jobs as jobs_view
+from jobwatch.web.views import needs as needs_view
 from jobwatch.web.views import settings as settings_view
 
 from tests.web.helpers import HOSTILE, WebBase
 from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
 
-LEVEL_TEXT = (sites.APPLIES, sites.FILLS, sites.ALERT, sites.STOPS, sites.NEVER)
+# With no signed-in site switched on or dismissed, every deny-listed board asks you to sign in (docs/SESSIONS.md, Decisions),
+# so no "Never touched" row is shown.
+LEVEL_TEXT = (sites.APPLIES, sites.FILLS, sites.ALERT, sites.ASKS, sites.STOPS)
 
 
 def section(body: str) -> str:
@@ -51,7 +54,7 @@ class Scenarios(unittest.TestCase):
                 continue
             with self.subTest(scenario=sc):
                 self.assertEqual(status, 200)
-                self.assertIn(sites.summary(sites.site_levels()), body)
+                self.assertIn(needs_view.sites_summary(sites.site_levels()), body)
                 self.assertIn('href="/settings#sites"', body)
                 self.assertLess(body.index("needs__sites"), body.index('id="needs-queues"'), "the summary sits above the lanes")
 

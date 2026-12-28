@@ -11,9 +11,11 @@ to press Submit in that window.
 Pacing: a random GAP_S gap only after an application that was really submitted, a LinkedIn-only daily cap
 (`linkedin_max_per_day`) on top of the global daily cap, never headless. While a cap or the pause holds, jobs stay QUEUED.
 
-How jobs get here: add_link (a pasted LinkedIn job link, queued while applying is on) and `submit`, which applyqueue.ApplyWorker
-calls for a LinkedIn job that reached one of its lanes (see ApplyWorker._do). The job is read on its first open, re-scored and
-re-checked (fit, company rules, the same opening applied to elsewhere) before anything is filled.
+How jobs get here: add_link (a pasted LinkedIn job link, queued while applying is on; also each new job the site search finds
+in the owner's own LinkedIn search results, sessionlane.search_run), `submit`, which applyqueue.ApplyWorker calls for a
+LinkedIn job that reached one of its lanes (see ApplyWorker._do), and Auto mode's candidate selection (engine._kick_sessions). The job is read on its first open, re-scored and re-checked (fit, company rules, the same opening
+applied to elsewhere) before anything is filled; the fit takes every tier (sessions.wide) for a job submitted with `wide`
+(queued by the candidate selection or found by the site search), the profile's own scope otherwise.
 
 `sleep`, `rng`, `runner`, `idle_exit_s`, `poll_s`, `job_timeout_s` and `grace_s` are replaceable so tests never wait and never
 open a browser. Each job runs in its own thread under a time limit (`apply_job_timeout_s`, as in the apply queue; while a filled
@@ -27,7 +29,7 @@ import random
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from . import guards as _guards
@@ -42,15 +44,16 @@ LANE_KEY = "linkedin"
 GAP_S = (60.0, 180.0)
 IDLE_EXIT_S = 5.0
 POLL_S = 30.0
-CAP_REASON = "LinkedIn's daily limit is reached; waiting LinkedIn jobs start again after midnight"
+CAP_REASON = ("LinkedIn's daily limit is reached; waiting LinkedIn jobs start again when the day's count starts over (at "
+              "midnight, or at the start of your applying hours when they run past midnight)")
 CAP_OFF_REASON = ("LinkedIn's daily limit is set to 0 (Settings, LinkedIn), so waiting LinkedIn jobs do not start until you "
                   "raise it")
 GLOBAL_CAP_REASON = "daily cap reached, resumes at midnight"
+GLOBAL_CAP_NIGHT = "daily cap reached since {since:%H:%M}, resumes at {at:%H:%M}"     # applying hours that run past midnight
 SIGNIN_REASON = "jobwatch's LinkedIn window is open for you to sign in"
 QUEUED_NOTE = "waiting for jobwatch's LinkedIn window"
 PRACTICE_REASON = "practice mode is on: LinkedIn jobs of Auto mode wait until it is off (LinkedIn applications have no practice run)"
-_COUNTED = ("FILLED", "SUBMITTED", "UNCONFIRMED")
-TIMEOUT_NOTE = "stopped: the LinkedIn job took longer than %d s (Settings, apply time limit); press Try again"
+TIMEOUT_NOTE = "stopped: the LinkedIn job took longer than %d s (Settings, apply time limit); jobwatch tries it again later"
 GRACE_S = 30.0          # after the time limit, how long a stopped job may take to end before it counts as hung
 WAIT_MARGIN_S = 60.0    # extra time on top of apply.linkedin.HUMAN_WAIT_S while a filled form waits for the person
 HANG_REASON = ("jobwatch's last LinkedIn window stopped answering; LinkedIn jobs start again once it has closed (usually a few "
@@ -58,8 +61,92 @@ HANG_REASON = ("jobwatch's last LinkedIn window stopped answering; LinkedIn jobs
 HANG_SIGNIN = ("jobwatch's last LinkedIn window stopped answering and may still be open. Wait until it closes (usually a few "
                "minutes; restarting jobwatch closes it), then press Sign in to LinkedIn again.")
 DUPLICATE_NOTE = "the same opening was already applied to or dismissed on another board (job %s)"
+SEARCH_REASON = "jobwatch's {label} window is searching {label} for your roles; {label} jobs start when it finishes"
+SEARCH_SIGNIN = ("jobwatch's {label} window is searching {label} for your roles right now. Wait until it finishes (at most 10 "
+                 "minutes), then press Sign in again.")
 _RESENDABLE = ("", "ERROR", "SKIPPED", "NO_BROWSER")
 _COMPANY_SUFFIX_RE = re.compile(r"\b(inc|incorporated|corp|corporation|co|company|ltd|limited|llc|llp|plc|pvt|private|gmbh)\b")
+STOPPING_SIGNIN = "jobwatch is stopping applying, so it opens no window now. Press Sign in again once it has started again."
+UNSENT_NOTE = "not sent: {why} before Submit, so jobwatch did not press it; it tries this job again later"
+UNSENT_WHY = {"cap": "the daily limit was reached", "hours": "the applying hours ended", "mode": "Auto mode was switched off",
+              "practice": "practice mode was switched on", "profile": "your profile could not be read"}
+# One Submit marker at a time in every signed-in lane and LinkedIn's: the daily cap is read again and the marker written under it.
+SUBMIT_LOCK = threading.Lock()
+
+
+class SubmitRefused(RuntimeError):
+    """on_record("submitting") when Submit is not allowed: runner._emit answers False and the flow must not press."""
+
+
+def submit_refusal(store) -> str:
+    """Read again at the Submit marker of a job Auto mode queued: "mode" (Auto mode is off now), "practice" (practice mode is
+    on), "hours" (the applying hours are closed), "profile" (it cannot be read), "" when it may be submitted. Never raises."""
+    eng = _engine()
+    try:
+        profile = eng.load_profile(strict=True) if eng.profile_exists() else eng.Profile()
+    except Exception:
+        return "profile"
+    try:
+        if eng.auto_mode(profile) != "auto":
+            return "mode"
+        if eng.practice_on(store):
+            return "practice"
+        return "hours" if eng.apply_window_text(store) else ""
+    except Exception:
+        return "hours"
+
+
+def pool_unmarked(store, exclude: Optional[int] = None) -> int:
+    """The apply queue's unattended jobs running now that have not reached their Submit marker: it counted them against the daily
+    cap when it took them and does not count them again, so the lanes count them on top of counts.cap_count (where every lane's
+    Submit marker is counted already). Raises what the store raises."""
+    from .applyqueue import UNATTENDED
+    eng = _engine()
+    ids = {int(w["job_id"]) for w in eng.APPLY.status()["workers"] if w.get("lane") == UNATTENDED and w.get("job_id") is not None}
+    return sum(1 for i in ids - {exclude} if not eng.submit_clicked(store, i))
+
+
+def global_cap_reason(store) -> str:
+    """The lanes' hold while the global daily cap is used up: GLOBAL_CAP_REASON, or GLOBAL_CAP_NIGHT when the cap day starts
+    at the applying hours' start (engine.cap_day_start). Never raises."""
+    try:
+        since = _engine().cap_day_start(store)
+    except Exception:
+        since = None
+    return GLOBAL_CAP_REASON if since is None else GLOBAL_CAP_NIGHT.format(since=since, at=since + timedelta(days=1))
+
+
+def cap_full(store, job_id: Optional[int] = None) -> bool:
+    """The global daily cap leaves no room for one more Submit: this cap day's applications plus pool_unmarked. True when it
+    cannot be counted (fails closed). At a Submit marker: call with SUBMIT_LOCK held and write the marker before releasing it."""
+    try:
+        running = pool_unmarked(store, job_id)
+    except Exception:
+        return True
+    return _engine().daily_cap_reached(store, running)
+
+
+def refuse_submit(store, job_id: int, auto: bool) -> str:
+    """At the Submit marker of a run that may submit: why it must not ("mode", "practice", "hours", "profile" for a job Auto mode
+    queued, "cap" for every job), "" when it may; then the UNCONFIRMED marker is written under SUBMIT_LOCK, so two lanes never
+    both take the cap's last place. Raises what the store raises when the marker cannot be written."""
+    why = submit_refusal(store) if auto else ""
+    if why:
+        return why
+    with SUBMIT_LOCK:
+        if cap_full(store, job_id):
+            return "cap"
+        store.set_application(job_id, "UNCONFIRMED", _aq().SUBMIT_CLICKED_NOTE)
+    return ""
+
+
+def unsent(store, job_id: int, why: str) -> str:
+    """A run refused at its Submit marker (refuse_submit) pressed nothing: back to waiting, and that run is not an attempt (the
+    db.STALE_QUEUED_NOTE row), then the plain reason. -> the note."""
+    note = UNSENT_NOTE.format(why=UNSENT_WHY.get(why, why))
+    store.set_application(job_id, "ERROR", _stale_note())
+    store.set_application(job_id, "ERROR", note)
+    return note
 
 
 def _engine():
@@ -70,6 +157,11 @@ def _engine():
 def _aq():
     from . import applyqueue
     return applyqueue
+
+
+def _sessions():
+    from . import sessions
+    return sessions
 
 
 def _stale_note() -> str:
@@ -84,21 +176,32 @@ def claims(store, job: Optional[Dict[str, Any]]) -> bool:
 
 
 def linkedin_today(store) -> int:
-    """LinkedIn jobs with any application row today (local date) that was filled, submitted or maybe submitted, whatever their
-    latest row says now (a job submitted and later re-run and skipped still counts; one job counts once)."""
-    today = datetime.now().strftime("%Y-%m-%d")
+    """LinkedIn jobs with an application row this cap day that the daily cap counts (counts.cap_day and engine.cap_statuses, as
+    every other site's count, sessions.today), whatever their latest row says now (a job submitted and later re-run and skipped
+    still counts; one job counts once)."""
     try:
+        from . import counts
+        eng = _engine()
+        statuses = eng.cap_statuses()
+        since = counts._iso(counts.cap_day(store))
         ids = [int(r["job_id"]) for r in store.latest_applications()
-               if r.get("source") == _li.SOURCE and str(r.get("time") or "") >= today]
-        return sum(1 for jid in ids if any(h.get("status") in _COUNTED and str(h.get("time") or "") >= today
-                                           for h in store.application_history(jid, 500)))
+               if r.get("source") == _li.SOURCE and str(r.get("time") or "") >= since]
+        return sum(1 for jid in ids if any(h.get("status") in statuses and str(h.get("time") or "") >= since
+                                           and not eng.is_practice(h) for h in store.application_history(jid, 500)))
     except Exception:
         return 0
 
 
 class LinkedInLane:
-    """Public API: submit, cancel, skip_waiting, live_ids, status, stop, wait_idle, sign_in, sleep, rng, runner, idle_exit_s,
-    poll_s."""
+    """Public API: submit, cancel, skip_waiting, live_ids, status, stop, wait_idle, sign_in, claim_search, release_search,
+    sleep, rng, runner, idle_exit_s, poll_s. sessionlane.SessionLane reuses the queue, the loop and the stop rules through key,
+    label, queued_note, thread_name, _auto_hold, _gap_range, _why_held and _do. A site search run (sessionlane.Lanes.search,
+    LinkedIn's too) borrows the window only while the lane is idle (claim_search); jobs wait for it and sign_in is refused."""
+
+    key = LANE_KEY
+    label = "LinkedIn"
+    queued_note = QUEUED_NOTE
+    thread_name = "jobwatch-apply-linkedin"
 
     def __init__(self):
         self._cond = threading.Condition()
@@ -122,6 +225,10 @@ class LinkedInLane:
         self.job_timeout_s: Optional[float] = None     # None: the apply queue's default (applyqueue.JOB_TIMEOUT_S)
         self.grace_s = GRACE_S
         self._abandoned: Optional[tuple] = None        # (job id, thread) of a run the watchdog gave up on
+        self._lost_search: Optional[threading.Thread] = None   # a search run the watchdog gave up on (lose_search)
+        self._search: Optional[threading.Thread] = None   # the thread a site search run has this lane's window for
+        self._search_stop = threading.Event()
+        self._search_loads: Dict[str, Any] = {"at": None}  # when the last search page loaded (sessionlane.search_run)
 
     def _gap_wait(self, seconds: float) -> None:
         """Wait out the gap; it ends early when applying stops or the job waiting it out is cancelled."""
@@ -143,12 +250,26 @@ class LinkedInLane:
             self._abandoned = None
         return None if self._abandoned is None else self._abandoned[0]
 
+    def _stuck_locked(self) -> bool:
+        """An abandoned job run or search run is still alive: it may still own the profile, so no window opens (the same rule
+        for both)."""
+        if self._lost_search is not None and not self._lost_search.is_alive():
+            self._lost_search = None
+        return self._hung_locked() is not None or self._lost_search is not None
+
+    def lose_search(self, thread: threading.Thread) -> None:
+        """The watchdog gave up on the search run in `thread` (sessionlane.Lanes): the lane holds while it is alive."""
+        with self._cond:
+            self._lost_search = thread
+            self._cond.notify_all()
+
     # ------------------------------------------------------------------------------------------------ public API
     def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui",
-               priority: bool = False) -> bool:
+               priority: bool = False, wide: bool = False) -> bool:
         """Queue one LinkedIn job (`priority`, a job you just answered: before the waiting ones); False when it is already here or
         its abandoned run is still alive, applying is stopping, the job is not interested, or it was already submitted or maybe
-        submitted (nothing is written then)."""
+        submitted (nothing is written then). `wide`: a job the site search found or Auto mode's candidate selection queued; its
+        fit check takes every fit tier (sessions.wide), the owner's own filters still hold."""
         job_id = int(job_id)
         if _aq()._rejected(store, job_id):
             return False
@@ -163,7 +284,7 @@ class LinkedInLane:
             self._ids.add(job_id)           # reserved: a second submit of the job is refused from here
             self._idle.clear()
         try:                                # QUEUED before the thread can see the job, so it never overwrites its outcome
-            store.set_application(job_id, "QUEUED", QUEUED_NOTE)
+            store.set_application(job_id, "QUEUED", self.queued_note)
         except Exception:
             pass
         with self._cond:
@@ -171,10 +292,10 @@ class LinkedInLane:
             if refused:
                 self._done_locked(job_id)
             else:
-                item = (store, job_id, bool(auto_submit), list(extra_rules or []), origin)
+                item = (store, job_id, bool(auto_submit), list(extra_rules or []), origin, bool(wide))
                 self._queue.insert(0, item) if priority else self._queue.append(item)
                 if self._thread is None or not self._thread.is_alive():
-                    self._thread = threading.Thread(target=self._loop, name="jobwatch-apply-linkedin", daemon=True)
+                    self._thread = threading.Thread(target=self._loop, name=self.thread_name, daemon=True)
                     self._thread.start()
                 self._cond.notify_all()
         if refused:
@@ -227,22 +348,51 @@ class LinkedInLane:
         with self._cond:
             slot = dict(self._slot) if self._slot else None
             return {"running": 1 if slot else 0, "queued": max(0, len(self._ids) - (1 if slot else 0)), "worker": slot,
-                    "hold": self._hold, "signing_in": self._signin is not None and self._signin.is_alive()}
+                    "hold": self._hold, "signing_in": self._signin is not None and self._signin.is_alive(),
+                    "searching": self._search is not None}
 
     def wait_idle(self, timeout: float = 60.0) -> bool:
         return self._idle.wait(timeout)
 
+    def claim_search(self, thread: threading.Thread) -> str:
+        """Give this lane's window to one site search run by `thread` (sessionlane.Lanes.search). "" when it may run, else why
+        not: "stopping", "hung" (an abandoned run is alive), "signin" (the sign-in window is open), "searching" (another run),
+        "busy" (a job waits or runs). While a search holds the window no job starts and sign_in is refused."""
+        with self._cond:
+            if self._stop.is_set():
+                return "stopping"
+            if self._stuck_locked():
+                return "hung"
+            if self._signin is not None and self._signin.is_alive():
+                return "signin"
+            if self._search is not None:
+                return "searching"
+            if self._ids or self._slot is not None:
+                return "busy"
+            self._search, self._search_stop = thread, threading.Event()
+            return ""
+
+    def release_search(self, thread: threading.Thread) -> None:
+        with self._cond:
+            if self._search is thread:
+                self._search = None
+            self._cond.notify_all()
+
     def begin_stop(self) -> None:
-        """Start stopping at once (no wait): no new job starts, the running one and the gap are told to end."""
+        """Start stopping at once (no wait): no new job starts, the running one, the gap and a search run are told to end."""
         self._stop.set()
+        self._search_stop.set()
         with self._cond:
             for ev in self._stops.values():
                 ev.set()
             self._cond.notify_all()
 
     def stop(self, timeout: float = 30.0) -> bool:
-        """Drop waiting jobs (recorded as ERROR so they can be started again), let the running one end, wait for the thread."""
+        """Drop waiting jobs (recorded as ERROR so they can be started again), let the running one and a search run end, wait
+        for their threads."""
         self._stop.set()
+        self._search_stop.set()
+        end = time.monotonic() + max(0.0, float(timeout))
         with self._cond:
             dropped, self._queue = list(self._queue), []
             for it in dropped:
@@ -250,15 +400,16 @@ class LinkedInLane:
             for ev in self._stops.values():
                 ev.set()
             self._cond.notify_all()
-            t = self._thread
+            t, s = self._thread, self._search
         for store, job_id, *_ in dropped:
             try:
                 store.set_application(job_id, "ERROR", _stale_note())
             except Exception:
                 pass
-        if t is not None and t.is_alive() and t is not threading.current_thread():
-            t.join(max(0.0, float(timeout)))
-        ok = t is None or not t.is_alive()
+        for th in (t, s):
+            if th is not None and th.is_alive() and th is not threading.current_thread():
+                th.join(max(0.0, end - time.monotonic()))
+        ok = (t is None or not t.is_alive()) and (s is None or not s.is_alive())
         self._stop.clear()
         return ok
 
@@ -268,13 +419,17 @@ class LinkedInLane:
         if _engine().browser_missing():
             return "No browser is installed for jobwatch yet: install Playwright first (see Dashboard)."
         with self._cond:
-            if self._hung_locked() is not None:
+            if self._stop.is_set():
+                return STOPPING_SIGNIN
+            if self._stuck_locked():
                 return HANG_SIGNIN
             if self._running_locked():
                 return ("jobwatch's LinkedIn window is busy with an application right now. Wait until it finishes, then press "
                         "Sign in to LinkedIn again.")
             if self._signin is not None and self._signin.is_alive():
                 return "jobwatch's LinkedIn window is already open. Sign in there, then close it."
+            if self._search is not None:
+                return SEARCH_SIGNIN.format(label=self.label)
             t = threading.Thread(target=self._sign_in, args=(store,), name="jobwatch-linkedin-signin", daemon=True)
             self._signin = t
             t.start()
@@ -299,10 +454,22 @@ class LinkedInLane:
             with self._cond:
                 self._cond.notify_all()
 
+    def _auto_hold(self, store) -> str:
+        return auto_hold(store)
+
+    def _enter_run(self) -> str:
+        """A job may open its window now ("") or why not (sessionlane bounds how many sites apply at once)."""
+        return ""
+
+    def _leave_run(self) -> None:
+        return None
+
+    def _gap_range(self, store) -> tuple:
+        return GAP_S
+
     def _why_held(self, store) -> str:
-        eng = _engine()
         with self._cond:
-            if self._hung_locked() is not None:
+            if self._stuck_locked():
                 return HANG_REASON
         until = _li.paused_until(store)
         if until > time.time():
@@ -310,13 +477,15 @@ class LinkedInLane:
         with self._cond:
             if self._signin is not None and self._signin.is_alive():
                 return SIGNIN_REASON
+            if self._search is not None:
+                return SEARCH_REASON.format(label=self.label)
         cap = _li.max_per_day(store)
         if cap <= 0:
             return CAP_OFF_REASON
         if linkedin_today(store) >= cap:
             return CAP_REASON
-        if eng.daily_cap_reached(store):
-            return GLOBAL_CAP_REASON
+        if cap_full(store):
+            return global_cap_reason(store)
         return ""
 
     def _take(self):
@@ -336,7 +505,7 @@ class LinkedInLane:
                 waiting = list(self._queue)
             why, item = self._why_held(head[0]), head
             if not why:
-                auto_why = auto_hold(head[0]) if any(_automatic(it) for it in waiting) else ""
+                auto_why = self._auto_hold(head[0]) if any(_automatic(it) for it in waiting) else ""
                 item = next((it for it in waiting if not (auto_why and _automatic(it))), None)
                 why = "" if item is not None else auto_why
             with self._cond:
@@ -349,10 +518,10 @@ class LinkedInLane:
                     continue
                 if not any(it is item for it in self._queue):
                     continue
-                if self._signin is not None and self._signin.is_alive():    # opened since _why_held looked
+                if (self._signin is not None and self._signin.is_alive()) or self._search is not None:    # since _why_held
                     continue
                 self._queue = [it for it in self._queue if it is not item]
-                slot = {"lane": LANE_KEY, "worker": 0, "job_id": item[1], "label": "", "since": time.time(), "detail": "starting",
+                slot = {"lane": self.key, "worker": 0, "job_id": item[1], "label": "", "since": time.time(), "detail": "starting",
                         "phase": "gap"}
                 self._slot = slot
                 self._stops[item[1]] = threading.Event()
@@ -371,13 +540,13 @@ class LinkedInLane:
             if got is None:
                 return
             item, slot = got
-            store, job_id, auto_submit, rules, origin = item
+            store, job_id, auto_submit, rules, origin, wide = item
             submitted, again = False, ""
             try:
                 wait = self._next_at - time.time()
                 if wait > 0:
                     with self._cond:
-                        slot["detail"] = f"pausing {int(round(wait))} s between LinkedIn applications"
+                        slot["detail"] = f"pausing {int(round(wait))} s between {self.label} applications"
                         slot["resume_at"] = time.time() + wait
                     self.sleep(wait)
                     with self._cond:
@@ -389,7 +558,8 @@ class LinkedInLane:
                     continue
                 if self._stops[job_id].is_set():
                     continue
-                again = self._why_held(store) or (auto_hold(store) if _automatic(item) else "")   # changed during the gap
+                again = self._why_held(store) or (self._auto_hold(store) if _automatic(item) else "")   # changed during the gap
+                again = again or self._enter_run()
                 if not again:
                     with self._cond:
                         if self._signin is not None and self._signin.is_alive():
@@ -398,13 +568,15 @@ class LinkedInLane:
                             slot["phase"] = "running"   # from here sign_in is refused until the job ends
                 if again:
                     continue
-                submitted = self._do(store, job_id, auto_submit, rules, origin, slot, self._stops[job_id])
+                submitted = self._do(store, job_id, auto_submit, rules, origin, slot, self._stops[job_id], wide)
             except Exception as e:
                 _aq()._record_error(store, job_id, e)
             finally:
+                self._leave_run()
+                gap = self._gap_range(store) if submitted else None
                 with self._cond:
-                    if submitted:
-                        lo, hi = GAP_S
+                    if gap:
+                        lo, hi = gap
                         self._next_at = time.time() + self.rng.uniform(lo, hi)
                     self._stops.pop(job_id, None)
                     self._slot = None
@@ -416,7 +588,8 @@ class LinkedInLane:
                     self._cond.notify_all()
 
     # ------------------------------------------------------------------------------------------------- one job
-    def _do(self, store, job_id: int, auto_submit: bool, extra_rules, origin: str, slot: dict, stop: threading.Event) -> bool:
+    def _do(self, store, job_id: int, auto_submit: bool, extra_rules, origin: str, slot: dict, stop: threading.Event,
+            wide: bool = False) -> bool:
         """One job; True when Submit was really clicked (the gap applies after it)."""
         aq, eng = _aq(), _engine()
         job = store.get_job(job_id)
@@ -446,6 +619,7 @@ class LinkedInLane:
         limit = aq._job_timeout(store, aq.JOB_TIMEOUT_S if self.job_timeout_s is None else self.job_timeout_s)
         deadline = {"at": time.monotonic() + limit}
         run = {"abandoned": False}      # set by _hung: from then on this run writes nothing but a late Submit click
+        refused: Dict[str, str] = {}
 
         def on_record(kind, data):
             if run["abandoned"] and kind != "submitting":
@@ -456,6 +630,13 @@ class LinkedInLane:
                 return
             if kind == "waiting":       # only the person is awaited now: the time limit makes room for them
                 deadline["at"] = max(deadline["at"], time.monotonic() + _li.HUMAN_WAIT_S + WAIT_MARGIN_S)
+                return
+            if kind == "submitting" and submit:     # the cap, and for Auto mode's job its mode and hours, read again
+                why = refuse_submit(store, job_id, auto)
+                if why:
+                    refused["why"] = why
+                    raise SubmitRefused(UNSENT_WHY.get(why, why))
+                proof[kind] = data
                 return
             proof[kind] = data
             if kind == "submitting":
@@ -478,7 +659,7 @@ class LinkedInLane:
             if run["abandoned"]:
                 return "ERROR", "stopped: the LinkedIn window stopped answering"
             set_detail("reading the LinkedIn job and checking that it still fits")
-            v = self._check(store, job_id, details, text, answers, profile, auto)
+            v = self._check(store, job_id, details, text, answers, profile, auto, wide)
             if v is None:
                 return None
             held["yes"] = True
@@ -520,7 +701,13 @@ class LinkedInLane:
         if result.pause:
             _li.pause(store, time.time())
             store.log_event("warn", "LinkedIn showed a security check: LinkedIn applying is paused for %d hours" % (_li.PAUSE_S // 3600))
+        if status == "NEEDS_HUMAN" and note == _li.SIGNED_OUT_NOTE:
+            _sessions().note_signed_out(store, LANE_KEY, len(self.live_ids()))
         if held:
+            return False
+        if refused and "submitting" not in proof:
+            if not aq._rejected(store, job_id):
+                store.log_event("info", f"LinkedIn job {job_id}: {unsent(store, job_id, refused['why'])}"[:300])
             return False
         job = store.get_job(job_id) or job
         if result.external:
@@ -568,11 +755,11 @@ class LinkedInLane:
         return clicked
 
     def _check(self, store, job_id: int, details: Dict[str, str], text: str, answers: dict, profile,
-               auto: bool = True) -> Optional[tuple]:
+               auto: bool = True, wide: bool = False) -> Optional[tuple]:
         """Store what the page says about the job and score it again, then: still open, and for a job jobwatch queued itself
-        (`auto`) the queueing rules too: a fit in the profile's scope (guards.recheck), the company rules, not the same opening
-        applied to elsewhere. (status, note) when it must not be applied to (already recorded), else None. `text` is the job's
-        top card (never its description)."""
+        (`auto`) the queueing rules too: a fit in the profile's scope (guards.recheck; `wide`: every fit tier, sessions.wide),
+        the company rules, not the same opening applied to elsewhere. (status, note) when it must not be applied to (already
+        recorded), else None. `text` is the job's top card (never its description)."""
         eng, aq = _engine(), _aq()
         try:
             store.set_job_details(job_id, title=details.get("title", ""), company=details.get("company", ""),
@@ -587,7 +774,8 @@ class LinkedInLane:
         if _li.is_closed(text):
             v = _guards.Verdict(False, _guards.POSTING_CLOSED, _li.CLOSED_NOTE)
             return aq._block(store, job_id, row, v)
-        v = _guards.recheck(row, profile, answers, eng.clock(), store=store, auto=auto, page_text=text or " ")
+        v = _guards.recheck(row, _sessions().wide(profile) if wide else profile, answers, eng.clock(), store=store, auto=auto,
+                            page_text=text or " ")
         if not v.ok:
             return aq._block(store, job_id, row, v)
         if not auto:
@@ -616,12 +804,13 @@ class LinkedInLane:
         except Exception:
             pass
         found = []
+        site = self.label
         try:
             found = list(eng.sources().resolve_lead(there) or [])
         except Exception as e:
-            store.log_event("warn", f"could not read the employer's posting behind a LinkedIn job: {type(e).__name__}")
+            store.log_event("warn", f"could not read the employer's posting behind a {site} job: {type(e).__name__}")
         if not found:
-            note = (f"LinkedIn sends this job to the employer's own form, which jobwatch could not read just now: open {there} "
+            note = (f"{site} sends this job to the employer's own form, which jobwatch could not read just now: open {there} "
                     "and apply there, or add that link under Add leads")
             store.set_application(job_id, "NEEDS_HUMAN", note)
             aq._notify_outcome(job, job_id, "NEEDS_HUMAN", note)
@@ -630,7 +819,7 @@ class LinkedInLane:
         j.apply_url = j.apply_url or there
         board = str(j.source or "the employer's board").capitalize()
         if not _same_opening(job, j):
-            note = (f"LinkedIn's Apply button leads to {there}, which does not look like the same job ({j.company}: {j.title}); "
+            note = (f"{site}'s Apply button leads to {there}, which does not look like the same job ({j.company}: {j.title}); "
                     "open it and apply there yourself if it is")
             store.set_application(job_id, "NEEDS_HUMAN", note)
             aq._notify_outcome(job, job_id, "NEEDS_HUMAN", note)
@@ -673,9 +862,9 @@ class LinkedInLane:
             pass
         if stopped is not None and stopped():      # cancelled, not interested or switched off while the posting was read
             return
-        store.set_application(job_id, "SKIPPED", f"LinkedIn sends this job to the employer's own form: jobwatch added it as job "
+        store.set_application(job_id, "SKIPPED", f"{site} sends this job to the employer's own form: jobwatch added it as job "
                                                  f"{vid} and applies there")
-        aq._event(store, vid, "queued", "added from a LinkedIn job whose Apply button leads here")
+        aq._event(store, vid, "queued", f"added from a {site} job whose Apply button leads here")
         mode = eng.auto_mode(profile)
         if origin == "auto" and mode == "off":
             return
@@ -777,9 +966,10 @@ LANE = LinkedInLane()
 
 
 # ------------------------------------------------------------------------------------------------------ pasted links
-def add_link(store, profile, lead: str) -> dict:
+def add_link(store, profile, lead: str, wide: bool = False) -> dict:
     """One pasted LinkedIn lead -> the add_leads result dict. A job link is stored as a LinkedIn job (canonical address, title and
-    company from the link until the page is read) and, while applying is on, queued in this lane. Nothing is fetched here."""
+    company from the link until the page is read) and, while applying is on, queued in this lane. Nothing is fetched here.
+    `wide`: a link the site search found (LinkedInLane.submit's wide)."""
     eng = _engine()
     r = {"lead": lead, "status": "off_limits", "site": "LinkedIn", "message": "", "jobs": []}
     link = _li.parse_job_link(lead)
@@ -810,7 +1000,7 @@ def add_link(store, profile, lead: str) -> dict:
                         "profile to apply.")
     elif row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") in ("SUBMITTED", "UNCONFIRMED"):
         r["message"] = "This LinkedIn job is already in your jobs."
-    elif LANE.submit(store, int(row["id"]), auto_submit=mode == "auto", origin="auto"):
+    elif LANE.submit(store, int(row["id"]), auto_submit=mode == "auto", origin="auto", wide=wide):
         r["message"] = ("Added the LinkedIn job. jobwatch opens it in its own LinkedIn window, reads it, and applies if it is a "
                         "job you apply to automatically.")
     else:

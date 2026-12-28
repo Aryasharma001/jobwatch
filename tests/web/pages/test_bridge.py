@@ -188,7 +188,7 @@ class SendToExtension(BridgeBase):
         pair(self.store)
         jid = self.linkedin_job()
         body = self.get("/needs-you")[2]
-        self.assertIn("jobwatch never automates LinkedIn", body)
+        self.assertIn("The browser extension never takes LinkedIn jobs", body)
         self.assertNotIn('action="/job/%d/extension"' % jid, body)
         self.post("/job/%d/extension" % jid)
         self.assertEqual(self.app._flash[1], "warn")

@@ -1,4 +1,5 @@
-"""One module per area (dashboard, jobs, needs, applications, companies, profile, settings, onboarding, search): HTTP in, HTTP out.
+"""One module per area (dashboard, jobs, needs, applications, companies, profile, settings, onboarding, search, sessions): HTTP
+in, HTTP out.
 
 An area module exposes `ROUTES: list[(method, pattern, fn(app, req, *groups))]`; `register` adds them before App._routes (the
 JSON/SSE API, static files and the dev gallery). Handlers build a view-model from `app` (store, engine,
@@ -10,7 +11,7 @@ import importlib
 from typing import Any
 
 AREAS = ("dashboard", "jobs", "needs", "applications", "companies", "profile", "settings", "onboarding", "search", "ext",
-         "overnight")
+         "overnight", "sessions")
 
 
 def register(app: Any) -> None:

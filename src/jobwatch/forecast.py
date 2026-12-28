@@ -167,6 +167,68 @@ def _ready(store, profile, mode: str, begin: datetime) -> Dict[str, Any]:
     return out
 
 
+def _signed_in(store, profile, mode: str, seconds: float, run_s: float, now: datetime) -> Dict[str, Any]:
+    """The signed-in sites' lanes in the window (Auto mode only; docs/SESSIONS.md): per site that is on, the jobs Auto mode's
+    candidate selection would queue there (engine.session_candidates, the same rules and order), what waits or runs in its
+    lane, its own daily limit (sessions.cap minus sessions.today, the cap day's count), whether it is paused or signed out, and
+    how many can go out there: at most its limit's rest, its jobs, and what one window fits in the time (one job at a time
+    with the pacing gap; LinkedIn's lane its own gap); every site but LinkedIn shares sessionlane.SITES_AT_ONCE windows.
+    {"sites": [...], "ready", "in_flight", "expected"}. Writes nothing; never raises (nothing counted then)."""
+    out: Dict[str, Any] = {"sites": [], "ready": 0, "in_flight": 0, "expected": 0}
+    if mode != "auto":
+        return out
+    try:
+        from . import linkedinlane, sessionlane, sessions
+        keys = set(sessions.on_keys(store))
+        if not keys:
+            return out
+        pacer, ready = engine._Pacer(store), {}
+        for key, row in engine.session_candidates(store, profile, keys, pacer):
+            pacer.take(row)
+            ready[key] = ready.get(key, 0) + 1
+        pacing = engine._pacing(store)
+        gap = (pacing["apply_gap_min"] + pacing["apply_gap_max"]) / 2.0
+        epoch = now.timestamp()
+        shared = 0
+        for key in sorted(keys, key=lambda k: (k not in sessions.SITES, sessions.label_of(k).lower())):
+            d = sessions.get(store, key)
+            li = key == linkedinlane.LANE_KEY
+            lane = len(linkedinlane.LANE.live_ids()) if li else sessionlane.LANES.load(key)
+            cap, done = int(d["cap"]), sessions.today(store, key)
+            left = max(0, cap - done)
+            fits = int(seconds // max(1.0, run_s + (sum(linkedinlane.GAP_S) / 2.0 if li else gap)))
+            paused = d["paused_until"] > epoch
+            out_now = sessions._out(d)
+            n = 0 if paused or out_now else min(left, ready.get(key, 0) + lane, fits)
+            out["sites"].append({"key": key, "label": sessions.label_of(key), "ready": ready.get(key, 0), "in_flight": lane,
+                                 "cap": cap, "left": left, "paused_until": d["paused_until"] if paused else 0,
+                                 "signed_out": out_now, "fits": fits, "expected": n})
+            out["ready"] += ready.get(key, 0)
+            out["in_flight"] += lane
+            if li:
+                out["expected"] += n
+            else:
+                shared += n
+        per_window = max([s["fits"] for s in out["sites"] if s["key"] != linkedinlane.LANE_KEY] or [0])
+        out["expected"] += min(shared, sessionlane.SITES_AT_ONCE * per_window)
+    except Exception:
+        return {"sites": [], "ready": 0, "in_flight": 0, "expected": 0}
+    return out
+
+
+def _signed_in_sentence(site: Dict[str, Any], when: str) -> str:
+    label = site["label"]
+    if site["paused_until"]:
+        return (f"{label} showed a security check: nothing goes out there until "
+                f"{datetime.fromtimestamp(site['paused_until']):%H:%M}.")
+    if site["signed_out"]:
+        return (f"jobwatch's {label} window is signed out: nothing goes out there until you sign in again (Settings, "
+                "Signed-in sites).")
+    lane = f" and {site['in_flight']} waiting or running" if site["in_flight"] else ""
+    return (f"{label}, where jobwatch applies in your signed-in session: {_plural(site['ready'], 'job')} ready{lane}; its own "
+            f"daily limit leaves {site['left']} of {site['cap']}, so up to {site['expected']} can go out there {when}.")
+
+
 def _parallel(workers: int, rows: List[dict]) -> int:
     """Applications that can run at once: the workers, but at most VENDOR_LIMIT per application site."""
     if not rows:
@@ -187,7 +249,9 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
      "suppressed", "paused"}, "companies" (distinct companies among the ready jobs), "cap": {"limit", "left"} ("left" None in
      practice mode, which sends nothing), "throughput": {"workers", "parallel", "run_seconds", "measured", "gap_seconds",
      "ceiling"}, "expected", "binding" ("off" | "review" | "cap" | "hours" | "cooldown" | "ready"), "limit_text", "headline",
-     "sentences" (plain sentences, one per figure above)}. Also: "retries" (jobs tried before that may run again: ERROR or
+     "sentences" (plain sentences, one per figure above)}, "signed_in" (_signed_in: the signed-in sites' lanes, whose
+    "expected" is part of "expected" and of the jobs the share is taken of, and one sentence per site). Also: "retries" (jobs
+    tried before that may run again: ERROR or
     NO_BROWSER with tries left; "ready" counts only jobs never tried, READY in counts.py, and eligible = ready + retries +
     in_flight), "fillable_share" (fillable_share's share, None: not measured yet), "share_attempts", "expected_by_itself" and
     "expected_need_you" (by_itself: about how many of the tries will go out by themselves and how many will stop and need you;
@@ -223,9 +287,14 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
     by_company = eligible if cooldown_days <= 0 else min(eligible, companies + in_flight)
     limits.append((by_company, "cooldown" if cooldown_days > 0 and (found["cooldown"] or by_company < eligible) else "ready"))
     expected, binding = min(limits, key=lambda x: (x[0], ("cap", "hours", "cooldown", "ready").index(x[1])))
+    signed = _signed_in(store, profile, mode, win["seconds"], run_s, now_dt)
+    if signed["expected"]:
+        expected += signed["expected"]
+        if cap_left is not None and expected >= cap_left:
+            expected, binding = cap_left, "cap"
     measured_share = fillable_share(store, now_dt)
     share = measured_share["share"]
-    n_self, n_need = by_itself(min(ceiling, by_company), cap_left, share)
+    n_self, n_need = by_itself(min(ceiling, by_company) + signed["expected"], cap_left, share)
     if mode == "off":
         expected, binding = 0, "off"
     elif mode == "review":
@@ -243,8 +312,9 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
         "hours": "the applying hours",
         "cooldown": (f"one application per company every {_plural(cooldown_days, 'day')}, and "
                      f"{_plural(by_company, 'company has', 'companies have')} a job ready"),
-        "ready": (f"only {_plural(eligible, 'job is', 'jobs are')} ready" if eligible == fresh else
-                  f"only {_plural(eligible, 'job')} can be tried"),
+        "ready": (f"only {_plural(eligible + signed['ready'] + signed['in_flight'], 'job is', 'jobs are')} ready"
+                  if eligible == fresh else
+                  f"only {_plural(eligible + signed['ready'] + signed['in_flight'], 'job')} can be tried"),
     }[binding]
     if binding == "off":
         headline = "Applying is off, so jobwatch applies to nothing by itself tonight."
@@ -276,6 +346,8 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
                          f"{_plural(cooldown_days, 'day')}).")
     if found["paused"]:
         sentences.append(f"{_plural(found['paused'], 'job')} wait because their application site keeps failing and is paused.")
+    sentences += [_signed_in_sentence(site, when) for site in signed["sites"]
+                  if site["ready"] or site["in_flight"] or site["paused_until"] or site["signed_out"]]
     sentences.append("Practice mode sends nothing, so the daily limit is not used." if cap_left is None else
                      f"The daily limit leaves {cap_left} of {cap} applications for this window.")
     sentences.append(f"The applying hours give {span} {when}." if not win["all_day"] else
@@ -307,7 +379,8 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
             "cap": {"limit": cap, "left": cap_left},
             "throughput": {"workers": workers, "parallel": parallel, "run_seconds": round(run_s, 1), "measured": measured,
                            "gap_seconds": gap_s, "ceiling": ceiling},
-            "expected": int(expected), "binding": binding, "limit_text": limit_text, "headline": headline, "sentences": sentences}
+            "expected": int(expected), "binding": binding, "limit_text": limit_text, "headline": headline, "sentences": sentences,
+            "signed_in": signed}
 
 
 def _category(label: str, options) -> str:

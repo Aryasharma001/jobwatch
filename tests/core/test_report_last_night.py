@@ -35,7 +35,7 @@ class Period(unittest.TestCase):
         self.assertEqual(report.period_for_night(now, 0, 0), (now - timedelta(hours=24), now))
 
 
-class LastNight(unittest.TestCase):
+class NightBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -63,6 +63,8 @@ class LastNight(unittest.TestCase):
         at = (NIGHT + timedelta(minutes=minutes)).isoformat(timespec="seconds")
         self.s._conn.execute("UPDATE events SET time=? WHERE id=(SELECT MAX(id) FROM events)", (at,))
 
+
+class LastNight(NightBase):
     def seed(self):
         for m in (30, 60, 90):
             self.job([("QUEUED", "", m - 5), ("SUBMITTED", "auto-submitted", m)])
@@ -180,6 +182,158 @@ class LastNight(unittest.TestCase):
         self.job([("SUBMITTED", "auto-submitted", 30)])
         self.assertEqual(report.last_night(self.s, NIGHT.isoformat())["submitted"], 1)
         self.assertEqual(report.last_night(self.s, NIGHT + timedelta(hours=1), None)["submitted"], 0)
+
+
+class SignedInSites(NightBase):
+    """The signed-in sites' events and notes (docs/SESSIONS.md), with the texts the lane and the core write."""
+
+    def at(self, minutes):
+        at = (NIGHT + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        self.s._conn.execute("UPDATE events SET time=? WHERE id=(SELECT MAX(id) FROM events)", (at,))
+
+    def site_job(self, rows, host="careers-initech.icims.com"):
+        self.n += 1
+        (jid,) = self.s.upsert_jobs([Job(source="site", company=f"Firm {self.n}", token="host:" + host, id=str(self.n),
+                                         title="Software Engineer", url=f"https://{host}/jobs/{self.n}/job")],
+                                    [Fit(tier="strong", score=80)])
+        for status, note, minutes in rows:
+            self.s.set_application(jid, status, note)
+            at = (NIGHT + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+            self.s._conn.execute("UPDATE applications SET time=? WHERE id=(SELECT MAX(id) FROM applications)", (at,))
+        return jid
+
+    def sign_in_check(self, site, answer, minutes):
+        """The lane's own check after a sign-in (SessionLane._sign_in) with a fake checker: no window opens."""
+        from types import SimpleNamespace
+        from jobwatch import sessionlane, sessions
+        sessions.accept(self.s, site)
+        mgr = SimpleNamespace(checker=lambda *a: answer, signer=None, opener=None)
+        sessionlane.SessionLane(site, mgr)._sign_in(self.s, "")
+        self.at(minutes)
+
+    def test_every_event_of_the_signed_in_sites_has_its_kind(self):
+        from jobwatch import notify, sessionlane, sessions
+        from jobwatch.apply import siteflows, sitesearch
+        hours = sessions.PAUSE_S // 3600
+        self.event("info", sessionlane._search_text("instahyre", "Instahyre", 14, 6, ""), 10)
+        self.event("info", sessionlane._search_text("linkedin", "LinkedIn", 7, 7, ""), 12)
+        self.event("info", sessionlane._search_text("glassdoor", "Glassdoor", 0, 0, "challenge"), 64)
+        self.event("warn", sessionlane.SEARCH_CHALLENGE_NOTE.format(label="Glassdoor"), 65)
+        self.event("warn", f"Glassdoor showed a security check: applying on Glassdoor is paused for {hours} hours", 66)
+        self.event("warn", f"LinkedIn showed a security check: LinkedIn applying is paused for {hours} hours", 67)
+        self.event("warn", sessionlane.SEARCH_SIGNED_OUT_NOTE.format(label="Wellfound"), 70)
+        self.event("warn", sitesearch.LAYOUT_NOTE.format(label="Naukri"), 80)
+        self.event("warn", "the Naukri search stopped: TimeoutError: page did not load", 81)
+        jid = self.site_job([("ERROR", "not started: jobwatch was closed or restarted", 90)])
+        host = "careers-initech.icims.com"
+        self.event("warn", f"{host} job {jid}: " + siteflows.OFFLINE_NOTE.format(host=host), 90)
+        with mock.patch.object(notify, "notify", return_value={}):
+            sessions.alert(self.s, "wellfound", 2, again=True)
+        self.at(71)
+        self.sign_in_check("instahyre", "signed_in", 5)
+        self.sign_in_check("cutshort", "signed_out", 6)
+        self.sign_in_check("naukri", "challenge", 7)
+        r = report.last_night(self.s, NIGHT, MORNING)
+        self.assertEqual(r["event_counts"], {"search": 3, "site_check": 4, "signed_out": 2, "layout": 1, "search_stopped": 1,
+                                             "offline": 1, "asked": 1, "signed_in": 1})
+        self.assertEqual(r["site_events"]["site_check"], [("Glassdoor", 2), ("LinkedIn", 1), ("Naukri", 1)])
+        self.assertEqual(r["site_events"]["signed_out"], [("Cutshort", 1), ("Wellfound", 1)])
+        self.assertEqual(r["site_events"]["search"], [("Glassdoor", 1), ("Instahyre", 1), ("LinkedIn", 1)])
+        self.assertEqual(r["site_events"]["asked"], [("Wellfound", 1)])
+        self.assertEqual(r["events"]["signed_in"][0]["text"], "jobwatch's Instahyre window is signed in: Instahyre jobs can start")
+        h = r["headlines"]
+        self.assertIn("Paused after a security check: Glassdoor (2 times), LinkedIn (1 time), Naukri (1 time). Open the site "
+                      "yourself to clear it.", h)
+        self.assertIn("jobwatch's window was not signed in on: Cutshort (1 time), Wellfound (1 time). Sign in again under "
+                      "Settings, Signed-in sites.", h)
+        self.assertIn("Asked you to sign in: Wellfound (1 time).", h)
+        self.assertIn("Searched: Glassdoor (1 time), Instahyre (1 time), LinkedIn (1 time).", h)
+
+    def test_the_lanes_later_events_have_their_kinds_too(self):
+        from jobwatch import linkedinlane, notify, sessionlane, sessions
+        jid = self.job([("ERROR", "not started: jobwatch was closed or restarted", 30)], source="instahyre")
+        note = linkedinlane.UNSENT_NOTE.format(why=linkedinlane.UNSENT_WHY["cap"])
+        self.event("info", f"Instahyre job {jid}: {note}", 31)
+        self.event("warn", sessionlane.SEARCH_HUNG_NOTE.format(label="Naukri"), 40)
+        self.event("warn", "a Glassdoor search page stopped answering: jobwatch closed its window", 41)
+        self.event("warn", "Wellfound job 7: the window stopped answering; Wellfound jobs wait until it closes", 42)
+        self.event("info", "jobwatch's first application on careers-initech.icims.com by itself: it checks how this one ends "
+                           "before it sends another there", 50)
+        self.event("info", "2 job(s) that waited for you to sign in or to clear a security check went back to jobwatch's "
+                           "signed-in windows", 60)
+        with mock.patch.object(notify, "notify", return_value={}):
+            sessions.invite(self.s, "naukri")
+            self.at(70)
+            sessions.alert_family(self.s, "Workday", [("host:acme.wd5.myworkdayjobs.com", 3)])
+            self.at(71)
+        r = report.last_night(self.s, NIGHT, MORNING)
+        self.assertEqual(r["event_counts"], {"unsent": 1, "search_stopped": 2, "hung": 1, "probe": 1, "resumed": 1,
+                                             "asked": 2})
+        self.assertEqual(r["site_events"]["asked"], [("Naukri", 1), ("acme.wd5.myworkdayjobs.com", 1)])
+        self.assertTrue(r["events"]["probe"][0]["text"].startswith("jobwatch's first application on careers-initech"))
+
+    def test_a_run_stopped_at_its_submit_marker_is_not_a_failure(self):
+        from jobwatch import linkedinlane
+        note = linkedinlane.UNSENT_NOTE.format(why=linkedinlane.UNSENT_WHY["cap"])
+        self.job([("ERROR", "not started: jobwatch was closed or restarted", 30), ("ERROR", note, 30)], source="instahyre")
+        self.job([("ERROR", "could not read the form: KeyError", 40)], source="lever")
+        r = report.last_night(self.s, NIGHT, MORNING)
+        self.assertEqual((r["errors"]["total"], r["errors"]["failed"]), (2, 1))
+        self.assertEqual(r["unsent"], {"total": 1, "by_reason": [("the daily limit was reached", 1)]})
+        self.assertEqual({v["vendor"]: (v["errors"], v["unsent"]) for v in r["vendors"]}, {"instahyre": (0, 1), "lever": (1, 0)})
+        self.assertIn("1 job was stopped before Submit and not sent (the daily limit was reached): no attempt was spent; "
+                      "jobwatch tries again later.", r["headlines"])
+        self.assertIn("1 application failed, 1 of them on lever.", r["headlines"])
+
+    def test_an_offline_site_is_not_a_failure_and_is_named_by_its_host(self):
+        from jobwatch.apply import siteflows
+        from jobwatch.db import STALE_QUEUED_NOTE
+        host = "careers-initech.icims.com"
+        jid = self.site_job([("QUEUED", "", 20), ("ERROR", STALE_QUEUED_NOTE, 21)])
+        self.event("warn", f"{host} job {jid}: " + siteflows.OFFLINE_NOTE.format(host=host), 21)
+        self.site_job([("ERROR", siteflows.OFFLINE_NOTE.format(host="acme.wd5.myworkdayjobs.com"), 30)],
+                      host="acme.wd5.myworkdayjobs.com")
+        released = self.job([("ERROR", STALE_QUEUED_NOTE, 40)])          # a restart, no offline event: a real failure
+        r = report.last_night(self.s, NIGHT, MORNING)
+        self.assertEqual(r["errors"]["total"], 3)
+        self.assertEqual(r["errors"]["failed"], 1)
+        self.assertEqual(r["errors"]["failed_by_vendor"], [("greenhouse", 1)])
+        self.assertEqual(r["offline"], {"total": 2, "by_site": [("acme.wd5.myworkdayjobs.com", 1), (host, 1)]})
+        self.assertIn((host, report.OFFLINE_WORDS, 1), r["errors"]["by_reason"])
+        self.assertIn(("greenhouse", "not started", 1), r["errors"]["by_reason"])
+        self.assertEqual({v["vendor"]: (v["errors"], v["offline"]) for v in r["vendors"]},
+                         {"acme.wd5.myworkdayjobs.com": (0, 1), host: (0, 1), "greenhouse": (1, 0)})
+        h = r["headlines"]
+        self.assertIn("1 application failed, 1 of them on greenhouse.", h)
+        self.assertIn("2 jobs were not sent because the site was offline (acme.wd5.myworkdayjobs.com, %s): nothing was sent "
+                      "and no attempt was spent; jobwatch tries again later." % host, h)
+        self.assertFalse(any(" on site." in x for x in h))
+        self.assertTrue(released)
+
+    def test_the_signed_in_sites_notes_read_as_plain_reasons(self):
+        from jobwatch import sessionlane, sessions
+        from jobwatch.apply import linkedin, siteflows
+        tenant = "acme.wd5.myworkdayjobs.com"
+        for note in (sessions.signed_out_note("wellfound"), sessions.signed_out_note("wellfound"), linkedin.SIGNED_OUT_NOTE,
+                     sessionlane.CHALLENGE_NOTE.format(label="Glassdoor"), linkedin.CHALLENGE_NOTE,
+                     siteflows.TENANT_SIGNIN_NOTE.format(host=tenant),
+                     sessionlane.ELSEWHERE_NOTE.format(label="Instahyre", host="example.com", url="https://example.com/x")):
+            self.job([("NEEDS_HUMAN", note, 50)])
+        reasons = dict(report.last_night(self.s, NIGHT, MORNING)["needs_you"]["by_reason"])
+        self.assertEqual(reasons, {"jobwatch's Wellfound window was signed out": 2,
+                                   "jobwatch's LinkedIn window was signed out": 1,
+                                   "a security check on Glassdoor, which pauses the site": 1,
+                                   "a security check on LinkedIn, which pauses the site": 1,
+                                   "an account to sign in to or create on %s" % tenant: 1,
+                                   "an Apply button on Instahyre that leads to another site": 1})
+
+    def test_short_keeps_words_whole_and_apostrophes(self):
+        self.assertEqual(report._short("the company's form didn't load. Try again later"), "the company's form didn't load")
+        self.assertEqual(report._short("the site said 'closed' for this job"), "the site said for this job")
+        long = "word " * 30
+        out = report._short(long)
+        self.assertTrue(out.endswith(" ...") and len(out) <= 84 and "wor ..." not in out, out)
+        self.assertEqual(report._short(""), "no reason given")
 
 
 if __name__ == "__main__":

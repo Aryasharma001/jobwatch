@@ -116,6 +116,11 @@ def _linkedin_lane():
     return linkedinlane
 
 
+def _session_lanes():
+    from . import sessionlane
+    return sessionlane
+
+
 class ApplyWorker:
     """Queued applications with status for the UI. Public API: submit, pending, auto_pending, live_ids, lane_load, breakers,
     paused_vendors, release_orphans, request_refill, status, wait_idle, set_workers, poke, heal, stop, cancel, current, detail, sleep, rng, idle_exit_s, cap_poll_s,
@@ -153,6 +158,7 @@ class ApplyWorker:
         # refill
         self._refill_lanes: set = set()
         self._refilling = False
+        self._wakes = 0                            # poke()/heal() count: a wake-up while a worker reads the window is not lost
         self._refill_thread: Optional[threading.Thread] = None
         # replaceable so tests never really wait
         self.sleep: Callable[[float], None] = time.sleep
@@ -175,9 +181,13 @@ class ApplyWorker:
         lane = UNATTENDED if auto_submit and origin in ("auto", "answered") else ASSIST
         if _rejected(store, job_id):
             return False
-        if _linkedin_lane().claims(store, store.get_job(job_id)):
+        job = store.get_job(job_id)
+        if _linkedin_lane().claims(store, job):
             return _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
                                                 origin=_li_origin(origin), priority=priority)
+        if _session_lanes().claims(store, job):     # a signed-in site's own lane and window (sessionlane.py)
+            return _session_lanes().LANES.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
+                                                 origin=_li_origin(origin), priority=priority)
         with self._lock:
             if self._stop.is_set() or job_id in self._queued_ids or job_id in self._abandoned:
                 return False
@@ -224,6 +234,7 @@ class ApplyWorker:
     def poke(self) -> None:
         """Wake every waiting worker, so a raised daily cap or a freed vendor slot is seen at once (not after cap_poll_s)."""
         with self._cond:
+            self._wakes += 1
             self._cond.notify_all()
 
     def heal(self) -> int:
@@ -241,6 +252,7 @@ class ApplyWorker:
                     self._thread = threading.Thread(target=self._assist_loop, name="jobwatch-apply", daemon=True)
                     self._thread.start()
                     started += 1
+                self._wakes += 1
                 self._cond.notify_all()
                 return started
         except Exception:
@@ -270,13 +282,15 @@ class ApplyWorker:
                 running.set()
                 hit = True
             self._cond.notify_all()
-        return _linkedin_lane().LANE.cancel(job_id) or hit
+        li = _linkedin_lane().LANE.cancel(job_id)
+        return _session_lanes().LANES.cancel(job_id) or li or hit
 
     def stop(self, timeout: float = 30.0) -> bool:
         """Graceful shutdown: drop every waiting job (recorded as ERROR with db.STALE_QUEUED_NOTE: it comes back at once and the
         wait is not an attempt), let running jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
         afterwards."""
         _linkedin_lane().LANE.begin_stop()      # the LinkedIn lane starts stopping now, not after these lanes drained
+        _session_lanes().LANES.begin_stop()
         self._stop.set()
         dropped = []
         with self._cond:
@@ -309,6 +323,7 @@ class ApplyWorker:
             t.join(max(0.0, end - time.monotonic()))
         ok = not self._threads()
         ok = _linkedin_lane().LANE.stop(max(0.0, end - time.monotonic())) and ok
+        ok = _session_lanes().LANES.stop(max(0.0, end - time.monotonic())) and ok
         with self._cond:
             self._breakers.clear()          # a run that finished after the clear above must not leave a half-counted failure
         self._stop.clear()
@@ -322,14 +337,14 @@ class ApplyWorker:
         """Jobs queued or being applied right now (both lanes, and hung jobs the watchdog gave up on)."""
         with self._lock:
             mine = self._queued_ids | set(self._abandoned)
-        return len(mine | _linkedin_lane().LANE.live_ids())
+        return len(mine | _linkedin_lane().LANE.live_ids() | _session_lanes().LANES.live_ids())
 
     def live_ids(self) -> set:
         """Ids of the jobs this process is working on: waiting or running in either lane, and hung ones the watchdog gave up on.
         A job whose latest application row is QUEUED and that is not in this set is not being worked on."""
         with self._lock:
             mine = set(self._queued_ids) | set(self._abandoned)
-        return mine | _linkedin_lane().LANE.live_ids()
+        return mine | _linkedin_lane().LANE.live_ids() | _session_lanes().LANES.live_ids()
 
     def lane_load(self, lane: str) -> int:
         """Jobs waiting or running in `lane`: the number the lane's cap (AUTO_QUEUE_CAP) is measured against. The waiting jobs of a
@@ -389,6 +404,11 @@ class ApplyWorker:
         if li["worker"]:
             workers.append(li["worker"])
         queued += li["queued"]
+        for site, st in _session_lanes().LANES.status()["lanes"].items():
+            lanes["session:" + site] = {k: st[k] for k in ("running", "queued", "hold", "signing_in")}
+            if st["worker"]:
+                workers.append(st["worker"])
+            queued += st["queued"]
         first = workers[0] if workers else None
         cur = {k: first[k] for k in ("job_id", "label", "since", "lane")} if first else None
         return {"current": cur, "detail": first["detail"] if first else "", "queued": queued, "running": len(workers),
@@ -699,6 +719,7 @@ class ApplyWorker:
             if self._stop.is_set() or len(self._workers) > self._places_locked():
                 break
             if self._heap and self._running(UNATTENDED) < self._places_locked():
+                wakes = self._wakes
                 closed = self._window_hold(self._heap[0][-1][0])
                 if self._stop.is_set() or not self._heap or self._running(UNATTENDED) >= self._places_locked():
                     continue                    # the queue changed while the lock was released
@@ -710,7 +731,8 @@ class ApplyWorker:
                         self._launch["probe"] = entry[-1][1]     # the one job that tries the browser again
                     return entry
                 deadline = time.monotonic() + self.idle_exit_s
-                self._cond.wait(self.cap_poll_s)
+                if self._wakes == wakes:            # a poke while the window was read (lock released) looks again at once
+                    self._cond.wait(self.cap_poll_s)
                 continue
             left = deadline - time.monotonic()
             if left <= 0:
@@ -846,6 +868,10 @@ class ApplyWorker:
         if _linkedin_lane().claims(store, job):     # LinkedIn Easy Apply has its own lane and window (linkedinlane.py)
             _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
                                          origin=_li_origin(origin))
+            return
+        if _session_lanes().claims(store, job):     # so has every signed-in site (sessionlane.py)
+            _session_lanes().LANES.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
+                                          origin=_li_origin(origin))
             return
         label = f"{job.get('company', '')}: {job.get('title', '')}"
         with self._lock:

@@ -227,6 +227,53 @@ class Modes(ForecastBase):
         self.assertTrue(got["headline"].startswith("Practice run: jobwatch can fill up to 3 forms"), got["headline"])
 
 
+class SignedInSites(ForecastBase):
+    """PRODUCT_REVIEW_3 G7: the signed-in sites' lanes are part of tonight's numbers and sentences."""
+
+    def site_jobs(self, n, key="instahyre"):
+        out = []
+        for i in range(n):
+            self.n += 1
+            j = mk_job(self.n, "Backend Engineer", source=key, token=key, company="Firm %d" % self.n)
+            j.url, j.apply_url = "https://www.instahyre.com/job-%d-backend-engineer/" % (900000 + self.n), ""
+            out.append(self.store.upsert_jobs([j], [self.match.score(j, Profile())])[0])
+        return out
+
+    def test_their_ready_jobs_count_up_to_the_sites_own_limit(self):
+        from jobwatch import sessions
+        p = self.profile(cap=500)
+        sessions.accept(self.store, "instahyre")
+        sessions.set_cap(self.store, "instahyre", 3)
+        self.site_jobs(5)
+        got = self.tonight(p)
+        site = got["signed_in"]["sites"][0]
+        self.assertEqual((site["key"], site["ready"], site["left"], site["expected"]), ("instahyre", 5, 3, 3))
+        self.assertEqual((got["ready"], got["expected"]), (0, 3))
+        self.assertIn("Instahyre, where jobwatch applies in your signed-in session: 5 jobs ready; its own daily limit leaves 3 of "
+                      "3, so up to 3 can go out there from now until 00:00.", got["sentences"])
+
+    def test_the_global_limit_still_binds_and_a_paused_site_sends_nothing(self):
+        from jobwatch import sessions
+        p = self.profile(cap=2)
+        sessions.accept(self.store, "instahyre")
+        self.site_jobs(4)
+        self.jobs(["Firm A", "Firm B"])
+        got = self.tonight(p)
+        self.assertEqual((got["expected"], got["binding"]), (2, "cap"))
+        sessions.pause(self.store, "instahyre", self.now.timestamp())
+        got = self.tonight(p)
+        self.assertEqual(got["signed_in"]["expected"], 0)
+        self.assertTrue(any(s.startswith("Instahyre showed a security check: nothing goes out there until") for s in
+                            got["sentences"]))
+
+    def test_review_mode_counts_no_signed_in_lane(self):
+        from jobwatch import sessions
+        p = self.profile(mode="review")
+        sessions.accept(self.store, "instahyre")
+        self.site_jobs(2)
+        self.assertEqual(self.tonight(p)["signed_in"]["expected"], 0)
+
+
 class Unblockers(ForecastBase):
     def park(self, jid, *labels):
         self.store.set_application(jid, "NEEDS_HUMAN", "missing: %s [question]" % "; ".join(labels))

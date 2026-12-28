@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer - Acme Corp careers</title>
+<!-- SYNTHETIC: a careers page whose top bar, navigation, banner and page footer carry Apply controls of their own (never the
+     job's), next to a job whose heading and Apply button sit in the job's own header (the shape of Glassdoor's detail pane) and
+     headers and footers inside sectioning content. -->
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<header class="topbar"><a href="/">Acme Corp careers</a> <button type="button" id="top-apply">Apply</button>
+  <a id="post-job" href="/__pressed?b=post-job">Post a job</a></header>
+<nav><a id="nav-apply" href="/__pressed?b=nav-apply">Apply</a>
+  <div><header><h1>Menu</h1><button type="button" id="nav-header-apply">Apply</button></header></div></nav>
+<div role="banner"><button type="button" id="banner-apply">Apply</button></div>
+<div>
+  <header data-test="job-details-header">
+    <h1>Software Engineer</h1>
+    <p>Acme Corp, Bengaluru</p>
+    <button type="button" id="job-apply">Easy Apply</button>
+  </header>
+  <p>Build and run backend services.</p>
+</div>
+<section><header><h2>Team</h2><button type="button" id="section-apply">Apply</button></header></section>
+<article><footer><button type="button" id="article-footer-apply">Apply</button></footer></article>
+<footer><button type="button" id="footer-apply">Apply</button></footer>
+<div id="toast" role="status" hidden>Application sent</div>
+<script>
+  for (const id of ["top-apply", "nav-header-apply", "banner-apply", "section-apply", "article-footer-apply", "footer-apply"])
+    document.getElementById(id).addEventListener("click", () => fetch("/__pressed?b=" + id));
+  const btn = document.getElementById("job-apply");
+  btn.addEventListener("click", () => {
+    fetch("/__api/quick-apply", { method: "POST", body: "job=1" }).then(() => {
+      btn.textContent = "Applied";
+      btn.disabled = true;
+      document.getElementById("toast").hidden = false;
+    });
+  });
+</script>
+</body></html>

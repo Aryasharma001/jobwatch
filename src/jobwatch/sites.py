@@ -8,12 +8,16 @@ Every row comes from a constant or a behaviour that exists today:
   row says "learned from your own application on <date>") and from the source's `applyable` flag; the job feeds in
   `sources.FEEDS` are one grouped row, level worked out the same way;
 * a vendor that only the runner knows (its hard-stop list) is an "Alert only" row with the runner's own reason;
-* the deny-listed boards (`sources._common.OFF_LIMITS`) are one "Never touched" row; with LinkedIn applying switched on
-  (apply.linkedin.enabled, passed in as `linkedin`) LinkedIn leaves that row for its own "Applies by itself" row;
+* the signed-in sites (sessions.SITES, docs/SESSIONS.md, with the owner's state of each passed in as `sessions`, a {key: state}
+  mapping from sessions.states): those that are on are one "Applies in your signed-in session" row (with every `host:` site
+  that is on), the rest one "Asks you to sign in" row; the deny-listed boards (`sources._common.OFF_LIMITS`) the owner
+  dismissed, and any deny-listed board that is not a signed-in site, are one "Never touched" row; with LinkedIn applying
+  switched on (apply.linkedin.enabled, passed in as `linkedin`) LinkedIn has its own "Applies by itself" row;
 * "Stops for you" rows come from the gates that exist: the CAPTCHA and code reasons of `ext.plan`, the account walls of the runner's
   hard-stop list and the resolver's own wording for what it never answers.
 
-Public API: `site_levels(linkedin=False) -> List[SiteRow]`, `for_job(job, linkedin=False) -> SiteRow`, `level_counts(rows)`, `summary(rows)`, `right_now(...)`.
+Public API: `site_levels(linkedin=False, sessions=None) -> List[SiteRow]`, `for_job(job, linkedin=False, sessions=None) -> SiteRow`,
+`level_counts(rows)`, `summary(rows)`, `right_now(...)`.
 """
 from __future__ import annotations
 
@@ -30,17 +34,28 @@ from .ext import reasons
 from .sources._common import OFF_LIMITS
 
 APPLIES = "Applies by itself"
+SIGNED_IN = "Applies in your signed-in session"
 FILLS = "Fills the form, you submit"
 ALERT = "Alert only: you apply"
+ASKS = "Asks you to sign in"
 STOPS = "Stops for you"
 NEVER = "Never touched"
-LEVELS = (APPLIES, FILLS, ALERT, STOPS, NEVER)
+LEVELS = (APPLIES, SIGNED_IN, FILLS, ALERT, ASKS, STOPS, NEVER)
 
 HOW = {
     APPLIES: "Reads the form, fills it in a browser and clicks Submit itself when every required answer is known.",
+    SIGNED_IN: ("Opens each job in jobwatch's own window for the site, where you signed in yourself, and applies there in every "
+                "fit tier, within your own filters and the site's daily limit."),
     FILLS: "Fills the form in a visible browser window and stops: you check it and click Submit.",
     ALERT: "Finds and ranks the job and sends you the link. jobwatch opens no form on this site.",
+    ASKS: ("When jobs wait there, jobwatch asks you once to sign in to the site in its own window; until you do, it only sends "
+           "you the link."),
 }
+SIGNED_IN_NOTES = ("You chose this in the site's notification or in Settings, Signed-in sites. jobwatch never types or stores "
+                   "your password; a security check pauses the site for 6 hours.")
+ASKS_NOTES = ("Their terms restrict automation, so a site may limit your account if you sign in; you carry that risk by "
+              "accepting. Any other site without a form filler asks the same way once jobs wait there.")
+DISMISSED_NOTE = "You chose Not this site for them (Settings, Signed-in sites)."
 APPLIES_NOTES = ("Auto mode submits; Review mode fills and stops. Needs a browser installed (Playwright) or the paired extension, "
                  "which needs site access to the employer's page.")
 ALERT_NOTES = ("The paired extension can still fill the form if you send the job to it from the job page: it never submits "
@@ -51,16 +66,17 @@ LEARNED_NOTE = ("Learned from your own application on %s: jobwatch recognised th
 NOT_ENABLED = "Reading the form works, but applying is switched off for this site."
 NEVER_HOW = "jobwatch never opens, reads or automates these sites, and a link to one is never queued, not even for the extension."
 NEVER_NOTES = "Their terms forbid automation."
-LINKEDIN_HOW = ("Opens only the LinkedIn job links you add, one at a time, in jobwatch's own window where you signed in yourself, "
-                "fills Easy Apply from your answers and submits when every required answer is known.")
+LINKEDIN_HOW = ("In jobwatch's own LinkedIn window, where you signed in yourself, searches LinkedIn for your roles (Auto mode) and "
+                "opens the jobs it finds and the links you add, one at a time; fills Easy Apply from your answers and submits when "
+                "every required answer is known.")
 LINKEDIN_NOTES = ("You switched this on in Settings (off by default). LinkedIn's terms restrict automation, so LinkedIn may limit "
-                  "your account. jobwatch never reads LinkedIn search results and never signs in for you; a security check "
-                  "pauses it. The browser extension never takes LinkedIn jobs.")
+                  "your account. jobwatch never signs in for you and never types your password; a security check pauses it "
+                  "for 6 hours. The browser extension never takes LinkedIn jobs.")
 
 _LABELS = {
     "greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workable": "Workable", "recruitee": "Recruitee",
     "smartrecruiters": "SmartRecruiters", "workday": "Workday", "rippling": "Rippling", "radancy": "Radancy sites",
-    "amazon": "Amazon jobs", "teamtailor": "Teamtailor", "personio": "Personio", "breezy": "Breezy", "gem": "Gem",
+    "amazon": "Amazon jobs", "atlassian": "Atlassian careers", "teamtailor": "Teamtailor", "personio": "Personio", "breezy": "Breezy", "gem": "Gem",
     "bamboohr": "BambooHR", "icims": "iCIMS", "taleo": "Taleo", "successfactors": "SuccessFactors", "keka": "Keka",
     "darwinbox": "Darwinbox", "jazzhr": "JazzHR", "freshteam": "Freshteam", "pinpoint": "Pinpoint", "jobvite": "Jobvite",
     "zohorecruit": "Zoho Recruit", "oraclecloud": "Oracle",
@@ -169,9 +185,46 @@ def _runner_only_rows(seen: Iterable[str]) -> List[SiteRow]:
     return out
 
 
-def _never_row(linkedin: bool = False) -> SiteRow:
+def _sessions():
+    from . import sessions
+    return sessions
+
+
+def _board_key(name: str) -> str:
+    return next((k for k, s in _sessions().SITES.items() if s.label == name), "")
+
+
+def _never_row(linkedin: bool = False, states: Mapping[str, str] = None) -> SiteRow:
+    """Every deny-listed board, or with `states` (sessions.states) only those the owner dismissed and those that are no
+    signed-in site."""
     names = [n for n in dict.fromkeys(OFF_LIMITS.values()) if not (linkedin and n == "LinkedIn")]
-    return SiteRow("never", ", ".join(names), NEVER, NEVER_HOW, NEVER_NOTES, tuple(names))
+    if states is not None:
+        names = [n for n in names if not _board_key(n) or states.get(_board_key(n)) == "dismissed"]
+    dismissed = states is not None and any(states.get(_board_key(n)) == "dismissed" for n in names)
+    return SiteRow("never", ", ".join(names), NEVER, NEVER_HOW, _join(NEVER_NOTES, DISMISSED_NOTE if dismissed else ""),
+                   tuple(names))
+
+
+def _session_rows(linkedin: bool, states: Mapping[str, str]) -> List[SiteRow]:
+    """The "Applies in your signed-in session" row (sites that are on), the "Asks you to sign in" row (the known boards that
+    are neither on nor dismissed) and the "Never touched" row, each only when it names a site."""
+    sess = _sessions()
+    on, ask = [], []
+    for key, site in sess.SITES.items():
+        state = states.get(key, "off")
+        if key == "linkedin" and linkedin or state == "dismissed":
+            continue
+        (on if state == "on" and key != "linkedin" else ask).append(site.label)
+    on += sorted(sess.label_of(k) for k, st in states.items() if k.startswith("host:") and st == "on")
+    out = []
+    if on:
+        out.append(SiteRow("signed-in", ", ".join(on), SIGNED_IN, HOW[SIGNED_IN], SIGNED_IN_NOTES, tuple(on)))
+    if ask:
+        out.append(SiteRow("sign-in", ", ".join(ask), ASKS, HOW[ASKS], ASKS_NOTES, tuple(ask)))
+    never = _never_row(linkedin, states)
+    if never.sources:
+        out.append(never)
+    return out
 
 
 def _linkedin_row() -> SiteRow:
@@ -190,7 +243,8 @@ def _stop_rows() -> List[SiteRow]:
     walls = [label_of(k) for k, why in runner._ALERT_SOURCES.items() if re.search(r"account|log ?in", why, re.I)]
     if walls:
         out.append(SiteRow("stops-account", "Account or login wall", STOPS,
-                           "jobwatch never creates an account or logs in for you: these sites are alert only.",
+                           "jobwatch never creates an account or logs in for you. Turn such a site on under Settings, Signed-in sites, and "
+                           "sign in or create your account in jobwatch's window yourself; until then it is alert only.",
                            "Sites with an account wall: %s." % ", ".join(walls)))
     essay = resolver.missing_reason(Question(label="Why do you want to work here?", required=True, kind="textarea"), {})
     upload = resolver.missing_reason(Question(label="Upload a copy of your ID or a video", required=True, kind="file"), {})
@@ -201,14 +255,17 @@ def _stop_rows() -> List[SiteRow]:
     return out
 
 
-def site_levels(linkedin: bool = False) -> List[SiteRow]:
+def site_levels(linkedin: bool = False, sessions: Mapping[str, str] = None) -> List[SiteRow]:
     """Every row of the table, most capable first: what jobwatch can do, not what is switched on right now, apart from LinkedIn
-    (`linkedin`: the owner switched LinkedIn applying on)."""
+    (`linkedin`: the owner switched LinkedIn applying on) and the signed-in sites (`sessions`: sessions.states; None reads as
+    every site still "off")."""
+    states = dict(sessions or {})
+    linkedin = bool(linkedin) or states.get("linkedin") == "on"
     rows = [_vendor_row(key, mod.INFO) for key, mod in sources.ATS.items()]
     rows += _feed_rows()
     rows += _runner_only_rows(r.key for r in rows)
     rows += _stop_rows()
-    rows.append(_never_row(linkedin))
+    rows += _session_rows(linkedin, states)
     if linkedin:
         rows.append(_linkedin_row())
     return sorted(rows, key=lambda r: (LEVELS.index(r.level), r.label.lower()))
@@ -266,15 +323,29 @@ def _text(ext: Mapping[str, Any]) -> str:
     return str((ext or {}).get("text") or "not paired").rstrip(".")
 
 
-def for_job(job: Mapping[str, Any], linkedin: bool = False) -> SiteRow:
-    """The row that describes how jobwatch handles one job's site: never touched for a deny-listed link, the vendor's row for its
-    source (made alert-only when the job's own page is on a hard-stop host) and an alert-only row for a source it does not know."""
+def for_job(job: Mapping[str, Any], linkedin: bool = False, sessions: Mapping[str, str] = None) -> SiteRow:
+    """The row that describes how jobwatch handles one job's site: a deny-listed link is the signed-in session's row while its
+    site is on, "Never touched" once the owner dismissed it (or when it is no signed-in site), else "Asks you to sign in"; a job
+    of a `host:` site that is on is the signed-in session's row; then the vendor's row for its source (made alert-only when the
+    job's own page is on a hard-stop host) and an alert-only row for a source it does not know. `sessions`: sessions.states
+    (None reads as every site "off")."""
     j = dict(job or {})
+    states = dict(sessions or {})
+    linkedin = bool(linkedin) or states.get("linkedin") == "on"
     if linkedin and str(j.get("source") or "") == "linkedin":
         return _linkedin_row()
     site = ext_queue.off_limits(j)
     if site:
-        return replace(_never_row(), label=site)
+        key = _board_key(site)
+        state = states.get(key, "off") if key else "dismissed"
+        if state == "on" and key != "linkedin":
+            return SiteRow(key, site, SIGNED_IN, HOW[SIGNED_IN], SIGNED_IN_NOTES, (site,))
+        if state == "dismissed" or (key == "linkedin" and linkedin):
+            return replace(_never_row(), label=site, notes=_join(NEVER_NOTES, DISMISSED_NOTE if key else ""))
+        return SiteRow(key, site, ASKS, HOW[ASKS], ASKS_NOTES, (site,))
+    key = _sessions().site_for_job(j)
+    if key and states.get(key) == "on":
+        return SiteRow(key, _sessions().label_of(key), SIGNED_IN, HOW[SIGNED_IN], SIGNED_IN_NOTES, (key,))
     source = str(j.get("source") or "")
     row = next((r for r in site_levels() if source and source in r.sources and r.level in (APPLIES, FILLS, ALERT)), None)
     if row is None:

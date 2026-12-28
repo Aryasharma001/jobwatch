@@ -216,17 +216,18 @@ def apply_form(ctx: Ctx, j: JobRow, next_url: str, row: bool = False) -> Markup:
                      kind="ghost" if row else "secondary", icon_name="bolt", extra_class="wire__apply" if row else "")
 
 
-SITE_MARKS = {sites.APPLIES: "auto", sites.FILLS: "you submit", sites.ALERT: "apply yourself",
-              sites.NEVER: "apply yourself"}
+SITE_MARKS = {sites.APPLIES: "auto", sites.SIGNED_IN: "Signed-in site", sites.FILLS: "you submit", sites.ALERT: "apply yourself",
+              sites.ASKS: "Sign in to apply", sites.NEVER: "apply yourself"}
 
 
 def wire_job(ctx: Ctx, j: JobRow, now: float, next_url: str, with_apply: bool = True) -> WireJob:
     short, title = job_age(j, now)
     chips = fact_chips(j) + ((apply_form(ctx, j, next_url, row=True),) if with_apply else ())
+    session = j.site_level in (sites.SIGNED_IN, sites.ASKS) and j.verdict == "alert"     # the signed-in site's mark says it
     return WireJob(id=j.id, title=j.title, company=j.company, location=j.location, source=j.source, score=j.score, tier=j.tier,
-                   age=short, age_title=title, is_new=j.state == "new", state=j.state, verdict=j.verdict,
-                   verdict_reason=j.verdict_reason, app_status=j.app_status, app_note=j.app_note, url=j.url, chips=chips,
-                   site_mark=SITE_MARKS.get(j.site_level, ""))
+                   age=short, age_title=title, is_new=j.state == "new", state=j.state, verdict="" if session else j.verdict,
+                   verdict_reason="" if session else j.verdict_reason, app_status=j.app_status, app_note=j.app_note, url=j.url,
+                   chips=chips, site_mark=SITE_MARKS.get(j.site_level, ""))
 
 
 def url_with(f: JobFilters, **over: object) -> str:
@@ -244,10 +245,11 @@ def leads_box(ctx: Ctx, open_: bool = False) -> Markup:
     """Add leads (POST /leads/add) folded into a disclosure so it never crowds the page."""
     copy = el("p", "Got jobs from an alert email or a friend? Paste one per line: ", el("code", "Cloud Developer at Acme Corp"),
               ", a company name, or a link to the employer's own careers page. jobwatch looks for the posting on the company's "
-              "public job board and adds it to your jobs. Indeed, Naukri and similar pages are never opened by jobwatch, so paste "
-              "the title and company from them instead. LinkedIn is the same unless you switch on LinkedIn Easy Apply in "
-              "Settings (off by default): then a LinkedIn job link is added as it is, and jobwatch opens only the links you add, "
-              "in its own browser window where you signed in yourself. It never reads LinkedIn search results.", class_="leads__copy")
+              "public job board and adds it to your jobs. LinkedIn, Indeed, Naukri and similar pages are never opened by jobwatch "
+              "on its own, so paste the title and company from them instead. Or turn that site on under Settings, Signed-in "
+              "sites, and sign in there once in jobwatch's own window for it: jobwatch then opens the job links you paste in that "
+              "window, and in Auto mode, during your applying hours, also searches the site for your roles.",
+              class_="leads__copy")
     area = form_field("leads", "Leads, one per line", kind="textarea", rows=4, required=True, maxlength="20000", wide=True,
                       placeholder="Cloud Developer at Acme Corp\nAcme Corp - Software Engineer\nhttps://example.com/careers/123")
     form = el("form", csrf(ctx), area,

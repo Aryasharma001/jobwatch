@@ -21,6 +21,7 @@ from ..routing import Req, Resp, redirect, safe_next
 from ..views import _again
 from ..views import needs as view
 from . import _shared
+from . import sessions as sessions_routes
 
 PER_PAGE = 10
 ALERT_LIMIT = 50
@@ -166,7 +167,8 @@ def needs_page(app: Any, req: Req) -> Resp:
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
                       all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=line, status_code=code,
                       next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
-                      sites_summary=sites.summary(sites.site_levels()), asked=asked)
+                      sites_summary=view.sites_summary(sites.site_levels(sessions=sessions_routes.states(app.store))), asked=asked,
+                      sessions=sessions_routes.pending_vm(app.store))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 

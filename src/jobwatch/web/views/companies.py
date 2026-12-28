@@ -18,10 +18,12 @@ MAX_PASTE = 20_000
 LEADS_HINT = ("Got jobs from an alert email or a friend? Paste one per line: a title and company such as "
               "\"Cloud Developer at Acme Corp\", a company name, or a link to the employer's own careers page. jobwatch looks "
               "for the posting on the company's public job board and adds it to your jobs.")
-LEADS_LIMIT = ("Indeed, Naukri and similar pages are never opened by jobwatch, so paste the title and company from them "
-               "instead. LinkedIn is the same unless you switch on LinkedIn Easy Apply in Settings (off by default): then jobwatch "
+LEADS_LIMIT = ("Indeed, Naukri and similar pages are never opened by jobwatch on its own, so paste the title and company from "
+               "them instead, or sign in to that site once under Settings, Signed-in sites, and jobwatch opens its links in its "
+               "own window there. LinkedIn is the same unless you switch on LinkedIn Easy Apply in Settings (off by default): then jobwatch "
                "opens only the LinkedIn job links you add, in its own browser window where you signed in yourself, and never "
                "reads search results.")
+SESSIONS_HREF = "/settings#sessions"
 LEAD_STATUS = {"found": ("Found", "ok"), "not_found": ("Not found", "muted"), "off_limits": ("Not fetched", "stretch"),
                "error": ("Could not check", "signal")}
 IMPORT_STATUS = {"added": ("Added", "ok"), "exists": ("Already on your watchlist", "muted"),
@@ -60,6 +62,7 @@ class LeadResult:
     message: str = ""
     site: str = ""
     jobs: Sequence[LeadJob] = ()
+    sign_in: str = ""        # the core's one sentence on signing in to that site once (sessions.SIGN_IN_HINT), "" otherwise
 
 
 @dataclass(frozen=True)
@@ -158,8 +161,9 @@ def _lead(r: LeadResult) -> Markup:
         off = el("p", "%s pages are never fetched by jobwatch, because that site does not allow automated reading. Paste the job "
                       "as \"Title at Company\", or paste the employer's own careers link, and jobwatch will look for it."
                  % (r.site or "That site"), class_="note")
+    sign_in = el("p", r.sign_in, " ", el("a", "Signed-in sites", href=SESSIONS_HREF), class_="note") if r.sign_in else None
     return el("li", el("div", el("strong", r.lead, class_="result__name"), stamp(label, variant), class_="result__head"),
-              el("p", r.message, class_="result__msg") if r.message else None, off,
+              el("p", r.message, class_="result__msg") if r.message else None, off, sign_in,
               el("ul", [_lead_job(j) for j in r.jobs], class_="result__jobs") if r.jobs else None, class_="result")
 
 

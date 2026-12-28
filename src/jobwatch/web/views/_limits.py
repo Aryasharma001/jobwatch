@@ -1,6 +1,6 @@
 """Settings, Limits: what jobwatch enforces right now, one plain sentence per limit, built from the values the engine's getters
 return (engine.get_pacing, engine.max_posting_age, engine.auto_mode, engine.cap_day_start, engine.apply_window_text), the
-apply queue's VENDOR_LIMIT, counts.today_counts ("applied" so far this cap day) and forecast.tonight (what the daily limit
+apply queue's VENDOR_LIMIT, the signed-in sites that are on with their daily limits (sessions.on_keys, sessions.cap), counts.today_counts ("applied" so far this cap day) and forecast.tonight (what the daily limit
 leaves for the coming window: the same figure the Tonight card is limited by). Pure: values in, sentences out. No hooks.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ DAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 ALL_DAYS = 127
 PACING = "#pacing"
 PROFILE = "/profile#applying"
+SESSIONS = "#sessions"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class LimitsVM:
     open_now: bool = False            # forecast.tonight window.open_now
     begin: str = ""                   # forecast.tonight window: "22:00"
     end: str = ""                     # ... "07:00"
+    sites: Tuple[Tuple[str, int], ...] = ()   # the signed-in sites that are on: (label, its daily limit)
+    sites_at_once: int = 0            # sessionlane.SITES_AT_ONCE: signed-in sites (LinkedIn apart) applying at the same time
 
 
 def since_text(start: Optional[datetime], now: datetime) -> str:
@@ -99,6 +102,15 @@ def lines(vm: LimitsVM) -> List[Tuple[str, str, str]]:
     else:
         age = "No posting-age limit: Auto mode applies to jobs however long ago they were posted."
     out.append(("Posting age", age, PROFILE))
+    if vm.sites:
+        each = ", ".join("%s %d" % (label, n) for label, n in vm.sites)
+        signed = ("On the signed-in sites you turned on, at most this many a day each: %s. They count in your daily limit "
+                  "too. Each site applies to one job at a time%s." % (
+                      each, ", and at most %d sites (LinkedIn apart) at the same time" % vm.sites_at_once
+                      if vm.sites_at_once else ""))
+    else:
+        signed = "No signed-in site is on, so jobwatch applies on none of them."
+    out.append(("Signed-in sites", signed, SESSIONS))
     return out
 
 

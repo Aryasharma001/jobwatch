@@ -57,7 +57,7 @@ def send_control(ctx: Ctx, job_id: int, st: ExtState, next_url: str) -> Markup:
                   class_="ext-send ext-send--queued")
     if st.blocked or not st.paired:
         why_id = "ext-why-%d" % job_id
-        why = ("jobwatch never automates %s. Open the posting and apply there." % st.blocked if st.blocked else
+        why = ("The browser extension never takes %s jobs. Open the posting and apply there." % st.blocked if st.blocked else
                join([Markup("Pair the extension first, in "), el("a", "Settings, Browser extension", href="/settings#extension"),
                      Markup(".")]))
         return el("div", button("Send to extension", size="sm", icon_name="play", disabled=True, aria_describedby=why_id),

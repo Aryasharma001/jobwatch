@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Mobile Engineer - Acme Corp careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} .label{font-weight:bold}</style></head>
+<body>
+<main>
+  <h1>Mobile Engineer</h1>
+  <form id="application-form" method="post" action="/__apply" enctype="multipart/form-data">
+    <div class="field"><label for="full_name">Full name *</label><input id="full_name" name="full_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <div class="field upload">
+      <div class="label">Resume *</div>
+      <button type="button" id="resume-button">Upload resume</button>
+      <input type="file" id="resume-input" name="resume" accept=".pdf,.doc,.docx" style="display:none" required>
+      <span id="resume-name"></span>
+    </div>
+    <div class="field"><div class="label">Current city</div><input type="text" placeholder="Start typing"></div>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</main>
+<script>
+  const input = document.getElementById("resume-input");
+  document.getElementById("resume-button").addEventListener("click", () => { fetch("/__pressed?b=resume-button"); input.click(); });
+  input.addEventListener("change", () => {
+    document.getElementById("resume-name").textContent = input.files.length ? input.files[0].name : "";
+    fetch("/__file_chosen");
+  });
+</script>
+</body></html>

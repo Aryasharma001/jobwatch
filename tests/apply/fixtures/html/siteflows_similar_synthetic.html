@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Platform Engineer - jobs board</title>
+<!-- SYNTHETIC: the job's own Apply plus Apply buttons on other jobs' cards (a similar-jobs list, and an article card that only
+     links to a company page). Only #quick-apply belongs to this job. -->
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "JobPosting", "title": "Platform Engineer",
+ "hiringOrganization": {"@type": "Organization", "name": "Globex"},
+ "jobLocation": [{"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Hyderabad", "addressRegion": "Telangana",
+ "addressCountry": {"@type": "Country", "name": "India"}}}], "description": "Run the platform &amp; its tools."}</script>
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<header><nav><a href="/">Jobs board</a> <a href="/me/applications">My applications</a>
+  <button type="button" id="nav-apply">Apply</button></nav></header>
+<main id="job">
+  <section id="top-card">
+    <h1>Platform Engineer</h1>
+    <p>Globex, Hyderabad, India. Posted 2 days ago.</p>
+    <a href="/jobs/2001-platform-engineer">Share this job</a>
+    <button type="button" id="quick-apply" data-one-click>Apply</button>
+    <button type="button" id="save-job">Save job</button>
+    <div id="toast" role="status" hidden>Application sent</div>
+  </section>
+  <section id="description"><h2>About the job</h2><p>Run the platform and its tools.</p></section>
+  <aside>
+    <h2>Similar jobs</h2>
+    <ul>
+      <li><a href="/jobs/2002-data-engineer">Data Engineer</a> <span>Initech</span>
+        <button type="button" id="similar-1" data-one-click>Apply</button></li>
+      <li><a href="/jobs/2003-site-reliability-engineer">Site Reliability Engineer</a> <span>Acme Corp</span>
+        <button type="button" id="similar-2" data-one-click>Apply</button></li>
+    </ul>
+    <article><h3>Backend Engineer</h3><a href="/company/initech">Initech</a>
+      <button type="button" id="similar-3" data-one-click>Apply</button></article>
+    <button type="button" id="similar-all">Apply to all similar jobs</button>
+  </aside>
+</main>
+<footer><button type="button" id="footer-apply">Apply</button></footer>
+<script>
+  for (const b of document.querySelectorAll("[data-one-click]")) {
+    b.addEventListener("click", () => {
+      fetch("/__api/quick-apply?b=" + b.id, { method: "POST", body: "job=" + b.id }).then(() => {
+        b.textContent = "Applied";
+        b.disabled = true;
+        if (b.id === "quick-apply") document.getElementById("toast").hidden = false;
+      });
+    });
+  }
+  for (const id of ["nav-apply", "save-job", "similar-all", "footer-apply"]) {
+    document.getElementById(id).addEventListener("click", () => fetch("/__pressed?b=" + id));
+  }
+</script>
+</body></html>

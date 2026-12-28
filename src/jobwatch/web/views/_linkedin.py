@@ -13,10 +13,11 @@ from ..ui.html import Markup, el
 ANCHOR = "linkedin"
 WARNING = ("LinkedIn's terms restrict automation, so LinkedIn may limit your account if you switch this on. jobwatch never types "
            "or stores your password and never creates accounts: you sign in yourself in jobwatch's own browser window.")
-HOW = ("Off by default. When on, jobwatch opens only the LinkedIn job links you add (Jobs, Add leads), one at a time, in its own "
-       "visible browser window where you signed in yourself. It does not read search results, your feed, profiles or messages. "
-       "It fills Easy Apply only, from your saved answers, and submits only when every required question is answered; anything "
-       "else waits for you on Needs you. A security check pauses LinkedIn applying for a few hours.")
+HOW = ("Off by default. When on, jobwatch opens the LinkedIn job links you add (Jobs, Add leads) and, in Auto mode during your "
+       "applying hours, your own LinkedIn job searches for your roles, one job at a time, in its own visible browser window "
+       "where you signed in yourself. It never reads your feed, profiles or messages. It fills Easy Apply only, from your saved "
+       "answers, and submits only when every required question is answered; anything else waits for you on Needs you. A "
+       "security check pauses LinkedIn for 6 hours.")
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
 
 

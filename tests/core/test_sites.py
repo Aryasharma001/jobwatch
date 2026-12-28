@@ -7,13 +7,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from jobwatch import sites, sources
+from jobwatch import sessions, sites, sources
 from jobwatch.apply import forms, learned, runner
 from jobwatch.ext import plan as ext_plan
 from jobwatch.ext import queue as ext_queue
 from jobwatch.sources import ats_gem, ats_greenhouse
 from jobwatch.sources._common import OFF_LIMITS
-from jobwatch.sites import ALERT, APPLIES, FILLS, NEVER, STOPS
+from jobwatch.sites import ALERT, APPLIES, ASKS, FILLS, NEVER, SIGNED_IN, STOPS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -82,15 +82,33 @@ class Derivation(unittest.TestCase):
             named = [k for r in alert for k in (r.key,) + r.sources if re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(k), rx.pattern)]
             self.assertTrue(named, "no alert-only row names the host rule %s" % rx.pattern)
 
-    def test_the_deny_listed_boards_are_one_never_touched_row(self):
-        never = by_level(NEVER)
-        self.assertEqual(len(never), 1)
+    def test_the_deny_listed_boards_ask_to_sign_in_until_the_owner_dismisses_them(self):
         names = list(dict.fromkeys(OFF_LIMITS.values()))
-        self.assertEqual(list(never[0].sources), names)
+        self.assertEqual(sorted(names), sorted(["LinkedIn", "Indeed", "Naukri", "Glassdoor", "Instahyre", "Wellfound", "Cutshort"]))
+        self.assertEqual(by_level(NEVER), [])
+        ask = by_level(ASKS)
+        self.assertEqual(len(ask), 1)
+        self.assertEqual(list(ask[0].sources), names)
         for name in names:
             self.assertEqual(sum(name in r.label for r in rows()), 1, name)
+        dismissed = sites.site_levels(sessions={k: "dismissed" for k in sessions.SITES})
+        never = by_level(NEVER, dismissed)
+        self.assertEqual(len(never), 1)
+        self.assertEqual(list(never[0].sources), names)
         self.assertIn("terms forbid automation", never[0].notes)
-        self.assertEqual(sorted(names), sorted(["LinkedIn", "Indeed", "Naukri", "Glassdoor", "Instahyre", "Wellfound", "Cutshort"]))
+        self.assertEqual(by_level(ASKS, dismissed), [])
+        for name in names:
+            self.assertEqual(sum(name in r.label for r in dismissed), 1, name)
+
+    def test_a_site_that_is_on_applies_in_the_signed_in_session(self):
+        table = sites.site_levels(sessions={"naukri": "on", "indeed": "dismissed", "host:acme.wd5.myworkdayjobs.com": "on",
+                                            "host:jobs.initech.example": "off"})
+        on = by_level(SIGNED_IN, table)
+        self.assertEqual(len(on), 1)
+        self.assertEqual(on[0].sources, ("Naukri", "acme.wd5.myworkdayjobs.com"))
+        self.assertEqual(by_level(NEVER, table)[0].sources, ("Indeed",))
+        self.assertNotIn("Naukri", by_level(ASKS, table)[0].sources)
+        self.assertNotIn("jobs.initech.example", " ".join(r.label for r in table))
 
     def test_the_deny_list_matches_the_extension_and_the_runner(self):
         js = (ROOT / "extension" / "src" / "shared" / "denylist.js").read_text(encoding="utf-8")
@@ -132,7 +150,7 @@ class Derivation(unittest.TestCase):
         self.assertIn("never submits", one("workday").notes)
 
     def test_rows_are_ordered_by_level_and_have_every_field(self):
-        table = rows()
+        table = sites.site_levels(sessions={"naukri": "on", "indeed": "dismissed"})
         order = [sites.LEVELS.index(r.level) for r in table]
         self.assertEqual(order, sorted(order))
         for r in table:
@@ -204,7 +222,7 @@ class Mutations(unittest.TestCase):
             never = by_level(NEVER)
         self.assertEqual(len(never), 1)
         self.assertIn("Monster", never[0].label)
-        self.assertNotIn("Monster", by_level(NEVER)[0].label)
+        self.assertFalse(any("Monster" in r.label for r in rows()))
 
 
 class RightNow(unittest.TestCase):
@@ -243,7 +261,7 @@ class Summary(unittest.TestCase):
         counts = sites.level_counts(table)
         self.assertEqual(counts[APPLIES], 4)
         self.assertEqual(counts[FILLS], 9)
-        self.assertEqual(counts[NEVER], 1)
+        self.assertEqual((counts[ASKS], counts[NEVER], counts[SIGNED_IN]), (1, 0, 0))
         self.assertEqual(sum(counts.values()), len(table))
         text = sites.summary(table)
         self.assertEqual(text, "4 sites apply by itself, 9 fill and hand off, %d alert only." % counts[ALERT])
@@ -267,9 +285,21 @@ class ForJob(unittest.TestCase):
             self.assertEqual(row.level, ALERT, job)
             self.assertTrue(row.label and row.how)
 
-    def test_a_deny_listed_link_is_never_touched_whatever_the_source(self):
-        row = sites.for_job({"source": "greenhouse", "url": "https://www.linkedin.com/jobs/view/1"})
+    def test_a_deny_listed_link_asks_to_sign_in_until_dismissed_whatever_the_source(self):
+        job = {"source": "greenhouse", "url": "https://www.linkedin.com/jobs/view/1"}
+        self.assertEqual((sites.for_job(job).level, sites.for_job(job).label), (ASKS, "LinkedIn"))
+        row = sites.for_job(job, sessions={"linkedin": "dismissed"})
         self.assertEqual((row.level, row.label), (NEVER, "LinkedIn"))
+        naukri = {"source": "naukri", "url": "https://www.naukri.com/job-listings-backend-engineer-1"}
+        self.assertEqual(sites.for_job(naukri, sessions={"naukri": "on"}).level, SIGNED_IN)
+        self.assertEqual(sites.for_job(naukri, sessions={"naukri": "dismissed"}).level, NEVER)
+
+    def test_a_job_of_a_host_site_that_is_on_applies_in_the_signed_in_session(self):
+        job = {"source": "workday", "url": "https://acme.wd5.myworkdayjobs.com/x/job/1"}
+        self.assertEqual(sites.for_job(job).level, ALERT)
+        row = sites.for_job(job, sessions={"host:acme.wd5.myworkdayjobs.com": "on"})
+        self.assertEqual((row.level, row.label), (SIGNED_IN, "acme.wd5.myworkdayjobs.com"))
+        self.assertEqual(sites.for_job(job, sessions={"host:acme.wd5.myworkdayjobs.com": "asked"}).level, ALERT)
 
     def test_a_vendor_job_on_a_hard_stop_host_is_alert_only(self):
         row = sites.for_job({"source": "greenhouse", "url": "https://x.com/1", "apply_url": "https://acme.icims.com/jobs/1"})

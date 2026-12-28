@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer at Acme Corp</title>
+<!-- SYNTHETIC: the job page after ?autoOpenApplication=true for a signed-in candidate. Not observed (UNVERIFIED). -->
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<div id="main">
+  <header><nav><a href="/jobs">Find Jobs</a> <a href="/profile">Test User</a></nav></header>
+  <div data-test="JobListing">
+    <h1>Software Engineer</h1>
+    <p>Acme Corp, Bengaluru</p>
+    <button type="button" data-job-apply data-apply-target="/jobs/1234567-software-engineer?autoOpenApplication=true">Apply Now</button>
+  </div>
+  <div id="dialog" role="dialog" aria-label="Apply to Acme Corp">
+    <form id="application-form">
+      <div class="field"><label for="note">Note to the hiring team (optional)</label><textarea id="note" name="note"></textarea></div>
+      <button type="button" id="dismiss">Cancel</button>
+      <button type="submit" id="submit-app">Send application</button>
+    </form>
+  </div>
+  <div id="result" hidden>Application sent. Thank you for applying!</div>
+</div>
+<script>
+  document.getElementById("dismiss").addEventListener("click", () => fetch("/__pressed?b=dismiss"));
+  const form = document.getElementById("application-form");
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    fetch("/__api/apply", { method: "POST", body: new FormData(form) }).then(() => {
+      document.getElementById("dialog").hidden = true;
+      document.getElementById("result").hidden = false;
+    });
+  });
+</script>
+</body></html>

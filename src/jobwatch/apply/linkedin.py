@@ -2,8 +2,10 @@
 to LinkedIn themselves. Off by default (setting `linkedin_apply`); while it is off LinkedIn stays alert only, as before.
 
 Rules (covered by tests/apply/test_linkedin.py, every page there is a scripted fake: no browser, no network):
-* Only `https://<...>.linkedin.com/jobs/view/<id>/` pages are opened (parse_job_link). No search results, feeds, profiles or
-  messages are read, and nothing on LinkedIn is fetched outside this window.
+* This module opens only `https://<...>.linkedin.com/jobs/view/<id>/` pages (parse_job_link). The owner's own LinkedIn search
+  results are read only by the site search (sessionlane.search_run with apply/sitesearch.py), in this same signed-in window,
+  when the owner turned LinkedIn on under Settings, Signed-in sites; pasted links keep working. No feeds, profiles or messages
+  are read, and nothing on LinkedIn is fetched outside this window.
 * jobwatch never signs in: a sign-in page, authwall or sign-in form parks the job (SIGNED_OUT_NOTE). It never reads cookies,
   tokens or credentials.
 * A CAPTCHA, security check, verification code, checkpoint, "unusual activity" or restricted-account page stops at once: the
@@ -111,8 +113,9 @@ _REQUIRED_MARK_RE = re.compile(r"\s*(\*|\(\s*required\s*\)|[-–—:,]\s*require
 STEP_ERROR_RE = re.compile(r"please enter a valid|please make a selection|file is required|enter a (valid|whole) |"
                            r"must be (a|an|between)|this field is required", re.I)
 
-SIGNED_OUT_NOTE = ("jobwatch's LinkedIn window is not signed in. Sign in to LinkedIn in jobwatch's window (Settings, LinkedIn, Sign "
-                   "in to LinkedIn), then press Try again. jobwatch never types or stores your password.")
+SIGNED_OUT_NOTE = ("jobwatch's LinkedIn window is not signed in. Sign in to LinkedIn in jobwatch's window (Settings, Signed-in "
+                   "sites, Sign in), then press I'm signed in; in Auto mode jobwatch tries this job again by itself. jobwatch "
+                   "never types or stores your password.")
 CHALLENGE_NOTE = ("LinkedIn showed a security check (CAPTCHA, verification code, checkpoint or account notice). jobwatch closed "
                   "its window and pauses LinkedIn applying for %d hours; open LinkedIn yourself to clear it." % (PAUSE_S // 3600))
 CLOSED_NOTE = "the posting is closed (LinkedIn says it is no longer accepting applications)"

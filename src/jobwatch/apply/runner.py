@@ -114,6 +114,13 @@ _CAPTCHA_JS = ("() => { const re = /recaptcha.*bframe|hcaptcha|challenges\\.clou
                "for (const f of document.querySelectorAll('iframe')) { if (!re.test(f.src || '')) continue; if (f.closest('.grecaptcha-badge')) continue; "
                "const r = f.getBoundingClientRect(), s = getComputedStyle(f); "
                "if (r.width >= 150 && r.height >= 50 && s.visibility !== 'hidden' && s.display !== 'none') return true; } return false; }")
+# Turnstile draws its frame in a closed shadow root, out of reach of _CAPTCHA_JS: the box around its unanswered answer field is
+# what shows (a passive Turnstile's box is empty, so it is no challenge).
+_TURNSTILE_JS = ("() => { for (const t of document.querySelectorAll('[name=\"cf-turnstile-response\"]')) { if (t.value) continue; "
+                 "const box = t.parentElement; if (!box) continue; "
+                 "const r = box.getBoundingClientRect(), s = getComputedStyle(box); "
+                 "if (r.width >= 150 && r.height >= 50 && s.visibility !== 'hidden' && s.display !== 'none') return true; } "
+                 "return false; }")
 
 
 class FillError(Exception):
@@ -173,6 +180,13 @@ def _shows(text: str, option: str) -> bool:
 def _info(ctrl) -> Dict[str, str]:
     d = ctrl.evaluate(_INFO_JS, timeout=ACTION_TIMEOUT_MS)
     return d if isinstance(d, dict) else {}
+
+
+def _typable(info: Dict[str, str]) -> Dict[str, str]:
+    """Right before typing: a control that is (or turned into) a password or hidden field is never typed into."""
+    if str(info.get("type") or "").lower() in ("password", "hidden"):
+        raise FillError(f"it is a {str(info.get('type')).lower()} field now, so nothing was typed")
+    return info
 
 
 def _is_combo(info: Dict[str, str]) -> bool:
@@ -617,7 +631,8 @@ def fill_one(page, f: Fill, guard: Optional[Callable[[], None]] = None, memo: Op
     kind = f.kind
     if kind == "text" and (f.context or {}).get("city") and f.widget in ("", "lever-location"):
         ctrl = find_control(page, f)
-        if f.widget == "lever-location" or _is_combo(_info(ctrl)):
+        info = _typable(_info(ctrl))
+        if f.widget == "lever-location" or _is_combo(info):
             return _fill_place(page, ctrl, f, lever=f.widget == "lever-location")
     if kind == "file":
         return _upload(page, f, guard, memo)
@@ -645,6 +660,7 @@ def fill_one(page, f: Fill, guard: Optional[Callable[[], None]] = None, memo: Op
     info = _info(ctrl)
     combo = _is_combo(info)
     if kind in ("text", "textarea"):
+        _typable(info)
         want = str(f.value)
         if combo:                                   # e.g. Greenhouse/Ashby Location: type, then choose the suggestion
             pick_in_combobox(page, ctrl, want, loose=True)
@@ -654,6 +670,14 @@ def fill_one(page, f: Fill, guard: Optional[Callable[[], None]] = None, memo: Op
                 raise FillError("location suggestion was not accepted")
             return ""
         ctrl.fill(want, timeout=ACTION_TIMEOUT_MS)
+        try:
+            _typable(_info(ctrl))
+        except FillError:
+            try:
+                ctrl.fill("", timeout=ACTION_TIMEOUT_MS)   # the page turned it into a password field while it was typed into
+            except Exception:
+                pass
+            raise
         got = ctrl.input_value(timeout=ACTION_TIMEOUT_MS)
         if not _same_text(got, want):
             raise FillError("value did not stick")
@@ -697,11 +721,12 @@ def _gate(page, text: str) -> Optional[str]:
     """'challenge' | 'code' | None for what is blocking on the page right now."""
     if CHALLENGE_RE.search(text):
         return "challenge"
-    try:
-        if page.evaluate(_CAPTCHA_JS):
-            return "challenge"
-    except Exception:
-        pass
+    for js in (_CAPTCHA_JS, _TURNSTILE_JS):
+        try:
+            if page.evaluate(js):
+                return "challenge"
+        except Exception:
+            pass
     if CODE_RE.search(text):
         return "code"
     return None
@@ -1415,6 +1440,7 @@ _ALERT_SOURCES = {"smartrecruiters": "SmartRecruiters' apply page sits behind Da
                   "workday": "Workday requires creating an account to apply", "icims": "iCIMS requires an account to apply",
                   "taleo": "Taleo requires an account to apply", "successfactors": "SuccessFactors requires an account to apply",
                   "darwinbox": "Darwinbox's apply flow is not automated",
+                  "atlassian": "Atlassian's careers page sends applications to an iCIMS site, which requires an account to apply",
                   "zohorecruit": "Zoho Recruit's application opens only after a click on the company's page; jobwatch does not "
                                  "click Apply"}
 # Sources whose form can be filled but that a person must submit (page DOM not verified, a check only a person passes, or no

@@ -218,9 +218,10 @@ def stats_card(stats: Optional[Mapping[str, int]]) -> Markup:
     rows = [el("li", el("a", el("strong", str(stats.get(k, 0))), " ", label, href=href, class_="split__link"),
                el("span", note, class_="split__note"), class_="split__row") for k, label, note, href in STATS_ROWS]
     return section("Where your applications stand now", el("ul", rows, class_="split"),
-                   el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
-                           "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
-                           "Apply in Settings.", class_="note"),
+                   el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes and essays stay with you. "
+                           "Sites it cannot fill by itself, such as LinkedIn, Naukri, Indeed or a Workday employer, stay "
+                           "with you until you turn them on under ", el("a", "Settings, Signed-in sites", href="/settings#sessions"),
+                           " and sign in there yourself.", class_="note"),
                    id="stats-card")
 
 

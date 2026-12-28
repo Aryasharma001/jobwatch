@@ -1,19 +1,23 @@
 # LinkedIn Easy Apply (opt-in)
 
-Off by default. When on, jobwatch opens only the LinkedIn job links you add, in its own browser window where you signed in
-yourself; it does not read search results. Code: `src/jobwatch/apply/linkedin.py` (one page) and `src/jobwatch/linkedinlane.py`
-(the lane). Tests: `tests/apply/test_linkedin.py` and `tests/web/test_linkedin_lane.py`, against the scripted fake page in
+Off by default. When on, jobwatch opens the LinkedIn job links you add, in its own browser window where you signed in
+yourself. When you turned LinkedIn on under Settings, Signed-in sites, jobwatch also reads your own LinkedIn search results in
+that signed-in window and applies to the jobs it finds there (below, "Search", and docs/SESSIONS.md); pasted links keep
+working as before. Code: `src/jobwatch/apply/linkedin.py` (one page), `src/jobwatch/linkedinlane.py` (the lane) and
+`src/jobwatch/sessionlane.py` with `src/jobwatch/apply/sitesearch.py` (the search). Tests: `tests/apply/test_linkedin.py` and `tests/web/test_linkedin_lane.py`, against the scripted fake page in
 `tests/apply/linkedin_fakes.py`.
 
 **Nothing here has been run against the real LinkedIn site.** Every selector and every piece of page wording below is UNVERIFIED:
 it was taken from public open-source projects or assumed, and the tests check jobwatch's logic against a fake page built from
-the same assumptions. The first real runs must be watched by the person, in Review mode.
+the same assumptions. Watch the first real runs yourself. In Review mode jobwatch fills the LinkedIn job links you add and you
+press Submit in its window; the LinkedIn search (item 10) runs only in Auto mode, so the first night with searches is an Auto
+night: set a low LinkedIn daily limit for it and compare every result with LinkedIn's own "My jobs" page in the morning.
 
 ## Settings (Settings, LinkedIn)
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `linkedin_apply` | 0 (off) | Off: LinkedIn stays alert only, exactly as before (links are explained, never fetched or opened). On: pasted LinkedIn job links are stored and applied to in the LinkedIn lane. |
+| `linkedin_apply` | 0 (off) | Off: LinkedIn stays alert only, exactly as before (links are explained, never fetched or opened). On: pasted LinkedIn job links are stored and applied to in the LinkedIn lane, and in Auto mode LinkedIn is searched for your roles (item 10). The same switch as LinkedIn's row under Settings, Signed-in sites. |
 | `linkedin_max_per_day` | 15 (0-50) | LinkedIn applications per day (filled, submitted or maybe submitted). The global daily cap counts them too. 0 holds every LinkedIn job until it is raised (the hold says so). |
 | `linkedin_paused_until` | 0 | Set by jobwatch for 6 hours after LinkedIn shows any security check. |
 
@@ -50,16 +54,25 @@ and never reads a mailbox.
    Submit; stopping jobwatch, or cancelling the job waiting out the gap, ends the gap at once (the next job waits out the rest);
    the caps are checked again after the gap, before the window opens. A job cancelled, marked not interested or switched off
    while its run ends is not handed to an employer's form.
-3. **First open.** The page is read (title, company, location, description), stored, the job re-scored and re-checked: below a
-   strong fit or `auto_min_score`, company rules (not interested, cooldown) or the same opening applied to elsewhere (the same company,
-   suffixes dropped, and title, in any location wording) means SKIPPED; a closed posting is SKIPPED and leaves the lists; "already applied" is SKIPPED. Closed and already applied are read
+3. **First open.** The page is read (title, company, location, description), stored, the job re-scored and re-checked: outside
+   the profile's fit scope (in scope "strong": below a strong fit or `auto_min_score`), company rules (not interested, cooldown) or the same opening applied to elsewhere (the same company,
+   suffixes dropped, and title, in any location wording) means SKIPPED; a closed posting is SKIPPED and leaves the lists; "already applied" is SKIPPED.
+   **Every fit tier** (docs/SESSIONS.md, the owner's decision of 2026-12-28) for the LinkedIn jobs that Auto mode's candidate
+   selection queues (stored LinkedIn jobs never tried, or due for a retry, while LinkedIn applying is on: `engine._kick_sessions`)
+   and the ones the site search finds (`add_link(..., wide=True)`): `LinkedInLane.submit(wide=True)` re-checks them with
+   `sessions.wide(profile)` (scope "all"), so strong, stretch and other jobs are applied to while the owner's location, level
+   and role filters, exclude words, not-interested companies, the company cooldown and the posting-age limit still hold. A link
+   you paste keeps the profile's own scope. Closed and already applied are read
    from the job's top card only, never from the description. The answers are resolved for the job as the page shows it (its
    title, company and location), not the placeholder stored from the link. When neither the link nor the page gives a company,
    a job jobwatch would submit itself is parked before Easy Apply is pressed ("could not read the company"); in Review mode
    the person decides.
 4. **Signed out** (sign-in or authwall address, a password field, a "Sign in" button, or sign-in wording in the title, headings
    or alerts; never a heading that holds the job's own title): NEEDS_HUMAN "Sign in to LinkedIn in jobwatch's window (Settings, LinkedIn, Sign in to LinkedIn), then press Try
-   again".
+   again". LinkedIn is then recorded as signed out (`sessions.note_signed_out`) and one notification asks you to sign in again
+   (once per sign-out, docs/SESSIONS.md). There is no Try again button: in Auto mode such a job goes back to LinkedIn's lane by
+   itself once you signed in again (`sessionlane.resume_parked`), as a job parked by a security check does once the pause
+   ended; in Review mode it stays on Needs you.
 5. **Security check** (CAPTCHA, checkpoint address, security check, verification code, unusual activity, restricted account, too
    many requests), read from the address and from short (at most 120 characters) page titles, headings and alert regions
    that do not hold the job's own title (never the job description, and a job called "Security Verification Engineer" is
@@ -109,8 +122,22 @@ and never reads a mailbox.
    again or apply yourself). The filled form is never discarded: not when the wait ends and not when jobwatch stops while
    waiting (FILLED, "jobwatch was stopped while it waited for you"); what LinkedIn keeps of the draft is up to LinkedIn.
 9. **Pacing.** A random 60-180 s gap only after a real Submit click; the LinkedIn daily cap (every LinkedIn job with a
-   filled, submitted or maybe submitted row today counts once, whatever its latest row says now) and the global daily cap hold
-   jobs as QUEUED; never headless.
+   filled, submitted or maybe submitted row this cap day counts once, whatever its latest row says now; the cap day starts with
+   your applying hours when they cross midnight, as for every other count) and the global daily cap hold jobs as QUEUED; never
+   headless.
+
+10. **Search** (docs/SESSIONS.md, Search). While LinkedIn applying is on, the window is signed in and not paused, Auto mode is
+   on and the applying hours are open (practice mode too), jobwatch opens your own LinkedIn searches in LinkedIn's window:
+   `https://www.linkedin.com/jobs/search/?keywords=<your role words>&location=<your place>&f_TPR=r86400` (at most 4
+   searches, one page each, at least 20 s apart, at most 10 minutes; at most 4 runs a day, 6 hours apart unless you press
+   Search now on LinkedIn's row under Settings, Signed-in sites, which starts one run at once under every other rule and
+   flashes the reason when it cannot). It runs only while the LinkedIn lane is idle: LinkedIn jobs wait for it and Sign in to LinkedIn is refused
+   meanwhile. A search answered with a block, a status 429 or LinkedIn's home page pauses LinkedIn for 6 hours; a sign-in
+   page records LinkedIn as signed out. Only links that are LinkedIn job pages are kept (`/jobs/view/<id>` or
+   `currentJobId=<id>`); a page without one stops the search for that run ("LinkedIn search layout not recognised"), no other
+   rule is tried. Each new job goes through `add_link(..., wide=True)`, so it is read, re-checked against your filters and
+   applied to exactly like a pasted link (item 3); a job stored before is left to Auto mode's own rules. UNVERIFIED: the
+   search address comes from this repo (no LinkedIn result page was seen in testing).
 
 ## Landmarks (`apply.linkedin.LOCATORS`), all UNVERIFIED
 

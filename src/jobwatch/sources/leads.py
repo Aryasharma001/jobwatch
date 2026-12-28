@@ -309,9 +309,13 @@ def parse_job_url(url: str) -> Optional[Tuple[str, str, str]]:
         if s:
             tok = f"{m.group(1)}/{m.group(2)}/{s[0]}"
             return "workday", tok, "/" + "/".join(s[1:]) if len(s) >= 3 and s[1] == "job" else ""
+    if re.fullmatch(r"(www\.)?atlassian\.com", host):
+        m = re.fullmatch(r"/company/careers/(?:details/(\d+)|all-jobs)/?", path)
+        if m:
+            return "atlassian", "atlassian", m.group(1) or ""
     S = _pkg()
     for ats, pat in S.URL_PATTERNS:     # other supported boards (teamtailor, personio, breezy, gem, bamboohr): board-level only
-        if ats in ("greenhouse", "lever", "ashby", "workable", "recruitee", "smartrecruiters", "rippling"):
+        if ats in ("greenhouse", "lever", "ashby", "workable", "recruitee", "smartrecruiters", "rippling", "atlassian"):
             continue
         m = re.search(pat, host + path)
         if m and m.group(1).lower() not in S._NOT_TOKENS:

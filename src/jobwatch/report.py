@@ -3,9 +3,11 @@
 last_night(store, since, until=None) counts the jobs whose application rows were written in the period (each job once, by its
 last row in the period, in the buckets of counts.classify), groups the ones that need a person, failed or were skipped, ranks the
 unanswered questions by the jobs they blocked, splits the attempts per form vendor and picks the window, cap, sleep, restart and
-stall events out of the event log (a sleep or a time jobwatch was not running counts when it overlaps the period, also when it
-ended after it). coverage_of_period(store, since, until) is how much of the period jobwatch was demonstrably running (the
-heartbeat of power.beat). period_for_night(now, start, end) is the most recent applying period for the applying hours start-end.
+stall events and the signed-in sites' security-check pauses, sign-outs, sign-ins, sign-in asks, searches and offline holds out of
+the event log (a sleep or a time jobwatch was not running counts when it overlaps the period, also when it ended after it). A
+job whose site was offline, or whose run was stopped at its Submit marker (nothing sent, no attempt spent), is counted apart
+from the failures. coverage_of_period(store, since,
+until) is how much of the period jobwatch was demonstrably running (the heartbeat of power.beat). period_for_night(now, start, end) is the most recent applying period for the applying hours start-end.
 
 Privacy: only statuses, reason categories, vendor names, question labels (the form's own words) and event texts leave here, never
 an answer, a resume, an e-mail address or the free text of a note.
@@ -41,6 +43,33 @@ EVENT_KINDS: Tuple[Tuple[str, Any], ...] = (
     ("breaker", re.compile(r"Applications to (.+?) failed \d+ times in a row and are paused")),
     ("learned", ("First automatic application on",)),
     ("demoted", ("is back to filling the form for you to submit",)),
+    # the signed-in sites (sessionlane, sessions, linkedinlane, apply/sitesearch, apply/siteflows); the group is the site's name
+    ("search", re.compile(r"^Searched (.+?):")),
+    ("search_stopped", re.compile(r"^(?:the|a) (.+?) search (?:page )?(?:stopped|failed)")),
+    ("layout", re.compile(r"^(.+?) search layout not recognised")),
+    ("site_check", re.compile(r"^(.+?) showed a security check")),
+    ("signed_out", re.compile(r"^jobwatch's (.+?) window is (?:still )?not signed in")),
+    ("signed_in", re.compile(r"^jobwatch's (.+?) window is signed in")),
+    ("asked", re.compile(r"^(?:asked|invited) you to sign in to (.+?)(?: \([^)]*\))?:")),
+    ("resumed", re.compile(r"^(\d+) job\(s\) that waited for you to sign in or to clear a security check went back")),
+    ("probe", re.compile(r"^jobwatch's first application on (.+?) by itself")),
+    ("unsent", re.compile(r"^(.+?) job \d+: not sent: .+? before Submit")),
+    ("hung", re.compile(r"^(.+?) job \d+: the window stopped answering")),
+    ("offline", re.compile(r"^.+? job \d+: (\S+) is offline right now")),
+)
+SITE_KINDS = ("site_check", "signed_out", "asked", "search")     # their sites are named in the headlines
+OFFLINE_WORDS = "site offline, nothing sent, no attempt spent"
+UNSENT_WORDS = "stopped before Submit, nothing sent, no attempt spent"
+_UNSENT_RX = re.compile(r"^not sent: (.+?) before Submit, so jobwatch did not press it")     # linkedinlane.UNSENT_NOTE
+_OFFLINE_RX = re.compile(r"^(\S+) is offline right now")
+_OFFLINE_EVENT_RX = re.compile(r"^.+? job (\d+): (\S+) is offline right now")
+# The signed-in sites' notes (sessions.signed_out_note, sessionlane, siteflows) as a kind; {} is the site's name.
+_SITE_NOTES = (
+    (re.compile(r"^jobwatch's (.+?) window is not signed in"), "jobwatch's {} window was signed out"),
+    (re.compile(r"^(\S+) asks you to sign in or to create your account"), "an account to sign in to or create on {}"),
+    (re.compile(r"^(.+?) showed a security check"), "a security check on {}, which pauses the site"),
+    (_OFFLINE_RX, OFFLINE_WORDS),
+    (re.compile(r"^the Apply button on (.+?) leads to "), "an Apply button on {} that leads to another site"),
 )
 _NON_QUESTION_TAGS = {"captcha", "code", "needs review", "unfilled field"}
 _MISSING_RX = re.compile(r"^missing: (.*) \[([^\]]*)\]\s*$", re.S)
@@ -170,13 +199,37 @@ def code_label(code: str) -> str:
 
 
 def _short(note: str) -> str:
-    """The kind of a free-text note without its particulars: cut at the first colon or semicolon, nothing in brackets or quotes,
-    digits as N and a trailing company or place name left out."""
-    s = re.split(r"[:;]", str(note or ""), maxsplit=1)[0]
-    s = re.sub(r"\([^)]*\)|'[^']*'|\"[^\"]*\"", "", s)
+    """The kind of a free-text note without its particulars: its first clause (cut at the first colon, semicolon or end of a
+    sentence), nothing in brackets or quotes (an apostrophe inside a word is no quote), digits as N, a trailing company or place
+    name left out, at most 80 characters cut between words. A signed-in site's note (_SITE_NOTES) is its kind with the site's
+    name."""
+    text = str(note or "").strip()
+    for rx, words in _SITE_NOTES:
+        m = rx.match(text)
+        if m:
+            return words.format(m.group(1))
+    s = re.split(r"[:;]|\.(?:\s|$)", text, maxsplit=1)[0]
+    s = re.sub(r"\([^)]*\)|(?<![A-Za-z0-9])'[^']*'(?![A-Za-z0-9])|\"[^\"]*\"", "", s)
     s = re.sub(r"\b(at|in|to) [A-Z][^,]*$", r"\1 ...", s)
-    s = re.sub(r"\d+", "N", " ".join(s.split()))
-    return s[:80].strip() or "no reason given"
+    s = re.sub(r"\s+([,.])(?!\.)", r"\1", re.sub(r"\d+", "N", " ".join(s.split()))).strip(" ,")
+    if len(s) > 80:
+        s = s[:80].rsplit(" ", 1)[0].rstrip(" ,") + " ..."
+    return s or "no reason given"
+
+
+def _offline_host(row: Dict[str, Any], hosts: Dict[int, str]) -> str:
+    """The host of a job that was not sent because its site was offline (sessionlane's offline hold: nothing was sent and no
+    attempt spent): the row's note names it, or the row is the released-job note and the lane logged that job offline in the
+    period (`hosts`: job id -> host). "" for any other row."""
+    from .db import STALE_QUEUED_NOTE
+    note = str(row.get("note") or "")
+    m = _OFFLINE_RX.match(note)
+    if m:
+        return m.group(1)
+    try:
+        return hosts.get(int(row.get("job_id")), "") if note == STALE_QUEUED_NOTE else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 def _reason_codes(row: Dict[str, Any], status: str) -> List[str]:
@@ -188,9 +241,16 @@ def _reason_codes(row: Dict[str, Any], status: str) -> List[str]:
 
 
 def _vendor(row: Dict[str, Any]) -> str:
+    """The application site of a row: the form vendor, or for a job stored from a link to another site (sessions.SITE_SOURCE)
+    that site's host."""
     try:
+        from . import sessions
         from .ext import reasons
-        return reasons.vendor_of(row)
+        vendor = reasons.vendor_of(row)
+        if vendor == sessions.SITE_SOURCE:
+            key = sessions.site_for_job(row)
+            return sessions.label_of(key) if key else vendor
+        return vendor
     except Exception:
         return str(row.get("source") or "other")
 
@@ -233,62 +293,34 @@ def last_night(store, since: When, until: When = None, now: Any = None) -> Dict[
     first. Keys: since, until, jobs, counts (per status), buckets (counts.classify: every job in exactly one, so they add up to
     jobs), confirmed (sent by jobwatch, confirmed by the site), marked_by_you (SUBMITTED by you: never called confirmed by the
     site), submitted (both: every SUBMITTED job), unconfirmed, filled, practice, went_out, no_browser {total, by_vendor},
-    queued, needs_you {total, by_reason}, errors {total, by_vendor, by_reason}, skipped {total, by_reason}, questions [{label,
-    jobs}], unanswered_questions, jobs_waiting_on_questions, vendors [{vendor, attempts, completed, submitted, confirmed,
-    marked_by_you, unconfirmed, filled, needs_you, errors, no_browser, skipped, paused}], breaker_pauses, events {kind: [{time,
-    text}]}, event_counts, coverage (coverage_of_period, None without a heartbeat), first_application, last_application,
-    headlines. `filled` counts every FILLED job; `practice` is how many of them were practice runs (engine.is_practice)."""
+    queued, needs_you {total, by_reason}, errors {total (every ERROR row), by_vendor, by_reason, failed (total minus offline
+    and unsent), failed_by_vendor}, offline {total, by_site} (ERROR rows of a site that was offline: nothing sent, no attempt
+    spent), unsent {total, by_reason} (ERROR rows of a run stopped at its Submit marker, linkedinlane.UNSENT_NOTE: the same),
+    skipped {total, by_reason}, questions [{label, jobs}], unanswered_questions, jobs_waiting_on_questions, vendors [{vendor,
+    attempts, completed, submitted, confirmed, marked_by_you, unconfirmed, filled, needs_you, errors, no_browser, skipped,
+    paused, offline, unsent (errors leaves both out)}], breaker_pauses, events {kind: [{time,
+    text}]}, event_counts, site_events {kind of SITE_KINDS: [(site, events)]}, coverage (coverage_of_period, None without a
+    heartbeat), first_application, last_application, headlines. `filled` counts every FILLED job; `practice` is how many of
+    them were practice runs (engine.is_practice)."""
     lo, hi = _iso(since), _iso(until)
-    rows = store.report_rows(lo, hi)
-    counts: Counter = Counter(r["status"] for r in rows)
-    buckets = _counts.classify(rows)
-    practice = buckets["practice"]
-    no_browser: Counter = Counter()
-    needs: Counter = Counter()
-    err_vendor: Counter = Counter()
-    err_reason: Counter = Counter()
-    skipped: Counter = Counter()
-    questions: Counter = Counter()
-    asked = 0
-    per_vendor: Dict[str, Counter] = {}
-    for r in rows:
-        status, vendor = r["status"], _vendor(r)
-        per_vendor.setdefault(vendor, Counter())[status] += 1
-        per_vendor[vendor][_counts.bucket_of(r)] += 1
-        if status == "NO_BROWSER":
-            no_browser[vendor] += 1
-        if status == "NEEDS_HUMAN":
-            for code in _reason_codes(r, status):
-                needs[code_label(code) if code != "other" else _short(r.get("note"))] += 1
-            labels = _questions(r.get("note") or "")
-            questions.update(labels)
-            asked += 1 if labels else 0
-        elif status == "ERROR":
-            err_vendor[vendor] += 1
-            for code in _reason_codes(r, status):
-                err_reason[(vendor, code_label(code) if code != "other" else _short(r.get("note")))] += 1
-        elif status == "SKIPPED":
-            skipped[_short(r.get("note"))] += 1
-
-    attempts: Dict[str, List[int]] = {}
-    try:
-        for a in store.attempts_since(lo, hi, limit=1_000_000):
-            v = attempts.setdefault(str(a.get("vendor") or "other"), [0, 0])
-            v[0] += 1
-            v[1] += 1 if a.get("completed") else 0
-    except Exception:
-        pass
-
     events: Dict[str, List[Dict[str, str]]] = {}
     paused: Counter = Counter()
+    site_events: Dict[str, Counter] = {k: Counter() for k in SITE_KINDS}
+    offline_jobs: Dict[int, str] = {}
     life = getattr(store, "lifecycle_events", None)
     try:
         for e in store.events_between(lo, hi):
-            kind, detail = _kind_of(str(e["message"]))
+            message = str(e["message"])
+            kind, detail = _kind_of(message)
             if not kind or (kind in DOWN_KINDS and life is not None):
                 continue
             if kind == "breaker":
                 paused[detail] += 1
+            elif kind in site_events:
+                site_events[kind][detail] += 1
+            elif kind == "offline":
+                m = _OFFLINE_EVENT_RX.match(message)
+                offline_jobs[int(m.group(1))] = m.group(2)
             bucket = events.setdefault(kind, [])
             bucket.append({"time": e["time"], "text": diagnostics.scrub(" ".join(str(e["message"]).split()))[:300]})
     except Exception:
@@ -307,6 +339,64 @@ def last_night(store, since: When, until: When = None, now: Any = None) -> Dict[
     event_counts = {k: len(v) for k, v in events.items()}
     events = {k: sorted(v, key=lambda e: str(e["time"]))[-EVENTS_PER_KIND:] for k, v in events.items()}
 
+    rows = store.report_rows(lo, hi)
+    counts: Counter = Counter(r["status"] for r in rows)
+    buckets = _counts.classify(rows)
+    practice = buckets["practice"]
+    no_browser: Counter = Counter()
+    needs: Counter = Counter()
+    err_vendor: Counter = Counter()
+    failed_vendor: Counter = Counter()
+    err_reason: Counter = Counter()
+    offline: Counter = Counter()
+    unsent: Counter = Counter()
+    skipped: Counter = Counter()
+    questions: Counter = Counter()
+    asked = 0
+    per_vendor: Dict[str, Counter] = {}
+    vendor_of_job: Dict[Any, str] = {}
+    for r in rows:
+        status, vendor = r["status"], _vendor(r)
+        vendor_of_job[r.get("job_id")] = vendor
+        per_vendor.setdefault(vendor, Counter())[status] += 1
+        per_vendor[vendor][_counts.bucket_of(r)] += 1
+        if status == "NO_BROWSER":
+            no_browser[vendor] += 1
+        if status == "NEEDS_HUMAN":
+            for code in _reason_codes(r, status):
+                needs[code_label(code) if code != "other" else _short(r.get("note"))] += 1
+            labels = _questions(r.get("note") or "")
+            questions.update(labels)
+            asked += 1 if labels else 0
+        elif status == "ERROR":
+            err_vendor[vendor] += 1
+            host = _offline_host(r, offline_jobs)
+            held = None if host else _UNSENT_RX.match(str(r.get("note") or ""))
+            if host:
+                offline[host] += 1
+                per_vendor[vendor]["offline"] += 1
+                err_reason[(vendor, OFFLINE_WORDS)] += 1
+            elif held:
+                unsent[held.group(1)] += 1
+                per_vendor[vendor]["unsent"] += 1
+                err_reason[(vendor, UNSENT_WORDS)] += 1
+            else:
+                failed_vendor[vendor] += 1
+                for code in _reason_codes(r, status):
+                    err_reason[(vendor, code_label(code) if code != "other" else _short(r.get("note")))] += 1
+        elif status == "SKIPPED":
+            skipped[_short(r.get("note"))] += 1
+
+    attempts: Dict[str, List[int]] = {}
+    try:
+        for a in store.attempts_since(lo, hi, limit=1_000_000):
+            name = str(a.get("vendor") or "other")
+            v = attempts.setdefault(vendor_of_job.get(a.get("job_id"), name) if name == "site" else name, [0, 0])
+            v[0] += 1
+            v[1] += 1 if a.get("completed") else 0
+    except Exception:
+        pass
+
     vendors = []
     for name in sorted(set(per_vendor) | set(attempts)):
         c = per_vendor.get(name, Counter())
@@ -314,7 +404,8 @@ def last_night(store, since: When, until: When = None, now: Any = None) -> Dict[
         vendors.append({"vendor": name, "attempts": tries[0], "completed": tries[1], "submitted": c["SUBMITTED"],
                         "confirmed": c["sent_confirmed"], "marked_by_you": c["marked_by_you"],
                         "unconfirmed": c["UNCONFIRMED"], "filled": c["FILLED"], "needs_you": c["NEEDS_HUMAN"],
-                        "errors": c["ERROR"], "no_browser": c["NO_BROWSER"], "skipped": c["SKIPPED"],
+                        "errors": c["ERROR"] - c["offline"] - c["unsent"], "offline": c["offline"], "unsent": c["unsent"],
+                        "no_browser": c["NO_BROWSER"], "skipped": c["SKIPPED"],
                         "paused": sum(n for label, n in paused.items() if label.lower() == name.lower())})
     vendors.sort(key=lambda v: (-(v["attempts"] or sum(v[k] for k in ("submitted", "unconfirmed", "filled", "needs_you",
                                                                           "errors", "no_browser", "skipped"))), v["vendor"]))
@@ -330,11 +421,16 @@ def last_night(store, since: When, until: When = None, now: Any = None) -> Dict[
         "practice": practice, "no_browser": {"total": counts["NO_BROWSER"], "by_vendor": _top(no_browser)},
         "needs_you": {"total": counts["NEEDS_HUMAN"], "by_reason": _top(needs)},
         "errors": {"total": counts["ERROR"], "by_vendor": _top(err_vendor),
-                   "by_reason": [(v, why, n) for (v, why), n in _top(err_reason)]},
+                   "by_reason": [(v, why, n) for (v, why), n in _top(err_reason)],
+                   "failed": counts["ERROR"] - sum(offline.values()) - sum(unsent.values()),
+                   "failed_by_vendor": _top(failed_vendor)},
+        "offline": {"total": sum(offline.values()), "by_site": _top(offline)},
+        "unsent": {"total": sum(unsent.values()), "by_reason": _top(unsent)},
         "skipped": {"total": counts["SKIPPED"], "by_reason": _top(skipped)},
         "questions": [{"label": q, "jobs": n} for q, n in _top(questions, TOP_QUESTIONS)],
         "unanswered_questions": len(questions), "jobs_waiting_on_questions": asked,
         "vendors": vendors, "breaker_pauses": _top(paused), "events": events, "event_counts": event_counts,
+        "site_events": {k: _top(c) for k, c in site_events.items()},
         "first_application": first, "last_application": last,
         "coverage": coverage_of_period(store, since, until, now),
     }
@@ -344,6 +440,10 @@ def last_night(store, since: When, until: When = None, now: Any = None) -> Dict[
 
 def _n(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+def _times(pairs: Any) -> str:
+    return ", ".join(f"{name} ({_n(n, 'time', 'times')})" for name, n in pairs)
 
 
 def headlines(r: Dict[str, Any]) -> List[str]:
@@ -378,10 +478,21 @@ def headlines(r: Dict[str, Any]) -> List[str]:
         elif r["needs_you"]["by_reason"]:
             line += f", mostly for {r['needs_you']['by_reason'][0][0]}"
         out.append(line + ".")
-    errors = r["errors"]["total"]
-    if errors:
-        vendor, n = r["errors"]["by_vendor"][0]
-        out.append(f"{_n(errors, 'application', 'applications')} failed, {n} of them on {vendor}.")
+    errors = r["errors"]
+    failed = int(errors.get("failed", errors["total"]) or 0)
+    if failed > 0:
+        vendor, n = (errors.get("failed_by_vendor") or errors["by_vendor"])[0]
+        out.append(f"{_n(failed, 'application', 'applications')} failed, {n} of them on {vendor}.")
+    offline = r.get("offline") or {}
+    if offline.get("total"):
+        hosts = ", ".join(str(h) for h, _n_ in offline["by_site"])
+        out.append(f"{_n(offline['total'], 'job was', 'jobs were')} not sent because the site was offline ({hosts}): nothing "
+                   "was sent and no attempt was spent; jobwatch tries again later.")
+    unsent = r.get("unsent") or {}
+    if unsent.get("total"):
+        why = "; ".join(str(w) for w, _n_ in unsent["by_reason"])
+        out.append(f"{_n(unsent['total'], 'job was', 'jobs were')} stopped before Submit and not sent ({why}): no attempt was "
+                   "spent; jobwatch tries again later.")
     nb = (r.get("no_browser") or {}).get("total") or 0
     if nb:
         vendor, n = r["no_browser"]["by_vendor"][0]
@@ -403,6 +514,16 @@ def headlines(r: Dict[str, Any]) -> List[str]:
     if r["breaker_pauses"]:
         out.append("Paused after repeated failures: " + ", ".join(f"{v} ({_n(n, 'time', 'times')})" for v, n in r["breaker_pauses"])
                    + ".")
+    site = r.get("site_events") or {}
+    if site.get("site_check"):
+        out.append(f"Paused after a security check: {_times(site['site_check'])}. Open the site yourself to clear it.")
+    if site.get("signed_out"):
+        out.append(f"jobwatch's window was not signed in on: {_times(site['signed_out'])}. Sign in again under Settings, "
+                   "Signed-in sites.")
+    if site.get("asked"):
+        out.append(f"Asked you to sign in: {_times(site['asked'])}.")
+    if site.get("search"):
+        out.append(f"Searched: {_times(site['search'])}.")
     if r["first_application"]:
         out.append(f"First application at {_hm(r['first_application'])}, last at {_hm(r['last_application'])}.")
     return out

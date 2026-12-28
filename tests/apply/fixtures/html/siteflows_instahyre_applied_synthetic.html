@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Developer job at Acme Corp</title>
+<!-- SYNTHETIC: what a signed-in job page might look like. Not observed (the recon saw the signed-out page only). -->
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "JobPosting", "title": "Backend Developer",
+ "hiringOrganization": {"@type": "Organization", "name": "Acme Corp"}, "datePosted": "2026-12-20",
+ "jobLocation": {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Bengaluru", "addressCountry": "IN"}},
+ "description": "<p>Build and run backend services.</p>"}</script>
+<style>body{font-family:sans-serif;margin:20px}</style></head>
+<body>
+<nav id="navigation" role="navigation"><a href="/">Home</a> <a href="/candidate/opportunities/">My jobs</a> <a href="/candidate/profile/">Test User</a></nav>
+<div id="employer-profile">
+  <div id="floating-header">
+    <h1>Backend Developer</h1>
+    <p>Acme Corp, Bengaluru, 3-7 Years</p>
+    <button type="button" id="job_details_top" data-one-click>Apply now</button>
+  </div>
+  <div id="job-description"><h2>Job Description</h2><p>Build and run backend services. Work with the team.</p></div>
+  <div id="toast" role="status" hidden>Application sent</div>
+</div>
+<script>
+  const btn = document.getElementById("job_details_top");
+  btn.addEventListener("click", () => {
+    fetch("/__api/quick-apply", { method: "POST", body: "job=1" }).then(() => {
+      btn.textContent = "Applied";
+      btn.disabled = true;
+      document.getElementById("toast").hidden = false;
+    });
+  });
+</script>
+</body></html>

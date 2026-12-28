@@ -3,7 +3,8 @@ daily summary (POST /settings/followup), run-now tools
 (POST /settings/<action>), pacing incl. the per-application time limit, the Auto-mode workers, hidden window, strict
 CAPTCHA rule and applying hours and days (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
 /settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder,
-LinkedIn Easy Apply (views/_linkedin.py, POST /settings/linkedin and /settings/linkedin/sign-in) and recent events.
+the signed-in sites (views/_sessions.py, POST /sessions/<key>/...), LinkedIn Easy Apply (views/_linkedin.py, POST
+/settings/linkedin and /settings/linkedin/sign-in) and recent events.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
 next to the rail's copies); one-button forms are form[data-enhance].
@@ -26,7 +27,7 @@ from ..ui.components import (Choice, Column, button, choices, csrf, empty, field
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _discovery, _ext, _limits, _linkedin, _resume
+from . import _discovery, _ext, _limits, _linkedin, _resume, _sessions
 
 TITLE = "Settings"
 EVENTS_SHOWN = 100            # recent events the page lists (the route reads this many)
@@ -77,19 +78,20 @@ DIAGNOSTICS_HREF = "/diagnostics"
 HOUR_CHOICES = tuple((str(h), "%02d:00" % h) for h in range(24))
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 ALL_DAYS = 127
-LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT: "signal", site_table.STOPS: "stretch",
-               site_table.NEVER: "muted"}
+LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.SIGNED_IN: "ok", site_table.FILLS: "", site_table.ALERT: "signal",
+               site_table.ASKS: "signal", site_table.STOPS: "stretch", site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
 # (anchor of the <details>, title, what it holds, the section anchors inside it, in page order)
 GROUPS: Sequence[Tuple[str, str, str, Tuple[str, ...]]] = (
-    ("group-applying", "Applying", "Pacing, applying hours, sites, skipped companies, resume suggestions, the browser extension "
-     "and LinkedIn.", ("pacing", "sites", "skipped", _resume.ANCHOR, "extension", _linkedin.ANCHOR)),
+    ("group-applying", "Applying", "Pacing, applying hours, sites, signed-in sites, skipped companies, resume suggestions, the "
+     "browser extension and LinkedIn.", ("pacing", "sites", _sessions.ANCHOR, "skipped", _resume.ANCHOR, "extension",
+                                         _linkedin.ANCHOR)),
     ("group-checking", "Checking and alerts", "How often jobwatch checks, sound and alerts, follow-ups, run-now tools and web "
      "search.", ("checking", "followup", "run", "discovery")),
     ("group-computer", "This computer", "Certificates, the data folder, the recent events and the diagnostics text.",
      ("certificates", "data", "events", "diagnostics")))
 TITLES = {"checking": "Checking and alerts", "followup": "Follow-ups and daily summary", "run": "Run now", "pacing": "Pacing",
-          "sites": "Where jobwatch applies", "skipped": "Skipped companies", _resume.ANCHOR: "Resume suggestions",
+          "sites": "Where jobwatch applies", _sessions.ANCHOR: _sessions.TITLE, "skipped": "Skipped companies", _resume.ANCHOR: "Resume suggestions",
           "extension": "Browser extension", _linkedin.ANCHOR: "LinkedIn", "discovery": "Web search",
           "certificates": "Certificates", "data": "Your data", "events": "Recent events", "diagnostics": "Copy diagnostics"}
 INDEX = ((_limits.ANCHOR, "Limits"),) + tuple((a, TITLES[a]) for _g, _t, _n, anchors in GROUPS for a in anchors)
@@ -123,6 +125,7 @@ class SettingsVM:
     daily_summary: bool = True
     limits: Optional[_limits.LimitsVM] = None         # the Limits summary; None leaves it out
     seen: Tuple[Tuple[str, str], ...] = ()            # (site, sentence) of every site whose confirmation you completed by hand
+    sessions: _sessions.SessionsVM = _sessions.SessionsVM()   # the signed-in sites, one row per site
 
 
 def _minutes(v: Any) -> str:
@@ -145,7 +148,7 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                 sites_now: str = "", linkedin: Optional[_linkedin.LinkedInVM] = None,
                 followup_days: int = outcomes.FOLLOWUP_DEFAULT, daily_summary: bool = True,
                 limits: Optional[_limits.LimitsVM] = None,
-                seen: Sequence[Tuple[str, str]] = ()) -> SettingsVM:
+                seen: Sequence[Tuple[str, str]] = (), sessions: Optional[_sessions.SessionsVM] = None) -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -159,7 +162,7 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""),
                       linkedin=linkedin or _linkedin.LinkedInVM(), followup_days=int(followup_days),
                       daily_summary=bool(daily_summary), limits=limits,
-                      seen=tuple((str(site), str(text)) for site, text in seen))
+                      seen=tuple((str(site), str(text)) for site, text in seen), sessions=sessions or _sessions.SessionsVM())
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -339,7 +342,8 @@ def _diagnostics() -> Markup:
 
 def needs_action(vm: SettingsVM) -> Tuple[str, ...]:
     """The sections that hold something waiting for you, shown open right under Limits instead of inside their closed group:
-    resume suggestions waiting for an OK, a pairing code just made, a failed network check, certificate checks switched off."""
+    resume suggestions waiting for an OK, a pairing code just made, a failed network check, certificate checks switched off, a
+    signed-in site that asked you or whose window is signed out or open for you to sign in."""
     out = []
     if vm.resume.items:
         out.append(_resume.ANCHOR)
@@ -349,6 +353,8 @@ def needs_action(vm: SettingsVM) -> Tuple[str, ...]:
         out.append("run")
     if vm.insecure:
         out.append("certificates")
+    if _sessions.waiting(vm.sessions):
+        out.append(_sessions.ANCHOR)
     return tuple(out)
 
 
@@ -375,7 +381,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     parts = {"checking": _checking(ctx, vm), "followup": _followup(ctx, vm), "run": _run(ctx, vm), "pacing": _pacing(ctx, vm),
-             "sites": _sites(vm), "skipped": _skipped(ctx, vm), _resume.ANCHOR: _resume.settings_section(ctx, vm.resume),
+             "sites": _sites(vm), _sessions.ANCHOR: _sessions.settings_section(ctx, vm.sessions), "skipped": _skipped(ctx, vm), _resume.ANCHOR: _resume.settings_section(ctx, vm.resume),
              "extension": _ext.settings_section(ctx, vm.extension), _linkedin.ANCHOR: _linkedin.settings_section(ctx, vm.linkedin),
              "discovery": _discovery.settings_section(ctx, vm.discovery), "certificates": _certificates(ctx, vm),
              "data": _data(vm), "events": _events(vm), "diagnostics": _diagnostics()}

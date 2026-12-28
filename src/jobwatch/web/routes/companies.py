@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, List
 
-from ... import engine
+from ... import engine, sessions
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import companies as view
 
@@ -90,8 +90,11 @@ def leads_add(app: Any, req: Req) -> Resp:
     for r in results[:200]:
         jobs = tuple(view.LeadJob(_int(j.get("id")), str(j.get("title") or ""), str(j.get("company") or ""), str(j.get("tier") or ""),
                                   j.get("score"), str(j.get("verdict") or "")) for j in (r.get("jobs") or [])[:10] if isinstance(j, dict))
-        shown.append(view.LeadResult(str(r.get("lead") or ""), str(r.get("status") or ""), str(r.get("message") or ""),
-                                     str(r.get("site") or ""), jobs))
+        site, msg = str(r.get("site") or ""), str(r.get("message") or "")
+        hint = sessions.SIGN_IN_HINT.format(label=site) if site and r.get("status") == "off_limits" else ""
+        hint = hint if hint and hint in msg else ""
+        shown.append(view.LeadResult(str(r.get("lead") or ""), str(r.get("status") or ""),
+                                     " ".join(msg.replace(hint, " ").split()) if hint else msg, site, jobs, hint))
     found = sum(1 for r in results if r.get("status") == "found")
     ctx = app._ctx(req.path)
     return Resp(200, view.render_leads(ctx, shown, found, len(results)), headers=_NO_STORE)

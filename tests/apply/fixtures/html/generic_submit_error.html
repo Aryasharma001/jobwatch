@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>QA Engineer - Initech jobs</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<main>
+  <h1>QA Engineer</h1>
+  <form id="application-form">
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <div id="errors" role="alert" hidden>There was a problem with your application. Please fix the errors below.</div>
+    <button type="submit" id="submit-app">Send application</button>
+  </form>
+  <div id="result" hidden>Thank you for applying!</div>
+</main>
+<script>
+  const form = document.getElementById("application-form");
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    fetch("/__api/apply", { method: "POST", body: new FormData(form) }).then(() => {
+      document.getElementById("errors").hidden = false;
+    });
+  });
+</script>
+</body></html>

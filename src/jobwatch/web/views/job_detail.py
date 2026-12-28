@@ -7,9 +7,10 @@ takes that element out of this page and swaps it into [data-region="detail"]). T
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
+from ... import counts as _counts
 from ... import outcomes, sites
 from ..ui.components import (PRACTICE_LABEL, Column, actions, button, csrf, external_link, fit_meter, hidden,
                              ledger, post_form, reject_menu, restore_button, section, stamp, state_stamp, status_label,
@@ -18,7 +19,7 @@ from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
-from . import _again
+from . import _again, _sessions
 from ._ext import ExtState, send_control
 from .applications import outcome_stamp
 from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips, job_age, posted_phrase
@@ -96,6 +97,8 @@ class JobDetail:
     sent: Tuple[SentRow, ...] = ()                    # "what was sent": the rows of the newest answer summary
     outcome: OutcomeState = OutcomeState()
     clicked: bool = False                             # engine.submit_clicked: Assisted apply needs the Apply again anyway tick
+    site: Optional[sites.SiteRow] = None              # sites.for_job with the owner's signed-in sites; None reads it here
+    session: Optional[_sessions.SiteState] = None     # that site's row of Settings, Signed-in sites, when it is one
 
 
 def _when(iso: str) -> str:
@@ -134,10 +137,17 @@ def _actions(ctx: Ctx, j: JobRow, clicked: bool = False) -> Markup:
         restore_button(ctx, j.id, j.title, j.company, nxt) if dismissed else reject_menu(ctx, j.id, j.title, j.company, nxt))
 
 
-def _site(j: JobRow) -> Markup:
-    row = sites.for_job({"source": j.source, "url": j.url}, linkedin=j.source == "linkedin" and j.applyable)
-    return el("p", "How jobwatch handles this site: ", level_stamp(row.level), " ", el("a", "See all sites", href="/settings#sites"),
+def site_row(vm: JobDetail) -> sites.SiteRow:
+    j = vm.job
+    return vm.site or sites.for_job({"source": j.source, "url": j.url}, linkedin=j.source == "linkedin" and j.applyable)
+
+
+def _site(ctx: Ctx, vm: JobDetail, row: sites.SiteRow) -> Markup:
+    j = vm.job
+    line = el("p", "How jobwatch handles this site: ", level_stamp(row.level), " ", el("a", "See all sites", href="/settings#sites"),
               class_="job-detail__site")
+    bucket = _counts.bucket_of({"status": j.app_status, "note": j.app_note}) if j.app_status else ""
+    return join([line, _sessions.job_line(ctx, row, vm.session, j.id, bucket)])
 
 
 def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
@@ -283,10 +293,13 @@ def _related(j: JobRow, rel: Tuple[JobRow, ...]) -> Markup:
 
 
 def article(ctx: Ctx, vm: JobDetail) -> Markup:
+    row = site_row(vm)
     j = vm.job
+    if row.level == sites.SIGNED_IN and j.verdict == "alert":       # its signed-in session applies: not "apply yourself"
+        j = replace(j, verdict="", verdict_reason="")
     again = (_again.job_form(ctx, j.id, "/job/%d" % j.id) if vm.clicked and j.applyable and j.state != "dismissed" else
              el("div", _again.warning(), class_="again") if vm.clicked else None)
-    return el("article", _head(j, vm.now), _actions(ctx, j, vm.clicked), again, _site(j), _extension(ctx, j, vm.ext), _why(j),
+    return el("article", _head(j, vm.now), _actions(ctx, j, vm.clicked), again, _site(ctx, vm, row), _extension(ctx, j, vm.ext), _why(j),
               _timeline(j, vm.timeline, bool(vm.sent)),
               _outcome(ctx, j, vm.outcome), _record(vm),
               _description(vm.description),

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme careers</title>
+<!-- SYNTHETIC (safety review 3, P0-4 and P2-3: a top bar whose logo is an h1 and holds a talent-pool Apply; the job's title is an h2) -->
+</head>
+<body><header><h1 class="logo"><a href="/">Acme Careers</a></h1>
+  <button type="button" id="talent-apply" data-one-click>Apply</button></header>
+<main><h2 class="job-title">Backend Engineer</h2><p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="own-apply" data-one-click>Apply</button></main>
+<script>
+for (const id of ["talent-apply", "own-apply"]) document.getElementById(id).addEventListener("click", () => {
+  fetch("/__api/apply?b=" + id, {method: "POST", body: "b=" + id});
+});
+</script></body>
+</html>

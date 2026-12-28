@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (safety review 3, P1-2: Apply opens an email-first sign-in box that sends a one-time code) -->
+</head>
+<body><main><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+<button type="button" id="apply" data-opens="modal">Apply now</button>
+<div id="modal" role="dialog" aria-label="Welcome" hidden>
+  <h2>Sign in</h2><p>Enter your email and we send you a one-time code.</p>
+  <form id="application-form"><label for="em">Email address</label><input id="em" name="email" type="email" autocomplete="email" required>
+  <button type="submit" id="otp-continue">Continue</button></form>
+</div>
+<div id="code" hidden><h2>Check your inbox</h2><p>Enter the code we sent to your email.</p></div>
+</main>
+<script>
+document.getElementById("apply").addEventListener("click", () => { document.getElementById("modal").hidden = false; });
+document.getElementById("application-form").addEventListener("submit", (e) => { e.preventDefault();
+  fetch("/__api/otp", {method: "POST", body: "email=" + encodeURIComponent(document.getElementById("em").value)}).then(() => {
+    document.getElementById("modal").hidden = true; document.getElementById("code").hidden = false; }); });
+</script></body>
+</html>

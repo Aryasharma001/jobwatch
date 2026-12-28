@@ -18,7 +18,7 @@ from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing,
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _status, _tonight
+from . import _sessions, _status, _tonight
 from . import last_night as night_view
 from ._profile_fields import SCOPE_TEXT
 from .jobs import JobRow, leads_box, wire_job
@@ -141,6 +141,7 @@ class DashboardVM:
     night: Optional[night_view.NightVM] = None        # report.last_night of the latest applying period; None leaves it out
     tonight: Optional[_tonight.Tonight] = None        # forecast.tonight; None leaves the card out
     practice: bool = False                            # practice mode is on: forms are filled and nothing is sent
+    sessions: Tuple[_sessions.Pending, ...] = ()      # sessions.pending: sites where jobs wait for you to sign in
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -315,9 +316,10 @@ def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
     rows = [el("li", el("a", el("strong", str(int(got.get(k, 0) or 0))), " ", label, href=href, class_="did__link"),
                el("span", note, class_="did__note"), class_="did__row") for k, label, note, href in DID_ROWS]
     return section("Where your applications stand now", el("ul", rows, class_="did"),
-                   el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
-                           "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
-                           "Apply in Settings.", class_="note"), id="stats-card")
+                   el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes and essays stay with you. "
+                           "Sites it cannot fill by itself, such as LinkedIn, Naukri, Indeed or a Workday employer, stay "
+                           "with you until you turn them on under ", el("a", "Settings, Signed-in sites", href="/settings#sessions"),
+                           " and sign in there yourself.", class_="note"), id="stats-card")
 
 
 def _coverage(rows: Optional[Tuple[CoverageRow, ...]]) -> Markup:
@@ -395,6 +397,6 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     night = (el("div", _night(vm.night), _tonight.card(vm.tonight, id="dash-tonight", ctx=ctx, next_url="/") if vm.tonight else None,
                 class_="dash-night")
              if vm.night or vm.tonight else None)
-    body = join([head, _setup(vm.setup), net, status_card(vm), _practice(vm.practice), _briefing(vm), night, _needs(vm), _stats(vm),
-                 grid, foot])
+    body = join([head, _setup(vm.setup), net, status_card(vm), _sessions.card(ctx, vm.sessions, "/"), _practice(vm.practice),
+                 _briefing(vm), night, _needs(vm), _stats(vm), grid, foot])
     return document(ctx, "Dashboard", body, active="/", heading=False)

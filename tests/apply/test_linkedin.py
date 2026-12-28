@@ -221,7 +221,7 @@ class RunTests(RunBase):
         r = self.run_site(site)
         self.assertEqual((r.status, r.note, r.pause), ("NEEDS_HUMAN", li.SIGNED_OUT_NOTE, False))
         self.assertIn("Sign in to LinkedIn in jobwatch's window", r.note)
-        self.assertIn("Try again", r.note)
+        self.assertIn("I'm signed in", r.note)                    # the real control (there is no Try again button)
         self.assertEqual(site.filled, [])
         self.assertNotEqual(asked_questions.category(r.note), "question")
 

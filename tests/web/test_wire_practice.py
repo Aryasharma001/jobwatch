@@ -159,7 +159,7 @@ class LimitsSummary(PracticeBase):
         got = engine.limits_summary(self.store, self.profile)
         labels = [x["label"] for x in got["lines"]]
         self.assertEqual(labels, ["Applications per day", "Per company", "Applying hours", "At the same time",
-                                  "Per application site", "Posting age"])
+                                  "Per application site", "Posting age", "Signed-in sites"])   # the signed-in sites' daily limits
         self.assertIn("At most 3 applications per night, counted from 22:00.", got["lines"][0]["text"])
         self.assertIn("between 22:00 and 07:00", got["lines"][2]["text"])
         self.assertIn("up to 10 applications at the same time", got["lines"][3]["text"])

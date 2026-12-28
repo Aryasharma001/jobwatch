@@ -1188,7 +1188,8 @@ def apply_tick(store) -> None:
     (APPLY.heal); then, while applying is on and today's cap is not used up, ask for a queueing pass, so a lane that ran dry (a
     retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass already
     running makes the second step a no-op. Also writes PROFILE_UNREADABLE_TEXT to the event log once when the profile file
-    cannot be read, keeps OS alerts quiet inside the applying hours (update_quiet) and watches for a stalled Auto mode
+    cannot be read, keeps OS alerts quiet inside the applying hours (update_quiet), raises the signed-in sites' notifications
+    (session_alerts), starts the signed-in sites' due searches (session_searches), watches for a stalled Auto mode
     (_watch_stall), and reads the learned confirmations again (learned_refresh). Never raises."""
     try:
         APPLY.heal()
@@ -1199,6 +1200,9 @@ def apply_tick(store) -> None:
             store.log_event("warn", f"{PROFILE_UNREADABLE_TEXT} ({problem}).")
         _profile_problem["told"] = problem
         update_quiet(store, profile)
+        session_alerts(store)
+        if auto_mode(profile) == "auto":
+            session_searches(store)
         if auto_mode(profile) == "off" or daily_cap_reached(store):
             _stall["since"] = None
             return
@@ -1209,6 +1213,60 @@ def apply_tick(store) -> None:
         _watch_stall(store, profile)
     except Exception:
         pass
+
+
+SESSION_ALERT_EVERY_S = 300.0
+_session_alert = {"at": None}
+
+
+def session_alerts(store, force: bool = False) -> List[str]:
+    """One notification per signed-in site that waits for the owner (sessions.pending, sessions.ask_due, sessions.alert: in the
+    in-app feed always, as an OS popup unless alerts are quiet), at most every SESSION_ALERT_EVERY_S unless `force`. The tenants
+    of one vendor that are not on (sessions.family_of: every Workday tenant, every iCIMS tenant) share one notification
+    (sessions.alert_family). The first time this runs in Auto mode, each known board jobwatch can search that was never asked
+    about gets its one invitation (sessions.invite; no job needs to wait there; only the first is an OS popup), and never
+    again (sessions.INVITED_KEY). -> the sites asked now. Never raises."""
+    now = time.monotonic()
+    if not force and _session_alert["at"] is not None and now - _session_alert["at"] < SESSION_ALERT_EVERY_S:
+        return []
+    _session_alert["at"] = now
+    asked: List[str] = []
+    try:
+        sess = sessions_mod()
+        families: dict = {}
+        for p in sess.pending(store):
+            key = p["key"]
+            if not sess.ask_due(store, key):
+                continue
+            again = sess.get(store, key)["state"] == "on"
+            family = "" if again else sess.family_of(key)
+            if family:
+                families.setdefault(family, []).append((key, p["jobs"]))
+                continue
+            sess.alert(store, key, p["jobs"], again=again)
+            asked.append(key)
+        for family, items in families.items():
+            sess.alert_family(store, family, items)
+            asked += [k for k, _n in items]
+        profile = load_profile() if profile_exists() else Profile()
+        if auto_mode(profile) == "auto" and not store.get_setting(sess.INVITED_KEY):
+            for key in [k for k in sess.SITES if k not in asked and sess.invite_due(store, k)]:
+                sess.invite(store, key, os_level=not any(k in sess.SITES for k in asked))
+                asked.append(key)
+            sess.invites_done(store)
+    except Exception:
+        pass
+    return asked
+
+
+def session_searches(store) -> List[str]:
+    """Start the searches of the signed-in sites that are due (sessionlane.Lanes.schedule_searches: a cheap check of the
+    settings and the profile; a window opens only for a site that is due). -> the sites started. Never raises."""
+    try:
+        from . import sessionlane
+        return sessionlane.LANES.schedule_searches(store)
+    except Exception:
+        return []
 
 
 STALL_S = 10 * 60
@@ -2143,6 +2201,107 @@ def _scope_args(profile: Profile) -> dict:
             "posted_since": posted_since(profile, clock())}
 
 
+def _session_rows(store, profile: Profile, keys) -> List[dict]:
+    """The candidate rows of the signed-in sites `keys` before the company rules and the room (see _kick_sessions): every fit
+    tier with the owner's filters, never tried or due for a retry, "other" jobs still waiting for their description check, and
+    the forms filled for practice once practice mode is off (is_practice: applied to for real now). Best fit first."""
+    from .db import STALE_QUEUED_NOTE
+    sess = sessions_mod()
+    wide = sess.wide(profile)
+    retry_before = datetime.fromtimestamp(clock() - RETRY_BACKOFF_S).isoformat(timespec="seconds")
+    rows = store.apply_candidates(sess.job_sources(), CANDIDATE_WINDOW * 4, retry_before=retry_before,
+                                  max_attempts=APPLY_RETRIES + 1, **_scope_args(wide))
+
+    def due(row: dict) -> bool:     # apply_candidates' never-tried and retry rules
+        if not row.get("app_status"):
+            return True
+        if row.get("app_status") not in ("ERROR", "NO_BROWSER"):
+            return False
+        hist = store.application_history(int(row["id"]), 500)
+        tries = sum(h["status"] == "QUEUED" for h in hist) - sum(h["status"] == "ERROR" and h["note"] == STALE_QUEUED_NOTE
+                                                                 for h in hist)
+        return tries < APPLY_RETRIES + 1 and (row.get("app_note") == STALE_QUEUED_NOTE or
+                                              str(hist[0]["time"] if hist else "") <= retry_before)
+
+    # A job the title alone leaves undecided waits for a description that nothing may fetch on these sites: it is queued
+    # anyway, and the lane's check_job reads its page and checks it against the owner's filters before anything is filled.
+    rows += [r for r in store.unusual_pending(CANDIDATE_WINDOW) if sess.site_for_job(r) in keys
+             and r.get("state") != "applied_manually" and not too_old(r, profile, clock()) and due(r)]
+    if store.get_setting(PRACTICE_ROWS_KEY, False) and not practice_on(store):
+        for r in store.latest_applications():
+            if not is_practice(r) or r.get("state") in ("dismissed", "applied_manually") or sess.site_for_job(r) not in keys:
+                continue
+            row = store.get_job(int(r["job_id"])) or {}
+            if row and not auto_fit_block(wide, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)) \
+                    and not too_old(row, profile, clock()):
+                rows.append(row)
+    return rows
+
+
+def session_candidates(store, profile: Profile, keys, pacer: "_Pacer"):
+    """(site, row) for each job Auto mode's candidate selection would queue on the signed-in sites `keys`, in its order: no
+    exclude word, never after a Submit press, not of a company you are not interested in or in its cooldown, not the same
+    opening applied to elsewhere (a job whose Apply button led here is no duplicate of it), by `pacer`; the caller takes
+    (pacer.take) the rows it queues, so the next row sees them. Room and caps are the caller's."""
+    from . import sessionlane
+    sess = sessions_mod()
+    for row in _session_rows(store, profile, keys):
+        key = sess.site_for_job(row)
+        if key not in keys or (key == "linkedin" and row.get("source") != "linkedin"):
+            continue
+        if excluded_word(profile, row.get("title")) or (row.get("app_status") and submit_clicked(store, row["id"])):
+            continue
+        twins = {t for t in pacer.seen.get(_identity(row), set()) - {row["id"]} if not sessionlane._sent_here(store, t, row["id"])}
+        if pacer.company_why_not(row) or twins:
+            continue
+        yield key, row
+
+
+SESSION_QUEUE_MAX = 10      # jobs waiting or running in one signed-in site's lane at a time
+
+
+def _kick_sessions(store, profile: Profile) -> int:
+    """Auto mode: queue the jobs of every signed-in site that is on (sessions.on_keys; LinkedIn while its applying is on) in
+    that site's own lane, in every fit tier (sessions.wide: the owner's location, level and role filters, exclude words and
+    posting-age limit still hold; also "other" jobs still waiting for their description check, which the lane checks on their
+    own page, and practice fills once practice mode is off), never tried or due for a retry, best fit first, skipping
+    companies you are not interested in, the company cooldown and the same opening applied to elsewhere (session_candidates);
+    per site up to its daily cap minus today's applications and SESSION_QUEUE_MAX, counting what waits there already. First the
+    jobs that waited only for a sign-in or the end of a security-check pause go back (sessionlane.resume_parked). Runs inside
+    _kick (the kick lock). -> how many were queued. Never raises."""
+    try:
+        from . import linkedinlane, sessionlane
+        sess = sessions_mod()
+        keys = set(sess.on_keys(store))
+        if not keys:
+            return 0
+        sessionlane.resume_parked(store, *sorted(keys))
+        pacer, room, queued = _Pacer(store), {}, 0
+        for key, row in session_candidates(store, profile, keys, pacer):
+            if key not in room:
+                load = len(linkedinlane.LANE.live_ids()) if key == "linkedin" else sessionlane.LANES.load(key)
+                room[key] = min(SESSION_QUEUE_MAX, sess.cap(store, key) - sess.today(store, key)) - load
+            if room[key] <= 0:
+                continue
+            if key == "linkedin":
+                ok = linkedinlane.LANE.submit(store, row["id"], auto_submit=True, origin="auto", wide=True)
+            else:
+                ok = sessionlane.LANES.submit(store, row["id"], auto_submit=True, origin="auto")
+            if ok:
+                pacer.take(row)
+                room[key] -= 1
+                queued += 1
+        if queued:
+            store.log_event("info", f"auto apply: queued {queued} job(s) on signed-in sites")
+        return queued
+    except Exception as e:
+        try:
+            store.log_event("warn", f"could not queue jobs on signed-in sites: {type(e).__name__}")
+        except Exception:
+            pass
+        return 0
+
+
 def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
     def out(n: int, msg: str, wait: str = "") -> dict:
         try:
@@ -2162,6 +2321,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                 return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
             if mode == "auto" and not apply_window_open(store):
                 return out(0, apply_window_text(store), "window")
+            signed_in = _kick_sessions(store, profile) if mode == "auto" else 0
             needs_now = _needs_count(store)
             if needs_now >= NEEDS_QUEUE_CAP and mode != "auto":
                 return out(0, f"Needs you is full ({needs_now} of {NEEDS_QUEUE_CAP}). Nothing more is queued until you clear some.")
@@ -2221,6 +2381,7 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     break
                 window *= 4                                    # the best jobs all wait for a cooldown: look further down the list
             _needs_notice(store, needs)
+            queued += signed_in
             if not queued:
                 if needs:
                     return out(0, f"{needs} job(s) need you to finish the form (see Needs you); nothing else can "
@@ -2346,9 +2507,10 @@ def question_blockers(store) -> dict:
 
 
 def _li_claims(store, job) -> bool:
+    """The job has a lane of its own: LinkedIn's (linkedinlane) or a signed-in site's (sessionlane)."""
     try:
-        from . import linkedinlane
-        return linkedinlane.claims(store, job)
+        from . import linkedinlane, sessionlane
+        return linkedinlane.claims(store, job) or sessionlane.claims(store, job)
     except Exception:
         return False
 
@@ -2540,16 +2702,20 @@ def refill_queue(store, lane: str) -> dict:
 def queue_status(store) -> dict:
     """{"auto": {"queued", "running", "waiting_refill"}, "needs": {"count", "next_job_id"}, "caps": {"auto", "needs"}, "stalled",
     "filled"}:
-    the unattended lane (what waits or runs in this process), the jobs waiting for a person (queuesets.queue_sets: the one
+    what Auto mode has waiting or running in this process (the unattended lane, LinkedIn's lane and every signed-in site's
+    lane; waiting_refill: the unattended lane's), the jobs waiting for a person (queuesets.queue_sets: the one
     Needs you set every page agrees on, best fit first; next_job_id is what a "next" button would open in the assist lane, None
     when there is none), the QUEUED rows nothing works on, and the forms filled and waiting for your Submit click. Never raises."""
-    st = APPLY.status()["lanes"][UNATTENDED]
+    lanes = APPLY.status()["lanes"]
+    st = lanes[UNATTENDED]
+    own = [v for k, v in lanes.items() if k == UNATTENDED or k == "linkedin" or str(k).startswith("session:")]
     try:
         sets = queue_sets(store)
         needs, stalled, filled = list(sets.needs_you_ids), len(sets.stalled_ids), len(sets.filled_ids)
     except Exception:
         needs, stalled, filled = [], 0, 0
-    return {"auto": {"queued": int(st["queued"]), "running": int(st["running"]), "waiting_refill": bool(st["refilling"])},
+    return {"auto": {"queued": sum(int(v.get("queued") or 0) for v in own), "running": sum(int(v.get("running") or 0) for v in own),
+                     "waiting_refill": bool(st["refilling"])},
             "needs": {"count": len(needs), "next_job_id": needs[0] if needs else None},
             "caps": {"auto": AUTO_QUEUE_CAP, "needs": NEEDS_QUEUE_CAP}, "stalled": stalled, "filled": filled}
 
@@ -3337,6 +3503,16 @@ def _linkedin():
     return linkedin
 
 
+def sessions_mod():
+    from . import sessions
+    return sessions
+
+
+def _session_board(site: str) -> str:
+    """The sessions.SITES key of an off-limits board's name ("" for one that is not a signed-in site)."""
+    return next((k for k, v in sessions_mod().SITES.items() if site and v.label == site), "")
+
+
 def _real_sources_attr(name: str):
     from . import sources as real
     return getattr(real, name)
@@ -3399,8 +3575,11 @@ def _store_lead_jobs(ctx: _Ctx, jobs: list) -> List[dict]:
 def add_leads(store, profile: Profile, blob: str) -> List[dict]:
     """Pasted leads (links or "Title at Company" lines) -> postings on the employer's own boards, stored and scored.
     One dict per lead: {"lead", "status": found|not_found|off_limits|error, "site", "message", "jobs": [...]}. Off-limits sites
-    are never fetched. While LinkedIn applying is on (Settings), a LinkedIn job link is stored as it is, without any request, and
-    queued for jobwatch's LinkedIn window (linkedinlane.add_link). Never raises; one bad lead does not stop the rest."""
+    are never fetched. A link to one job page of a signed-in board is stored as it is, without any request: LinkedIn's while
+    LinkedIn applying is on (linkedinlane.add_link, queued for jobwatch's LinkedIn window); any other board's
+    (sessionlane.add_link) queued for jobwatch's window there while the board is on, else it waits there and the board asks
+    you to sign in (sessions.pending); a board you chose Not this site for, and LinkedIn while it is off, keep the off-limits
+    answer and nothing is stored. Never raises; one bad lead does not stop the rest."""
     try:
         src = sources()
         leads = list(_src_fn(src, "parse_leads")(blob or ""))
@@ -3423,10 +3602,20 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
                 from . import linkedinlane
                 out.append(linkedinlane.add_link(store, profile, lead))
                 continue
+            board = _session_board(site)
+            on = bool(board) and sessions_mod().is_on(store, board)
+            if board and board != "linkedin" and (on or sessions_mod().get(store, board)["state"] != "dismissed"):
+                # stored without a request; a board that is not on keeps it waiting there and asks for it (sessions.pending)
+                from . import sessionlane
+                got = sessionlane.add_link(store, profile, lead, board, queue=on)
+                if on or got["status"] != "off_limits":
+                    out.append(got)
+                    continue
             if site:
                 r.update(status="off_limits", site=site,
                          message=f"{site} pages are never fetched by jobwatch. Paste the job as \"Title at Company\" or "
-                                 "use the employer's own job link instead.")
+                                 "use the employer's own job link instead."
+                                 + (" " + sessions_mod().SIGN_IN_HINT.format(label=site) if board else ""))
                 out.append(r)
                 continue
             resolve = src.resolve_lead

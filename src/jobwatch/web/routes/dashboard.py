@@ -18,6 +18,7 @@ from ..views import _limits, _tonight
 from ..views import dashboard as view
 from ..views import jobs as jobs_view
 from . import _shared, overnight
+from . import sessions as sessions_routes
 
 NO_STORE = {"Cache-Control": "no-store"}
 PARTIAL_HEADER = "X-JW-Partial"
@@ -185,9 +186,9 @@ def coverage_rows(store: Any, profile: Any, stats: Optional[Mapping[str, Any]] =
     return tuple(out)
 
 
-def site_level(job: Mapping[str, Any]) -> str:
-    """sites.for_job(job).level: how jobwatch handles the job's site, "" when it cannot be read."""
-    return _safe(lambda: sites.for_job(job).level, "")
+def site_level(job: Mapping[str, Any], states: Optional[Mapping[str, str]] = None) -> str:
+    """sites.for_job(job, sessions=states).level: how jobwatch handles the job's site, "" when it cannot be read."""
+    return _safe(lambda: sites.for_job(job, sessions=states).level, "")
 
 
 def build(app: Any, profile: Any) -> view.DashboardVM:
@@ -214,6 +215,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     needs_rows = sorted(sets.rows_for("NEEDS_HUMAN"), key=engine.apply_order_key)
     top = _safe(lambda: store.list_jobs(tiers=["strong", "stretch"], states=["new", "seen", "saved"], sort="score", limit=5), [])
     runner = runner_notice(store)
+    states = sessions_routes.states(store)
     days = _safe(lambda: outcomes.followup_days(store), 0)
     apply = view.ApplyState(
         mode=_safe(lambda: engine.auto_mode(profile), "off"),
@@ -240,7 +242,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
                 FunnelStep("Queued", sets.in_pipeline, "/applications"),
                 FunnelStep("Submitted", _int(sets.chips.get("SUBMITTED")), "/applications?status=SUBMITTED")),
         did=tuple((str(k), _int(v)) for k, v in did.items()) if isinstance(did, dict) else None,
-        top=tuple(replace(jobs_view.job_row(r, mine), site_level=site_level(r)) for r in top),
+        top=tuple(replace(jobs_view.job_row(r, mine), site_level=site_level(r, states)) for r in top),
         alerts=alert_items(_safe(lambda: notify.alerts_since(0)[-15:], [])),
         apply=apply,
         setup=setup_text(jr),
@@ -253,7 +255,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0),
         coverage=_safe(lambda: coverage_rows(store, profile, did, plan["ready"] if plan else None), None),
         night=_safe(lambda: overnight.night(app), None), tonight=_safe(lambda: _tonight.tonight_vm(plan), None),
-        practice=bool((st.get("practice") or {}).get("on")))
+        practice=bool((st.get("practice") or {}).get("on")), sessions=sessions_routes.pending_vm(store))
 
 
 def dashboard(app: Any, req: Req) -> Resp:

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Site Reliability Engineer - Globex careers</title>
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}
+  .hp{position:absolute;left:-10000px;top:auto}</style></head>
+<body>
+<main>
+  <h1>Site Reliability Engineer</h1>
+  <form id="application-form" method="post" action="/__apply">
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <div class="hp" aria-hidden="true"><label for="website">Website</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+    <input type="text" id="hp_comment" name="hp_comment" style="display:none">
+    <input type="email" id="email_confirm" name="email_confirm" aria-label="Email" tabindex="-1" style="opacity:0">
+    <input type="text" id="fax_only" name="fax_only" aria-label="Phone" style="width:1px;height:1px;border:0;padding:0">
+    <input type="hidden" name="token" value="t-1">
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</main>
+<script>
+  ["website", "hp_comment", "email_confirm", "fax_only"].forEach((id) =>
+    document.getElementById(id).addEventListener("input", () => fetch("/__typed_honeypot?f=" + id)));
+</script>
+</body></html>

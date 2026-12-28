@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer job</title>
+<!-- SYNTHETIC: a signed-in detail pane shaped like the recon's (Easy Apply in the pane's own header and in a mobile bar, which
+     a desktop window does not show: hidden here; with both showing jobwatch cannot prove they are one control and leaves the
+     job for you). What Easy Apply opens was not observed (UNVERIFIED). -->
+<style>body{font-family:sans-serif;margin:20px} .field{margin:8px 0} label{display:block}</style></head>
+<body>
+<div>
+  <header data-test="job-details-header">
+    <h4>Acme Corp</h4>
+    <h1 id="jd-job-title-1000000000001">Software Engineer</h1>
+    <div data-test="location">Bengaluru</div>
+    <button type="button" data-test="easyApply" id="easy-apply-top" data-opens="dialog">Easy Apply</button>
+    <button type="button" aria-label="Save" data-test="save-job">&#9825;</button>
+  </header>
+  <div data-test="mobile-action-bar" hidden><section>
+    <button type="button" data-test="easyApply" id="easy-apply-bar" data-opens="dialog">Easy Apply</button>
+  </section></div>
+  <div><h2>Job description</h2><p>Build and run backend services.</p></div>
+</div>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <form id="application-form">
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required></div>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</div>
+<div id="result" hidden>Your application has been submitted</div>
+<script>
+  for (const id of ["easy-apply-top", "easy-apply-bar"]) {
+    document.getElementById(id).addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  }
+  const form = document.getElementById("application-form");
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    fetch("/__api/apply", { method: "POST", body: new FormData(form) }).then(() => {
+      document.getElementById("dialog").hidden = true;
+      document.getElementById("result").hidden = false;
+    });
+  });
+</script>
+</body></html>

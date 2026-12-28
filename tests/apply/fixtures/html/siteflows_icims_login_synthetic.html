@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer | Acme Corp Careers</title>
+<!-- SYNTHETIC: an iCIMS-style candidate login that first asks for the email address only (no password field yet), so only its
+     heading says it is a sign-in page. Not observed (UNVERIFIED). -->
+<style>body{font-family:sans-serif;margin:20px} label{display:block}</style></head>
+<body>
+<div class="iCIMS_MainWrapper">
+  <h1>Candidate Login</h1>
+  <form id="application-form">
+    <label for="email">Email address *</label><input id="email" name="email" type="email" required>
+    <button type="submit" id="login-next">Next</button>
+  </form>
+  <p>New here? <a href="/jobs/17794/backend-engineer/login?create=1">Create a profile</a></p>
+</div>
+<script>
+  document.getElementById("application-form").addEventListener("submit", (e) => { e.preventDefault(); fetch("/__api/login", { method: "POST", body: "x" }); });
+</script>
+</body></html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer at Acme Corp - jobs board</title>
+<!-- SYNTHETIC: a signed-in job page that keeps a sign-in box pre-rendered and hidden until someone asks for it (as many boards
+     do); "show-login" shows it, the way a page does once its session ended. -->
+<style>body{font-family:sans-serif;margin:20px} #login-modal{display:none} body.out #login-modal{display:block}</style></head>
+<body>
+<main>
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru. Posted 2 days ago.</p>
+  <button type="button" id="apply">Apply</button>
+</main>
+<div id="login-modal" role="dialog" aria-label="Sign in">
+  <form id="login-form">
+    <label for="login-email">Email</label><input id="login-email" name="email" type="email">
+    <label for="login-password">Password</label><input id="login-password" name="password" type="password">
+    <button type="submit">Sign in</button>
+  </form>
+</div>
+<div hidden><input type="password" id="spare-password" name="spare"></div>
+<script>
+  window.showLogin = () => document.body.classList.add("out");
+</script>
+</body></html>

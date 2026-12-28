@@ -690,3 +690,74 @@ Fixtures: `tests/apply/fixtures/html/ashby_real_fields.html`, `ashby_real_form.j
 verified: that a real Greenhouse upload that finishes shows the file name (uploads were blocked); the moved posting's real
 address (the run did not log it; the `?gh_jid=` form of a company page is covered by tests but was not seen in this run);
 that Ashby's real toast is caught in time when an upload fails slowly (only the blocked upload, which failed at once, was seen).
+
+## 8. The generic applier (sites without a vendor filler)
+
+`apply/generic.py` fills an application on any page: a job board after the owner signed in, a company's careers site, an iCIMS
+or Workday tenant after the owner signed in. The contract is docs/SESSIONS.md ("Generic applier"); the signed-in lane hands it
+the page after the site flow pressed the job's own Apply control.
+
+1. **Read the page** (`generic.scan`): one `page.evaluate` runs the extension's own scanner (`extension/src`: `labels.js`,
+   `fields.js`, `captcha.js`, `b64.js`, `scan.js`, `gate.js`, `browser.js`) inside a private scope, so nothing is added to the
+   page's `window`; `ext/plan.py` (`_field`, `_relabel`, `to_question`) turns its records into questions. Labels, required marks
+   and options are the extension's (section 2). On top of the extension's rules:
+   - Only the main form area counts: the `<form>` (or the fields' common container) with the most application fields
+     (a file or resume, then name / email / phone, then required ones) outside the page header, footer, navigation and search
+     landmarks. Search, newsletter, cookie and sign-in boxes elsewhere never count. The area gets a `data-jw-form` attribute.
+   - Never a question: a hidden, off-screen, aria-hidden, disabled or read-only control, one with `opacity: 0` or smaller than
+     2 px (honeypots), a hidden input, a password field. A file, checkbox or radio input styled out of sight still counts while
+     its field wrapper or label shows (an upload behind its own button), never inside a hidden wizard step or an off-screen box.
+   - ARIA comboboxes and labelled listboxes that are not inputs are read too (the extension reads inputs, selects and text
+     areas only).
+   - A row of Back / Next buttons is no question; a Yes / No button pair is a yes / no question.
+   - Locators are what `runner.find_control` resolves: a unique id, a name, an existing `data-field-path`; a control with none of
+     them gets `data-field-path="jw-<n>"` on its own field wrapper (a data attribute, never input), and a second scan keeps it.
+     Radio and checkbox groups are chosen by name and input value (the plan's option text is mapped to the value).
+   - A visible password field is a marker (`meta["password"]`): the page is a sign-in page.
+2. **Stop before touching anything** on a sign-in page (a password field, or "sign in to apply" wording without a file input):
+   Needs you, `missing: <host> shows a sign-in page; ... [login]`. A CAPTCHA or human check (`runner._gate`) is Needs you
+   `[captcha]`, an emailed code `[code]`, "unusual activity" or "too many requests" `[captcha]`. A page without any form presses
+   nothing (Needs you, `[needs review]`); a closed posting or "already applied" is Skipped.
+3. **Plan** with `resolver.build_plan(job, answers, questions=...)`. Anything missing stops the run before anything is typed:
+   `missing: <labels> [<categories>]`, the runner's grammar, so Needs you groups it.
+4. **Fill** with `runner._fill_all` (find_control, fill_one, the upload rules, the read-back, the re-read of text fields), the
+   resume first. A value the page cannot confirm counts as unfilled when the run may submit. Fields an answer revealed are read
+   and filled again (up to 3 rounds per step).
+5. **Walk steps**: the form's Next / Continue / Review / Save and continue button, in the form area or the dialog holding it,
+   never one whose name says Back, Previous, Cancel, Close, Withdraw, Discard, Delete, Remove, Draft, Save for later, Exit, Sign
+   out, Similar, Apply to all, Share, Skip, or "with / using / via" (another account or site). Before each step every required
+   control must be filled; after it the page must show a new step (the same fields at the same address: Needs you), at most 8
+   steps. Practice and review mode walk the steps too. A step button that sent the application (a confirmation appears) is
+   Unconfirmed. After a step, a page without fields (a review page) may only be finished with a "Submit ..." button.
+6. **The site watch**: the page must stay on the site it started on (`generic.same_site`: `runner.vendor_page_ok`'s same origin
+   or host, else over https on the default port the same registrable domain; a tenant host under shared hosting such as
+   `acme.wd5.myworkdayjobs.com` is its own site). A navigation elsewhere, seen at once and checked before every field, file and
+   press, ends the run as Needs you (`runner.MOVED_NOTE`) and nothing more is typed.
+7. **Submit** (the form's own "Submit ..." button, or one named Send, Submit or Apply, optionally with now / application / my
+   application): practice ends Filled with the practice note, review mode Filled "filled, not submitted", and the button is never
+   pressed. Auto mode: every visible required control filled (`runner._empty_required` on the form area), no challenge, the
+   "submitting" record stored (a record that raises or returns False: not pressed), then one press, then
+   `runner.wait_for_outcome` with the form-request watch: Submitted only on a confirmation that came after a form request;
+   Unconfirmed when the form went away without one; Needs you when an error or the form is still showing. Never pressed twice.
+8. **One-click sites** (`generic.one_click`): the site applies with the profile stored on it when its Apply button is pressed,
+   so that press is the Submit. Practice or review: Filled, "ready: press Apply yourself", never pressed. Auto: the "submitting"
+   record, one press, then Submitted only on the site's own new "Applied" / "Application sent" wording, the button now saying
+   Applied, or a success panel, after a form request; the wording without a request is Unconfirmed. A press that opens a form
+   continues with `apply_page`.
+
+Fixtures (written by hand, no real company): `tests/apply/fixtures/html/generic_one_page.html` (labels by `for`, wrapping,
+`aria-labelledby` and `aria-label`, a radio group valued 1 / 0, a header search and a footer newsletter that are never touched,
+a Save draft button, a native POST to a thank-you page), `generic_wizard.html` (3 steps, Next / Continue, Cancel / Back /
+Save draft), `generic_upload_button.html` (a hidden file input behind its button, a field with no id or name),
+`generic_honeypot.html`, `generic_password.html`, `generic_post_panel.html` (a fetch POST and a success panel, "Submit and apply
+to similar jobs"), `generic_submit_error.html`, `generic_one_click.html`, `generic_one_click_form.html` (Apply opens a dialog),
+`generic_redirect.html` with `generic_landed.html` (the page moves to localhost when the first answer is typed),
+`generic_captcha.html` with `generic_captcha_widget.html`. Tests: `tests/apply/test_generic_scan.py`, `test_generic_apply.py`,
+`test_generic_one_click.py` (a FakePage stand-in always, the real-browser runs with `JOBWATCH_BROWSER=1`).
+
+Not verified on real sites: every rule above is checked on local fixtures only. Real job boards, careers sites and iCIMS or
+Workday tenants were not opened. Unknown: how real sites' React selects and date pickers respond (an ARIA combobox that is not
+an input is read, but the runner's fillers rarely confirm its value, so such a field stops an automatic run); which request a
+real one-click Apply sends (a request to another domain, such as an API gateway, does not count, so the run is Unconfirmed);
+real sign-in walls inside dialogs; real confirmation wording. The scanner is read from `extension/src` beside `src/`: an install
+without the `extension` folder cannot scan and every generic run ends as Error before anything is pressed.

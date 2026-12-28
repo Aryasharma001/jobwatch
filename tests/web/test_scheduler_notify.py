@@ -148,9 +148,11 @@ class NotifyTests(unittest.TestCase):
             notify.OS_ENABLED = old
 
     def test_feed_is_bounded(self):
-        for i in range(300):
+        for i in range(notify.FEED_MAX + 300):           # the feed keeps FEED_MAX (1000, was 200), the oldest go first
             notify.push_alert(f"t{i}", "m")
-        self.assertLessEqual(len(notify.alerts_since(0, limit=1000)), 200)
+        kept = notify.alerts_since(0, limit=5000)
+        self.assertEqual(len(kept), notify.FEED_MAX)
+        self.assertEqual(kept[0]["title"], "t300")
 
     def test_macos_message_is_sanitised_for_applescript(self):
         if sys.platform != "darwin":

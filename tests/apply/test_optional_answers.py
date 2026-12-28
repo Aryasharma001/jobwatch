@@ -158,14 +158,16 @@ class WorkAuthorisationTests(SeattleCase):
     def test_both_lists_mean_authorised_now_but_sponsorship_later(self):
         a = self.us(work_authorised_in="United States", needs_sponsorship_in="United States", needs_sponsorship=None)
         self.assertEqual(opt(resolve(Q("Are you authorized to work in the United States?"), a)), "Yes")
-        self.assertEqual(opt(resolve(Q("Will you now or in the future require sponsorship?"), a)), "Yes")
+        self.assertEqual(opt(resolve(Q("Will you now or in the future require sponsorship?"), a, job_country="us")), "Yes")   # a US job
         self.assertEqual(opt(resolve(Q("Are you authorized to work in the US without requiring sponsorship?"), a)), "No")
 
     def test_lists_and_profile_answers_must_agree(self):
         a = self.us(authorized_to_work=False, work_authorised_in="United States")
         self.assertIsNone(resolve(Q("Are you authorized to work in the United States?"), a))
-        self.assertIsNone(resolve(Q("Are you legally authorized to work?"), a))
-        self.assertEqual(opt(resolve(Q("Are you legally authorized to work?"), self.us())), "Yes")   # no list: the profile answer
+        self.assertIsNone(resolve(Q("Are you legally authorized to work?"), a, job_country="us"))
+        # No list: the profile answer, for a job in the profile country only (an unknown job country is no longer guessed).
+        self.assertEqual(opt(resolve(Q("Are you legally authorized to work?"), self.us(), job_country="us")), "Yes")
+        self.assertIsNone(resolve(Q("Are you legally authorized to work?"), self.us()))
 
     def test_wordings_and_guards(self):
         a = self.us()

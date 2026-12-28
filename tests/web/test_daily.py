@@ -62,8 +62,13 @@ class LastDay(DailyBase):
         self.store.set_application(gone, "QUEUED", "")
         self.store.reject_job(gone)
         d = daily.last_24h(self.store)
-        self.assertEqual({k: d[k] for k, _ in daily.GROUPS}, {"submitted": 1, "needs_you": 2, "skipped": 5, "errors": 3, "queued": 1})
-        self.assertEqual(d["total"], 12)
+        # counts.classify since the one-source round: FILLED is its own bucket (not "needs you"), UNCONFIRMED and NO_BROWSER are not
+        # errors, and a job is counted by its row in the period whatever its state now (job 14 needed you in the period)
+        self.assertEqual({k: d[k] for k in ("submitted", "needs_you", "skipped", "errors", "queued")},
+                         {"submitted": 1, "needs_you": 2, "skipped": 5, "errors": 1, "queued": 1})
+        self.assertEqual({k: d[k] for k in ("marked_by_you", "sent_unconfirmed", "filled_waiting", "no_browser", "error")},
+                         {"marked_by_you": 1, "sent_unconfirmed": 1, "filled_waiting": 1, "no_browser": 1, "error": 1})
+        self.assertEqual(d["total"], 13)
         self.assertEqual(d["skip_reasons"], [("the posting was closed", 2), ("a site jobwatch cannot fill", 1),
                                              ("already applied", 1)])
 
@@ -98,8 +103,8 @@ class Summary(DailyBase):
         self.assertEqual(kw["speak"], "")
         (a,) = self.sent("summary")
         self.assertFalse(a["loud"])
-        self.assertEqual(a["message"], "Submitted 1, Still need you 0, Skipped 1, Errors or not confirmed 0, Queued 0. "
-                                       "Skipped because: the posting was closed (1).")
+        # one-source round: the counts buckets by name, only those that are not 0
+        self.assertEqual(a["message"], "Marked as applied by you 1, Skipped 1. Skipped because: the posting was closed (1).")
         self.assertEqual(self.store.get_setting(daily.DAY_KEY), "2026-12-22")
 
     def test_a_restart_on_the_same_day_does_not_repeat_it_and_the_next_day_sends_again(self):

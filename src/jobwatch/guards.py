@@ -2,8 +2,10 @@
 
 A job may wait in the apply queue for hours and the profile may change meanwhile, so `recheck` runs when a worker takes a job,
 again just before the Submit click and in the browser extension's plan. It reuses the queueing rules (engine.auto_fit_block,
-engine.refit, engine.company_block) instead of copying them. A check that cannot be made (no store, the scorer failed, the
-network did not answer) never blocks. Local checks come first, the one page request last.
+engine.refit, engine.company_block) instead of copying them. A check that cannot be made (no store, the network did not
+answer) never blocks a job you started yourself; for a job jobwatch applies to by itself (`auto`, `answered`) a fit or company
+check that raises, or the whole re-check raising, holds it (CHECK_FAILED: recorded as ERROR, so the bounded retry tries it again
+later). Local checks come first, the one page request last.
 
 Codes (Verdict.code), each with the application status its failure is recorded as (status_for; "" = nothing is recorded, the job
 already has its final say):
@@ -14,6 +16,7 @@ already has its final say):
   company_suppressed                                 the company is on the not interested list        SKIPPED
   company_cooldown                                   another opening of the company was applied to    NEEDS_HUMAN
   posting_closed                                     the posting is closed                            SKIPPED (and the job is dismissed)
+  check_failed                                       a check could not run (auto, answered only)      ERROR (retried later)
 """
 from __future__ import annotations
 
@@ -40,8 +43,11 @@ LOCATION, EXCLUDED_WORD, SENIORITY, ROLE, TIER = ("location_mismatch", "excluded
                                                   "tier_dropped")
 SCORE, SUPPRESSED, COOLDOWN, POSTING_CLOSED = "score_below_min", "company_suppressed", "company_cooldown", "posting_closed"
 TOO_OLD = "posting_too_old"
+CHECK_FAILED = "check_failed"
+CHECK_FAILED_NOTE = "could not re-check this job before applying, left for later"
 STATUS_FOR = {LOCATION: "SKIPPED", EXCLUDED_WORD: "SKIPPED", SENIORITY: "SKIPPED", ROLE: "SKIPPED", TIER: "SKIPPED",
-              SCORE: "SKIPPED", SUPPRESSED: "SKIPPED", COOLDOWN: "NEEDS_HUMAN", POSTING_CLOSED: "SKIPPED", TOO_OLD: "SKIPPED"}
+              SCORE: "SKIPPED", SUPPRESSED: "SKIPPED", COOLDOWN: "NEEDS_HUMAN", POSTING_CLOSED: "SKIPPED", TOO_OLD: "SKIPPED",
+              CHECK_FAILED: "ERROR"}
 _STATE_CODES = {"dismissed": (NOT_INTERESTED, "you marked this job not interested"),
                 "applied_manually": (APPLIED_BY_HAND, "you already applied to this job yourself")}
 _ROW_CODES = {"SUBMITTED": (ALREADY_APPLIED, "this job was already applied to"),
@@ -180,7 +186,7 @@ def _fit(job: Dict[str, Any], profile: Profile, store: Any, now: float) -> Verdi
         hard = engine.hard_mismatch({"tier": fit.tier, "reasons": fit.reasons})
         block = engine.auto_fit_block(profile, fit.tier, fit.score, pending, hard)
     except Exception:
-        return OK
+        return Verdict(False, CHECK_FAILED, "could not check that this job still fits your profile, left for later")
     if not block:
         return OK
     if block == "score":
@@ -201,7 +207,7 @@ def _company(job: Dict[str, Any], store: Any) -> Verdict:
     try:
         why = engine.company_block(store, job)
     except Exception:
-        return OK
+        return Verdict(False, CHECK_FAILED, "could not check the company rules for this job, left for later")
     name = str(job.get("company") or "this company")
     if why == "suppressed":
         return Verdict(False, SUPPRESSED, f"you are not interested in {name}")
@@ -218,7 +224,7 @@ def answered_block(job: Dict[str, Any], profile: Profile, store: Any) -> Verdict
     if word:
         return Verdict(False, EXCLUDED_WORD, f"no longer matches the words you exclude (excluded word '{word}')")
     v = _company(job, store)
-    return v if v.code == SUPPRESSED else OK
+    return v if v.code in (SUPPRESSED, CHECK_FAILED) else OK
 
 
 def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, Any]], now: float,
@@ -229,7 +235,8 @@ def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, A
     a job you sent yourself is yours to decide, and both need `store`); for a job you answered (`answered`, and not `auto`) only
     answered_block instead of 2 and 3; 4 the posting itself (always): `page_text` (what the
     browser shows now) when given, else, when `live`, one fetch of its own page (see posting_state). `answers` is the saved answers,
-    kept in the signature for checks that depend on them. Never raises."""
+    kept in the signature for checks that depend on them. Never raises: an exception is CHECK_FAILED for `auto` or `answered`,
+    else OK."""
     try:
         v = _own_state(job)
         if not v.ok:
@@ -247,4 +254,4 @@ def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, A
             closed = live and posting_state(str(job.get("apply_url") or job.get("url") or ""), now, fetch_live) == CLOSED
         return Verdict(False, POSTING_CLOSED, "posting is closed") if closed else OK
     except Exception:
-        return OK
+        return Verdict(False, CHECK_FAILED, CHECK_FAILED_NOTE) if auto or answered else OK

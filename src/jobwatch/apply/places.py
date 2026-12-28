@@ -263,6 +263,10 @@ for _line in _CITY_TABLE.strip().splitlines():
     for _a in [_name] + [a for a in _aliases.split(";") if a]:
         _CITY_NAMES.append((_a, _cid, _a.isupper() and len(_a) <= 3))
 
+# Districts a location suggestion may name between a city and its state, by city id (only districts seen in real suggestion lists:
+# Lever offered "Bengaluru, Bengaluru Urban, Karnataka, IND").
+DISTRICTS: Dict[str, Tuple[str, ...]] = {"bengaluru": ("Bengaluru Urban",)}
+
 BAY_AREA = ("san francisco", "san jose", "mountain view", "palo alto", "sunnyvale", "santa clara", "menlo park", "oakland")
 
 
@@ -372,6 +376,63 @@ def _within(inner: Place, outer: Place) -> bool:
     if inner.kind == "area":
         return (outer.kind == "region" and outer.id == "us-ca") or (outer.kind == "country" and outer.id == "us")
     return False
+
+
+def _place_country(p: Place) -> str:
+    if p.kind == "country":
+        return p.id
+    if p.kind == "region":
+        return REGIONS[p.id].country
+    return CITIES[p.id].country if p.kind == "city" else "us"
+
+
+def country_of(location: object) -> Optional[str]:
+    """The one country a job's own location means ("Bengaluru, Karnataka, India", "Remote - India", "Pune; Mumbai"), else None.
+    Every part between ";", "|", "/", a line break or " or " must name a known place (a part that only says "Hybrid", "On-site" or
+    "Office" is skipped; "Remote" alone is not a place), every place (each of its meanings) must be in that one country, and a
+    group of countries ("EMEA", "APAC", "Europe") anywhere means None. Each comma part must be a known place, a way of working
+    or a code meaning that same country ("Hyderabad, Sindh", "Victoria, Seychelles" and "Ontario, CA" are None, not India,
+    Australia and Canada)."""
+    text = str(location or "")
+    if len(text) > 300:
+        return None
+    found: Set[str] = set()
+    for part in re.split(r"[;|/\n]|\bor\b", text):
+        if not part.strip() or re.fullmatch(r"\W*(?:hybrid|on-?site|in[- ]office|office)\W*", part, re.I):
+            continue
+        pieces = [_piece(p) for p in part.split(",")]
+        named = mentions(part)
+        if not named or any(p is None for p in pieces):
+            return None
+        here: Set[str] = set()
+        for meanings in named:
+            keys = {_place_country(p) for p in meanings}
+            if len(keys) != 1 or keys & GROUPS_OF_COUNTRIES:
+                return None
+            here |= keys
+        if any(p and not p & here for p in pieces):
+            return None          # "Ontario, CA": CA is California, Ontario a Canadian province
+        found |= here
+    return next(iter(found)) if len(found) == 1 else None
+
+
+_WORK_MODE = r"(?:remote|hybrid|on-?site|in[- ]office|office|work from home|wfh|flexible)"
+_CODE3 = {"IND": "india", "USA": "us", "GBR": "uk", "CAN": "canada", "AUS": "australia", "DEU": "germany", "FRA": "france",
+          "IRL": "ireland", "NLD": "netherlands", "SGP": "singapore"}
+
+
+def _piece(part: str) -> Optional[Set[str]]:
+    """One comma part of a job location: set() for a known place or a way of working, the countries a region or country code
+    may mean ("CA": the US for California), None for anything this table does not know ("Sindh", "Seychelles")."""
+    p = re.sub(r"\(\s*" + _WORK_MODE + r"\s*\)", " ", part).strip(" .-")
+    if not p or re.fullmatch(r"\W*" + _WORK_MODE + r"\W*", p, re.I):
+        return set()
+    if mentions(p):
+        return set()
+    if re.fullmatch(r"[A-Z]{2,3}", p):
+        means = {r.country for r in REGIONS.values() if r.code == p} | ({_CODE3[p]} if p in _CODE3 else set())
+        return means or None
+    return None
 
 
 # ---------------------------------------------------------------------------------------------------------- currencies

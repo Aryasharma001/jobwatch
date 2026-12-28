@@ -22,6 +22,7 @@ _RESUME_RE = re.compile(r"resume|résumé|curriculum vitae|(?<![a-z])cv(?![a-z])
 _COVER_RE = re.compile(r"cover", re.I)
 CAPTCHA_REASON = "the page shows a CAPTCHA: you solve it and click Submit"
 CODE_REASON = "the site asks for an emailed security code: you enter it and click Submit"
+OFF_VENDOR_REASON = "this form is not on the job site's own address: jobwatch fills it, you check and submit"
 REVIEW_REASON = "review mode is on: check the form and click Submit yourself"
 NOT_APPLICATION_REASON = "this page is not the job's application form (only search, sign-up or cookie fields): open the application yourself"
 _NOISE_RE = re.compile(r"newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in|sign[\s_-]?(?:in|up)|password|username|promo|footer|navbar",
@@ -212,6 +213,12 @@ def _file_plan(fds: List[Dict[str, Any]], answers: Dict[str, Any]):
     return fills, missing
 
 
+def _page_vendor(url: str) -> str:
+    """The form vendor whose domain serves the page (runner.VENDOR_DOMAINS), "" for any other site."""
+    h = host(url)
+    return next((src for src, ds in runner.VENDOR_DOMAINS.items() if h and any(h == d or h.endswith("." + d) for d in ds)), "")
+
+
 def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mode: str) -> Dict[str, Any]:
     """The /plan response. Raises BadPlan for a malformed request."""
     url = _s(body.get("url"), 2000)
@@ -241,6 +248,11 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     verdict, reason = runner.preflight(dict(job, apply_url=url), plan)
     if verdict == "alert":
         verdict = "assist"
+    for src in (str(job.get("source") or ""), _page_vendor(url)):     # learned promotion is for jobwatch's own browsers only
+        if verdict == "auto" and src in runner.ASSIST_ONLY_SOURCES:
+            verdict, reason = "assist", runner.ASSIST_ONLY_SOURCES[src]
+    if verdict == "auto" and _page_vendor(url) != str(job.get("source") or ""):
+        verdict, reason = "assist", OFF_VENDOR_REASON         # a form on any other site is never submitted by the extension
     reasons = [reason] if reason else []
     if captcha or code_gate:
         if verdict == "auto":

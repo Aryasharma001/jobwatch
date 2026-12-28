@@ -169,7 +169,7 @@ def render_leads(ctx: Ctx, results: Sequence[LeadResult], found: int, total: int
                link=el("a", "your jobs", href="/jobs?tier=all"))
     rows: List[Markup] = [_lead(r) for r in results]
     body = join([page_head("Your leads", eyebrow="Add leads", lede=lede),
-                 el("ol", rows, class_="results", aria_label="Results for each line") if rows else
+                 el("ol", rows, class_="result-list", aria_label="Results for each line") if rows else
                  empty("Nothing was looked up.", "Paste a job or a company name and try again.",
                        link_button("/companies#add-leads", "Add leads")),
                  el("div", link_button("/", "Back to the dashboard"), link_button("/jobs", "Back to jobs"), class_="actions result__back")])
@@ -189,7 +189,7 @@ def render_import(ctx: Ctx, results: Sequence[ImportResult], added: int, total: 
                added=str(added), total=str(total))
     rows = [_imported(r) for r in results]
     body = join([page_head("Import companies", eyebrow="Bulk import", lede=lede),
-                 el("ol", rows, class_="results", aria_label="Results for each company") if rows else
+                 el("ol", rows, class_="result-list", aria_label="Results for each company") if rows else
                  empty("Nothing was imported.", "Type or paste at least one company name.",
                        link_button("/companies#import", "Back to the import form")),
                  el("div", link_button("/companies", "Back to companies"), class_="actions result__back")])

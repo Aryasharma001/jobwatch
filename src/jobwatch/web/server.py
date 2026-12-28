@@ -11,9 +11,11 @@ from __future__ import annotations
 import hmac
 import select
 import socket
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from .. import diagnostics
 from .app import App, domain_taxonomy, norm_question
 from .assets import STATIC_DIR
 from .routes import ext as ext_routes
@@ -185,6 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as e:
+            diagnostics.log_exception("web", e)
             try:
                 app.store.log_event("error", f"web: {type(e).__name__}")
             except Exception:
@@ -199,7 +202,12 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")    # on Windows that would let a second program share the port
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def _stop_events(self) -> None:
         app = getattr(self, "app", None)
@@ -215,14 +223,28 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(app: App, port: int = 8765, host: str = "127.0.0.1", tries: int = 10) -> Server:
-    """Bind 127.0.0.1 only. If the port is busy try the next few (not when port is 0)."""
+PORT_WAIT_S = 10.0           # how long a busy preferred port is tried again before the next one
+PORT_RETRY_S = 0.5
+
+
+def make_server(app: App, port: int = 8765, host: str = "127.0.0.1", tries: int = 10, *, wait_s: float = PORT_WAIT_S,
+                sleep=time.sleep, clock=time.monotonic) -> Server:
+    """Bind 127.0.0.1 only. If the port is busy try the next few (not when port 0). While this process holds the instance lock
+    (instance.held_here: no other jobwatch owns the data folder), the preferred port is tried again every PORT_RETRY_S for up to
+    `wait_s` first: on Windows the exclusive bind of a jobwatch that just closed holds it while its connections linger, and the
+    browser extension only talks to that port."""
+    from .. import instance, paths
     last = None
     for p in ([0] if port == 0 else range(port, port + tries)):
-        try:
-            srv = Server(("127.0.0.1", p), Handler)
-            srv.app = app  # type: ignore[attr-defined]
-            return srv
-        except OSError as e:
-            last = e
+        end = clock() + (wait_s if p == port and port != 0 and instance.held_here(paths.home()) else 0.0)
+        while True:
+            try:
+                srv = Server(("127.0.0.1", p), Handler)
+                srv.app = app  # type: ignore[attr-defined]
+                return srv
+            except OSError as e:
+                last = e
+            if clock() + PORT_RETRY_S > end:
+                break
+            sleep(PORT_RETRY_S)
     raise last  # type: ignore[misc]

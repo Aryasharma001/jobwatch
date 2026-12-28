@@ -216,7 +216,7 @@ class AssetsHttp(WebBase):
         from jobwatch.web.assets import Assets
         self.app.assets = Assets()
         for p, ctype in (("/static/app.css", "text/css; charset=utf-8"), ("/static/js/main.js", "text/javascript; charset=utf-8"),
-                         ("/static/icons.svg", "image/svg+xml")):
+                         ("/static/icons.svg", "image/svg+xml"), ("/static/favicon.svg", "image/svg+xml")):
             s, h, body = fetch(self.port, p)
             self.assertEqual((s, h["content-type"].split(";")[0]), (200, ctype.split(";")[0]), p)
             self.assertTrue(body)

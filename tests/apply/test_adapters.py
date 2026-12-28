@@ -173,7 +173,8 @@ class ReadFormNewSourcesTests(unittest.TestCase):
 
     def test_apply_sources_list(self):
         from jobwatch import apply
-        self.assertEqual(apply.APPLY_SOURCES, ("greenhouse", "ashby", "lever", "workable", "recruitee"))
+        self.assertEqual(apply.APPLY_SOURCES, ("greenhouse", "ashby", "lever", "workable", "recruitee", "breezy", "teamtailor",
+                                               "personio", "pinpoint", "keka", "freshteam", "jobvite", "jazzhr"))
 
 
 class PostingGoneTests(unittest.TestCase):

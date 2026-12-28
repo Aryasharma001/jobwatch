@@ -25,7 +25,7 @@ class SourceError(Exception):
 class SourceInfo:
     name: str
     kind: str          # "ats" (one company board) | "feed" (broad aggregator, not tied to a company)
-    applyable: bool    # True only where the apply agent can fill the form (greenhouse, ashby, lever, workable, recruitee)
+    applyable: bool    # True only where the apply agent can fill the form (forms.APPLY_SOURCES)
     notes: str = ""
 
     def asdict(self):

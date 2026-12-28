@@ -62,9 +62,12 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import diagnostics
 from . import guards as _guards
 from . import notify as _notify
+from . import power as _power
 from . import record as _record
+from .apply import learned as _learned
 from .apply.answers import answers_for_job
 from .apply.forms import PostingGone
 from .ext import reasons as _reasons
@@ -95,6 +98,12 @@ SUBMIT_CLICKED_NOTE = ("Submit was clicked but jobwatch stopped before the resul
 STATE_POLL_S = 0.2           # how often a running application looks again at whether the job was marked not interested
 CANCEL_POLL_S = 0.1          # how often the watchdog loop looks for a cancel
 CANCEL_GRACE_S = 2.0         # how long a cancelled application gets to end by itself before its thread is left behind
+QUIET_RECHECK_S = 30.0       # how old a quiet-alerts check (engine.update_quiet) a worker reuses before it starts a job
+ABANDONED_HOLD = "{n} applications stopped answering and their browsers are still open: new applications wait until they close."
+LAUNCH_FAILED = "could not start Chrome/Chromium"     # the runner's note when no browser would start (runner.launch_browser)
+LAUNCH_FAILS = 3             # browser starts that failed in a row after which the unattended lane holds
+LAUNCH_RETRY_S = 5 * 60      # while it holds, one job tries again this often
+LAUNCH_HOLD = "jobwatch could not start Chrome: {why}; applying waits and tries one job again every 5 minutes."
 
 
 def _engine():
@@ -140,6 +149,7 @@ class ApplyWorker:
         self._vendor: Dict[int, str] = {}         # waiting or running unattended job id -> form vendor
         self._hold = ""                           # why waiting jobs are not starting (daily cap, vendor limit), "" when they are
         self._breakers: Dict[str, dict] = {}      # form vendor -> {"fails": failed runs in a row, "until": epoch, "probe": job id or None}
+        self._launch = _no_launch_failures()      # browser starts that failed in a row (LAUNCH_FAILS), the lane's hold for them
         # refill
         self._refill_lanes: set = set()
         self._refilling = False
@@ -150,6 +160,8 @@ class ApplyWorker:
         self.idle_exit_s = IDLE_EXIT_S
         self.cap_poll_s = CAP_POLL_S
         self.job_timeout_s = JOB_TIMEOUT_S
+        self.wall_clock: Callable[[], float] = time.time
+        self.mono_clock: Callable[[], float] = time.monotonic
 
     # ------------------------------------------------------------------------------------------------ public API
     def submit(self, store, job_id: int, *, auto_submit: bool = False, extra_rules=None, origin: str = "ui",
@@ -261,8 +273,8 @@ class ApplyWorker:
         return _linkedin_lane().LANE.cancel(job_id) or hit
 
     def stop(self, timeout: float = 30.0) -> bool:
-        """Graceful shutdown: drop every waiting job (recorded as ERROR, so the bounded retry picks it up later), let running
-        jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
+        """Graceful shutdown: drop every waiting job (recorded as ERROR with db.STALE_QUEUED_NOTE: it comes back at once and the
+        wait is not an attempt), let running jobs finish and wait up to `timeout` seconds for every apply thread to end. True when all ended. Accepts work again
         afterwards."""
         _linkedin_lane().LANE.begin_stop()      # the LinkedIn lane starts stopping now, not after these lanes drained
         self._stop.set()
@@ -272,6 +284,7 @@ class ApplyWorker:
             self._heap.clear()
             self._hold = ""
             self._breakers.clear()
+            self._launch = _no_launch_failures()
             while True:
                 try:
                     item = self._q.get_nowait()
@@ -285,9 +298,10 @@ class ApplyWorker:
             self._refill_lanes.clear()
             self._cond.notify_all()
         self._q.put(None)
+        from .db import STALE_QUEUED_NOTE
         for store, job_id, *_ in dropped:
             try:
-                store.set_application(job_id, "ERROR", "not started: applying was stopped")
+                store.set_application(job_id, "ERROR", STALE_QUEUED_NOTE)
             except Exception:
                 pass
         end = time.monotonic() + max(0.0, float(timeout))
@@ -295,6 +309,8 @@ class ApplyWorker:
             t.join(max(0.0, end - time.monotonic()))
         ok = not self._threads()
         ok = _linkedin_lane().LANE.stop(max(0.0, end - time.monotonic())) and ok
+        with self._cond:
+            self._breakers.clear()          # a run that finished after the clear above must not leave a half-counted failure
         self._stop.clear()
         return ok
 
@@ -557,7 +573,7 @@ class ApplyWorker:
                     skipped.append(entry)
                     paused.append(vendor)
                     continue
-                if not vendor or self._vendor_running_locked(vendor) < VENDOR_LIMIT:
+                if not vendor or self._vendor_running_locked(vendor) < (1 if _learned.probing(vendor) else VENDOR_LIMIT):
                     pick = entry
                     break
                 skipped.append(entry)
@@ -577,12 +593,13 @@ class ApplyWorker:
         b = self._breakers.get(vendor)
         return bool(b) and b["fails"] >= BREAKER_FAILS and (b["until"] > now or b["probe"] is not None)
 
-    def _note_locked(self, vendor: str, job_id: int, status: str, now: float) -> None:
+    def _note_locked(self, vendor: str, job_id: int, status: str, now: float) -> str:
         """Count one finished unattended run for its vendor: ERROR is a failure; SUBMITTED, UNCONFIRMED and FILLED reset the count;
         anything else (a question for you, SKIPPED, a cancel, no browser, an ERROR that is not the site's, see _counted_result)
-        counts neither way and frees a probe slot."""
+        counts neither way and frees a probe slot. -> the breaker sentence when this run opened (or reopened) the vendor's
+        breaker, else ""."""
         if not vendor:
-            return
+            return ""
         b = self._breakers.get(vendor)
         if status in PACED:
             self._breakers.pop(vendor, None)
@@ -594,8 +611,37 @@ class ApplyWorker:
                 b["probe"] = None
             if b["fails"] >= BREAKER_FAILS and (probing or b["until"] <= now):
                 b["until"] = now + BREAKER_HOLD_S
+                return _breaker_sentence(vendor, b, now)
         elif b and b["probe"] == job_id:
             b["probe"] = None
+        return ""
+
+    def _launch_note_locked(self, slot: dict, job_id: int, now: float) -> str:
+        """Count one finished unattended job for the browser-start hold: a browser that would not start (slot "launch_failed")
+        is one more failure in a row, LAUNCH_FAILS of them hold the lane (one job tries again every LAUNCH_RETRY_S); a run whose
+        browser opened (slot "opened") clears it. -> the hold sentence when this job opened the hold, else "" (said once)."""
+        st = self._launch
+        if st["probe"] == job_id:
+            st["probe"] = None
+        why = slot.get("launch_failed")
+        if not why:
+            if slot.get("opened"):
+                self._launch = _no_launch_failures()
+            return ""
+        st["fails"] += 1
+        st["text"] = LAUNCH_HOLD.format(why=_launch_reason(why))
+        if st["fails"] < LAUNCH_FAILS:
+            return ""
+        was_open = st["until"] > 0
+        st["until"] = now + LAUNCH_RETRY_S
+        return "" if was_open else st["text"]
+
+    def _launch_hold_locked(self, now: float) -> str:
+        """The browser-start hold ("" when the browser started lately, or when its retry is due and no job is trying)."""
+        st = self._launch
+        if st["fails"] < LAUNCH_FAILS or (st["until"] <= now and st["probe"] is None):
+            return ""
+        return st["text"]
 
     def _breaker_text_locked(self, vendors, now: float) -> str:
         """One sentence per vendor of `vendors` whose breaker is open, joined; "" when none is."""
@@ -608,12 +654,12 @@ class ApplyWorker:
         return waiting + self._running(UNATTENDED)
 
     def _window_hold(self, store) -> str:
-        """The applying-hours hold ("" while open). It is a handful of database reads, so the queue lock is released while they
-        run: status() and the other workers must not wait for them."""
+        """The applying-hours hold ("" while open), else the hold of too many hung runs (ABANDONED_HOLD). It is a handful of
+        database reads, so the queue lock is released while they run: status() and the other workers must not wait for them."""
         eng = _engine()
         self._lock.release()
         try:
-            return eng.apply_window_text(store)
+            return eng.apply_window_text(store) or _abandoned_hold(store)
         finally:
             self._lock.acquire()
 
@@ -633,7 +679,7 @@ class ApplyWorker:
         """After the pause between applications: when the applying hours have closed or the job's vendor was paused meanwhile, the job
         goes back in the heap and True is returned (the pause can be minutes long)."""
         eng = _engine()
-        closed = eng.apply_window_text(store)
+        closed = eng.apply_window_text(store) or _abandoned_hold(store)
         now = eng.clock()
         job_id = entry[-1][1]
         with self._cond:
@@ -656,9 +702,12 @@ class ApplyWorker:
                 closed = self._window_hold(self._heap[0][-1][0])
                 if self._stop.is_set() or not self._heap or self._running(UNATTENDED) >= self._places_locked():
                     continue                    # the queue changed while the lock was released
+                closed = closed or self._launch_hold_locked(_engine().clock())
                 entry, why = self._pick_locked(self._running(UNATTENDED) >= self._max_workers, closed)
                 self._hold = why
                 if entry is not None:
+                    if self._launch["fails"] >= LAUNCH_FAILS:
+                        self._launch["probe"] = entry[-1][1]     # the one job that tries the browser again
                     return entry
                 deadline = time.monotonic() + self.idle_exit_s
                 self._cond.wait(self.cap_poll_s)
@@ -687,6 +736,7 @@ class ApplyWorker:
                     self._slots[key] = slot
                 back = False
                 try:
+                    _engine().update_quiet(store, max_age=QUIET_RECHECK_S)
                     if last_end is not None and not (answered and not after_answered):
                         self._gap(store, last_end, slot)
                         back = self._held_after_gap(store, entry, key)
@@ -698,17 +748,20 @@ class ApplyWorker:
                     if back:
                         continue
                     workers = _workers_setting(store)
-                    result = _counted_result(store, job_id)
+                    result = "" if slot.get("slept") else _counted_result(store, job_id)   # a sleep, not the site, broke it
                     now = _engine().clock()
                     with self._cond:
                         self._slots.pop(key, None)
-                        self._note_locked(slot["vendor"], job_id, result, now)
+                        opened = self._note_locked(slot["vendor"], job_id, result, now)
+                        opened = self._launch_note_locked(slot, job_id, now) or opened
                         free = AUTO_QUEUE_CAP - self._load_locked(now)
                         start = free > 0 and self._refill_locked(UNATTENDED)
                         self._done_locked(job_id, origin)
                         self._max_workers = workers
                         self._spawn_locked()
                         self._cond.notify_all()
+                    if opened:
+                        _warn(store, opened)
                     paced = _paced(store, job_id)
                     if paced:
                         last_end = time.time()
@@ -739,10 +792,20 @@ class ApplyWorker:
         t = threading.Thread(target=body, name=f"jobwatch-apply-job-{wnum}", daemon=True)
         t.start()
         limit = _job_timeout(store, self.job_timeout_s)
-        end = time.monotonic() + limit
+        wall, mono = self.wall_clock(), self.mono_clock()
+        end = mono + limit
         try:
-            while t.is_alive() and time.monotonic() < end:
-                t.join(min(CANCEL_POLL_S, max(0.0, end - time.monotonic())))
+            while t.is_alive():
+                now_wall, now_mono = self.wall_clock(), self.mono_clock()
+                slept = _power.asleep_for(now_wall - wall, CANCEL_POLL_S)
+                if slept:                               # the computer slept: that time is not the job's (at most a full limit from now)
+                    end = min(end + min(slept, max(0.0, now_mono - mono)), now_mono + limit)
+                    with self._lock:
+                        slot["slept"] = True
+                wall, mono = now_wall, now_mono
+                if now_mono >= end:
+                    break
+                t.join(min(CANCEL_POLL_S, end - now_mono))
                 if stop.is_set():                       # cancelled: the runner is closing its browser; do not wait for it
                     t.join(CANCEL_GRACE_S)
                     with self._lock:
@@ -813,6 +876,9 @@ class ApplyWorker:
         proof: Dict[str, object] = {}
 
         def on_record(kind, data):
+            if kind == "opened":
+                with self._lock:
+                    slot["opened"] = True
             if kind == "opened" and not _rejected(store, job_id):
                 url = _record.safe_url(data.get("url"))
                 _event(store, job_id, "opened", f"opened {url}" if url else "opened the application page", {"url": url})
@@ -846,6 +912,7 @@ class ApplyWorker:
             _block(store, job_id, job, _guards.Verdict(False, _guards.POSTING_CLOSED, GONE_NOTE))
             return
         except Exception as e:
+            diagnostics.log_exception("read form", e)
             store.set_application(job_id, "ERROR", f"could not read the form: {type(e).__name__}")
             _reasons.run_attempt(store, job, "ERROR", "could not read the form")
             on_event("error", f"could not read the form for {label}: {type(e).__name__}")
@@ -867,16 +934,18 @@ class ApplyWorker:
                            link="/needs-you", job_id=job_id, kind="needs")
             return
         note = ""
+        practice = promoted = probe = False
         if unattended:
             pacing = eng._pacing(store)
             strict = bool(pacing.get("strict_captcha", 0))
+            practice = auto_submit and eng.practice_on(store)
             note = unattended_block(plan, verdict, why, strict)
             if note:
                 status = "NEEDS_HUMAN"
                 on_event("warn", f"left for you ({label}): {note}")
         if not note:
             set_detail("filling the form in a background browser" if unattended else "filling the form in your browser")
-            kw = {"auto_submit": auto_submit, "on_event": on_event, "headless": False}
+            kw = {"auto_submit": auto_submit and not practice, "on_event": on_event, "headless": False}
             if unattended:
                 kw["headless"] = bool(pacing.get("apply_headless", 1))
                 if eng._accepts(api.run_apply, "unattended"):
@@ -890,6 +959,21 @@ class ApplyWorker:
             held: Dict[str, bool] = {}
 
             def pre_submit(page_text: str):
+                nonlocal practice
+                if unattended and auto_submit and not practice and eng.practice_on(store):    # switched on while it ran
+                    practice = True
+                    return "FILLED", eng.PRACTICE_NOTE
+                if promoted and not _still_promoted(store, source):
+                    note = (f"missing: {_learned.label(source)} waits for you to submit: trusting the sites you completed by "
+                            "hand is off or this site was dropped back [needs review]")
+                    held["blocked"] = True
+                    try:
+                        store.set_application(job_id, "NEEDS_HUMAN", note)
+                        store.log_event("warn", f"not submitted ({label}): {note}")
+                    except Exception:
+                        pass
+                    _notify_outcome(job, job_id, "NEEDS_HUMAN", note)
+                    return "NEEDS_HUMAN", note
                 again = _recheck(store, job_id, origin == "auto", answers, eng.clock(), page_text, origin == "answered")
                 if again.ok:
                     return None
@@ -900,13 +984,29 @@ class ApplyWorker:
                 kw["pre_submit"] = pre_submit
             if eng._accepts(api.run_apply, "on_record"):
                 kw["on_record"] = on_record
+            source = str(job.get("source") or "")
+            promoted = bool(unattended and kw["auto_submit"] and verdict == "auto" and _learned.promoted_on(source))
+            probe = promoted and _learned.probing(source)
             status, note = api.run_apply(job, answers, **kw)
             if held:
                 return              # pre_submit stopped the run before the Submit click and recorded why
             if "submitting" in proof and status in ("ERROR", "NO_BROWSER"):
                 status, note = "UNCONFIRMED", SUBMIT_CLICKED_NOTE
+            if status in PACED:
+                with self._lock:
+                    slot["opened"] = True
+            if unattended and status == "NO_BROWSER" and str(note or "").startswith(LAUNCH_FAILED):
+                from .db import STALE_QUEUED_NOTE
+                with self._lock:
+                    slot["launch_failed"] = str(note)
+                store.set_application(job_id, "ERROR", STALE_QUEUED_NOTE)     # back to waiting; not an attempt
+                return
             if status == "ERROR" and stopped():
                 return              # the watchdog already recorded this job as ERROR, or you are not interested in it any more
+            if practice and status == "FILLED":
+                shot = str(note or "").rpartition("screenshot: ")[2] if "screenshot: " in str(note or "") else ""
+                note = eng.PRACTICE_NOTE + (f"; screenshot: {shot}" if shot else "")
+                eng.practice_written(store)
         if status not in FINAL_APP_STATUSES and _rejected(store, job_id):
             return
         if "answers" in proof:
@@ -916,8 +1016,13 @@ class ApplyWorker:
         store.set_application(job_id, status, note or "")
         if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
             _log_confirmation(store, job_id, proof["confirmation"])
+        _learn(store, job, status, note or "", proof, promoted, probe)
         if status != "SKIPPED":
-            _reasons.run_attempt(store, job, status, note or "", plan, auto_submit)
+            _reasons.run_attempt(store, job, status, note or "", plan, auto_submit and not practice)
+        if practice and status == "FILLED":
+            _notify.notify(f"Practice run: {job.get('company', '')}", f"{job.get('title', '')}: filled, nothing was sent.", False,
+                           link=f"/job/{job_id}", job_id=job_id, kind="apply")
+            return
         _notify_outcome(job, job_id, status, note)
 
 
@@ -950,15 +1055,21 @@ def _notify_outcome(job: dict, job_id: int, status: str, note: str) -> None:
 
 def _recheck(store, job_id: int, auto: bool, answers: dict, now: float, page_text: str = "",
              answered: bool = False) -> "_guards.Verdict":
-    """guards.recheck of the job as the store holds it now, with the profile as it is saved now."""
+    """guards.recheck of the job as the store holds it now, with the profile as it is saved now. For a job jobwatch applies to by
+    itself (`auto`, `answered`) a check that cannot run (the profile file cannot be read, the store fails) holds the job
+    (guards.CHECK_FAILED) instead of letting it through."""
     try:
         job = store.get_job(job_id)
         if not job:
             return _guards.OK
-        return _guards.recheck(job, _guards.fresh_profile(), answers, now, store=store, auto=auto, page_text=page_text,
-                               answered=answered)
-    except Exception:
-        return _guards.OK
+        eng = _engine()
+        profile = eng.load_profile(strict=True) if eng.profile_exists() else _guards.Profile()
+        return _guards.recheck(job, profile, answers, now, store=store, auto=auto, page_text=page_text, answered=answered)
+    except Exception as e:
+        if not (auto or answered):
+            return _guards.OK
+        _log(store, f"could not re-check job {job_id} before applying ({type(e).__name__}): left for later")
+        return _guards.Verdict(False, _guards.CHECK_FAILED, _guards.CHECK_FAILED_NOTE)
 
 
 def _block(store, job_id: int, job: dict, v: "_guards.Verdict") -> tuple:
@@ -1019,6 +1130,50 @@ def _log_answers(store, job_id: int, make: Callable[[], List[dict]]) -> None:
         pass
 
 
+def _learn(store, job: dict, status: str, note: str, proof: dict, promoted: bool, probe: bool) -> None:
+    """Learned confirmations (apply/learned.py). An application the person completed by hand (SUBMITTED "submitted by you" /
+    "finished by hand") teaches the vendor's confirmation. An automatic run of a promoted vendor that clicked Submit: its probe is
+    said in a plain event, a confirmed one ends the probe, an UNCONFIRMED one or one that ended NEEDS_HUMAN after the click (a
+    CAPTCHA, code step, form error or the form still showing) drops the vendor back to assist. Never raises."""
+    source = str(job.get("source") or "")
+    try:
+        name = _learned.label(source)
+        conf = proof.get("confirmation")
+        if status == "SUBMITTED" and note in _learned.BY_HAND_NOTES and isinstance(conf, dict):
+            sig, first = _learned.capture(store, source, conf)
+            if sig is not None:
+                now = " It now applies by itself." if _learned.promoted_on(source) else ""
+                _log(store, (f"Learned how {name} confirms an application, from the one you completed by hand.{now}" if first else
+                             f"Saw {name}'s confirmation again in an application you completed ({sig['count']} so far).{now}"))
+            return
+        if not promoted or "submitting" not in proof:
+            return
+        if probe:
+            _log(store, f"First automatic application on {name}: check Last night")
+        if status == "SUBMITTED":
+            _learned.auto_confirmed(store, source)
+        elif status == "UNCONFIRMED":
+            _learned.demote(store, source)
+            _warn(store, f"{name} is back to filling the form for you to submit: an automatic application there showed no "
+                         "confirmation. Complete one there by hand to let it apply by itself again.")
+        elif status == "NEEDS_HUMAN":
+            _learned.demote(store, source)
+            _warn(store, f"{name} is back to filling the form for you to submit: after Submit an automatic application there "
+                         "showed a CAPTCHA, a code step, a form error or the form again. Complete one there by hand to let it "
+                         "apply by itself again.")
+    except Exception:
+        pass
+
+
+def _still_promoted(store, source: str) -> bool:
+    """The vendor is promoted by the settings as they are now (trust on, not dropped back); False when they cannot be read."""
+    try:
+        _learned.load(store)
+        return bool(_learned.promoted_on(source))
+    except Exception:
+        return False
+
+
 def _log_confirmation(store, job_id: int, proof: dict) -> None:
     url = _record.safe_url(proof.get("url"))
     _event(store, job_id, "confirmation", _record.confirmation_text(proof.get("text")) or "the page confirmed the application",
@@ -1032,6 +1187,33 @@ def _log(store, message: str) -> None:
         pass
 
 
+def _warn(store, message: str) -> None:
+    try:
+        store.log_event("warn", message)
+    except Exception:
+        pass
+
+
+_abandoned_told = {"on": False}
+
+
+def _abandoned_hold(store) -> str:
+    """ABANDONED_HOLD while runner.too_many_abandoned() (hung runs whose browsers are still open), "" otherwise; logged once each
+    time it starts. Never raises ("")."""
+    try:
+        from .apply import runner
+        if not runner.too_many_abandoned():
+            _abandoned_told["on"] = False
+            return ""
+        text = ABANDONED_HOLD.format(n=len(runner.abandoned_runs()))
+    except Exception:
+        return ""
+    if not _abandoned_told["on"]:
+        _abandoned_told["on"] = True
+        _warn(store, text)
+    return text
+
+
 def _clicked(store, job_id: int) -> bool:
     """The latest row is the mark written right before the Submit click: an ERROR now would be retried and could apply twice."""
     last = (store.application_history(job_id, 1) or [{}])[0]
@@ -1039,6 +1221,7 @@ def _clicked(store, job_id: int) -> bool:
 
 
 def _record_error(store, job_id: int, e: Exception) -> None:
+    diagnostics.log_exception(f"apply job {job_id}", e)
     try:
         if _clicked(store, job_id):
             return
@@ -1089,6 +1272,18 @@ def _counted_result(store, job_id: int) -> str:
     if status == "ERROR" and not str(last.get("note") or "").startswith(FORM_FAILURES):
         return ""
     return status
+
+
+def _no_launch_failures() -> dict:
+    return {"fails": 0, "until": 0.0, "probe": None, "text": ""}
+
+
+def _launch_reason(note: str) -> str:
+    """The browser's own error from the runner's launch note, one line."""
+    inner = note[len(LAUNCH_FAILED):].strip()
+    if inner.startswith("("):
+        inner = inner[1:].rpartition(")")[0] or inner[1:]
+    return (inner.splitlines() or ["the browser did not start"])[0].strip()[:160] or "the browser did not start"
 
 
 def _vendor_label(vendor: str) -> str:

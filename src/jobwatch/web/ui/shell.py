@@ -27,6 +27,8 @@ NAV: Sequence[Tuple[str, str, str, bool]] = (
     ("/needs-you", "Needs you", "needs", True),
     ("/applications", "Applications", "applications", True),
     ("/companies", "Companies", "companies", True),
+    ("/last-night", "Last night", "clock", False),
+    ("/before-tonight", "Before tonight", "check", False),
     ("/search", "Search", "search", False),
     ("/profile", "Profile & answers", "profile", False),
     ("/settings", "Settings", "settings", False),
@@ -49,7 +51,7 @@ _HEAD = """<!doctype html>
 <meta name="color-scheme" content="light dark">
 <meta name="csrf" content="{token}">
 <meta name="last-alert" content="{last_alert}">
-<link rel="icon" href="data:,">
+<link rel="icon" href="{icon}" type="image/svg+xml">
 <script src="/static/js/theme-boot.js"></script>
 <link rel="stylesheet" href="{css}">
 <script type="module" src="{js}"></script>
@@ -96,8 +98,9 @@ def rail(ctx: Ctx, active: str) -> Markup:
                     class_="rail__item rail__item--more"))
     tools = el("div",
                el("button", icon("sun", extra_class="tool__sun"), icon("moon", extra_class="tool__moon"),
-                  el("span", "Auto", class_="tool__label", data_theme_label=True),
-                  type="button", class_="tool", data_theme_toggle=True, aria_label="Theme: Auto. Change theme", title="Theme"),
+                  el("span", "Theme: System", class_="tool__label", data_theme_label=True),
+                  type="button", class_="tool", data_theme_toggle=True, aria_label="Theme: System. Change theme",
+                  title="Colour theme of this page: system, light or dark"),
                el("button", icon("sound", extra_class="tool__on"), icon("sound-off", extra_class="tool__off"),
                   el("span", "Sound: on", class_="tool__label", data_sound_label=True),
                   type="button", class_="tool", data_sound_toggle=True, aria_pressed="true", title="Alert sound"),
@@ -163,7 +166,7 @@ def document(ctx: Ctx, title: str, body: Markup, active: Optional[str] = None, h
     """Full HTML page. heading=True renders page_head(title) as the h1; pass False when body brings its own page_head()."""
     current = active_href(ctx.path) if active is None else active
     head = tpl(_HEAD, title=title, token=ctx.token, last_alert=str(int(ctx.last_alert_id or 0)),
-               css=ctx.asset("app.css"), js=ctx.asset("js/main.js"))
+               css=ctx.asset("app.css"), js=ctx.asset("js/main.js"), icon=ctx.asset("favicon.svg"))
     main = el("main", flash(ctx.flash, ctx.flash_kind, _undo(ctx)), page_head(title) if heading else None, body,
               id="main", class_="main", data_region="main", tabindex="-1")
     sound_bar = el("div", icon("sound"),

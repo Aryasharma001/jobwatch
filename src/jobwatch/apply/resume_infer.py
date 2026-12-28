@@ -1606,6 +1606,42 @@ def _skills_in_label(label: str) -> List[str]:
     return found
 
 
+_SKILL_YEARS_LINE = re.compile(r"([A-Za-z0-9][A-Za-z0-9 +#./-]{0,39}?)\s*:\s*(\d{1,2}(?:\.\d{1,2})?)\s*(?:years?|yrs?)?", re.I)
+_SKILL_NAMES = {a.lower(): canon for canon, (loose, strict) in SKILLS.items() for a in (canon,) + tuple(loose) + tuple(strict)}
+
+
+def parse_skill_years(text: Any) -> Tuple[Dict[str, float], List[str]]:
+    """The person's own "skill: years" lines (answers.json `skill_years`: "Python: 4; AWS: 3" or one per line) -> ({skill: years},
+    rejected lines). A skill is the canonical name of a known skill (any alias: "k8s" is kubernetes), else the name in lower case
+    with its spaces folded. A line is kept only when it is one name (letters, digits, spaces, + # . / -, at most 40 characters)
+    and one number of years from 0 to 60, optionally followed by "years"; the same skill twice is rejected the second time."""
+    out: Dict[str, float] = {}
+    bad: List[str] = []
+    for line in re.split(r"[\n;]", str(text or ""))[:200]:
+        line = line.strip()
+        if not line:
+            continue
+        m = _SKILL_YEARS_LINE.fullmatch(line)
+        name = " ".join(m.group(1).lower().split()) if m else ""
+        key = _SKILL_NAMES.get(name, name) if re.search(r"[a-z]", name) else ""
+        if not key or key in out or float(m.group(2)) > 60:
+            bad.append(line[:40])
+            continue
+        out[key] = float(m.group(2))
+    return out, bad
+
+
+def skills_named(label: str, declared: Sequence[str] = ()) -> List[str]:
+    """Every skill a lowercased question names: known skills (SKILLS) and the person's own declared names that are not known
+    skills, each as a whole word."""
+    found = _skills_in_label(label)
+    for name in declared:
+        if name not in SKILLS and name not in found and \
+                re.search(r"(?<![\w+#.])" + re.escape(name).replace(r"\ ", r"\s+") + r"(?![\w+#])", label):
+            found.append(name)
+    return found
+
+
 def _never_from_resume(q: Question, label: str) -> bool:
     return q.kind in ("file", "other", "textarea") or not label or bool(
         _EEO_RE.search(label) or _MARKETING_RE.search(label) or _EXCLUDED_LABEL_RE.search(label) or _ESSAY_RE.search(label))
@@ -1638,7 +1674,7 @@ def resolve_from_resume(question: Any, facts: Optional[ResumeFacts]) -> Optional
                 return None
             return _choose(q, True, f"resume: {sk.name} listed")
         if _YEARS_CUE.search(label) and q.kind in ("text", "select"):
-            if sk.years is None or sk.years < 1 or sk.years_confidence < FILL_CONFIDENCE:
+            if sk.years is None or sk.years < 1 or sk.years_confidence < FILL_CONFIDENCE or re.search(r"\b(?:months?|weeks?|days?)\b", label):
                 return None
             yrs = str(int(math.floor(sk.years + 1e-9)))
             return _choose(q, yrs, f"resume: {sk.name} {yrs} yrs", unit="years")

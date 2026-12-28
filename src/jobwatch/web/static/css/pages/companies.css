@@ -16,7 +16,7 @@
   }
 
   /* result pages: one ruled row per pasted line or company name */
-  .results { max-inline-size: 52rem; list-style: none; border-block-start: 1px solid var(--rule-strong); }
+  .result-list { max-inline-size: 52rem; list-style: none; border-block-start: 1px solid var(--rule-strong); }
 
   .result { display: grid; gap: var(--s-2); padding-block: var(--s-4); border-block-end: 1px solid var(--rule); }
 
@@ -59,10 +59,13 @@
     .co__list .ledger td:first-child {
       display: grid;
       grid-template-columns: 5.5rem minmax(0, 1fr);
+      justify-items: start;
       gap: var(--s-2);
       padding: var(--s-1) var(--s-3);
       border: 0;
     }
+
+    .co__list .ledger td > * { grid-column: 2; }
 
     .co__list .ledger td::before {
       color: var(--ink-3);

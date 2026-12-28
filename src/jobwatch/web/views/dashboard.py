@@ -18,19 +18,23 @@ from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing,
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from ._ext import health_banner
+from . import _status, _tonight
+from . import last_night as night_view
 from ._profile_fields import SCOPE_TEXT
 from .jobs import JobRow, leads_box, wire_job
 
 MODE_TEXT = {"off": "Auto-apply is off: you start each application yourself with Assisted apply.",
              "review": "Auto-apply is in Review mode: jobwatch fills the form, you click Submit.",
              "auto": "Auto-apply is in Auto mode: jobwatch submits only when every required answer is known."}
-# (key in apply_stats, label, what it means, where to look). No percentages: only counts jobwatch can back.
-DID_ROWS = (("auto_submitted", "submitted by jobwatch", "jobwatch clicked Submit itself: every required answer was known and a "
-             "confirmation was seen", "/applications?status=SUBMITTED"),
-            ("by_you", "submitted by you", "you finished the form yourself or marked the job applied",
-             "/applications?status=SUBMITTED"),
+# (key in apply_stats, label, what it means, where to look). No percentages: only counts jobwatch can back. Labels are the
+# counts.LABELS words of the same bucket; "practice" is split out of apply_stats' filled_waiting by the route.
+DID_ROWS = (("auto_submitted", "sent and confirmed by the site", "jobwatch clicked Submit itself: every required answer was known "
+             "and a confirmation was seen", "/applications?status=SUBMITTED"),
+            ("by_you", "marked as applied by you", "you finished the form yourself or marked the job applied; no confirmation "
+             "from the site was seen by jobwatch", "/applications?status=SUBMITTED"),
             ("filled_waiting", "filled, waiting for your Submit click", "you read the form and click Submit",
+             "/applications?status=FILLED"),
+            ("practice", "filled for practice (nothing sent)", "practice mode filled the form and sent nothing",
              "/applications?status=FILLED"),
             ("needs_you", "need you", "an answer, a CAPTCHA or a code only you can give", "/needs-you"),
             ("unconfirmed", "sent but not confirmed", "check the confirmation email or the employer's page",
@@ -53,8 +57,9 @@ class ApplyState:
     applying_now: int = 0
     waiting: int = 0
     parallel: int = 0                 # unattended workers (Auto mode)
-    done_today: int = 0
+    done_today: int = 0               # counts.today_counts' applied: this cap day, as the daily limit counts them
     cap: int = 0
+    since: str = "today"              # the cap day's start in words (_limits.since_text): "since 22:00 on Sunday"
     current: str = ""                 # label of the job being applied right now
     browser_missing: bool = False     # nothing here can fill forms: no browser for jobwatch and no extension heard from lately
     playwright_found: bool = False    # with browser_missing: the package is there, but no Chrome or Chromium was found
@@ -86,16 +91,16 @@ class QueueLine:
     needs_cap: int = 50               # Needs you size at which nothing more is queued
     stalled: int = 0                  # QUEUED rows nothing works on (released at the next queueing pass)
     status_line: str = ""             # why the queue is not moving (engine.queue_blockers)
+    status_code: str = ""             # its engine.queue_blockers code
 
 
 @dataclass(frozen=True)
 class DayView:
-    """daily.last_24h: jobs whose application moved in the last 24 hours, by where they stand now."""
-    submitted: int = 0
-    needs_you: int = 0
-    skipped: int = 0
-    errors: int = 0                   # errors, no browser and not confirmed
-    queued: int = 0
+    """daily.last_24h: the jobs whose application moved in the last 24 hours, each once in its counts bucket (by its last row in
+    them), so the figures are the ones Last night and the 08:00 summary use for the same bucket."""
+    buckets: Tuple[Tuple[str, int], ...] = ()          # (counts bucket, jobs), every bucket
+    until: str = ""                   # "21:15": the end of the 24 hours
+    coverage: str = ""                # report coverage headline when jobwatch did not run all 24 hours
     skip_reasons: Tuple[Tuple[str, int], ...] = ()     # (plain words, jobs), most common first
 
 
@@ -113,7 +118,8 @@ class DashboardVM:
     needs_you: int = 0
     needs: Tuple[NeedItem, ...] = ()
     new_strong_today: int = 0
-    submitted_week: int = 0
+    submitted_week: int = 0           # counts.night_counts of the last 7 days: submitted (confirmed plus marked by you)
+    confirmed_week: int = 0           # ... of them sent and confirmed by the site
     found_per_day: Tuple[int, ...] = ()           # oldest first, one value per day
     funnel: Tuple[FunnelStep, ...] = ()
     did: Optional[Tuple[Tuple[str, int], ...]] = None     # None: the engine has no apply_stats, the block is left out
@@ -132,6 +138,9 @@ class DashboardVM:
     followup_days: int = 0            # 0: the follow-up is off
     no_reply: int = 0                 # applications sent followup_days or more ago with nothing recorded
     coverage: Optional[Tuple[CoverageRow, ...]] = None     # None: the numbers could not be read, the block is left out
+    night: Optional[night_view.NightVM] = None        # report.last_night of the latest applying period; None leaves it out
+    tonight: Optional[_tonight.Tonight] = None        # forecast.tonight; None leaves the card out
+    practice: bool = False                            # practice mode is on: forms are filled and nothing is sent
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -202,8 +211,9 @@ def _stats(vm: DashboardVM) -> Markup:
         stat("New strong today", vm.new_strong_today, "the line: all jobs found per day, %d days" % len(days) if days else "first seen today",
              "/jobs?tier=strong&since=1", spark),
         stat("Applying now", a.applying_now, "%d waiting in the queue" % a.waiting, "/applications?status=QUEUED"),
-        stat("Submitted this week", vm.submitted_week, "last 7 days, including ones you marked", "/applications?status=SUBMITTED"),
-        stat("Needs you", vm.needs_you, "answers only you can give" if vm.needs_you else "nothing is waiting", "/needs-you",
+        stat("Submitted, last 7 days", vm.submitted_week, "%d confirmed by the site, %d marked as applied by you"
+             % (vm.confirmed_week, max(0, vm.submitted_week - vm.confirmed_week)), "/applications?status=SUBMITTED"),
+        stat("Needs you now", vm.needs_you, "answers only you can give" if vm.needs_you else "nothing is waiting", "/needs-you",
              count_key="needs_you", signal=vm.needs_you > 0))
 
 
@@ -234,7 +244,8 @@ def _applying(vm: DashboardVM) -> Markup:
     line = tpl("Applying now: {a}, waiting: {w}.", a=fig(a.applying_now), w=fig(a.waiting))
     if a.mode == "auto" and a.parallel:
         line = line + Markup(" ") + tpl("Up to {p} at a time.", p=fig(a.parallel))
-    today = tpl("Applied today: {d} of {c} (your daily cap).", d=fig(a.done_today), c=fig(a.cap))
+    today = tpl("Applied {since}: {d} of {c} (the daily limit; practice fills never count).", since=a.since, d=fig(a.done_today),
+                c=fig(a.cap))
     scope = SCOPE_TEXT.get(a.scope, "")
     if scope and a.max_age > 0:
         scope += ", posted within the last " + ("day" if a.max_age == 1 else f"{a.max_age} days")
@@ -248,20 +259,6 @@ def _applying(vm: DashboardVM) -> Markup:
         parts.append(el("p", hold, class_="dash-apply__line muted"))
     elif a.idle and not a.applying_now and not a.waiting and a.idle != said:
         parts.append(el("p", a.idle, class_="dash-apply__line muted"))
-    if a.browser_missing and a.playwright_found:
-        parts.append(notice(Markup("Playwright is installed, but no Chrome was found on this computer. Install "
-                                   "Chrome, or run ")
-                            + el("code", "python -m playwright install chromium")
-                            + Markup("; or pair the browser extension (Settings, Browser extension)."), "warn"))
-    elif a.browser_missing:
-        parts.append(notice(Markup("Filling forms needs Playwright, which is not installed on this computer. Run ")
-                            + el("code", "pip install playwright") + Markup("; jobwatch then drives your own Chrome "
-                                                                             "(without Chrome, also run ")
-                            + el("code", "python -m playwright install chromium") + Markup(")."), "warn"))
-    if a.no_browser:
-        parts.append(notice(tpl("{n} {what} because no browser was available. {link}.", n=str(a.no_browser),
-                                what=_plural(a.no_browser, "application stopped", "applications stopped"),
-                                link=el("a", "See them", href="/applications?status=NO_BROWSER")), "warn"))
     q = vm.queues
     items = [Tally("Auto queue", tpl("{w} waiting, {r} running, {n} of {c}", w=fig(q.auto_waiting), r=fig(q.auto_running),
                                      n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap)), "/applications?status=QUEUED"),
@@ -271,28 +268,31 @@ def _applying(vm: DashboardVM) -> Markup:
         items.append(Tally("Stalled", fig(q.stalled), "/applications?status=STALLED"))
     if q.desc_pending > 0:
         items.append(Tally("Description checks", desc_line(q)))
-    parts.insert(0, el("p", q.status_line, class_="note dash-apply__status", id="dash-queue-status") if q.status_line else None)
     parts.insert(0, tally(items, "Queues", id="dash-queues"))
     return section("Applying", el("div", parts, class_="dash-apply"), id="dash-apply",
                    actions=[link_button("/profile", "Change mode", "ghost", "sm")])
 
 
+DAY_ALWAYS = ("sent_confirmed", "sent_unconfirmed", "needs_you", "error", "skipped")
+
+
 def _day(d: Optional[DayView]) -> Markup:
     if d is None:
         return Markup("")
-    items = [Tally("Submitted", fig(d.submitted), "/applications?status=SUBMITTED"),
-             Tally("Still need you", fig(d.needs_you, d.needs_you > 0), "/needs-you", signal=d.needs_you > 0),
-             Tally("Skipped", fig(d.skipped), "/applications?status=SKIPPED"),
-             Tally("Errors or not confirmed", fig(d.errors), "/applications"),
-             Tally("Queued", fig(d.queued), "/applications?status=QUEUED")]
-    total = d.submitted + d.needs_you + d.skipped + d.errors + d.queued
+    hrefs = {key: href for key, _text, href, _words in night_view.ROWS}
+    items = [Tally(night_view.label(k), fig(n, k == "needs_you" and n > 0), hrefs.get(k, ""), signal=k == "needs_you" and n > 0)
+             for k, n in d.buckets if n or k in DAY_ALWAYS]
+    total = sum(n for _k, n in d.buckets)
     why = None
     if d.skip_reasons:
         why = el("p", "Most common skip reasons: ", "; ".join("%s (%d)" % (w, n) for w, n in d.skip_reasons), ".",
                  class_="note dash-day__why")
     quiet = None if total else el("p", "No application moved in the last 24 hours.", class_="note")
-    return section("Last 24 hours", tally(items, "Applications in the last 24 hours", id="dash-day-tally"), why, quiet,
-                   id="dash-day")
+    cov = el("p", el("strong", d.coverage), class_="night__coverage") if d.coverage else None
+    lede = ("The 24 hours to %s: each job once, by where it stood at the end, in the words Last night uses." % d.until
+            if d.until else "Each job once, by where it stood at the end, in the words Last night uses.")
+    return section("Last 24 hours", cov, tally(items, "Applications in the last 24 hours", id="dash-day-tally"), why, quiet,
+                   id="dash-day", lede=lede)
 
 
 def _followup(vm: DashboardVM) -> Markup:
@@ -314,7 +314,7 @@ def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
     got = dict(did)
     rows = [el("li", el("a", el("strong", str(int(got.get(k, 0) or 0))), " ", label, href=href, class_="did__link"),
                el("span", note, class_="did__note"), class_="did__row") for k, label, note, href in DID_ROWS]
-    return section("Where your applications stand", el("ul", rows, class_="did"),
+    return section("Where your applications stand now", el("ul", rows, class_="did"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
                            "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
                            "Apply in Settings.", class_="note"), id="stats-card")
@@ -326,7 +326,7 @@ def _coverage(rows: Optional[Tuple[CoverageRow, ...]]) -> Markup:
         return Markup("")
     total = sum(r.count for r in rows)
     ready = sum(r.count for r in rows if r.key == "ready")
-    head = tpl("{t} software {jobs} stored; {r} ready now and not queued yet.", t=fig(total),
+    head = tpl("Now: {t} software {jobs} in the rows below; {r} ready now and not queued yet.", t=fig(total),
                jobs=_plural(total, "job", "jobs"), r=fig(ready, ready > 0))
     items = []
     for r in rows:
@@ -349,6 +349,36 @@ def _portals(ps: Tuple[Portal, ...]) -> Markup:
                    el("p", PRIVACY, class_="note"), id="dash-portals")
 
 
+PRACTICE_LINE = "Practice is on: forms are filled and nothing is sent."
+
+
+def _practice(on: bool) -> Optional[Markup]:
+    if not on:
+        return None
+    return el("p", el("strong", PRACTICE_LINE), " ", el("a", "Turn it off in Settings, Pacing", href="/settings#pacing"),
+              " when the forms look right.", class_="dash-practice", id="dash-practice", role="status")
+
+
+def _night(n: Optional[night_view.NightVM]) -> Markup:
+    if n is None:
+        return Markup("")
+    return el("section", el("h2", "Last night", class_="night-card__title", id="dash-night-title"),
+              el("p", n.period, class_="night-card__period") if n.period else None,
+              night_view.coverage_block(n),
+              el("p", n.headline, class_="night-card__headline"),
+              el("div", link_button(night_view.HREF, "Read the full report", "ghost", "sm", icon_name="chevron-right"),
+                 class_="night-card__links"),
+              class_="night-card", id="dash-night", aria_labelledby="dash-night-title")
+
+
+def status_card(vm: DashboardVM) -> Optional[Markup]:
+    """The page's one status card: what holds applying, the extension, and why nothing here can fill forms (views/_status.py)."""
+    a = vm.apply
+    runner = ("browser" if a.playwright_found else "playwright") if a.browser_missing else ""
+    return _status.card(_status.RunStatus(vm.queues.status_code, vm.queues.status_line, vm.ext_health, runner, a.no_browser), "/",
+                        "dash-queue-status")
+
+
 def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     today = datetime.fromtimestamp(vm.now).strftime("%A %d %B")
     check = post_form(ctx, "/settings/check-now", "Check now", "/", size="md", icon_name="refresh", palette="Check for new jobs now")
@@ -362,5 +392,9 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
                  _followup(vm), pipeline, _coverage(vm.coverage), _did(vm.did), class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
-    body = join([head, _setup(vm.setup), net, health_banner(vm.ext_health), _briefing(vm), _needs(vm), _stats(vm), grid, foot])
+    night = (el("div", _night(vm.night), _tonight.card(vm.tonight, id="dash-tonight", ctx=ctx, next_url="/") if vm.tonight else None,
+                class_="dash-night")
+             if vm.night or vm.tonight else None)
+    body = join([head, _setup(vm.setup), net, status_card(vm), _practice(vm.practice), _briefing(vm), night, _needs(vm), _stats(vm),
+                 grid, foot])
     return document(ctx, "Dashboard", body, active="/", heading=False)

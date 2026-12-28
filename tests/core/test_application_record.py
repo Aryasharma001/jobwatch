@@ -90,7 +90,7 @@ class Schema(StoreCase):
         self.assertEqual(sorted(texts, key=lambda t: int(t[1:])), [f"e{i}" for i in range(20, 30)])
 
     def test_default_limits(self):
-        self.assertEqual((dbmod._MAX_APP_EVENTS_PER_JOB, dbmod._MAX_APP_EVENTS), (200, 20000))
+        self.assertEqual((dbmod._MAX_APP_EVENTS_PER_JOB, dbmod._MAX_APP_EVENTS), (200, 400000))
 
     def test_deleting_a_job_deletes_its_log(self):
         (jid,) = self.add([mk(1)])

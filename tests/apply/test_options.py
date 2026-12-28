@@ -134,6 +134,7 @@ class TextOptions(unittest.TestCase):
 
 
 class ResolverPolarity(HomeTestCase):
+    # The job is in the profile country: a question naming no country is answered only for such a job.
     def q(self, label, kind="select", opts=("Yes", "No"), required=True):
         return {"label": label, "kind": kind, "options": list(opts), "required": required}
 
@@ -142,23 +143,24 @@ class ResolverPolarity(HomeTestCase):
 
     def test_sponsorship_is_answered_from_the_profile_whatever_the_option_wording(self):
         opts = ["I do not require sponsorship", "I will require sponsorship"]
-        self.assertEqual(resolver.resolve(self.q(SPONSOR_Q, opts=opts), self.us(needs_sponsorship=True)).option,
+        self.assertEqual(resolver.resolve(self.q(SPONSOR_Q, opts=opts), self.us(needs_sponsorship=True), job_country="us").option,
                          "I will require sponsorship")
-        self.assertEqual(resolver.resolve(self.q(SPONSOR_Q, opts=opts), self.us(needs_sponsorship=False)).option,
+        self.assertEqual(resolver.resolve(self.q(SPONSOR_Q, opts=opts), self.us(needs_sponsorship=False), job_country="us").option,
                          "I do not require sponsorship")
 
     def test_working_without_sponsorship_is_the_combined_question(self):
         label = "Are you able to work in the US without sponsorship?"
         self.assertEqual(resolver.resolve(self.q(label), self.us(needs_sponsorship=True)).option, "No")
         self.assertEqual(resolver.resolve(self.q(label), self.us(needs_sponsorship=False)).option, "Yes")
-        f = resolver.resolve(self.q("Can you work without visa sponsorship?", kind="bool", opts=()), self.us(needs_sponsorship=True))
+        f = resolver.resolve(self.q("Can you work without visa sponsorship?", kind="bool", opts=()), self.us(needs_sponsorship=True),
+                             job_country="us")                 # the job is in the profile country
         self.assertIs(f.value, False)
 
     def test_a_sponsorship_question_asked_the_other_way_round_with_a_bare_yes_or_no_goes_to_the_person(self):
         for needs in (True, False):
             self.assertIsNone(resolver.resolve(self.q("Do you not require sponsorship?"), self.us(needs_sponsorship=needs)))
         opts = ["I do not require sponsorship", "I will require sponsorship"]
-        f = resolver.resolve(self.q("Do you not require sponsorship?", opts=opts), self.us(needs_sponsorship=True))
+        f = resolver.resolve(self.q("Do you not require sponsorship?", opts=opts), self.us(needs_sponsorship=True), job_country="us")
         self.assertEqual(f.option, "I will require sponsorship")
 
     def test_a_country_list_is_never_answered_with_an_ethnicity(self):

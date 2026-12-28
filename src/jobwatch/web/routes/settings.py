@@ -1,5 +1,5 @@
-"""Settings: GET/POST /settings, POST /settings/followup, POST /settings/pacing, POST /settings/discovery,
-POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/linkedin,
+"""Settings: GET/POST /settings, GET /diagnostics (text to copy), POST /settings/followup, POST /settings/pacing,
+POST /settings/discovery, POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/linkedin,
 POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
 
 The extension pairing code is shown on the next settings page only (it is single use and lives 10 minutes); the bearer token
@@ -10,14 +10,15 @@ from __future__ import annotations
 import os
 import re
 import time
+from datetime import datetime
 from typing import Any
 
-from ... import daily, engine, linkedinlane, notify, outcomes, paths, sites
+from ... import applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, outcomes, paths, sites
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
-from ..views import _discovery, _linkedin, _resume
+from ..views import _discovery, _limits, _linkedin, _resume
 from ..views import settings as settings_view
 from . import _shared
 from .profile import NO_STORE
@@ -28,10 +29,45 @@ PACING_KEYS = ("company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply
                "apply_workers", "apply_headless", "strict_captcha", "apply_hours_start", "apply_hours_end")
 
 
+def _try(fn: Any, default: Any) -> Any:
+    try:
+        return fn()
+    except Exception:
+        return default
+
+
+def limits_vm(store: Any, profile: Any, pacing: Any) -> Any:
+    """The Limits summary from the engine's own getters; None when the pacing values cannot be read."""
+    if not isinstance(pacing, dict) or "apply_workers" not in pacing:
+        return None
+    def num(k: str) -> int:
+        return int(pacing.get(k) or 0)
+    now = datetime.fromtimestamp(engine.clock())
+    plan = _try(lambda: forecast.tonight(store, profile), {})
+    win, cap = plan.get("window") or {}, plan.get("cap") or {}
+    return _limits.LimitsVM(
+        mode=_try(lambda: engine.auto_mode(profile), "off"), cap=_try(lambda: int(profile.max_apply_per_day), 0),
+        cooldown_days=num("company_cooldown_days"), hours_start=num("apply_hours_start"), hours_end=num("apply_hours_end"),
+        days=num("apply_days") or _limits.ALL_DAYS, workers=num("apply_workers") or 1, vendor_limit=applyqueue.VENDOR_LIMIT,
+        max_age=_try(lambda: engine.max_posting_age(profile), 0),
+        done=_try(lambda: int(counts.today_counts(store, now, profile)["applied"]), None),
+        night=_try(lambda: engine.cap_day_start(store) is not None, False),
+        window_text=_try(lambda: engine.apply_window_text(store), ""),
+        since=_try(lambda: _limits.since_text(counts.cap_day(store, now), now), ""),
+        practice=_try(lambda: engine.practice_on(store), False), left=cap.get("left") if plan else None,
+        open_now=bool(win.get("open_now")), begin=str(win.get("begin") or "")[11:16], end=str(win.get("end") or "")[11:16])
+
+
+def seen_vm(store: Any) -> tuple:
+    """(site, sentence) of every site whose confirmation you completed by hand, from engine.seen_vendors."""
+    return tuple((str(r.get("label") or ""), str(r.get("text") or "")) for r in _try(lambda: engine.seen_vendors(store), [])
+                 if isinstance(r, dict))
+
+
 def settings_get(app: Any, req: Req) -> Resp:
     profile = engine.load_profile()
     try:
-        events = app.store.recent_events(100)
+        events = app.store.recent_events(settings_view.EVENTS_SHOWN)
     except Exception:
         events = []
     insecure = bool(app.store.get_setting("insecure", False))
@@ -39,7 +75,8 @@ def settings_get(app: Any, req: Req) -> Resp:
         data_dir = str(paths.home())
     except Exception:
         data_dir = ""
-    vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, app.pacing(), data_dir,
+    pacing = app.pacing()
+    vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, pacing, data_dir,
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
                                    discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
                                    suppressed=_shared.suppressed_vm(app.store),
@@ -47,7 +84,8 @@ def settings_get(app: Any, req: Req) -> Resp:
                                    sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
                                                              engine.ext_health(app.store)),
                                    linkedin=linkedin_vm(app.store), followup_days=outcomes.followup_days(app.store),
-                                   daily_summary=daily.enabled(app.store))
+                                   daily_summary=daily.enabled(app.store),
+                                   limits=limits_vm(app.store, profile, pacing), seen=seen_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -84,8 +122,9 @@ def save_followup(app: Any, req: Req) -> Resp:
 def save_pacing(app: Any, req: Req) -> Resp:
     """The legacy four numbers plus apply_job_timeout_s (30-3600), apply_workers (1-10), apply_headless and strict_captcha (0/1),
     and the applying hours (apply_hours_start, apply_hours_end: 0-23) and days (the apply_days checkboxes, 0 Monday ... 6 Sunday,
-    read only when the form says it carried them: apply_days_form). Blank keeps a value; the engine validates ranges and raises
-    ValueError with a plain sentence, which is flashed (escaped by the page)."""
+    read only when the form says it carried them: apply_days_form; likewise rehearsal and trust_seen_vendors, each with its
+    _form marker). Blank keeps a value; the engine validates ranges and raises ValueError with a plain sentence, which is flashed
+    (escaped by the page)."""
     fn = getattr(engine, "save_pacing", None)
     if fn is None:
         app.flash("Pacing settings are not available in this install.", "warn")
@@ -102,16 +141,27 @@ def save_pacing(app: Any, req: Req) -> Resp:
             return redirect("/settings#pacing")
     if req.f("apply_days_form"):
         vals["apply_days"] = sum(1 << int(d) for d in set(req.fl("apply_days")) if d in tuple("0123456"))
+    if req.f("rehearsal_form"):
+        vals["rehearsal"] = 1 if req.f("rehearsal") else 0
+    if req.f("trust_seen_vendors_form"):
+        vals["trust_seen_vendors"] = 1 if req.f("trust_seen_vendors") else 0
     try:
-        fn(app.store, engine.load_profile(), **vals)
+        saved = fn(app.store, engine.load_profile(), **vals)
     except ValueError as e:
         app.flash("Not saved: %s." % (str(e)[:200].rstrip(".") or "those numbers are not allowed"), "warn")
         return redirect("/settings#pacing")
     except Exception as e:
         app.flash("Could not save pacing (%s)." % type(e).__name__, "warn")
         return redirect("/settings#pacing")
-    app.flash("Pacing saved. It applies to the next applications.", "ok")
+    practice = isinstance(saved, dict) and int(saved.get("rehearsal") or 0) == 1
+    app.flash("Pacing saved. It applies to the next applications." + (" Practice is on: forms are filled and nothing is sent."
+                                                                      if practice else ""), "ok")
     return redirect("/settings#pacing")
+
+
+def diagnostics_text(app: Any, req: Req) -> Resp:
+    """GET /diagnostics: diagnostics.bundle as plain text (scrubbed there) for the person to copy. Nothing is sent anywhere."""
+    return Resp(200, diagnostics.bundle(app.store), "text/plain; charset=utf-8", headers=NO_STORE)
 
 
 def linkedin_vm(store: Any) -> _linkedin.LinkedInVM:
@@ -188,7 +238,7 @@ def pair_extension(app: Any, req: Req) -> Resp:
     except Exception as e:
         app.flash("Could not make a pairing code (%s)." % type(e).__name__, "warn")
         return redirect("/settings#extension")
-    app.flash("Pairing code ready. Enter it in the extension's popup within 10 minutes.", "ok")
+    app.flash("Pairing code ready. Enter it in the extension's popup within %d minutes." % (pairing.CODE_TTL_S // 60), "ok")
     return redirect("/settings#extension")
 
 
@@ -282,6 +332,7 @@ def settings_action(app: Any, req: Req, action: str) -> Resp:
 
 ROUTES = [
     ("GET", "/settings", settings_get),
+    ("GET", "/diagnostics", diagnostics_text),
     ("POST", "/settings", save_settings),
     ("POST", "/settings/followup", save_followup),
     ("POST", "/settings/pacing", save_pacing),

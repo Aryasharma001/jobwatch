@@ -25,7 +25,7 @@
     cursor: pointer;
     user-select: none;
     transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease),
-      translate 60ms linear;
+      translate var(--dur-press) linear;
 
     &:hover { --btn-bd: var(--ink-2); --btn-bg: color-mix(in oklch, var(--surface), var(--ink) 5%); }
     &:active { translate: 0 1px; }
@@ -54,7 +54,7 @@
     --btn-fg: var(--ink-2);
 
     &:hover { --btn-bg: var(--wash); --btn-bd: transparent; --btn-fg: var(--ink); }
-    &:active { --btn-bg: var(--wash-strong); }
+    &:active { --btn-bg: var(--wash-press); }
   }
 
   .btn--danger {
@@ -62,6 +62,7 @@
     --btn-bd: color-mix(in oklch, var(--signal) 60%, var(--surface));
 
     &:hover { --btn-bd: var(--signal); --btn-bg: var(--signal-wash); }
+    &:active { --btn-bg: color-mix(in oklch, var(--signal-wash), var(--signal) 10%); }
   }
 
   .btn--sm {
@@ -79,6 +80,9 @@
   }
 
   .btn.is-on { --btn-fg: var(--ink); --btn-bg: var(--sunken); }
+
+  /* a form that is being submitted in place: its buttons go quiet and cannot be pressed twice */
+  form[aria-busy="true"] .btn { opacity: var(--busy); cursor: progress; pointer-events: none; }
 
   .btn__label { overflow: hidden; text-overflow: ellipsis; }
 
@@ -111,6 +115,9 @@
     border-radius: var(--r-2);
     background: var(--surface);
     box-shadow: var(--shadow);
+    transition: opacity var(--dur) var(--ease), translate var(--dur) var(--ease);
+
+    @starting-style { opacity: 0; translate: 0 -4px; }
   }
 
   .reject__lead { color: var(--ink-3); font-size: var(--t-xs); }

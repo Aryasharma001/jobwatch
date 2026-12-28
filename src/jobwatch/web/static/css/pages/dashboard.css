@@ -47,6 +47,23 @@
 
   .briefing + .stats, .needs-strip + .stats { margin-block-start: var(--s-6); }
 
+  /* ------------------------------------------------------------------------- last night, tonight, practice */
+  .dash-night {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: var(--s-4) var(--s-6);
+    margin-block-start: var(--s-6);
+  }
+
+  .dash-practice {
+    max-inline-size: var(--prose);
+    margin-block-end: var(--s-4);
+    padding: var(--s-2) var(--s-4);
+    border-inline-start: 3px solid var(--fit-stretch);
+    background: var(--surface);
+    font-size: var(--t-s);
+  }
+
   /* ------------------------------------------------------------------------------------------ two columns */
   .dash-grid {
     display: grid;
@@ -57,6 +74,9 @@
   }
 
   .dash-main, .dash-side, .dash-status { min-width: 0; }
+
+  /* the top-fits wire reflows by the width of this column (see components/wire.css), not by the stage */
+  .dash-main { container-type: inline-size; }
 
   .dash-main > .section + .section, .dash-side > * + * { margin-block-start: var(--s-8); }
 

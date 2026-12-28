@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .tile { fill: #2b241f; }
+    .rule { fill: #f7f2e8; }
+    .dot { fill: #d2401f; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #efe9dd; }
+      .rule { fill: #1d1815; }
+      .dot { fill: #f0643f; }
+    }
+  </style>
+  <rect class="tile" fill="#2b241f" width="32" height="32" rx="6"/>
+  <rect class="rule" fill="#f7f2e8" x="7" y="8" width="18" height="2.4"/>
+  <rect class="rule" fill="#f7f2e8" x="7" y="14.8" width="12" height="2.4"/>
+  <rect class="rule" fill="#f7f2e8" x="7" y="21.6" width="7" height="2.4"/>
+  <circle class="dot" fill="#d2401f" cx="23" cy="22.8" r="3.4"/>
+</svg>

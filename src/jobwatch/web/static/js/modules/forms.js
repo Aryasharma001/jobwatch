@@ -1,7 +1,7 @@
 /* forms.js: page-specific form helpers ported from the legacy app.js, bound by data-* hooks. All init is idempotent, so initForms()
    can run again after every in-place swap (main.js does this on "jw:swap").
 
-   Exports: pathStatus, wizardView, journeyView, activeSection, initForms, stopForms.
+   Exports: pathStatus, wizardView, journeyView, activeSection, openAround, hashId, initForms, stopForms.
    Hooks:
      Resume path check (POST /api/check-path {path}, debounced 400ms, stale answers dropped):
        input[data-check-path]            the text input
@@ -18,6 +18,8 @@
      Mark-as-seen on outbound click (POST <url> {next: "/"}, keepalive):
        a[data-open][data-seen-url="/job/12/seen"]   (server only renders data-seen-url for jobs that are still new)
      Flash: .flash.ok and .flash.info inside main are hidden (hidden attribute) after 12s, as before.
+     Disclosed targets: when the page's #hash (on load, on hashchange, or an in-page link click) points into a closed <details>
+       (the Settings groups), every closed <details> around it is opened so the target shows.
    Domain chip tools (add / remove / re-detect) need no script: they are ordinary POST forms; mark them form[data-enhance] for in-place updates.
    Hook additions: all names above (data-check-path, data-check-path-status, data-wizard*, data-spy, data-journey, data-sweep-bar, data-sweep-text,
      data-seen-url). */
@@ -215,6 +217,47 @@ function initSeen() {
   });
 }
 
+/** Open every closed <details> that contains `node` (the node itself too, when it is one). Returns how many were opened. */
+export function openAround(node) {
+  let opened = 0;
+  for (let d = node?.closest?.("details"); d; d = d.parentElement?.closest?.("details")) {
+    if (!d.open) { d.open = true; opened += 1; }
+  }
+  return opened;
+}
+
+/** The element id a location hash names ("#a%20b" -> "a b"); "" for none or a malformed escape ("#%E0%A4%A"), never throws. */
+export function hashId(hash) {
+  try {
+    return decodeURIComponent(String(hash || "").replace(/^#/, ""));
+  } catch {
+    return "";
+  }
+}
+
+function revealHash(hash) {
+  const id = hashId(hash);
+  if (!id) return;
+  let node = null;
+  try { node = document.getElementById(id); } catch { return; }
+  if (!node || !openAround(node)) return;
+  // the panel eases open (disclosure.css), so scroll once now and once more after it has its full height
+  requestAnimationFrame(() => node.scrollIntoView());
+  setTimeout(() => node.scrollIntoView(), 260);
+}
+
+let hashBound = false;
+function initHashTargets() {
+  revealHash(globalThis.location?.hash);
+  if (hashBound) return;
+  hashBound = true;
+  globalThis.addEventListener("hashchange", () => revealHash(globalThis.location?.hash));
+  document.addEventListener("click", (event) => {
+    const a = event.target.closest?.('a[href^="#"]');
+    if (a) revealHash(a.getAttribute("href"));
+  });
+}
+
 export function initForms(root = document) {
   initPathCheck(root);
   initWizard(root);
@@ -222,6 +265,7 @@ export function initForms(root = document) {
   initJourney();
   initFlash();
   initSeen();
+  initHashTargets();
 }
 
 export function stopForms() {

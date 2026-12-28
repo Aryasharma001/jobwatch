@@ -4,6 +4,7 @@ NOT a real browser. The identical scenarios against Chrome are in test_browser.p
 """
 from __future__ import annotations
 
+import os
 import unittest
 from unittest import mock
 
@@ -17,8 +18,10 @@ from tests.apply.fakes import FakeClock, FakeLocator, FakePage, FakePlaywright, 
 
 SUCCESS_WORDS = r"(?i)thank you|application|submitted|received"
 YN = ["Yes", "No"]
-JOB = Job(source="greenhouse", company="Acme Corp", token="acme", id="4000001", title="Software Engineer, Platform")
-ASHBY_JOB = Job(source="ashby", company="Acme Corp", token="acme", id="u-1", title="Backend Engineer")
+JOB = Job(source="greenhouse", company="Acme Corp", token="acme", id="4000001", title="Software Engineer, Platform",
+          location="Bengaluru, India")
+ASHBY_JOB = Job(source="ashby", company="Acme Corp", token="acme", id="u-1", title="Backend Engineer",
+                location="Bengaluru, India")   # its sponsorship question names no country: the job is in the profile country
 WORKED = ["I am currently employed by Acme Corp", "I was previously employed by Acme Corp",
           "I have never been employed by Acme Corp, nor have I performed services for Acme Corp as a contractor"]
 
@@ -346,6 +349,27 @@ class GreenhouseRunTests(RunnerBase):
 
 
 class BrowserLaunchTests(RunnerBase):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("JOBWATCH_CHROMIUM", None)
+
+    def test_a_named_chromium_is_tried_first_and_a_missing_one_is_ignored(self):
+        self.prepare()
+        exe = self.home / "chromium-own"
+        exe.write_bytes(b"")
+        os.environ["JOBWATCH_CHROMIUM"] = str(exe)
+        self.run_it(auto_submit=True)
+        first = self.pw.chromium.launches[0][2]
+        self.assertEqual(first.get("executable_path"), str(exe))
+        self.assertNotIn("channel", first)
+        os.environ["JOBWATCH_CHROMIUM"] = str(self.home / "not-there")
+        self.prepare()
+        self.run_it(auto_submit=True)
+        self.assertEqual([ch for _, ch, _ in self.pw.chromium.launches], ["chrome"])
+
     def test_playwright_missing_is_no_browser_with_install_hint(self):
         self.prepare()
         with mock.patch.object(runner, "_load_playwright", return_value=None):
@@ -439,7 +463,7 @@ class AshbyRunTests(RunnerBase):
         self.assertEqual(self.page.submits, 0)
 
     def test_negative_answers_click_no(self):
-        self.prepare(yoe=2, authorized_to_work=False)
+        self.prepare(yoe=2, authorized_to_work=False, skill_years="distributed systems: 2")   # the declared years, not the total
         self.run_it(auto_submit=True)
         self.assertEqual(self.page.active_buttons("22222222-aaaa-bbbb-cccc-000000000001"), ["No"])
         self.assertEqual(self.page.active_buttons("22222222-aaaa-bbbb-cccc-000000000003"), ["No"])

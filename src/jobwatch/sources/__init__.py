@@ -18,8 +18,9 @@ from typing import Callable, Dict, List, Optional
 
 from jobwatch import dedupe, net
 from jobwatch.models import Company, Job, Profile
-from jobwatch.sources import (ats_amazon, ats_ashby, ats_bamboohr, ats_breezy, ats_gem, ats_greenhouse, ats_lever, ats_personio, ats_radancy,
-                              ats_recruitee, ats_rippling, ats_smartrecruiters, ats_teamtailor, ats_workable, ats_workday,
+from jobwatch.sources import (ats_amazon, ats_ashby, ats_bamboohr, ats_breezy, ats_freshteam, ats_gem, ats_greenhouse, ats_jazzhr,
+                              ats_jobvite, ats_keka, ats_lever, ats_personio, ats_pinpoint, ats_radancy, ats_recruitee, ats_rippling,
+                              ats_smartrecruiters, ats_teamtailor, ats_workable, ats_workday, ats_zohorecruit,
                               feed_arbeitnow, feed_himalayas, feed_hn, feed_jobicy, feed_remoteok, feed_remotive,
                               feed_workingnomads, feed_wwr)
 from jobwatch.sources._common import SourceError, SourceInfo, is_ssl_error, off_limits_site
@@ -28,10 +29,11 @@ __all__ = ["SourceError", "SourceInfo", "list_sources", "fetch_company", "get_de
            "fetch_market_feeds", "feed_status", "APPLYABLE", "resolve_lead", "resolve_company", "parse_leads", "off_limits_site"]
 
 ATS = {m.NAME: m for m in (ats_greenhouse, ats_lever, ats_ashby, ats_rippling, ats_radancy, ats_smartrecruiters, ats_amazon,
-                           ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_bamboohr, ats_workday)}
+                           ats_workable, ats_recruitee, ats_teamtailor, ats_personio, ats_breezy, ats_gem, ats_bamboohr, ats_workday,
+                           ats_pinpoint, ats_keka, ats_freshteam, ats_jobvite, ats_jazzhr, ats_zohorecruit)}
 FEEDS = {m.NAME: m for m in (feed_hn, feed_himalayas, feed_remoteok, feed_wwr, feed_jobicy, feed_workingnomads, feed_remotive,
                              feed_arbeitnow)}
-APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # ("greenhouse", "lever", "ashby", "workable", "recruitee")
+APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # forms.APPLY_SOURCES (core/test_sites keeps them equal)
 REGISTRY_PATH = Path(__file__).parent / "data" / "companies.json"
 
 # company names that need a special adapter instead of a slug probe
@@ -53,9 +55,16 @@ URL_PATTERNS = [
     ("breezy", r"([\w-]+)\.breezy\.hr"),
     ("gem", r"jobs\.gem\.com/([\w-]+)"),
     ("bamboohr", r"([\w-]+)\.bamboohr\.com"),
+    ("pinpoint", r"([\w-]+)\.pinpointhq\.com"),
+    ("keka", r"([\w-]+)\.keka\.com"),
+    ("freshteam", r"([\w-]+)\.freshteam\.com"),
+    ("jobvite", r"jobs\.jobvite\.com/([\w-]+)"),
+    ("jazzhr", r"([\w-]+)\.applytojob\.com"),
+    ("zohorecruit", r"([\w-]+)\.zohorecruit\.com"),
 ]
 _WORKDAY_RE = re.compile(r"([\w-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([\w-]+)")
-_SLUG_ATS = ("greenhouse", "lever", "ashby", "rippling", "smartrecruiters", "workable", "recruitee", "teamtailor", "breezy", "gem", "personio", "bamboohr")
+_SLUG_ATS = ("greenhouse", "lever", "ashby", "rippling", "smartrecruiters", "workable", "recruitee", "teamtailor", "breezy", "gem", "personio", "bamboohr",
+             "pinpoint", "keka", "freshteam", "zohorecruit")   # Jobvite and JazzHR send an unknown name to another site, so links only
 _NOT_TOKENS = {"embed", "v1", "www", "api", "jobs", "careers", "apply", "static", "assets", "cdn", "help", "support", "app"}
 
 _feed_status: Dict[str, dict] = {}

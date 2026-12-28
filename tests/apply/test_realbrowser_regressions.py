@@ -48,7 +48,7 @@ class SponsorshipStatementTests(unittest.TestCase):
 
     def test_declared_status_answers_a_yes_no_list_worded_as_statements(self):
         q = Question("Will you now or in the future require sponsorship?", True, "select", "q3", self.OPTS)
-        f = resolver.resolve(q, us_citizen())
+        f = resolver.resolve(q, us_citizen(), job_country="us")      # a job in the profile country (no country is named)
         self.assertEqual(f.option, "No, I do not require sponsorship")
         self.assertGreaterEqual(f.confidence, options.HIGH)
 
@@ -56,7 +56,7 @@ class SponsorshipStatementTests(unittest.TestCase):
         a = us_citizen(work_status="United States: no right to work yet", work_authorised_in="", needs_sponsorship_in="United States",
                        authorized_to_work=False, needs_sponsorship=True)
         q = Question("Will you now or in the future require sponsorship?", True, "select", "q3", self.OPTS)
-        self.assertEqual(resolver.resolve(q, a).option, "Yes, I will require sponsorship")
+        self.assertEqual(resolver.resolve(q, a, job_country="us").option, "Yes, I will require sponsorship")
 
     def test_a_status_list_without_the_users_status_is_still_left(self):
         q = Question("What is your work authorization status?", True, "select", "q4",

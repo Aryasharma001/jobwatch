@@ -13,14 +13,18 @@ from typing import Any, List, Tuple
 
 from ... import engine
 from ...apply import answers as answers_mod
-from ...apply import pay, places, workauth
+from ...apply import pay, places, resume_infer, workauth
 from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS
 from .. import app as webapp
+from . import _shared
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
+from ..views import _once
 from ..views import profile as profile_view
 from ..views._profile_fields import ANSWER_BOOL, ANSWER_MORE, ANSWER_TEXT, WORK_MODES, answers_form, domains_form, profile_form
 
 NO_STORE = {"Cache-Control": "no-store"}
+ONCE_STASH = "once_result"
+MAX_PAY_DIGITS = 12
 
 
 def resume_state(path: Any) -> str:
@@ -93,7 +97,7 @@ def profile_get(app: Any, req: Req) -> Resp:
         answers=answers_form(answers, resume_state(answers.get("resume_path"))),
         domains=domains_form(getattr(profile, "domains", None) or [], labels, getattr(profile, "domain_mode", "prefer"),
                              getattr(profile, "domains_auto", True)),
-        rules=profile_view.rules_from(rules), rules_total=len(rules),
+        rules=profile_view.rules_from(rules), rules_total=len(rules), once=once_vm(app, answers),
         places=profile_view.places_from(answers.get("place_choices") or []),
         variants=tuple(profile_view.Variant(str(v.get("label") or ""), str(v.get("path") or ""),
                                             tuple(f for f in v.get("families") or () if isinstance(f, str)),
@@ -286,7 +290,84 @@ def variants_post(app: Any, req: Req) -> Resp:
     return redirect(back)
 
 
+def once_vm(app: Any, answers: Any) -> _once.OnceVM:
+    """The two answers as saved, plus what the last save refused (shown once, on the next page that has the form)."""
+    a = answers if isinstance(answers, dict) else {}
+    last = _shared.take(app, ONCE_STASH) or {}
+    return _once.OnceVM(skill_years=str(a.get("skill_years") or ""), current_fixed_ctc=str(a.get("current_fixed_ctc") or ""),
+                        rejected=tuple(last.get("rejected") or ()), ctc_error=str(last.get("ctc_error") or ""))
+
+
+_OTHER_DIGIT = re.compile(r"(?![0-9])\d")         # a digit of another script: years are written 0 to 9
+
+
+def _skill_reason(line: str) -> str:
+    if _OTHER_DIGIT.search(line):
+        return "write the years with the digits 0 to 9"
+    if resume_infer.parse_skill_years(line)[0]:
+        return "this skill is already given above"
+    numbers = re.findall(r"\d+(?:\.\d+)?", line)
+    if len(numbers) == 1 and float(numbers[0]) > 60:
+        return "years must be from 0 to 60"
+    return "write it as skill: years, such as Python: 4"
+
+
+def skill_lines(raw: str) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(lines kept as typed, [(line, why it was refused)]): a line is kept when resume_infer.parse_skill_years accepts it after
+    the lines kept before it, so what is saved parses with no line refused."""
+    kept: List[str] = []
+    refused: List[Tuple[str, str]] = []
+    for line in re.split(r"[\n;]", str(raw or ""))[:200]:
+        line = line.strip()
+        if not line:
+            continue
+        if _OTHER_DIGIT.search(line) or resume_infer.parse_skill_years("\n".join(kept + [line]))[1]:
+            refused.append((line[:40], _skill_reason(line)))
+        else:
+            kept.append(line)
+    return kept, refused
+
+
+def once_post(app: Any, req: Req) -> Resp:
+    """POST /profile/once: skill_years (only the lines parse_skill_years accepts, written with the digits 0 to 9, are saved, the
+    others are shown back with the reason; when every line is refused the saved value is kept) and current_fixed_ctc (the
+    digits 0 to 9 only; spaces and commas between them are dropped; empty clears it). Saved under the
+    answers-file lock like every other answer."""
+    back = safe_next(req.f("next", "/profile#" + _once.ANCHOR))
+    kept, refused = skill_lines(req.f("skill_years")[:4000])
+    pay_raw = re.sub(r"[\s,]", "", req.f("current_fixed_ctc"))
+    pay_ok = pay_raw == "" or re.fullmatch(r"[0-9]{1,%d}" % MAX_PAY_DIGITS, pay_raw) is not None
+    api = engine.apply_api()
+    with answers_mod.LOCK:
+        a = api.load_answers() or {}
+        if "skill_years" in req.form:
+            if kept:
+                a["skill_years"] = "; ".join(kept)
+            elif not refused:
+                a.pop("skill_years", None)
+        if "current_fixed_ctc" in req.form and pay_ok:
+            if pay_raw:
+                a["current_fixed_ctc"] = pay_raw
+            else:
+                a.pop("current_fixed_ctc", None)
+        api.save_answers(a)
+    app.plan_cache.clear()
+    ctc_error = "" if pay_ok else "Not saved: write the yearly amount in digits only, such as 1800000."
+    if refused or ctc_error:
+        _shared.stash(app, ONCE_STASH, {"rejected": refused, "ctc_error": ctc_error})
+    parts = ["Saved years for %d skill%s." % (len(kept), "" if len(kept) == 1 else "s") if kept else
+             "Your saved years per skill are unchanged." if refused and "skill_years" in req.form else
+             "No years per skill are saved."]
+    if refused:
+        parts.append("%d line%s not saved: the reason is under the field." % (len(refused), "" if len(refused) == 1 else "s"))
+    parts.append(("Fixed pay saved." if pay_raw else "No fixed pay is saved.") if pay_ok else
+                 "Your fixed pay was not saved: digits only.")
+    app.flash(" ".join(parts), "warn" if refused or ctc_error else "ok")
+    return redirect(back)
+
+
 ROUTES = [
+    ("POST", "/profile/once", once_post),
     ("GET", "/profile", profile_get),
     ("POST", "/profile", profile_post),
     ("POST", "/profile/domains", domains_post),

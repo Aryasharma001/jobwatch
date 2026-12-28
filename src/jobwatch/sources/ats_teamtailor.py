@@ -8,7 +8,7 @@ from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceInfo, clean, iso, tget
 
 NAME = "teamtailor"
-INFO = SourceInfo(NAME, "ats", False, "<slug>.teamtailor.com/jobs.rss public RSS; alert-only")
+INFO = SourceInfo(NAME, "ats", True, "<slug>.teamtailor.com/jobs.rss public RSS; browser fill supported, you submit")
 
 
 def parse(xml_text: str, token: str, company: str) -> List[Job]:

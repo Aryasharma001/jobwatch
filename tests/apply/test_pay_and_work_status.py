@@ -90,10 +90,12 @@ class ExpectedPayNumberTests(Base):
         self.assertEqual(missing_reason(Q("Expected hourly pay (USD)"), a), "pay unit unclear")
         self.assertEqual(resolve(Q("Expected annual salary (USD)"), a).value, "120000")
 
-    def test_a_label_in_lakhs_is_not_answered_with_rupees(self):
+    def test_a_label_in_lakhs_is_answered_in_lakhs_never_with_rupees(self):
         a = self.answers(expected_ctc="2400000")
-        self.assertIsNone(resolve(Q("Expected CTC (in lakhs)"), a))
+        self.assertEqual(resolve(Q("Expected CTC (in lakhs)"), a).value, "24")
         self.assertEqual(resolve(Q("Expected CTC (INR per annum)"), a).value, "2400000")
+        self.assertIsNone(resolve(Q("Expected CTC (INR or LPA)"), a))
+        self.assertIsNone(resolve(Q("Expected CTC (in lakhs)"), self.answers(expected_ctc="2412345")))
 
     def test_old_answers_still_load(self):
         paths.answers_path().write_text(json.dumps({"first_name": "Test", "country": "India", "expected_ctc": "2400000", "rules": []}),
@@ -307,10 +309,13 @@ class WorkStatusYesNoTests(Base):
         self.assertIsNone(resolve(Q("Are you authorized to work in Canada or Japan?"), a))
 
     def test_profile_country_answers_questions_naming_none(self):
+        # For a job in the profile country only; an unknown job country is no longer guessed to be it.
         a = self.status("United States: permanent resident")
-        self.assertEqual(opt(resolve(Q("Are you legally authorized to work for any employer?"), a)), "Yes")
-        self.assertEqual(opt(resolve(Q("Will you now or in the future require sponsorship?"), a)), "No")
-        self.assertIsNone(resolve(Q("Will you now or in the future require sponsorship?"), self.status("Canada: permanent resident")))
+        self.assertEqual(opt(resolve(Q("Are you legally authorized to work for any employer?"), a, job_country="us")), "Yes")
+        self.assertEqual(opt(resolve(Q("Will you now or in the future require sponsorship?"), a, job_country="us")), "No")
+        self.assertIsNone(resolve(Q("Will you now or in the future require sponsorship?"), a))
+        self.assertIsNone(resolve(Q("Will you now or in the future require sponsorship?"), self.status("Canada: permanent resident"),
+                                  job_country="us"))
 
     def test_old_lists_and_status_must_agree(self):
         for text, over in (("Canada: citizen", {"needs_sponsorship_in": "Canada"}),
@@ -332,9 +337,9 @@ class WorkStatusYesNoTests(Base):
         a = self.status("United States: citizen", authorized_to_work=False)
         self.assertIsNone(resolve(Q("Are you legally authorized to work in the United States?"), a))
         ok = self.status("United States: citizen", authorized_to_work=True, needs_sponsorship=False)
-        self.assertEqual(opt(resolve(Q("Will you require sponsorship?"), ok)), "No")
+        self.assertEqual(opt(resolve(Q("Will you require sponsorship?"), ok, job_country="us")), "No")      # a US job
         bad = self.status("United States: citizen", needs_sponsorship=True)
-        self.assertIsNone(resolve(Q("Will you require sponsorship?"), bad))
+        self.assertIsNone(resolve(Q("Will you require sponsorship?"), bad, job_country="us"))
 
     def test_the_existing_lists_still_work_without_a_status(self):
         a = self.us(work_authorised_in="United States, Canada", needs_sponsorship_in="United Kingdom")
@@ -431,8 +436,8 @@ class WorkStatusOptionTests(Base):
             ("What is your work authorization status?", ["Authorized to work, no sponsorship needed", "Need sponsorship"], None),
             ("Immigration status", ["U.S. citizen or national", "Lawful permanent resident", "Visa holder", "Other"], None),
         ]
-        for label, options, want in forms:
-            self.assertEqual(opt(resolve(Q(label, "select", options), us)), want, label)
+        for label, options, want in forms:      # a US job: questions naming no country are about it
+            self.assertEqual(opt(resolve(Q(label, "select", options), us, job_country="us")), want, label)
 
 
 class StatusMissingReasonTests(Base):

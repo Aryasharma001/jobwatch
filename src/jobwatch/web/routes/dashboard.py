@@ -3,19 +3,21 @@ DashboardVM and renders views/dashboard.py. Every source is optional: a failing 
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
-from ... import daily, engine, notify, outcomes
+from ... import counts, daily, engine, forecast, notify, outcomes, sites
 from ...discovery import boards
 from ...ext import health as ext_health
 from .. import app as webapp
 from ..routing import Req, Resp, redirect
 from ...queuesets import QueueSets
 from ..ui.components import AlertItem, FunnelStep
+from ..views import _limits, _tonight
 from ..views import dashboard as view
 from ..views import jobs as jobs_view
-from . import _shared
+from . import _shared, overnight
 
 NO_STORE = {"Cache-Control": "no-store"}
 PARTIAL_HEADER = "X-JW-Partial"
@@ -64,10 +66,10 @@ def found_per_day(store: Any, days: int = SPARK_DAYS, today: Optional[date] = No
         return ()
 
 
-def submitted_since(store: Any, since: datetime) -> int:
-    cut = since.isoformat(timespec="seconds")
-    rows = _safe(lambda: store.list_applications(status="SUBMITTED"), [])
-    return sum(1 for r in rows if str(r.get("time") or "") >= cut)
+def week_counts(store: Any, now: datetime) -> Tuple[int, int]:
+    """(submitted, of them sent and confirmed by the site) in the last 7 days, as counts.night_counts counts a period."""
+    c = counts.night_counts(store, now - timedelta(days=7), None)
+    return _int(c["submitted"]), _int(c["buckets"]["sent_confirmed"])
 
 
 def _ts(v: Any) -> float:
@@ -124,15 +126,19 @@ def _last_kick(store: Any) -> str:
 def queue_line(store: Any) -> view.QueueLine:
     q = _shared.queue_counts(store)
     pending, fetched = _shared.unusual_counts(store)
+    code, line = _shared.queue_blocker(store)
     return view.QueueLine(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
                           desc_pending=pending, desc_fetched=fetched, auto_cap=q["auto_cap"], needs_cap=q["needs_cap"],
-                          stalled=q["stalled"], status_line=_shared.queue_status_line(store))
+                          stalled=q["stalled"], status_line=line, status_code=code)
 
 
 def last_day(store: Any) -> view.DayView:
-    d = daily.last_24h(store, engine.clock())
-    return view.DayView(submitted=_int(d["submitted"]), needs_you=_int(d["needs_you"]), skipped=_int(d["skipped"]),
-                        errors=_int(d["errors"]), queued=_int(d["queued"]),
+    t = engine.clock()
+    d = daily.last_24h(store, t)
+    cov = d.get("coverage") or {}
+    return view.DayView(buckets=tuple((b, _int(d.get(b))) for b in counts.BUCKETS),
+                        until=datetime.fromtimestamp(t).strftime("%H:%M"),
+                        coverage="" if cov.get("complete", True) else str(cov.get("headline") or ""),
                         skip_reasons=tuple((str(w), _int(n)) for w, n in d["skip_reasons"]))
 
 
@@ -140,23 +146,65 @@ def no_reply(store: Any, days: int) -> int:
     return int(store.count_no_reply(outcomes.cutoff(days, engine.clock()))) if days else 0
 
 
-def coverage_rows(store: Any, profile: Any) -> Tuple[view.CoverageRow, ...]:
-    return tuple(view.CoverageRow(str(r["key"]), str(r["label"]), _int(r.get("count")), str(r.get("href") or ""),
-                                  tuple((str(s), _int(n)) for s, n in (r.get("extra") or ())))
-                 for r in engine.coverage(store, profile))
+# engine.coverage keys that are a counts bucket: their label is the bucket's (counts.LABELS), as on every other page
+COVERAGE_BUCKETS = {"auto_submitted": "sent_confirmed", "by_you": "marked_by_you", "unconfirmed": "sent_unconfirmed",
+                    "queued": "queued", "filled": "filled_waiting", "skipped": "skipped"}
+
+
+def practice_now(sets: QueueSets) -> int:
+    """Jobs whose latest application row is a practice fill (engine.is_practice): apply_stats counts them in filled_waiting."""
+    return sum(1 for r in sets.rows_for("FILLED") if engine.is_practice(r))
+
+
+def split_practice(stats: Optional[Mapping[str, Any]], practice: int) -> Optional[dict]:
+    """apply_stats with the practice fills taken out of filled_waiting into their own "practice" key."""
+    if not isinstance(stats, Mapping):
+        return None
+    out = dict(stats)
+    if "filled_waiting" in out:
+        p = min(_int(practice), _int(out["filled_waiting"]))
+        out["filled_waiting"], out["practice"] = _int(out["filled_waiting"]) - p, p
+    return out
+
+
+def coverage_rows(store: Any, profile: Any, stats: Optional[Mapping[str, Any]] = None,
+                  ready: Optional[int] = None) -> Tuple[view.CoverageRow, ...]:
+    """engine.coverage, with the rows that share a label with "Where your applications stand" carrying its numbers
+    (counts.shared_counts, `ready` from forecast.tonight), so the two panels and the Tonight card never say two numbers under the
+    same words. The practice fills (stats["practice"]) get their own row after the filled ones, so the rows still add up."""
+    rows = counts.shared_counts(stats, engine.coverage(store, profile), ready=ready) or []
+    out = []
+    for r in rows:
+        key = str(r["key"])
+        label = counts.LABELS[COVERAGE_BUCKETS[key]] if key in COVERAGE_BUCKETS else str(r["label"])
+        out.append(view.CoverageRow(key, label, _int(r.get("count")), str(r.get("href") or ""),
+                                    tuple((str(s), _int(n)) for s, n in (r.get("extra") or ()))))
+        if key == "filled" and isinstance(stats, Mapping) and _int(stats.get("practice")):
+            out.append(view.CoverageRow("practice", counts.LABELS["practice"], _int(stats.get("practice")),
+                                        "/applications?status=FILLED"))
+    return tuple(out)
+
+
+def site_level(job: Mapping[str, Any]) -> str:
+    """sites.for_job(job).level: how jobwatch handles the job's site, "" when it cannot be read."""
+    return _safe(lambda: sites.for_job(job).level, "")
 
 
 def build(app: Any, profile: Any) -> view.DashboardVM:
     store = app.store
     now = time.time()
     st = _safe(app.status, {})                  # a broken engine or scheduler degrades the page instead of failing it
-    counts = st.get("counts") or {}
+    st_counts = st.get("counts") or {}
     stats = _safe(app.stats, {})
     by_tier = stats.get("by_tier") or {}
     sets = _safe(lambda: engine.queue_sets(store), QueueSets())      # the one Needs you / queued set every page uses
     jr = _safe(lambda: app.journey(profile), {})
     ja = jr.get("apply") if isinstance(jr.get("apply"), dict) else {}
-    did = ja.get("stats") or _safe(app.apply_stats, None)
+    did = split_practice(ja.get("stats") or _safe(app.apply_stats, None), practice_now(sets))
+    plan = _safe(lambda: forecast.tonight(store), None)
+    today = _safe(lambda: counts.today_counts(store), None)
+    now_dt = datetime.fromtimestamp(engine.clock())
+    week = _safe(lambda: week_counts(store, now_dt), (0, 0))
     ap = st.get("applying") if isinstance(st.get("applying"), dict) else {}
     cur = ap.get("current") if isinstance(ap.get("current"), dict) else {}
     sched = st.get("scheduler") if isinstance(st.get("scheduler"), dict) else {}
@@ -170,7 +218,10 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     apply = view.ApplyState(
         mode=_safe(lambda: engine.auto_mode(profile), "off"),
         applying_now=_int(ja.get("applying_now", ap.get("running"))), waiting=_int(ja.get("waiting", ap.get("queued"))),
-        parallel=_int(ja.get("parallel")), done_today=_int(counts.get("applied_today")), cap=_int(counts.get("cap")),
+        parallel=_int(ja.get("parallel")),
+        done_today=_int(today["applied"] if today else st_counts.get("applied_today")),
+        cap=_int(today["cap"] if today else st_counts.get("cap")),
+        since=_safe(lambda: _limits.since_text(counts.cap_day(store), now_dt), "today"),
         current=str(cur.get("label") or ""), browser_missing=bool(runner), playwright_found=runner == "browser",
         no_browser=_int(sets.chips.get("NO_BROWSER")), hold=str(ap.get("hold") or ""), idle=_last_kick(store),
         scope=_safe(lambda: engine.auto_scope(profile), ""),
@@ -182,14 +233,14 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         needs=tuple(view.NeedItem(_int(r.get("job_id")), str(r.get("title") or ""), str(r.get("company") or ""),
                                   str(r.get("note") or "")) for r in needs_rows[:3]),
         new_strong_today=_int((stats.get("new_today_by_tier") or {}).get("strong")),
-        submitted_week=submitted_since(store, datetime.now() - timedelta(days=7)),
+        submitted_week=week[0], confirmed_week=week[1],
         found_per_day=found_per_day(store),
         funnel=(FunnelStep("Found", found, "/jobs?tier=all&view=all"),
                 FunnelStep("Strong", _int(by_tier.get("strong")), "/jobs?tier=strong&view=all"),
                 FunnelStep("Queued", sets.in_pipeline, "/applications"),
                 FunnelStep("Submitted", _int(sets.chips.get("SUBMITTED")), "/applications?status=SUBMITTED")),
         did=tuple((str(k), _int(v)) for k, v in did.items()) if isinstance(did, dict) else None,
-        top=tuple(jobs_view.job_row(r, mine) for r in top),
+        top=tuple(replace(jobs_view.job_row(r, mine), site_level=site_level(r)) for r in top),
         alerts=alert_items(_safe(lambda: notify.alerts_since(0)[-15:], [])),
         apply=apply,
         setup=setup_text(jr),
@@ -200,7 +251,9 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         portals=portal_links(profile),
         queues=queue_line(store), ext_health=_shared.ext_banner(store),
         day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0),
-        coverage=_safe(lambda: coverage_rows(store, profile), None))
+        coverage=_safe(lambda: coverage_rows(store, profile, did, plan["ready"] if plan else None), None),
+        night=_safe(lambda: overnight.night(app), None), tonight=_safe(lambda: _tonight.tonight_vm(plan), None),
+        practice=bool((st.get("practice") or {}).get("on")))
 
 
 def dashboard(app: Any, req: Req) -> Resp:

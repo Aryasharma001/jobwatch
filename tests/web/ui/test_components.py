@@ -259,6 +259,13 @@ class WireTest(unittest.TestCase):
         self.assertIn("wire__row--new", out)
         assert_clean_fragment(out)
 
+    def test_long_titles_carry_their_full_text_as_a_tooltip(self):
+        long = "Senior Staff Software Engineer, Distributed Systems and Developer Platform Reliability (Remote, EMEA)"
+        out = c.wire_row(Ctx(), c.WireJob(id=1, title=long), "/")
+        self.assertIn('title="%s"' % long, out)
+        short = c.wire_row(Ctx(), c.WireJob(id=2, title="Backend Engineer"), "/")
+        self.assertNotIn('class="wire__title" title=', short)
+
     def test_missing_fields_read_plainly(self):
         out = c.wire_row(Ctx(), c.WireJob(id=1, title=""), "/")
         self.assertIn("Untitled job", out)

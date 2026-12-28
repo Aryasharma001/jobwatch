@@ -5,8 +5,10 @@ queries(target)          the strings to type, in order: the city alone, then "Ci
 pick(options, target)    the one suggestion that is the user's place, or (None, why): never the first one by default.
   A suggestion counts only when its first comma part is the city (or another name of a listed city). Its other parts must not
   name another country or another region of the user's country; each part naming the user's region (by name or code) or
-  country (name, alias or code) adds to its score. The best score must belong to one suggestion only; a bare city name with
-  nothing after it is taken only when it is the only suggestion for that city.
+  country (name, alias or code) adds to its score; with a region in the profile, a part this module does not know scores 0 unless
+  the suggestion also names that region. The best score must belong to one suggestion only; a bare city name with nothing after
+  it is taken only when it is the only suggestion for that city. A tie is settled only among the tied suggestions that are
+  nothing but the user's place (_strict_region), and only when they name one region: the one with fewest parts, then by name.
 A suggestion the user (or an earlier unique pick) chose for the same query on the same site is reused when it is offered
 (answers.remembered_place) and names no other region or country than the profile's (the person may have moved since).
 """
@@ -140,7 +142,10 @@ def score(option: str, t: Dict[str, str], city: bool = True) -> float:
     region_hit = country_hit = unknown = False
     region = places.fold(t.get("region", ""))
     home_nation = _UK_AREAS.get(region) if ck == "uk" else None
+    districts = _districts(t, ck)
     for part in [p.strip() for p in option.split(",")[1:] if p.strip()]:
+        if places.fold(part) in districts:
+            continue
         prid = places.region_id(part, ck) if ck else None
         if prid:
             if rid and prid != rid:
@@ -174,7 +179,35 @@ def score(option: str, t: Dict[str, str], city: bool = True) -> float:
         unknown = True
     if unknown and not (region_hit or country_hit):
         return 0.0                       # a place this table does not know, with nothing of the profile's named: foreign
+    if unknown and region and not region_hit:
+        return 0.0                       # "Tamilnaadu" may be another state: never above a recognised wrong region (0)
     return round(0.6 + 0.2 * region_hit + 0.2 * country_hit, 2)
+
+
+def _districts(t: Dict[str, str], ck: Optional[str]) -> set:
+    cid = places.city_id(t.get("city", ""), ck)
+    return {places.fold(d) for d in places.DISTRICTS.get(cid or "", ())}
+
+
+def _strict_region(option: str, t: Dict[str, str]) -> Optional[str]:
+    """The region id ("" for none) a suggestion names when every comma part of it is the user's city in a listed spelling, a
+    district places.py lists for that city, the user's region (a region of the user's country when the profile has none) or the
+    user's country; with a region in the profile the suggestion must name it. None for any other suggestion."""
+    ck, rid = _keys(t)
+    parts = [p.strip() for p in option.split(",")]
+    if not ck or not _same_city(parts[0], t.get("city", ""), ck):
+        return None
+    districts = _districts(t, ck)
+    named = set()
+    for part in [p for p in parts[1:] if p]:
+        prid = places.region_id(part, ck)
+        if prid and (rid is None or prid == rid):
+            named.add(prid)
+        elif not (_same_city(part, t.get("city", ""), ck) or places.fold(part) in districts or _country_of(part) == ck):
+            return None
+    if len(named) > 1 or (t.get("region") and rid not in named):
+        return None
+    return next(iter(named), "")
 
 
 _WORK_MODE = re.compile(r"(?:hybrid|remote|on[- ]?site|in[- ]office|office|flexible|work from home|wfh)", re.I)
@@ -210,4 +243,8 @@ def pick(options: Sequence[str], t: Dict[str, str], remembered: str = "") -> Tup
     top = [o for s, o in scored if s == best]
     if len(top) == 1 and (best > 0.6 or (len(scored) == 1 and (not t.get("region") or "," not in top[0]))):
         return top[0], ""
+    if best > 0.6:                       # a tie: only suggestions that are nothing but the user's own place, all in one region
+        strict = [(r, o) for r, o in ((_strict_region(o, t), o) for o in top) if r is not None]
+        if strict and len({r for r, _o in strict if r}) <= 1:
+            return min((o for _r, o in strict), key=lambda o: (o.count(","), places.fold(o))), ""
     return None, (AMBIGUOUS if t.get("region") else AMBIGUOUS_NO_REGION)

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Structure recorded (GET only, 2026-12-28) from a company's own careers site that a Recruitee offer's careers_apply_url
+     (<custom domain>/o/<slug>/c/new) redirects to: a posting page with an "Apply now" button and no form at all. Texts, names and
+     links replaced by neutral fakes. Fixture-only scaffolding: the script reports a click on any button to the local test server
+     (nothing else happens). -->
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer at Acme Corp | Acme Corp Careers</title></head>
+<body>
+<nav><a href="#">Skip to main content</a><button type="button">Discover Acme Corp</button><button type="button">Offices</button></nav>
+<main>
+<h1>Software Engineer</h1>
+<p>Hybrid. Location: Springfield</p>
+<p>Acme Corp is hiring a software engineer to build and maintain its mobile applications.</p>
+<button type="button" id="section-job-detail-apply">Apply now</button>
+<button type="button" id="section-job-detail-share">Share this job</button>
+</main>
+<footer><button type="button" id="section-nav-footer-cookies-trigger">Cookie settings</button>
+<button type="button" id="section-nav-footer-cookies-consent-manage">Learn more and manage consent</button>
+<button type="button" id="section-nav-footer-cookies-consent-accept-all">Accept all</button></footer>
+<script>
+document.querySelectorAll('button').forEach(function (b) {
+  b.addEventListener('click', function () { fetch('__clicked'); });
+});
+</script>
+</body></html>

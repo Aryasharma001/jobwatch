@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer - Acme Corp</title>
+<!-- The application block of the raw answer to GET /jobs/{id}/{slug} (no script has run; the form is hidden until #applicant-form is in the address), recorded 2026-12-28 with neutral data. -->
+<script type="application/ld+json"> {"@context": "http://schema.org/", "@type": "JobPosting", "url": "https://acme.freshteam.com/jobs/TESTJOB0001/software-engineer", "title": "Software Engineer", "description": "&lt;p&gt;A sample description.&lt;/p&gt;", "hiringOrganization": {"@type": "Organization", "name": "Acme Corp"}} </script>
+</head>
+<body>
+<a class="btn btn-custom" href="#applicant-form">Apply Now</a>
+<div class="application-form" id="applicant-form">
+  <h3>Submit Your Application</h3>
+  <div class='alert' id='flash-alert'>
+    <div class='alert-success hide' id='applicant-success'>
+      You have successfully applied
+    </div>
+    <div class='alert-danger hide' id='applicant-error'>
+      <i class="icon-exclamation vertical-align"></i>
+      <ul class="vertical-align">
+        <li>You have errors in applying</li>
+        <span id='applicant-error-msg'></span>
+      </ul>
+    </div>
+  </div>
+  <form name="applicant_form" enctype="multipart/form-data" action="/jobs/TESTJOB0001/applicants" accept-charset="UTF-8" method="post"><input name="utf8" type="hidden" value="&#x2713;" /><input type="hidden" name="authenticity_token" value="TESTTOKEN" />
+    <input type="hidden" value="false" id="resume_parse_auto_complete"/>
+    <input type="hidden" value="false" id="disable_captcha"/>
+    <input type="hidden" value="true" id="required_resume"/>
+    <div class="application-btn">
+        <div class="resume-upload">
+          <input value="resume" type="hidden" name="applicant[lead_attributes[[resumes_attributes][][description]]]" id="applicant_lead_attributes[[resumes_attributes][][description]]" />
+          <input id="resume_id" type="hidden" name="applicant[lead_attributes[[resumes_attributes][][id]]]" />
+          <input id="skip_parsing" type="hidden" name="applicant[lead_attributes[[resumes_attributes][][skip_parsing]]]" />
+          <label class="btn btn-primary" id="uploadValue">
+            Apply With Resume
+              <span class="required">*</span>
+          </label>
+          <div id="sanitizedfileName" style='display:none'></div>
+          <input type="file" class="upload-file" id="uploadFile" accept="application/msword,application/x-ole-storage,application/octet-stream,
+          application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain,text/html,text/rtf,application/rtf,
+          application/vnd.oasis.opendocument.text,application/vnd.ms-works,application/wpsoffice,.wps" name="applicant[lead_attributes[resumes_attributes][][content]]"
+                data-label="Apply With Resume" data-url="/jobs/leads/parse_resume"
+                title="Apply With Resume">
+        </div>
+    </div>
+      <div class='form-group first_name'><label class=''>First Name<span class='required'>*<span></label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[first_name]]" id="applicant_lead_attributes[first_name]" /></div>
+      <div class='form-group middle_name'><label class=''>Middle Name</label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[middle_name]]" id="applicant_lead_attributes[middle_name]" /></div>
+      <div class='form-group last_name'><label class=''>Last Name<span class='required'>*<span></label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[last_name]]" id="applicant_lead_attributes[last_name]" /></div>
+      <div class='form-group '><label class=''>Email<span class='required'>*<span></label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[email]]" id="applicant_lead_attributes[email]" /></div>
+      <div class='form-group '><label class=''>Mobile</label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[mobile]]" id="applicant_lead_attributes[mobile]" /></div>
+      <div class='form-group '><label class=''>Phone</label><input size="25" class="form-control" type="text" name="applicant[lead_attributes[phone]]" id="applicant_lead_attributes[phone]" /></div>
+      <div class='form-group section-group '><div class='link-label'><div class='link-label-title'>Social Network and Web Links</div>Provide us with links to see some of your work (Git/ Dribble/ Behance/ Pinterest/ Blog/ Medium)</div><div class='form-group link-group'><div class='form-group'> <input class='form-control' type='text' placeholder='Hyperlink' name='applicant[lead_attributes][profile_links][][url]' id='applicant_lead_attributes[profile_links][][url]'> <input class='form-control' type='hidden' name='applicant[lead_attributes][profile_links][][name]' id='applicant_lead_attributes[profile_links][][name]' value='web'> <button type='button' class='btn btn-add add' onclick="addField(this, 'lead_attributes', 'profile_links');"> + </button> </div></div></div>
+      <div class='form-group '><div class='form-group group-field'><label class='link-label'>
+          <div class='link-label-title'>
+            Employer
+          </div>
+        </label><button type='button' class='btn btn-add' onclick="addEmployerField(this, 'lead_attributes', 'positions_attributes', false);"> + Add Employer </button></div></div>
+      <div class='form-group '><div class='form-group group-field'><label class='link-label'>
+          <div class='link-label-title'>
+            Education
+          </div>
+        </label><button type='button' class='btn btn-add' onclick="addEducationField(this, 'lead_attributes', 'qualifications_attributes', false);"> + Add Education </button></div></div>
+    <input type="hidden" name="applicant[lead_attributes[id]]" id="applicant_lead_attributes[id]" />
+    <input type="hidden" name="applicant[lead_id]" id="applicant_lead_id" />
+    <input value="1000" type="hidden" name="applicant[lead_attributes[source_id]]" id="applicant_lead_attributes[source_id]" />
+    <input value="1000" type="hidden" name="applicant[lead_attributes[medium_id]]" id="applicant_lead_attributes[medium_id]" />
+    <input value="1000" type="hidden" name="applicant[original_source]" id="applicant_original_source" />
+    <input value="1000" type="hidden" name="applicant[original_medium]" id="applicant_original_medium" />
+    <input type="hidden" name="applicant[recommender]" id="applicant_recommender" />
+    <input type="hidden" name="applicant[lead_attributes[city]]" id="applicant_lead_attributes[city]" />
+    <input type="hidden" name="applicant[lead_attributes[country_code]]" id="applicant_lead_attributes[country_code]" />
+      
+<div class="g-recaptcha " data-expired_callback="redrawCaptcha();" data-sitekey="TESTSITEKEY"></div>
+          <noscript>
+            <div>
+              <div style="width: 302px; height: 422px; position: relative;">
+                <div style="width: 302px; height: 422px; position: absolute;">
+                  <iframe
+                    src="#"
+                    frameborder="0" scrolling="no"
+                    style="width: 302px; height:422px; border-style: none;">
+                  </iframe>
+                </div>
+              </div>
+              <div style="width: 300px; height: 60px; border-style: none;
+                bottom: 12px; left: 25px; margin: 0px; padding: 0px; right: 25px;
+                background: #f9f9f9; border: 1px solid #c1c1c1; border-radius: 3px;">
+                <textarea id="g-recaptcha-response" name="g-recaptcha-response"
+                  class="g-recaptcha-response"
+                  style="width: 250px; height: 40px; border: 1px solid #c1c1c1;
+                  margin: 10px 25px; padding: 0px; resize: none;" value="">
+                </textarea>
+              </div>
+            </div>
+          </noscript>
+
+    <input type="submit" name="commit" value="Submit Application" class="btn btn-primary btn-lg" id="submit-button" onclick="return validateform(event,[{&quot;name&quot;:&quot;first_name&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;First Name&quot;,&quot;field_type&quot;:1,&quot;position&quot;:1,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:true,&quot;required_in_external_form&quot;:true,&quot;required_in_recruiter_form&quot;:true},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1001},{&quot;name&quot;:&quot;middle_name&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Middle Name&quot;,&quot;field_type&quot;:1,&quot;position&quot;:2,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1002},{&quot;name&quot;:&quot;last_name&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Last Name&quot;,&quot;field_type&quot;:1,&quot;position&quot;:3,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:true,&quot;required_in_external_form&quot;:true,&quot;required_in_recruiter_form&quot;:true},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1003},{&quot;name&quot;:&quot;email&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Email&quot;,&quot;field_type&quot;:3,&quot;position&quot;:4,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:true,&quot;required_in_external_form&quot;:true,&quot;required_in_recruiter_form&quot;:true},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1004},{&quot;name&quot;:&quot;mobile&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Mobile&quot;,&quot;field_type&quot;:4,&quot;position&quot;:5,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1005},{&quot;name&quot;:&quot;phone&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Phone&quot;,&quot;field_type&quot;:4,&quot;position&quot;:6,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1006},{&quot;name&quot;:&quot;profile_link_section&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Social Network and Web Links&quot;,&quot;field_type&quot;:21,&quot;position&quot;:7,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1007},{&quot;name&quot;:&quot;profile_links&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Hyperlink&quot;,&quot;field_type&quot;:9,&quot;position&quot;:7,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:1007,&quot;id&quot;:1008},{&quot;name&quot;:&quot;employer&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Employer&quot;,&quot;field_type&quot;:19,&quot;position&quot;:12,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1009},{&quot;name&quot;:&quot;education&quot;,&quot;column_name&quot;:&quot;default&quot;,&quot;label&quot;:&quot;Education&quot;,&quot;field_type&quot;:20,&quot;position&quot;:13,&quot;deleted&quot;:false,&quot;internal&quot;:false,&quot;required&quot;:false,&quot;default&quot;:true,&quot;field_options&quot;:{&quot;required_in_vendor_form&quot;:false,&quot;required_in_external_form&quot;:false,&quot;required_in_recruiter_form&quot;:false},&quot;external_field&quot;:true,&quot;parent_id&quot;:null,&quot;id&quot;:1010}])" data-disable-with="Submit Application" />
+
+</div>
+</body></html>

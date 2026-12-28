@@ -64,8 +64,9 @@
 
     &:hover { border-color: var(--ink-3); }
     &:focus-visible { border-color: var(--ink-2); outline-offset: 1px; }
-    &:disabled { opacity: .55; cursor: not-allowed; }
+    &:disabled { background: var(--sunken); opacity: .6; cursor: not-allowed; }
     &[aria-invalid="true"] { border-color: var(--signal); }
+    &[type="number"], &[type="date"], &[type="time"] { font-variant-numeric: tabular-nums; }
   }
 
   textarea.control { min-block-size: 5.5rem; line-height: 1.5; field-sizing: content; max-block-size: 24rem; }
@@ -81,6 +82,7 @@
     background-repeat: no-repeat;
 
     &[multiple] { padding-inline-end: 10px; background-image: none; }
+    &:not(:disabled) { cursor: pointer; }
   }
 
   .field__hint { color: var(--ink-3); font-size: var(--t-s); line-height: 1.4; }
@@ -102,7 +104,8 @@
     padding-block: 6px;
     cursor: pointer;
 
-    & input { inline-size: 16px; block-size: 16px; margin: 2px 0 0; }
+    & input { inline-size: 16px; block-size: 16px; margin: 2px 0 0; cursor: pointer; }
+    &:has(input:disabled) { cursor: not-allowed; opacity: .6; }
   }
 
   .check__label { line-height: 1.4; }
@@ -126,8 +129,9 @@
     cursor: pointer;
     transition: background-color var(--dur) var(--ease);
 
-    & input { inline-size: 16px; block-size: 16px; margin: 3px 0 0; }
+    & input { inline-size: 16px; block-size: 16px; margin: 3px 0 0; cursor: pointer; }
     &:hover { background: var(--wash); }
+    &:active { background: var(--wash-strong); }
     &:has(input:checked) { background: var(--sunken); }
     &:has(input:focus-visible) { outline: 2px solid var(--signal); outline-offset: -2px; }
     &:has(input:focus-visible) input { outline: none; }

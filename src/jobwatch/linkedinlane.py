@@ -48,6 +48,7 @@ CAP_OFF_REASON = ("LinkedIn's daily limit is set to 0 (Settings, LinkedIn), so w
 GLOBAL_CAP_REASON = "daily cap reached, resumes at midnight"
 SIGNIN_REASON = "jobwatch's LinkedIn window is open for you to sign in"
 QUEUED_NOTE = "waiting for jobwatch's LinkedIn window"
+PRACTICE_REASON = "practice mode is on: LinkedIn jobs of Auto mode wait until it is off (LinkedIn applications have no practice run)"
 _COUNTED = ("FILLED", "SUBMITTED", "UNCONFIRMED")
 TIMEOUT_NOTE = "stopped: the LinkedIn job took longer than %d s (Settings, apply time limit); press Try again"
 GRACE_S = 30.0          # after the time limit, how long a stopped job may take to end before it counts as hung
@@ -69,6 +70,12 @@ def _engine():
 def _aq():
     from . import applyqueue
     return applyqueue
+
+
+def _stale_note() -> str:
+    """A job that never started because applying stopped: the note the bounded retry does not count as an attempt."""
+    from .db import STALE_QUEUED_NOTE
+    return STALE_QUEUED_NOTE
 
 
 def claims(store, job: Optional[Dict[str, Any]]) -> bool:
@@ -172,7 +179,7 @@ class LinkedInLane:
                 self._cond.notify_all()
         if refused:
             try:
-                store.set_application(job_id, "ERROR", "not started: applying was stopped")
+                store.set_application(job_id, "ERROR", _stale_note())
             except Exception:
                 pass
             return False
@@ -246,7 +253,7 @@ class LinkedInLane:
             t = self._thread
         for store, job_id, *_ in dropped:
             try:
-                store.set_application(job_id, "ERROR", "not started: applying was stopped")
+                store.set_application(job_id, "ERROR", _stale_note())
             except Exception:
                 pass
         if t is not None and t.is_alive() and t is not threading.current_thread():
@@ -314,18 +321,24 @@ class LinkedInLane:
 
     def _take(self):
         """The next job to run (item, slot), or None when the thread ends. Deciding to end and clearing `_thread` happen in one
-        critical section, so a submit() right after sees no thread and starts one."""
+        critical section, so a submit() right after sees no thread and starts one. Jobs of Auto mode that auto_hold holds (the
+        applying hours are closed, practice mode) stay in place while a job you started yourself behind them may go."""
         deadline = time.monotonic() + self.idle_exit_s
         while True:
             with self._cond:
-                item = self._queue[0] if self._queue and not self._stop.is_set() else None
-                if item is None:
+                head = self._queue[0] if self._queue and not self._stop.is_set() else None
+                if head is None:
                     left = deadline - time.monotonic()
                     if self._stop.is_set() or left <= 0:
                         return self._exit_locked()
                     self._cond.wait(left)
                     continue
-            why = self._why_held(item[0])
+                waiting = list(self._queue)
+            why, item = self._why_held(head[0]), head
+            if not why:
+                auto_why = auto_hold(head[0]) if any(_automatic(it) for it in waiting) else ""
+                item = next((it for it in waiting if not (auto_why and _automatic(it))), None)
+                why = "" if item is not None else auto_why
             with self._cond:
                 self._hold = why
                 if self._stop.is_set():
@@ -334,11 +347,11 @@ class LinkedInLane:
                     self._cond.wait(self.poll_s)
                     deadline = time.monotonic() + self.idle_exit_s
                     continue
-                if not self._queue or self._queue[0] is not item:
+                if not any(it is item for it in self._queue):
                     continue
                 if self._signin is not None and self._signin.is_alive():    # opened since _why_held looked
                     continue
-                self._queue.pop(0)
+                self._queue = [it for it in self._queue if it is not item]
                 slot = {"lane": LANE_KEY, "worker": 0, "job_id": item[1], "label": "", "since": time.time(), "detail": "starting",
                         "phase": "gap"}
                 self._slot = slot
@@ -372,11 +385,11 @@ class LinkedInLane:
                         if not self._stops[job_id].is_set():    # a cancelled job leaves the rest of the gap to the next one
                             self._next_at = 0.0
                 if self._stop.is_set():
-                    store.set_application(job_id, "ERROR", "not started: applying was stopped")
+                    store.set_application(job_id, "ERROR", _stale_note())
                     continue
                 if self._stops[job_id].is_set():
                     continue
-                again = self._why_held(store)          # a cap reached or the sign-in window opened during the gap
+                again = self._why_held(store) or (auto_hold(store) if _automatic(item) else "")   # changed during the gap
                 if not again:
                     with self._cond:
                         if self._signin is not None and self._signin.is_alive():
@@ -457,6 +470,8 @@ class LinkedInLane:
             answers["rules"] = list(extra_rules) + list(answers.get("rules") or [])
         profile = _guards.fresh_profile()
         submit, auto = bool(auto_submit), origin == "auto"     # as ApplyWorker: a job you started is yours to decide
+        if submit and auto and (eng.auto_mode(profile) != "auto" or eng.practice_on(store)):
+            submit = False      # Auto mode's job after a switch to Review or Off, or with practice on: filled, never sent
         held: Dict[str, bool] = {}
 
         def check_job(details: Dict[str, str], text: str):
@@ -668,6 +683,29 @@ class LinkedInLane:
 
 
 _APPLIED = ("SUBMITTED", "UNCONFIRMED", "FILLED")
+
+
+def _automatic(item: tuple) -> bool:
+    """A queue item Auto mode sent by itself (auto_submit, origin "auto"), not one you started."""
+    return bool(item[2]) and item[4] == "auto"
+
+
+def auto_hold(store) -> str:
+    """Why jobs Auto mode sent wait in this lane now, "" when they may start: in Auto mode the applying hours are closed
+    (engine.apply_window_text, the apply queue's own hold) or practice mode is on (PRACTICE_REASON; nothing is sent then). A
+    profile that cannot be read holds them too (engine.PROFILE_UNREADABLE_TEXT). Outside Auto mode they are released, and _do
+    then runs them with Submit off (filled for you to check, as in Review mode). Never raises."""
+    eng = _engine()
+    try:
+        profile = eng.load_profile(strict=True) if eng.profile_exists() else eng.Profile()
+    except Exception:
+        return eng.PROFILE_UNREADABLE_TEXT
+    try:
+        if eng.auto_mode(profile) != "auto":
+            return ""
+        return eng.apply_window_text(store) or (PRACTICE_REASON if eng.practice_on(store) else "")
+    except Exception:
+        return eng.WINDOW_CHECK_FAILED
 
 
 def _applied_before(store, job_id: int) -> bool:

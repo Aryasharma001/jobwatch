@@ -296,7 +296,8 @@ class Answering(QuestionQueueBase):
     def test_a_paired_extension_gets_the_jobs_back_with_remembered_answers(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [NIGHT])
-        self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
+        with mock.patch.object(engine, "pool_can_apply", return_value=False):      # a site only the extension fills
+            self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(queue.list(self.store), [jid])
         self.assertEqual(self.status_of(jid), "QUEUED")
         self.assertEqual(self.sent, [])

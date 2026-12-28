@@ -15,21 +15,13 @@ from ..ui.components import (button, csrf, fig, form_actions, link_button, page_
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
+from . import _overnight
+from .dashboard import DID_ROWS
 from ._profile_fields import MODES, DomainsForm, domain_tools, domains_form, mode_choice
 
 TITLE = "Getting started"
-STATE_STAMPS = {"done": ("Done", "ok"), "current": ("In progress", ""), "todo": ("Not yet", "muted")}
-STATS_ROWS = (("auto_submitted", "submitted by jobwatch", "jobwatch clicked Submit itself: every required answer was known "
-               "and a confirmation was seen", "/applications?status=SUBMITTED"),
-              ("by_you", "submitted by you", "you finished the form yourself or marked the job applied",
-               "/applications?status=SUBMITTED"),
-              ("filled_waiting", "filled, waiting for your Submit click", "you read the form and click Submit",
-               "/applications?status=FILLED"),
-              ("needs_you", "need you", "an answer, a CAPTCHA or a code only you can give", "/needs-you"),
-              ("unconfirmed", "sent but not confirmed", "check the confirmation email or the employer's page",
-               "/applications?status=UNCONFIRMED"),
-              ("alert_only", "on sites jobwatch cannot fill", "you get the alert and the link, and you apply yourself",
-               "/jobs?verdict=alert"))
+DONE, TODO = ("done", "Done", "ok"), ("todo", "Not yet", "muted")
+STATS_ROWS = DID_ROWS        # the dashboard's "Where your applications stand now", the same words and the same split
 
 
 @dataclass(frozen=True)
@@ -56,11 +48,13 @@ class StartVM:
     queued: int = 0
     done_today: int = 0
     cap: int = 0
+    since: str = "today"          # the cap day's start in words (_limits.since_text)
     applying_now: Optional[int] = None
     waiting: Optional[int] = None
     parallel: Optional[int] = None
     domains: Optional[DomainsForm] = None
     stats: Optional[Mapping[str, int]] = None
+    overnight: Optional[_overnight.OvernightVM] = None     # the overnight checklist; None leaves it out
 
 
 def _int(x: Any) -> int:
@@ -106,8 +100,9 @@ def start_vm(j: Mapping[str, Any], labels: Mapping[str, str], stats: Optional[Ma
 
 
 # ---------------------------------------------------------------------------------------------------- pieces
-def _step(n: int, state: str, title: str, *body: object) -> Markup:
-    label, variant = STATE_STAMPS[state]
+def _step(n: int, state: Tuple[str, str, str], title: str, *body: object) -> Markup:
+    """state = (class suffix done | current | todo, stamp text, stamp variant): the stamp says what the step's body says."""
+    state, label, variant = state
     return el("li", el("span", "%02d" % n, class_="journey__num", aria_hidden="true"),
               el("div", el("div", el("h2", title, class_="journey__title"), stamp(label, variant), class_="journey__head"),
                  el("div", list(body), class_="journey__body"), class_="journey__main"),
@@ -193,8 +188,10 @@ def _apply_body(ctx: Ctx, vm: StartVM) -> Markup:
         if vm.ready and vm.sweep_done and n > 0:
             action = el("form", csrf(ctx), button(label, "primary", type_="submit", icon_name="bolt"),
                         method="post", action="/start/apply", class_="inline-form")
-        else:
+        elif n > 0:
             action = button(label, "primary", disabled=True)
+        else:
+            action = None                     # nothing to apply to: the line above says why, a button would do nothing
         intro = ("Review mode: jobwatch fills each form in your browser and stops. You read it and click Submit." if vm.mode == "review"
                  else "Auto mode: jobwatch starts applying by itself when the sweep ends, and submits only when every required "
                       "question is answered.")
@@ -203,10 +200,14 @@ def _apply_body(ctx: Ctx, vm: StartVM) -> Markup:
             why = el("p", "Finish the checklist below first: " + ", ".join(blocked) + ".", class_="journey__why")
         elif not vm.sweep_done:
             why = el("p", "Available when the sweep finishes.", class_="note")
+        elif n == 0 and vm.applyable_strong and vm.cap <= vm.done_today:
+            why = el("p", "Today's daily cap is reached, so nothing more starts today. Raise it under Settings, Pacing.",
+                     class_="note")
         elif n == 0:
             why = el("p", "No jobs that jobwatch can apply to automatically yet. New ones will appear under Jobs.", class_="note")
-        top = [el("p", intro), why, checks, el("div", action, class_="actions")]
-    cap = el("p", "Today: %d of %d applications (the daily cap)." % (vm.done_today, vm.cap), class_="note") if vm.cap else None
+        top = [el("p", intro), why, checks, el("div", action, class_="actions") if action else None]
+    cap = el("p", "Applied %s: %d of %d (the daily limit; practice fills never count)." % (vm.since, vm.done_today, vm.cap),
+             class_="note") if vm.cap else None
     return join(top + [cap, _mode_form(ctx, vm)])
 
 
@@ -216,21 +217,31 @@ def stats_card(stats: Optional[Mapping[str, int]]) -> Markup:
         return Markup("")
     rows = [el("li", el("a", el("strong", str(stats.get(k, 0))), " ", label, href=href, class_="split__link"),
                el("span", note, class_="split__note"), class_="split__row") for k, label, note, href in STATS_ROWS]
-    return section("Where your applications stand", el("ul", rows, class_="split"),
+    return section("Where your applications stand now", el("ul", rows, class_="split"),
                    el("p", "jobwatch finds, ranks and prepares applications. CAPTCHAs, emailed codes, essays and sites such as "
                            "Indeed, Naukri and Workday stay with you, and so does LinkedIn unless you switch on LinkedIn Easy "
                            "Apply in Settings.", class_="note"),
                    id="stats-card")
 
 
+def step_states(vm: StartVM) -> Tuple[Tuple[str, str, str], ...]:
+    """The five steps' (class, stamp, variant), each from the state its body describes."""
+    running = vm.sweep_running or vm.progress is not None
+    sweep = DONE if vm.sweep_done else ("current", "In progress", "") if running else (
+        ("current", "Not started", "") if vm.profile_done else TODO)
+    if not vm.sweep_done:
+        fits = TODO
+    elif vm.started:
+        fits = DONE
+    else:
+        fits = ("current", "Waiting for you", "") if vm.strong or vm.stretch else ("current", "None yet", "muted")
+    applying = ("done", "Started", "ok") if vm.started else ("current", "Not started", "") if vm.sweep_done else TODO
+    return (DONE if vm.profile_done else ("current", "Not saved yet", ""), sweep, DONE if vm.sweep_done else TODO, fits, applying)
+
+
 def render(ctx: Ctx, vm: StartVM) -> Markup:
     done = vm.sweep_done
-    started = vm.started
-    states = ["done" if vm.profile_done else "current",
-              "done" if done else ("current" if vm.profile_done else "todo"),
-              "done" if done else "todo",
-              ("done" if started else "current") if done else "todo",
-              "done" if started else ("current" if done else "todo")]
+    states = step_states(vm)
     steps = el("ol",
                _step(1, states[0], "Profile saved",
                      el("p", "Your profile is saved. Change it any time in ", el("a", "Profile and answers", href="/profile"), ".")),
@@ -242,4 +253,5 @@ def render(ctx: Ctx, vm: StartVM) -> Markup:
     head = page_head(TITLE, eyebrow="Your first run", lede="Here is where you are, and what to do next.",
                      actions=[link_button("/", "Open dashboard", "ghost", icon_name="dashboard")])
     box = el("div", steps, class_="journey", data_journey=True, data_poll=None if done else "1")
-    return document(ctx, TITLE, join([head, box, stats_card(vm.stats)]), heading=False)
+    night = _overnight.checklist(vm.overnight, eyebrow="Overnight") if vm.overnight is not None else None
+    return document(ctx, TITLE, join([head, box, night, stats_card(vm.stats)]), heading=False)

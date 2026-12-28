@@ -10,15 +10,17 @@ from typing import Any, List, Mapping, Optional, Sequence, Union
 
 from ..ui import shell
 from ... import outcomes
-from ..ui.components import (STATUS_LABELS, TIER_LABELS, ChipLink, Column, Row, chip_bar, empty, external_link, fig,
-                             fit_label, ledger, link_button, page_head, reject_menu, restore_button, section, stamp,
-                             status_stamp, verdict_stamp)
+from ..ui.components import (PRACTICE_LABEL, STATUS_LABELS, TIER_LABELS, ChipLink, Column, Row, chip_bar, empty, external_link,
+                             fig, fit_label, ledger, link_button, page_head, reject_menu, restore_button, section, stamp,
+                             status_label, status_stamp, verdict_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
-from ._ext import health_banner
+from . import _status
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
 STALLED_HINT = "Nothing is working on this. jobwatch was closed before it started; it is released and tried again."
+PRACTICE_HINT = "Practice fill: nothing was sent."
+MARKED_HINT = "Marked applied by you: jobwatch did not see a confirmation from the site."
 NOT_INTERESTED = "NOT_INTERESTED"
 FINAL_STATUSES = ("SUBMITTED", "UNCONFIRMED")       # no action column: nothing left to turn down
 OUTCOME_VARIANT = {"interview": "ok", "offer": "ok", "rejected": "muted", "withdrawn": "muted"}
@@ -49,12 +51,21 @@ class AppRow:
 
 
 @dataclass(frozen=True)
+class Today:
+    """counts.today_counts: the cap day so far (the day the daily limit counts), labelled with its start."""
+    since: str = "today"            # _limits.since_text: "since 22:00 on Sunday"
+    applied: int = 0                # as the daily limit counts them (practice fills never)
+    cap: int = 0
+    buckets: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ApplicationsVM:
     rows: Sequence[AppRow] = ()
     status: str = ""                # the active filter, "" for all
     counts: Mapping[str, int] = field(default_factory=dict)   # latest status per job -> number of jobs
-    submitted_today: int = 0
-    submitted_week: int = 0
+    today: Optional[Today] = None   # None: the counts could not be read, the sentence is left out
+    submitted_week: int = 0         # counts.night_counts of the last 7 days: submitted (confirmed plus marked by you)
     next_url: str = "/applications"                 # where the row actions return to (this exact list)
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
     status_line: str = ""           # why the apply queue is not moving (engine.queue_blockers), "" when nothing holds it
@@ -62,6 +73,7 @@ class ApplicationsVM:
     outcome_counts: Mapping[str, int] = field(default_factory=dict)   # outcomes.counts over the tracker
     followup_days: int = 0          # 0: the follow-up is off and No reply yet is not shown
     insights: Optional[Mapping[str, Any]] = None    # outcomes.insights over the applied jobs; None or applied 0: no card
+    status_code: str = ""           # its engine.queue_blockers code
 
 
 def outcome_stamp(key: str, when: str = "") -> Markup:
@@ -75,13 +87,26 @@ def _fit(r: AppRow) -> Union[Markup, str]:
     return el("span", "%d" % int(r.score), title=fit_label(r.tier, r.score))
 
 
+def _company(r: AppRow) -> Markup:
+    """The company, with the posting link under it."""
+    link = external_link(r.url, "Posting", kind="ghost")
+    return join([el("span", r.company, class_="apps__company") if r.company else None,
+                 el("span", link, class_="apps__posting") if link else None])
+
+
 def _role(r: AppRow) -> Markup:
+    """The role link, its location, and the note as a second line. A practice fill says nothing was sent and links to what was
+    filled (the job page's record); a job you marked as applied says so, never "confirmed"."""
     title = el("a", r.title, href="/job/%d" % r.job_id) if r.job_id else el("span", r.title)
-    return join([title, el("span", r.location, class_="apps__loc") if r.location else None])
-
-
-def _note(r: AppRow) -> Markup:
-    return join([el("span", r.note) if r.note else None,
+    label = status_label(r.status, r.note)
+    if label == PRACTICE_LABEL:
+        return join([title, el("span", r.location, class_="apps__loc") if r.location else None,
+                     el("em", PRACTICE_HINT, " ", el("a", "See what was filled", href="/job/%d#jd-log" % r.job_id)
+                        if r.job_id else None, class_="apps__hint")])
+    return join([title, el("span", r.location, class_="apps__loc") if r.location else None,
+                 el("span", r.note, class_="apps__note") if r.note else None,
+                 el("em", MARKED_HINT, class_="apps__hint") if r.status == "SUBMITTED" and label != STATUS_LABELS["SUBMITTED"]
+                 else None,
                  el("em", UNCONFIRMED_HINT, class_="apps__hint") if r.status == "UNCONFIRMED" else None,
                  el("em", STALLED_HINT, class_="apps__hint") if r.status == "STALLED" else None])
 
@@ -103,14 +128,14 @@ def _act(ctx: Ctx, r: AppRow, next_url: str) -> Optional[Markup]:
 
 
 def _row(ctx: Ctx, r: AppRow, vm: ApplicationsVM) -> Row:
-    return Row(cells=[r.company, _role(r), status_stamp(r.status), _outcome(r, vm.followup_days),
-                      verdict_stamp(r.verdict, r.verdict_reason), _fit(r), r.when, _note(r),
-                      external_link(r.url, "Posting", kind="ghost", icon_only=True), _act(ctx, r, vm.next_url)],
+    return Row(cells=[_company(r), _role(r), status_stamp(r.status, r.note), _outcome(r, vm.followup_days),
+                      verdict_stamp(r.verdict, r.verdict_reason), _fit(r), r.when, _act(ctx, r, vm.next_url)],
                attention=r.status == "NEEDS_HUMAN", muted=r.status in ("SKIPPED", NOT_INTERESTED))
 
 
+# the columns people act on; the note is the Role cell's second line and the posting link sits under the company
 COLUMNS = (Column("Company"), Column("Role"), Column("Status"), Column("Outcome"), Column("Lane"), Column("Fit", numeric=True),
-           Column("When", mono=True), Column("Note"), Column("Posting", hidden_label=True), Column("Actions"))
+           Column("When", mono=True), Column("Actions"))
 
 
 def _filters(vm: ApplicationsVM) -> Markup:
@@ -130,8 +155,17 @@ def _outcome_filters(vm: ApplicationsVM) -> Markup:
 
 
 def _summary(vm: ApplicationsVM) -> Markup:
-    return tpl("{today} submitted today, {week} in the last 7 days. Only applications confirmed as submitted count here: "
-               "ones marked Not confirmed are listed, not claimed.", today=fig(vm.submitted_today), week=fig(vm.submitted_week))
+    week = tpl("{week} submitted in the last 7 days. Ones marked Not confirmed are listed, not claimed; practice fills never count.",
+               week=fig(vm.submitted_week))
+    t = vm.today
+    if t is None:
+        return week
+    b = {k: int(v or 0) for k, v in t.buckets.items()}
+    head = tpl("{since}: {n} applied, as the daily limit of {cap} counts them ({c} sent and confirmed by the site, {m} marked as "
+               "applied by you, {u} sent but not confirmed). ", since=t.since[:1].upper() + t.since[1:], n=fig(t.applied),
+               cap=str(t.cap), c=fig(b.get("sent_confirmed", 0)), m=fig(b.get("marked_by_you", 0)),
+               u=fig(b.get("sent_unconfirmed", 0)))
+    return head + week
 
 
 def _empty(vm: ApplicationsVM) -> Markup:
@@ -204,8 +238,7 @@ def _insights(vm: ApplicationsVM) -> Optional[Markup]:
 def render(ctx: Ctx, vm: ApplicationsVM) -> Markup:
     csv = link_button("/applications.csv", "Download CSV", icon_name="download", palette="Download applications as CSV")
     table = ledger(COLUMNS, [_row(ctx, r, vm) for r in vm.rows], "Applications, latest activity first", empty=_empty(vm))
-    status = el("p", vm.status_line, class_="note", id="apps-status") if vm.status_line else None
+    status = _status.card(_status.RunStatus(vm.status_code, vm.status_line, vm.ext_health), "/applications", "apps-status")
     line = el("p", outcomes.summary_line(vm.outcome_counts, bool(vm.followup_days)), class_="apps__outcomes")
-    body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]), health_banner(vm.ext_health),
-                 status, line, _filters(vm), _outcome_filters(vm), el("div", table, class_="apps"), _insights(vm)])
+    body = join([page_head("Applications", eyebrow="Tracker", lede=_summary(vm), actions=[csv]), status, line, _filters(vm), _outcome_filters(vm), el("div", table, class_="apps"), _insights(vm)])
     return shell.document(ctx, "Applications", body, active="/applications", heading=False)

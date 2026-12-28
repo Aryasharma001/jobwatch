@@ -146,13 +146,19 @@ def queue_counts(store: Any) -> Dict[str, Any]:
             "next_job_id": nxt if isinstance(nxt, int) and not isinstance(nxt, bool) else None}
 
 
-def queue_status_line(store: Any) -> str:
-    """The sentence that says why the apply queue is not moving (engine.queue_blockers), or ''."""
+def queue_blocker(store: Any) -> Tuple[str, str]:
+    """(code, sentence) of why the apply queue is not moving (engine.queue_blockers), ("", "") when nothing holds it."""
     try:
         b = engine.queue_blockers(store)
     except Exception:
-        return ""
-    return str(b.get("text") or "") if isinstance(b, dict) else ""
+        return "", ""
+    return (str(b.get("code") or ""), str(b.get("text") or "")) if isinstance(b, dict) else ("", "")
+
+
+def queue_status_line(store: Any) -> str:
+    """The sentence that says why the apply queue is not moving (engine.queue_blockers), or ''."""
+    return queue_blocker(store)[1]
+
 
 
 # --------------------------------------------------------------------------------------------- resume suggestions
@@ -219,3 +225,18 @@ def suppressed_vm(store: Any) -> Tuple[Tuple[str, str], ...]:
 
 def suppressed_label(store: Any, norm: str) -> str:
     return _spelled(store, {norm_company(norm)}).get(norm_company(norm), norm)
+
+
+PLAN_FRESH_S = 120
+
+
+def fresh_plans(app: Any) -> dict:
+    """The questions of the form plans read in the last two minutes (the jobs shown on Needs you), by job id."""
+    now = time.time()
+    return {jid: qs for jid, (at, qs, err) in list(app.plan_cache.items()) if not err and now - at < PLAN_FRESH_S}
+
+
+def question_groups(app: Any, answers: Any = None) -> list:
+    """The one grouping of the questions that hold jobs in Needs you (engine.question_groups with the fresh form plans): the
+    groups Needs you shows and Before tonight, Last night and the overnight checklist count, so they never disagree."""
+    return engine.question_groups(app.store, answers, fresh_plans(app))

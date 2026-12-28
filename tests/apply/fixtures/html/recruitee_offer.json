@@ -1,0 +1,79 @@
+{
+ "offers": [
+  {
+   "id": 4000101,
+   "slug": "software-engineer",
+   "title": "Software Engineer",
+   "careers_apply_url": "https://acme.recruitee.com/o/software-engineer/c/new",
+   "careers_url": "https://acme.recruitee.com/o/software-engineer",
+   "options_cover_letter": "optional",
+   "options_cv": "required",
+   "options_phone": "required",
+   "options_photo": "optional",
+   "options_salutation": "off",
+   "options_title": "off",
+   "location_question_visible": false,
+   "locations_question": "What is your preferred work location?",
+   "locations_question_required": true,
+   "open_questions": [
+    {
+     "id": 5000101,
+     "position": 1,
+     "options": {},
+     "required": true,
+     "body": "Do you have the right to live and work in the UK?",
+     "kind": "boolean",
+     "translations": {
+      "en": {
+       "body": "Do you have the right to live and work in the UK?"
+      }
+     },
+     "open_question_options": []
+    },
+    {
+     "id": 5000102,
+     "position": 2,
+     "options": {},
+     "required": true,
+     "body": "Do you live within a commutable distance of our office in Springfield?",
+     "kind": "boolean",
+     "translations": {
+      "en": {
+       "body": "Do you live within a commutable distance of our office in Springfield?"
+      }
+     },
+     "open_question_options": []
+    },
+    {
+     "id": 5000103,
+     "position": 3,
+     "options": {},
+     "required": true,
+     "body": "How long is your notice period?",
+     "kind": "string",
+     "translations": {
+      "en": {
+       "body": "How long is your notice period?"
+      }
+     },
+     "open_question_options": []
+    },
+    {
+     "id": 5000104,
+     "position": 4,
+     "options": {},
+     "required": true,
+     "body": "What is your salary expectation?",
+     "kind": "string",
+     "translations": {
+      "en": {
+       "body": "What is your salary expectation?"
+      }
+     },
+     "open_question_options": []
+    }
+   ],
+   "status": "published"
+  }
+ ]
+}

@@ -56,6 +56,12 @@ _RUN_NOTES = (
 )
 
 
+def note_codes(note: Any) -> List[str]:
+    """The reason codes the extension's note patterns find in a note, in pattern order."""
+    text = str(note or "")
+    return [code for rx, code in _EXT_NOTES if rx.search(text)]
+
+
 def is_code(code: Any) -> bool:
     return isinstance(code, str) and _CODE_RE.match(code) is not None
 

@@ -1,5 +1,5 @@
-"""Browser filling with Playwright, in the user's own Chrome (persistent profile), for Greenhouse, Ashby, Lever, Workable and
-Recruitee applications.
+"""Browser filling with Playwright, in the user's own Chrome (persistent profile), for Greenhouse, Ashby, Lever, Workable,
+Recruitee, Breezy, Teamtailor, Personio, Pinpoint, Keka, Freshteam, Jobvite and JazzHR applications.
 
 Safety rules (enforced here, covered by tests):
 * `preflight` runs before any browser opens: sites we cannot fill (DataDome, Workday, iCIMS, ... and every source we have no
@@ -7,6 +7,8 @@ Safety rules (enforced here, covered by tests):
 * Nothing is submitted while plan.missing is non-empty or any field failed to fill/verify, while (Lever/Workable/Recruitee) a
   required control on the page is still empty, while (every vendor, read right before the click) a required visible enabled
   control is empty, or when the "submitting" record could not be stored. The human is asked instead.
+* The page must still be the vendor's (vendor_page_ok) after the first load, a CAPTCHA wait and an Apply button: a posting
+  that moved to the company's own site is NEEDS_HUMAN (MOVED_NOTE) before any field is touched or any file chosen.
 * CAPTCHA etiquette: a CAPTCHA that is merely present (invisible hCaptcha/Turnstile/reCAPTCHA) does not block anything; a challenge
   that actually shows (visible widget/iframe, "verify you are human") stops the run and waits for the human (up to 15 minutes).
   Nothing is ever solved or bypassed. Emailed security-code steps are handled the same way.
@@ -23,6 +25,9 @@ Safety rules (enforced here, covered by tests):
 * No mode ever clicks, solves or otherwise touches a CAPTCHA widget.
 * After our own Submit click, SUBMITTED is only returned when `verify_submitted` recognises a confirmation page; when the form went
   away without one the result is UNCONFIRMED (never claimed as success); when the form is still showing it is NEEDS_HUMAN.
+* Learned confirmations (apply/learned.py): an application the person completed in the window is recorded with the form's address,
+  whether the form went away and any check that showed; a vendor's learned address shape is then also a confirmation (only with
+  the form gone), and with the owner's trust setting a vendor of learned.PROMOTABLE leaves ASSIST_ONLY_SOURCES (preflight "auto").
 
 on_event(level, message) levels: "info" (progress), "warn" (recoverable problem), "alert" (a human is needed right now: play a sound),
 "error" (the run is aborting).
@@ -30,22 +35,27 @@ on_event(level, message) levels: "info" (progress), "warn" (recoverable problem)
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import tempfile
+import threading
 import time
+import weakref
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from .. import paths, record
 from . import answers as _answers
-from . import labels, location
+from . import labels, learned, location
 from .forms import APPLY_SOURCES, Question, apply_url, job_ref
 from .resolver import Fill, Plan, build_plan, pick_option, resolve
 
 HUMAN_WAIT_S = 15 * 60       # how long we wait for a human (CAPTCHA, security code, unfillable field, clicking Submit)
 SUBMIT_WAIT_S = 90           # after our own Submit click, how long before we call the result "not confirmed"
 SETTLE_MS = 2500             # let the single-page form hydrate after navigation
+# What "the form has loaded" means: a form or control a person can see (a hidden checkbox in a closed dialog is not one).
+FORM_SHOWN_SELECTOR = "form:visible, input:visible, textarea:visible, select:visible"
 UPLOAD_SETTLE_MS = 2500      # after a file upload (Lever parses the resume and may pre-fill fields)
 POLL_S = 2.0
 PLACE_WAIT_MS = 6000         # how long location suggestions may take to arrive after typing
@@ -67,6 +77,7 @@ CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the 
                           r"checking if the site connection is secure", re.I)
 ALREADY_RE = re.compile(r"you.ve already (applied|submitted)|already applied (to|for) this", re.I)
 SUBMIT_RE = re.compile(r"^\s*submit", re.I)
+SUBMIT_WORD_RE = re.compile(r"(send|submit|apply)( (now|application|my application))?", re.I)
 CLOSED_RE = re.compile(r"no longer (accepting|taking) applications|(job|position|posting|role|vacancy) (is|has been) (closed|filled|"
                        r"removed)|(job|position|posting) (is )?no longer (available|open|active)|this posting has expired|"
                        r"(job|page|posting) (was )?not found|applications? (are|is) (now )?closed", re.I)
@@ -97,7 +108,7 @@ _COMBO_TEXT_JS = ("e => { let n = e.parentElement; for (let i = 0; i < 6 && n; i
                   "const v = n.querySelectorAll('[class*=\"singleValue\"],[class*=\"single-value\"],[class*=\"multiValue\"],[class*=\"multi-value\"]'); "
                   "if (v.length) return Array.from(v).map(x => x.innerText).join('|'); } return e.value || ''; }")
 # A challenge the human must solve: a visible, reasonably large captcha iframe that is not the invisible-reCAPTCHA badge.
-_CAPTCHA_JS = ("() => { const re = /recaptcha.*bframe|hcaptcha|challenges\\.cloudflare|turnstile|recaptcha\\/api2\\/anchor/i; "
+_CAPTCHA_JS = ("() => { const re = /recaptcha.*bframe|hcaptcha|challenges\\.cloudflare|turnstile|recaptcha\\/(api2|enterprise)\\/anchor/i; "
                "for (const t of document.querySelectorAll('[name=\"cf-turnstile-response\"],[name=\"h-captcha-response\"],[name=\"g-recaptcha-response\"]')) "
                "{ if (t.value) return false; } "
                "for (const f of document.querySelectorAll('iframe')) { if (!re.test(f.src || '')) continue; if (f.closest('.grecaptcha-badge')) continue; "
@@ -119,6 +130,10 @@ class _Stopped(Exception):
 def _check_stop(should_stop: Optional[Callable[[], bool]]) -> None:
     if should_stop is not None and should_stop():
         raise _Stopped()
+
+
+class _Moved(Exception):
+    """The page left the vendor: nothing more may be typed, chosen or clicked. args[0] is the address it went to."""
 
 
 # ------------------------------------------------------------------------------------------------------------ small helpers
@@ -164,14 +179,29 @@ def _is_combo(info: Dict[str, str]) -> bool:
     return info.get("role") == "combobox" or bool(info.get("ac"))
 
 
+_ENTRY_CONTROLS = ('[role="combobox"]:visible, textarea:visible, select:visible, '
+                   'input:not([type="hidden"]):not([type="file"]):not([type="radio"]):not([type="checkbox"]):visible')
+
+
 def find_control(page, f: Fill):
-    """Locate a question's control: by DOM id, then name, then its visible label."""
+    """Locate a question's control: by DOM id, then name, then the one visible control inside the field's [data-field-path=<name>]
+    entry, then its visible label. A name that only matches an aria-hidden value holder (Workable's custom select keeps its value
+    in a hidden input next to the visible combobox) resolves to the combobox inside the field's [data-ui=<name>] wrapper."""
     if f.name:
         for attr in ("id", "name"):
             for value in dict.fromkeys((f.name, f.name.replace("[]", ""))):
                 loc = page.locator(_attr_sel(attr, value))
                 if loc.count():
+                    if attr == "name" and loc.first.get_attribute("aria-hidden", timeout=ACTION_TIMEOUT_MS) == "true":
+                        combo = page.locator(_attr_sel("data-ui", value)).locator('[role="combobox"]')
+                        if combo.count() == 1:
+                            return combo.first
                     return loc.first
+        entry = page.locator(_attr_sel("data-field-path", f.name))      # Ashby: the Location combobox has no id or name
+        if entry.count() == 1:
+            ctrl = entry.locator(_ENTRY_CONTROLS)
+            if ctrl.count() == 1:
+                return ctrl.first
     lab = re.sub(r"\s*\*\s*$", "", f.label).strip()[:80]
     if lab:
         for exact in (True, False):
@@ -209,13 +239,29 @@ def _state(btn) -> Optional[bool]:
 
 def _bool_container(page, f: Fill):
     if f.name:
-        box = page.locator(_attr_sel("id", f.name))
-        if box.count():
-            return box.first
+        for sel in (_attr_sel("id", f.name), '[role="radiogroup"]' + _attr_sel("data-ui", f.name)):
+            box = page.locator(sel)
+            if box.count():
+                return box.first
     lab = page.get_by_text(f.label[:60], exact=False)
     if not lab.count():
         raise FillError("yes/no field not found on page")
     return lab.first.locator("xpath=ancestor::*[.//button][1]")
+
+
+def _pick_bool_radio(box, value: bool) -> str:
+    """Workable YES/NO: a role=radiogroup of div[role=radio] wrappers around aria-hidden radios valued true / false. The
+    wrapper (the element a person clicks) is clicked, then the radio or the wrapper's aria-checked must say it is chosen."""
+    word = "Yes" if value else "No"
+    inp = box.locator('input[type="radio"]' + _attr_sel("value", "true" if value else "false"))
+    if inp.count() != 1:
+        raise FillError(f"choice '{word}' not found")
+    wrap = inp.first.locator('xpath=ancestor::*[@role="radio"][1]')
+    target = wrap.first if wrap.count() else inp.first
+    target.click(timeout=ACTION_TIMEOUT_MS)
+    if not (inp.first.is_checked(timeout=ACTION_TIMEOUT_MS) or (wrap.count() and _state(wrap.first) is True)):
+        raise FillError(f"'{word}' did not stay selected")
+    return ""
 
 
 # ----------------------------------------------------------------------------------------------------------- fillers
@@ -281,30 +327,155 @@ def _shows_place(want: str, got: str) -> bool:
     return any(_norm(s.split(",")[0]) in _norm(got) for s in location.spellings(want))
 
 
-def _upload(page, f: Fill) -> str:
+_PHOTO_RE = re.compile(r"photo|avatar|picture|headshot|portrait|image", re.I)
+
+
+def _photo_input(el) -> bool:
+    """A file input meant for a picture (by its name, id, data-ui or label, or because it accepts images only)."""
+    names = " ".join(el.get_attribute(a, timeout=ACTION_TIMEOUT_MS) or "" for a in ("name", "id", "data-ui", "aria-label"))
+    accept = [a.strip().lower() for a in (el.get_attribute("accept", timeout=ACTION_TIMEOUT_MS) or "").split(",") if a.strip()]
+    images = bool(accept) and all(a.startswith("image/") or a in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic") for a in accept)
+    return bool(_PHOTO_RE.search(names)) or images
+
+
+_COVER_RE = re.compile(r"cover", re.I)
+_RESUME_FILE_RE = re.compile(r"resume|résumé|curriculum|(?<![a-z])cv(?![a-z])", re.I)
+_OTHER_FILE_RE = re.compile(r"transcript|portfolio|certificat|diploma|degree|reference|recommendation|letter|sample|writing|"
+                            r"licen[cs]e|passport|visa|identity|grade|marksheet|publication|thesis|additional|other|supporting", re.I)
+_UPLOAD_FAILED_RE = re.compile(
+    r"fail(ed|s)? to upload|upload(ing)? (has |was )?(failed|unsuccessful)|(could ?n.t|could not|cannot|can.t|unable to) (be )?"
+    r"upload|upload error|error (while |when )?uploading|too (large|big)|exceeds? (the )?(maximum |max |allowed )?(file )?"
+    r"(size|limit|\d+ ?[mk]b)|(unsupported|invalid|not (an? )?(allowed|supported|accepted|valid)) (file|document)|"
+    r"file (type |format |extension |size )?(is )?(not (allowed|supported|accepted)|unsupported|invalid|too)", re.I)
+# Words that, next to the chosen file's own name, say that file was refused.
+_FILE_REFUSED_RE = re.compile(r"\b(error|fail\w*|invalid|unsupported|not supported|not allowed|too (large|big)|exceed\w*|"
+                              r"unsuccessful|rejected|could ?n.t|could not|unable|cannot)\b", re.I)
+UPLOAD_SHOWN_WAIT_MS = 10000     # a widget that takes the file out of its <input> must show the file name within this time
+# The file control's own containers, nearest first, up to (not including) the form or one holding another file control.
+_NEAR_JS = ("e => { const out = []; for (let n = e.parentElement, i = 0; n && i < 6; n = n.parentElement, i++) { "
+            "if (n.matches('form, body, html') || n.querySelectorAll('input[type=\"file\"]').length > 1) break; out.push(n); } "
+            "return out; }")
+_NEAR_TEXT_JS = "arr => arr.filter(n => n.isConnected).map(n => n.innerText || '')"
+
+
+def _file_role(page, el) -> str:
+    """What a file control is for, by its own name, id, data attributes, aria-label and label: "photo" | "cover" | "resume" |
+    "other" (a transcript, portfolio, certificate, ...) | "" (nothing says)."""
+    t = ACTION_TIMEOUT_MS
+    words = [el.get_attribute(a, timeout=t) or "" for a in ("name", "id", "data-ui", "aria-label", "data-field-identifier",
+                                                             "data-qa", "data-cy")]
+    for sel in (["label" + _attr_sel("for", words[1])] if words[1] else []) + \
+            [_attr_sel("id", v) for v in (el.get_attribute("aria-labelledby", timeout=t) or "").split()[:3]]:
+        try:
+            loc = page.locator(sel)
+            if loc.count():
+                words.append(loc.first.inner_text(timeout=t) or "")
+        except Exception:
+            continue
+    text = " ".join(words)
+    if _photo_input(el):
+        return "photo"
+    if _COVER_RE.search(text):
+        return "cover"
+    if _RESUME_FILE_RE.search(text):
+        return "resume"
+    return "other" if _OTHER_FILE_RE.search(text) else ""
+
+
+def _near(inp):
+    """A handle on the file control's own containers (see _NEAR_JS), or None where the page cannot give one."""
+    try:
+        return inp.evaluate_handle(_NEAR_JS)
+    except Exception:
+        return None
+
+
+def _near_shows(near, name: str) -> bool:
+    """The file control's own containers that are still on the page show the file's name and nothing that refuses it."""
+    if near is None or not name:
+        return False
+    try:
+        texts = [str(x) for x in near.evaluate(_NEAR_TEXT_JS) or []]
+    except Exception:
+        return False
+    hits = [x for x in texts if name in x]
+    return bool(hits) and not any(_UPLOAD_FAILED_RE.search(x) or _FILE_REFUSED_RE.search(x) for x in hits)
+
+
+def _upload(page, f: Fill, guard: Optional[Callable[[], None]] = None, memo: Optional[Dict[str, Any]] = None) -> str:
+    """The file input named by the plan (id, name, or Workable's data-ui), else the one input whose own name or label says it is
+    for this file (_file_role: a resume never goes into a photo, cover-letter, transcript or other input, a cover letter only into
+    a cover-letter input); an input that says nothing is used for a resume only when it is the page's only file input.
+    The file counts as attached only on positive evidence: its input holds it, or the control's own containers (_near) show its
+    name with no refusal next to it (Greenhouse removes the <input> the moment a file is chosen and shows a progress bar until the
+    upload finishes). `memo` keeps those containers between two attempts at the same field; `guard` runs right before the file is
+    chosen."""
+    name = re.split(r"[\\/]", str(f.value))[-1]
+    memo = memo if memo is not None else {}
     el = None
     if f.name:
-        for sel in (_attr_sel("id", f.name), 'input[type="file"]' + _attr_sel("name", f.name)):
+        for sel in (_attr_sel("id", f.name), 'input[type="file"]' + _attr_sel("name", f.name),
+                    'input[type="file"]' + _attr_sel("data-ui", f.name)):
             el = page.locator(sel)
             if el.count() and (el.first.get_attribute("type") or "") == "file":
                 break
             el = None
     if el is not None:
         inp = el.first
+    elif f.name and _near_shows(memo.get("near"), name):
+        return ""                    # an earlier attempt attached it and the page took the named input away
     else:
         inputs = page.locator('input[type="file"]')
-        n = inputs.count()
-        if not n:
+        files = [inputs.nth(i) for i in range(min(inputs.count(), 20))]
+        if not files:
             raise FillError("no file input on the page")
-        inp = inputs.nth(1 if ("cover" in f.label.lower() and n > 1) else 0)
+        roles = [_file_role(page, x) for x in files]
+        want = "photo" if _PHOTO_RE.search(f.label) else "cover" if _COVER_RE.search(f.label) else "resume"
+        mine = [x for x, r in zip(files, roles) if r == want]
+        if not mine and want == "resume" and len(files) == 1 and roles[0] == "":
+            mine = files
+        if not mine:
+            if want == "resume" and all(r == "photo" for r in roles):
+                raise FillError("the page's only file inputs are for a photo")
+            raise FillError("upload did not register" if f.name else "no file input on the page for this file")
+        inp = mine[0]
+    count = page.locator('input[type="file"]').count()
+    memo["near"] = _near(inp)
+    if guard is not None:
+        guard()
     inp.set_input_files(str(f.value), timeout=ACTION_TIMEOUT_MS)
-    name = re.split(r"[\\/]", str(f.value))[-1]
-    got = inp.evaluate("e => (e.files && e.files.length) ? e.files[0].name : ''", timeout=ACTION_TIMEOUT_MS)
-    if got:
-        return ""
-    if name and name in (page.inner_text("body", timeout=ACTION_TIMEOUT_MS) or ""):      # some forms clear the input and show the file name instead
-        return ""
+    if page.locator('input[type="file"]').count() >= count and (el is None or el.count()):
+        got = inp.evaluate("e => (e.files && e.files.length) ? e.files[0].name : ''", timeout=ACTION_TIMEOUT_MS)
+        if got:
+            return ""
+    for _ in range(max(1, UPLOAD_SHOWN_WAIT_MS // PLACE_POLL_MS)):
+        if _near_shows(memo["near"], name):
+            return ""
+        page.wait_for_timeout(PLACE_POLL_MS)
     raise FillError("upload did not register")
+
+
+# Where vendors show a failed upload while the input keeps the file (Ashby: a toast "resume.pdf failed to upload").
+_UPLOAD_NOTICE_SELECTORS = ('[role="alert"]', '[role="status"]', '[aria-live]', '[class*="toast" i]', '[class*="error" i]',
+                            '[class*="alert" i]', '[class*="notification" i]', '[class*="snackbar" i]')
+
+
+def _upload_failed_shown(page, name: str = "") -> bool:
+    """A visible toast, alert, status or error box says an upload failed, or names the chosen file (`name`) next to a refusal
+    ("There was an error uploading resume.pdf", "resume.pdf: the file is too large")."""
+    for sel in _UPLOAD_NOTICE_SELECTORS:
+        try:
+            loc = page.locator(sel)
+            for i in range(min(loc.count(), 10)):
+                el = loc.nth(i)
+                if not el.is_visible():
+                    continue
+                text = el.inner_text(timeout=1000) or ""
+                if _UPLOAD_FAILED_RE.search(text) or (name and name in text and _FILE_REFUSED_RE.search(text)):
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def _wanted(f: Fill) -> List[str]:
@@ -438,15 +609,18 @@ def _fill_place(page, ctrl, f: Fill, lever: bool = False) -> str:
     raise FillError(why)
 
 
-def fill_one(page, f: Fill) -> str:
-    """Fill one planned field and verify it. Returns "" or a short note ("unverified"); raises FillError on failure."""
+def fill_one(page, f: Fill, guard: Optional[Callable[[], None]] = None, memo: Optional[Dict[str, Any]] = None) -> str:
+    """Fill one planned field and verify it. Returns "" or a short note ("unverified"); raises FillError on failure. `guard`
+    (when given) runs before anything is typed or chosen and raises to stop; `memo` is kept between two attempts at one field."""
+    if guard is not None:
+        guard()
     kind = f.kind
     if kind == "text" and (f.context or {}).get("city") and f.widget in ("", "lever-location"):
         ctrl = find_control(page, f)
         if f.widget == "lever-location" or _is_combo(_info(ctrl)):
             return _fill_place(page, ctrl, f, lever=f.widget == "lever-location")
     if kind == "file":
-        return _upload(page, f)
+        return _upload(page, f, guard, memo)
     if f.widget in ("radio", "checkboxes"):
         return _fill_by_value(page, f)
     if f.widget == "group":
@@ -457,6 +631,8 @@ def fill_one(page, f: Fill) -> str:
         want = "Yes" if f.value else "No"
         other = "No" if f.value else "Yes"
         box = _bool_container(page, f)
+        if box.locator('input[type="radio"][value="true"], input[type="radio"][value="false"]').count() == 2:
+            return _pick_bool_radio(box, bool(f.value))
         _click_choice(box, want)
         mine, theirs = box.get_by_role("button", name=want, exact=True), box.get_by_role("button", name=other, exact=True)
         s = _state(mine.first) if mine.count() else None
@@ -531,14 +707,21 @@ def _gate(page, text: str) -> Optional[str]:
     return None
 
 
-def verify_submitted(page_text: str, url: str, source: str = "") -> bool:
+def verify_submitted(page_text: str, url: str, source: str = "", form_gone: bool = False, start_url: str = "") -> bool:
     """Pure check: does this page (visible text + URL) look like the ATS' confirmation page? Per-ATS URL patterns plus generic
-    "thank you for applying / application received / submitted" wording. Never True for an ordinary posting or form page."""
+    "thank you for applying / application received / submitted" wording, and (only with `form_gone`) the confirmation address
+    shape learned from an application the person completed on this vendor (learned.shape_hit: a new address of that shape, the
+    form's `start_url` not of it). Never True for an ordinary posting or form page, nor for a page that says you already applied
+    (ALREADY_RE is judged first)."""
     text, url = page_text or "", url or ""
+    if ALREADY_RE.search(text):
+        return False
     rx = CONFIRM_URL_RE.get(source)
     if rx is not None and rx.search(url):
         return True
-    return bool(SUCCESS_RE.search(text)) or bool(GENERIC_CONFIRM_URL_RE.search(urlsplit_path(url)))
+    if SUCCESS_RE.search(text) or GENERIC_CONFIRM_URL_RE.search(urlsplit_path(url)):
+        return True
+    return form_gone and learned.shape_hit(source, url, start_url) is not None
 
 
 def urlsplit_path(url: str) -> str:
@@ -547,30 +730,56 @@ def urlsplit_path(url: str) -> str:
     return (url or "")[m.end():] if m else (url or "")
 
 
-def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit: bool = False) -> bool:
+def _success_note(page, text: str, start_url: str, source: str = "", start_text_hit: bool = False) -> Optional[str]:
+    """None when the page is not a confirmation; "" when the ATS patterns recognise it; the plain note when only the confirmation
+    address learned for this vendor does (the page moved to an address of that shape and the form is gone: an address of that
+    shape with the form still showing is never a confirmation)."""
     url = getattr(page, "url", "") or ""
+    if ALREADY_RE.search(text):
+        return None                      # "you've already applied" is never this application's confirmation
     if url == start_url and (start_text_hit or not SUCCESS_RE.search(text)):
-        return False                     # same page: only new confirmation wording counts
+        return None                      # same page: only new confirmation wording counts
     # wording that was already on the page before submitting proves nothing: then only the URL counts
-    return verify_submitted("" if start_text_hit else text, url if url != start_url else "", source)
+    if verify_submitted("" if start_text_hit else text, url if url != start_url else "", source):
+        return ""
+    sig = learned.shape_hit(source, url, start_url)
+    if sig is None or _still_on_form(page):
+        return None
+    return learned.recognised_note(sig)
+
+
+def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit: bool = False) -> bool:
+    return _success_note(page, text, start_url, source, start_text_hit) is not None
 
 
 def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "", source: str = "",
                      start_text_hit: bool = False, stop_on_gate: bool = False,
-                     should_stop: Optional[Callable[[], bool]] = None, start_text: str = "") -> str:
+                     should_stop: Optional[Callable[[], bool]] = None, start_text: str = "",
+                     seen: Optional[Dict[str, Any]] = None, watch: Optional[_Watch] = None) -> str:
     """Poll until the application is confirmed ("success"), the window is closed ("closed") or time runs out ("timeout").
     A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window; with stop_on_gate
     (unattended runs) it returns "challenge" / "code" at once instead, and "errors" when the page shows a form error that was not
-    there before (start_text) on two polls in a row with the address unchanged."""
+    there before (start_text) on two polls in a row with the address unchanged. `seen` (when given) gets "check": "challenge" or
+    "code" once such a step showed. A confirmation recognised only by the learned address shape is said in an info event.
+    `watch` (an armed _Watch: a person completes the form): a confirmation counts only when it came after a form request the
+    watch saw (_Watch.after_request); a confirmation-looking page with nothing sent is not one."""
     end, warned, errors = time.monotonic() + seconds, False, 0
+    first_seen: Dict[int, float] = {}
     while time.monotonic() < end:
         _check_stop(should_stop)
         text = _body(page)
         if text is None:
             return "closed"
-        if _succeeded(page, text, start_url, source, start_text_hit):
+        note = _success_note(page, text, start_url, source, start_text_hit)
+        if note is not None and watch is not None and not watch.after_request(first_seen):
+            note = None
+        if note is not None:
+            if note:
+                on_event("info", f"the application went through: {note}")
             return "success"
         g = _gate(page, text)
+        if g and seen is not None:
+            seen["check"] = seen.get("check") or g
         if g and stop_on_gate:
             return g
         if stop_on_gate:
@@ -665,7 +874,7 @@ HOSTING_SUFFIXES = frozenset((
     "webflow.io", "ghost.io", "carrd.co", "repl.co", "surge.sh", "railway.app", "myworkdayjobs.com", "sharepoint.com",
     "wordpress.com", "zohorecruit.com", "zohorecruit.in", "bamboohr.com", "breezy.hr", "personio.de", "personio.com",
     "teamtailor.com", "smartrecruiters.com", "jobvite.com", "icims.com", "taleo.net", "successfactors.com", "oraclecloud.com",
-    "ultipro.com", "paylocity.com", "applytojob.com", "jazz.co"))
+    "ultipro.com", "paylocity.com", "applytojob.com", "jazz.co", "pinpointhq.com", "keka.com", "freshteam.com"))
 # Country second levels, under which every name belongs to a different owner.
 SHARED_SUFFIXES = frozenset((
     "co.uk", "org.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "me.uk", "com.au", "net.au", "org.au", "edu.au", "gov.au",
@@ -713,6 +922,44 @@ def _may_follow(here: str, there: str) -> bool:
     if h and _registrable(h) == _registrable(t):
         return True
     return any(t == d or t.endswith("." + d) for ds in sites.EXTENSION_HOSTS.values() for d in ds)
+
+
+# The registrable domains each vendor serves its application pages from (the hosts forms.apply_url builds addresses on).
+VENDOR_DOMAINS = {"greenhouse": ("greenhouse.io",), "lever": ("lever.co",), "ashby": ("ashbyhq.com",),
+                  "workable": ("workable.com",), "recruitee": ("recruitee.com",), "breezy": ("breezy.hr",),
+                  "teamtailor": ("teamtailor.com",), "personio": ("personio.de", "personio.com"),
+                  "pinpoint": ("pinpointhq.com",), "keka": ("keka.com",), "freshteam": ("freshteam.com",),
+                  "jobvite": ("jobvite.com",), "jazzhr": ("applytojob.com", "jazz.co")}
+MOVED_NOTE = "missing: the posting moved to the company's own site ({host}); open it yourself, nothing was filled [needs review]"
+
+
+def _tenant(host: str, domains: Tuple[str, ...]) -> Optional[Tuple[str, bool]]:
+    """(the labels in front of the vendor domain, whether that domain gives each company its own host), or None off the vendor."""
+    for d in domains:
+        if host == d or host.endswith("." + d):
+            return host[:-len(d)].rstrip("."), d in HOSTING_SUFFIXES
+    return None
+
+
+def vendor_page_ok(source: str, url: str, expected_url: str) -> bool:
+    """May the page at `url`, reached by opening `expected_url` (the address forms.apply_url built for a `source` job), be
+    filled: the same origin (or the same host, now over https), else an https page on the default port of that vendor's own
+    domain (VENDOR_DOMAINS), for a vendor that gives every company its own host (HOSTING_SUFFIXES) the same company's host.
+    A company's own careers domain, or a page of it embedding the vendor's job (?gh_jid=), is never the vendor."""
+    if any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in str(url or "")):
+        return False
+    here, there = _origin(url), _origin(expected_url)
+    if not here[1]:
+        return False
+    if here == there or (here[1] == there[1] and here[0] == "https" and here[2] in (None, 443)):
+        return True
+    if here[0] != "https" or here[2] not in (None, 443):
+        return False
+    domains = VENDOR_DOMAINS.get(source, ())
+    got = _tenant(here[1], domains)
+    if got is None:
+        return False
+    return not got[1] or got[0] == (_tenant(there[1], domains) or ("", True))[0]
 
 
 def _open_application(page, ctx):
@@ -765,12 +1012,16 @@ def _load_playwright():
 
 def launch_browser(pw, headless: bool, profile_dir: Optional[str] = None):
     """Persistent profile in the jobwatch home (logins/cookies survive), or `profile_dir` (a throwaway directory for unattended
-    runs: the shared profile can only be open in one browser at a time). Order: Chrome, then the bundled Chromium. Never Edge."""
+    runs: the shared profile can only be open in one browser at a time). Order: the executable named by JOBWATCH_CHROMIUM (when set
+    and present), Chrome, then the bundled Chromium. Never Edge."""
     last: Optional[BaseException] = None
     user_dir = str(profile_dir) if profile_dir else str(paths.browser_profile_dir())
-    for channel in ("chrome", None):
+    own = os.environ.get("JOBWATCH_CHROMIUM", "").strip()
+    for channel in (("own",) if own and os.path.isfile(own) else ()) + ("chrome", None):
         kw: Dict[str, Any] = {"headless": headless, "viewport": None, "args": ["--start-maximized"]}
-        if channel:
+        if channel == "own":
+            kw["executable_path"] = own
+        elif channel:
             kw["channel"] = channel
         try:
             return pw.chromium.launch_persistent_context(user_dir, **kw)
@@ -814,25 +1065,105 @@ def _form_post(request, page_url: str) -> bool:
                         or any(t == d or t.endswith("." + d) for ds in sites.EXTENSION_HOSTS.values() for d in ds))
 
 
+def _submission(request, form_url: str, source: str) -> bool:
+    """_form_post to the form's site, or a request of the same kind to the job's own vendor (VENDOR_DOMAINS)."""
+    if _form_post(request, form_url):
+        return True
+    there = str(getattr(request, "url", "") or "")
+    return _tenant(_hostname(there), VENDOR_DOMAINS.get(source, ())) is not None and _form_post(request, there)
+
+
+class _Watch:
+    """One run's watch on the page it fills (attach: the page it switched to). A main-frame navigation to an address `ok` refuses
+    sets `left` at once; once armed (a person completes the form), every request that may be the form going out (_submission)
+    is kept with the navigation count and the time it was seen, so a confirmation can be told to have come after it."""
+
+    def __init__(self, ok: Callable[[str], bool], source: str):
+        self.ok, self.source = ok, source
+        self.left = ""
+        self.navs = 0
+        self.posts: List[Tuple[int, float]] = []
+        self.form_url = ""
+        self.current = None
+
+    def attach(self, page) -> None:
+        self.current = page
+        try:
+            page.on("framenavigated", lambda frame: self._nav(page, frame))
+        except Exception:
+            pass
+
+    def _nav(self, page, frame) -> None:
+        try:
+            if page is not self.current or getattr(frame, "parent_frame", None) is not None:
+                return
+            addr = str(getattr(frame, "url", "") or "")
+        except Exception:
+            return
+        self.navs += 1
+        if addr != "about:blank" and not self.left and not self.ok(addr):
+            self.left = addr or "a page that did not load"
+
+    def _request(self, request) -> None:
+        try:
+            if self.form_url and _submission(request, self.form_url, self.source):
+                self.posts.append((self.navs, time.monotonic()))
+        except Exception:
+            pass
+
+    def arm(self, form_url: str) -> None:
+        self.form_url = str(form_url or "") or "about:blank"
+        _listen(self.current, self._request, True)
+
+    def after_request(self, first_seen: Dict[int, float]) -> bool:
+        """A confirmation showing now came after a form request: one seen on an earlier page, or on this page before the
+        confirmation first showed on it (`first_seen`: navigation count -> when it first showed)."""
+        nav = self.navs
+        at = first_seen.setdefault(nav, time.monotonic())
+        return any(n < nav or (n == nav and t <= at) for n, t in self.posts)
+
+
 def _submit_button(page):
+    """A button named "Submit ...", else (Recruitee's "Send") a button[type=submit] inside a form whose whole text is one of
+    SUBMIT_WORD_RE's words; anything else (Cancel, Back, Save, Share, "Apply with ...") is never taken for Submit."""
     btn = page.get_by_role("button", name=SUBMIT_RE)
     if btn.count():
         return btn.last
-    btn = page.locator('button[type="submit"]')
-    return btn.last if btn.count() else None
+    btns = page.locator("form").locator('button[type="submit"]')
+    for i in reversed(range(min(btns.count(), 20))):
+        b = btns.nth(i)
+        if SUBMIT_WORD_RE.fullmatch((b.inner_text(timeout=ACTION_TIMEOUT_MS) or "").strip()):
+            return b
+    return None
 
 
-def _fill_all(page, fills: List[Fill], on_event, strict: bool = False, results: Optional[Dict[str, str]] = None) -> List[str]:
+# A cookie banner is the person's own choice: jobwatch never clicks it. A field it covers is reported, never forced.
+COVERED_BY_COOKIES = "covered by the site's cookie banner"
+COOKIE_BANNER_NOTE = ("the site's cookie banner covers part of the form and jobwatch never answers cookie banners: choose a cookie "
+                      "setting in the browser window, then answer the fields listed as covered")
+
+
+def _cookie_banner(page) -> bool:
+    try:
+        return bool(page.get_by_role("dialog", name=re.compile(r"cookie", re.I)).count())
+    except Exception:
+        return False
+
+
+def _fill_all(page, fills: List[Fill], on_event, strict: bool = False, results: Optional[Dict[str, str]] = None,
+              guard: Optional[Callable[[], None]] = None) -> List[str]:
     """strict (the run may submit by itself): a value that could not be read back counts as a failed field. results (when given)
-    receives each field's outcome by name: "ok", "unverified" or "failed"."""
+    receives each field's outcome by name: "ok", "unverified" or "failed". guard (when given) runs before every field and every
+    file choice; what it raises (_Moved) ends the fill at once."""
     failed: List[str] = []
     results = results if results is not None else {}
     fills = sorted(fills, key=lambda x: 0 if x.kind == "file" else 1)   # the resume first: the site may re-fill fields from it
     for f in fills:
         err = note = ""
+        memo: Dict[str, Any] = {}
         for attempt in (1, 2):
             try:
-                note = fill_one(page, f)
+                note = fill_one(page, f, guard, memo)
                 if note:
                     on_event("info", f"filled '{f.label[:50]}' ({note})")
                 if f.how.startswith("profile: your "):
@@ -840,11 +1171,20 @@ def _fill_all(page, fills: List[Fill], on_event, strict: bool = False, results: 
                 if f.kind == "file":
                     page.wait_for_timeout(UPLOAD_SETTLE_MS)
                     _settle(page)
+                    if _upload_failed_shown(page, re.split(r"[\\/]", str(f.value))[-1]):
+                        raise FillError("upload did not register")
                 err = ""
                 break
+            except _Moved:
+                raise
             except Exception as e:
                 err = (str(e).splitlines() or [type(e).__name__])[0][:60] or type(e).__name__
+                if "intercepts pointer events" in str(e) and _cookie_banner(page):
+                    err = COVERED_BY_COOKIES
+                    break
                 page.wait_for_timeout(400)
+        if err == COVERED_BY_COOKIES and not any(COVERED_BY_COOKIES in x for x in failed):
+            on_event("warn", COOKIE_BANNER_NOTE)
         results[f.name] = "failed" if err else ("unverified" if note == "unverified" else "ok")
         if err:
             failed.append(f"{f.label[:45]} ({err})")
@@ -875,7 +1215,7 @@ def _fill_all(page, fills: List[Fill], on_event, strict: bool = False, results: 
 
 
 # ------------------------------------------------------------------------------------- required controls the plan missed
-REQUIRED_SCAN_SOURCES = ("lever", "workable", "recruitee")    # DOMs whose `required` attributes were checked on real pages
+REQUIRED_SCAN_SOURCES = ("lever", "workable", "recruitee", "breezy")    # DOMs whose `required` attributes were checked on real pages
 _REQ_SEL = "input[required], select[required], textarea[required]"
 _ARIA_REQ_SEL = ('input[aria-required="true"], select[aria-required="true"], textarea[aria-required="true"], '
                  '[role="radiogroup"][aria-required="true"], [role="combobox"][aria-required="true"], '
@@ -934,13 +1274,20 @@ def _emit(on_record, kind: str, data: Any) -> bool:
     return True
 
 
-def _confirmed(page, on_record) -> None:
-    """Hand the application log the confirmation wording and address the page shows now."""
+def _confirmed(page, on_record, start_url: str = "", by_you: bool = False, seen: Optional[Dict[str, Any]] = None,
+               posted: bool = False) -> None:
+    """Hand the application log the confirmation wording and address the page shows now. `by_you` (the person clicked Submit):
+    also the form's address, whether the form is gone, any CAPTCHA or code step seen and `posted` (a form request was seen
+    before the confirmation), for learned.capture."""
     if on_record is None:
         return
     text = _body(page) or ""
     m = SUCCESS_RE.search(text)
-    _emit(on_record, "confirmation", {"text": text[max(0, m.start() - 40):] if m else "", "url": getattr(page, "url", "") or ""})
+    data: Dict[str, Any] = {"text": text[max(0, m.start() - 40):] if m else "", "url": getattr(page, "url", "") or ""}
+    if by_you:
+        data.update(start_url=start_url, form_gone=not _still_on_form(page), check=str((seen or {}).get("check") or ""),
+                    posted=bool(posted))
+    _emit(on_record, "confirmation", data)
 
 
 def _planned(el, fills: List[Fill]) -> bool:
@@ -948,9 +1295,10 @@ def _planned(el, fills: List[Fill]) -> bool:
     return bool({_attr(el, "name") or "\0", _attr(el, "id") or "\0"} & names)
 
 
-def _fill_required_checkboxes(page, fills: List[Fill], answers: Dict[str, Any], on_event) -> List[str]:
+def _fill_required_checkboxes(page, fills: List[Fill], answers: Dict[str, Any], on_event,
+                              guard: Optional[Callable[[], None]] = None) -> List[str]:
     """Required checkboxes the form JSON did not list (Recruitee legal agreements): resolved with the same rules as everything
-    else (consent boxes only when answers["consent"] is on; marketing never). Returns failure notes."""
+    else (consent boxes only when answers["consent"] is on; marketing never). Returns failure notes. guard: as in _fill_all."""
     failed: List[str] = []
     loc = page.locator('input[type="checkbox"][required]')
     for i in range(min(loc.count(), 20)):
@@ -962,6 +1310,8 @@ def _fill_required_checkboxes(page, fills: List[Fill], answers: Dict[str, Any], 
         if f is None or f.skip or f.value is not True:
             failed.append(f"{label[:45]} (required box not answered)")
             continue
+        if guard is not None:
+            guard()
         try:
             _check_verified(el, label)
             on_event("info", f"ticked '{label[:50]}' ({f.how})")
@@ -1057,18 +1407,36 @@ _ALERT_HOSTS = [
     (re.compile(r"(^|\.)icims\.com$"), "iCIMS requires an account / login to apply"),
     (re.compile(r"(^|\.)(taleo\.net|oraclecloud\.com)$"), "Taleo / Oracle requires an account to apply"),
     (re.compile(r"(^|\.)(successfactors\.(com|eu)|sapsf\.(com|eu))$"), "SuccessFactors requires an account to apply"),
-    (re.compile(r"(^|\.)keka\.com$"), "Keka's apply flow is not automated"),
     (re.compile(r"(^|\.)darwinbox\.(in|com)$"), "Darwinbox's apply flow is not automated"),
-    (re.compile(r"(^|\.)(applytojob\.com|jazzhr\.com|freshteam\.com)$"), "the form shows a visible reCAPTCHA checkbox"),
     (re.compile(r"(^|\.)(linkedin|indeed|naukri|glassdoor|instahyre|wellfound|cutshort)\.(com|co\.in|in)$"),
      "this site is never automated (login wall / terms)"),
 ]
 _ALERT_SOURCES = {"smartrecruiters": "SmartRecruiters' apply page sits behind DataDome bot protection",
                   "workday": "Workday requires creating an account to apply", "icims": "iCIMS requires an account to apply",
                   "taleo": "Taleo requires an account to apply", "successfactors": "SuccessFactors requires an account to apply",
-                  "keka": "Keka's apply flow is not automated", "darwinbox": "Darwinbox's apply flow is not automated"}
-# Sources whose form can be filled but whose page DOM was not verified: fill and let the human check and submit.
-ASSIST_ONLY_SOURCES = {"workable": "Workable's page layout is not verified yet: jobwatch fills what it can, you check and submit"}
+                  "darwinbox": "Darwinbox's apply flow is not automated",
+                  "zohorecruit": "Zoho Recruit's application opens only after a click on the company's page; jobwatch does not "
+                                 "click Apply"}
+# Sources whose form can be filled but that a person must submit (page DOM not verified, a check only a person passes, or no
+# confirmation page seen yet): fill and let the human check and submit.
+ASSIST_ONLY_SOURCES = {
+    "workable": "Workable's page layout is not verified yet: jobwatch fills what it can, you check and submit",
+    "breezy": "Breezy's confirmation page has not been seen yet, so jobwatch cannot tell that an application went through: "
+              "jobwatch fills the form, you check and submit",
+    "teamtailor": "Teamtailor's form sends hidden typing, pasting, pointer and device signals that jobwatch never fakes: jobwatch "
+                  "fills the form, you check and submit",
+    "personio": "Personio keeps the Submit button switched off until a Cloudflare Turnstile check passes: jobwatch fills the form, "
+                "you pass the check and submit",
+    "pinpoint": "Pinpoint's form has a required consent box that jobwatch never ticks: jobwatch fills the form, you decide on the "
+                "box and submit",
+    "keka": "Keka's form shows a picture CAPTCHA and two consent boxes that only you may answer: jobwatch fills the rest, you type "
+            "the CAPTCHA, decide on the boxes and submit",
+    "freshteam": "Freshteam's form shows a reCAPTCHA checkbox that only you may tick: jobwatch fills the form, you tick it and submit",
+    "jazzhr": "JazzHR's form shows a reCAPTCHA checkbox that only you may tick, marks required fields only with an asterisk and "
+              "sends through a link instead of a Submit button: jobwatch fills the form, you tick the box and submit",
+    "jobvite": "Jobvite's later steps, its confirmation page and any check at Submit have not been seen yet: jobwatch fills the "
+               "first step, you finish the form and submit",
+}
 
 
 def _deep_link(r: Dict[str, str]) -> str:
@@ -1098,8 +1466,9 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
         return "alert", f"apply yourself ({_ALERT_SOURCES[src]}){where}"
     if src not in APPLY_SOURCES:
         return "alert", f"auto-apply supports {', '.join(APPLY_SOURCES)}; open the posting yourself{where}"
+    assist_only = src in ASSIST_ONLY_SOURCES and not learned.promoted_on(src)      # learned: a confirmation the person completed
     if plan_or_none is None:
-        return ("assist", ASSIST_ONLY_SOURCES[src]) if src in ASSIST_ONLY_SOURCES else ("auto", "")
+        return ("assist", ASSIST_ONLY_SOURCES[src]) if assist_only else ("auto", "")
     plan = plan_or_none
     box = (f"the form has a visible CAPTCHA checkbox ({plan.captcha.split('-')[0]}): you tick it and click Submit"
            if (plan.captcha or "").endswith("-checkbox") else "")
@@ -1111,7 +1480,7 @@ def preflight(job: Any, plan_or_none: Optional[Plan] = None) -> Tuple[str, str]:
         return "assist", f"{box}; {asked}" if box else asked
     if box:
         return "assist", box
-    if src in ASSIST_ONLY_SOURCES:
+    if assist_only:
         return "assist", ASSIST_ONLY_SOURCES[src]
     return "auto", ""
 
@@ -1165,6 +1534,8 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
                                answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended,
                                should_stop=should_stop, on_record=on_record, pre_submit=pre_submit)
     except Exception as e:
+        from .. import diagnostics
+        diagnostics.log_exception("run_apply", e)
         on_event("error", f"{type(e).__name__}: {e}")
         return "ERROR", f"{type(e).__name__}: {str(e)[:200]}"
 
@@ -1176,14 +1547,128 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
                     answers: Optional[Dict[str, Any]] = None, assist_reason: str = "",
                     unattended: bool = False, should_stop: Optional[Callable[[], bool]] = None,
                     on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None) -> Tuple[str, str]:
-    """One browser session. unattended: a fresh throwaway profile directory (always removed) and no waiting for a human."""
-    profile_dir = tempfile.mkdtemp(prefix="jobwatch-run-") if unattended else None
+    """One browser session. unattended: a fresh throwaway profile directory (always removed; one left behind is swept later, see
+    housekeeping) and no waiting for a human; the run counts in abandoned_runs() while it outlives a stop request."""
+    if unattended:
+        maybe_housekeeping()
+    profile_dir = tempfile.mkdtemp(prefix=paths.TEMP_PROFILE_PREFIX) if unattended else None
+    key = None
     try:
+        key = _track_run(job, profile_dir, should_stop) if unattended else None
         return _browse(job, plan, sync_playwright, auto_submit, on_event, headless, answers, assist_reason, unattended,
                        profile_dir, should_stop, on_record, pre_submit)
     finally:
         if profile_dir:
             shutil.rmtree(profile_dir, ignore_errors=True)
+        if key is not None:
+            with _runs_lock:
+                _live_runs.pop(key, None)
+
+
+# ------------------------------------------------------------------------------------------- hung runs and disk hygiene
+HOUSEKEEPING_EVERY_S = 3600.0
+ABANDONED_LIMIT = 8
+KEEP_SCREENSHOT_STATUSES = ("NEEDS_HUMAN", "UNCONFIRMED", "ERROR", "NO_BROWSER", "QUEUED")
+_SHOT_RX = re.compile(r"screenshot: (.+?\.png)")
+_runs_lock = threading.Lock()
+_live_runs: Dict[int, Dict[str, Any]] = {}
+_run_seq = [0]
+_hk: Dict[str, Any] = {"at": None, "store": None, "running": False}
+_wall = time.time           # bound at import: tests swap the module's `time` for a fake clock without a wall clock
+
+
+def _track_run(job, profile_dir: Optional[str], should_stop) -> int:
+    with _runs_lock:
+        _run_seq[0] += 1
+        _live_runs[_run_seq[0]] = {"job": dict(job_ref(job)), "started": _wall(), "profile_dir": profile_dir,
+                                   "should_stop": should_stop}
+        return _run_seq[0]
+
+
+def abandoned_runs() -> List[Dict[str, Any]]:
+    """Unattended browser runs still alive although they were told to stop (the apply watchdog gave up on them: a page call
+    hangs and their browser is still open): [{job (source, token, id, url, apply_url), started (epoch), profile_dir}]."""
+    with _runs_lock:
+        runs = list(_live_runs.values())
+    out = []
+    for r in runs:
+        try:
+            if r["should_stop"] is not None and r["should_stop"]():
+                out.append({k: r[k] for k in ("job", "started", "profile_dir")})
+        except Exception:
+            continue
+    return out
+
+
+def too_many_abandoned(limit: int = ABANDONED_LIMIT) -> bool:
+    """True when `limit` or more abandoned runs (abandoned_runs) are still alive: the pool should take no new work."""
+    return len(abandoned_runs()) >= int(limit)
+
+
+def screenshots_to_keep(store) -> set:
+    """File names of the screenshots of jobs whose latest application row waits for a person, was not confirmed or failed
+    (KEEP_SCREENSHOT_STATUSES): the job's own screenshot name (screenshot_path), the stored screenshot and every one its note
+    names (a folder name may hold spaces; a note cut short loses its last words, never the job's own name)."""
+    keep = set()
+    for r in store.latest_applications():
+        if r.get("status") in KEEP_SCREENSHOT_STATUSES:
+            found = [m.group(1) for m in _SHOT_RX.finditer(str(r.get("note") or ""))]
+            job = store.get_job(int(r.get("job_id") or r.get("id") or 0))
+            if job:
+                found += [str(job.get("app_screenshot") or ""), screenshot_path(job)]
+            keep.update(os.path.basename(p.replace("\\", "/")) for p in found if p)
+    return keep
+
+
+def housekeeping(store=None, now: Optional[float] = None) -> Dict[str, Any]:
+    """Remove throwaway browser profiles left behind (paths.sweep_temp_profiles; the profiles of runs still alive are kept) and,
+    with a store, old screenshots (paths.sweep_screenshots, keeping screenshots_to_keep). Never raises."""
+    out: Dict[str, Any] = {"temp_profiles": 0, "screenshots": None}
+    try:
+        with _runs_lock:
+            live = [r["profile_dir"] for r in _live_runs.values() if r["profile_dir"]]
+        out["temp_profiles"] = paths.sweep_temp_profiles(now=now, skip=live)
+        if store is not None:
+            try:
+                keep = screenshots_to_keep(store)
+            except Exception:
+                keep = None             # what to keep is unknown: delete nothing
+            if keep is not None:
+                out["screenshots"] = paths.sweep_screenshots(keep, now=now, folder=os.path.join(os.path.dirname(str(store.path)), "screenshots"))
+    except Exception:
+        pass
+    return out
+
+
+def maybe_housekeeping(store=None, now: Optional[float] = None) -> bool:
+    """Start housekeeping in a background thread unless it ran in the last HOUSEKEEPING_EVERY_S. Call it once with the store at
+    startup: unattended runs then repeat it at most hourly with that store. True when a sweep was started. Never raises."""
+    try:
+        now = _wall() if now is None else float(now)
+        with _runs_lock:
+            if store is not None:
+                _hk["store"] = weakref.ref(store)
+            if _hk["running"] or (_hk["at"] is not None and now - _hk["at"] < HOUSEKEEPING_EVERY_S):
+                return False
+            _hk["running"], _hk["at"] = True, now
+            ref = _hk["store"]
+
+        def go() -> None:
+            try:
+                housekeeping(ref() if ref is not None else None, now)
+            finally:
+                with _runs_lock:
+                    _hk["running"] = False
+
+        try:
+            threading.Thread(target=go, name="jobwatch-housekeeping", daemon=True).start()
+        except Exception:
+            with _runs_lock:
+                _hk["running"] = False
+            return False
+        return True
+    except Exception:
+        return False
 
 
 def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool, answers, assist_reason: str,
@@ -1203,21 +1688,43 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
         try:
             _check_stop(should_stop)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            watch = _Watch(lambda addr: source == "recruitee" or vendor_page_ok(source, addr, url), source)
+            watch.attach(page)
             on_event("info", f"opening {url}")
             _emit(on_record, "opened", {"url": url})
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             try:
-                page.wait_for_selector("form, input", timeout=30000)
+                page.wait_for_selector(FORM_SHOWN_SELECTOR, timeout=30000)
             except Exception:
                 pass
             page.wait_for_timeout(SETTLE_MS)
             _check_stop(should_stop)
             start_url = getattr(page, "url", "") or url
+
+            def moved(addr: str) -> Optional[Tuple[str, str]]:
+                """The page left the vendor (now, or in any navigation the watch saw). Recruitee keeps its own custom-domain
+                check below until the form is chosen."""
+                bad = watch.left or ("" if watch.ok(addr) else (addr or "a page that did not load"))
+                if not bad:
+                    return None
+                where = _hostname(bad) or bad[:80]
+                on_event("warn", f"the posting moved to the company's own site ({where}): left for you, nothing was filled")
+                return "NEEDS_HUMAN", MOVED_NOTE.format(host=where)
+
+            def guard() -> None:
+                gone = moved(str(getattr(watch.current, "url", "") or ""))
+                if gone:
+                    raise _Moved(gone)
+            gone = moved(start_url)
+            if gone:
+                return gone
             text = _body(page) or ""
             start_text_hit = bool(SUCCESS_RE.search(text))
             if ALREADY_RE.search(text):
                 return "SKIPPED", "the form says you already applied"
+            seen: Dict[str, Any] = {}           # a CAPTCHA or code step that showed while the person completes the form
             if _gate(page, text) == "challenge":
+                seen["check"] = "challenge"
                 if unattended:
                     on_event("warn", "a CAPTCHA / human-verification page is showing: left for you, nothing was filled")
                     return "NEEDS_HUMAN", CAPTCHA_PAGE_NOTE
@@ -1226,6 +1733,15 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if not _wait_gate_clear(page, on_event, should_stop):
                     return "NEEDS_HUMAN", "a CAPTCHA / human-verification page was not completed"
                 text = _body(page) or ""
+            here = str(getattr(page, "url", "") or url)
+            gone = moved(here)
+            if gone:
+                return gone
+            if source == "recruitee" and not _hostname(here).endswith(".recruitee.com") \
+                    and not _count(page, 'form[id="offer-application-form"]'):
+                on_event("warn", f"the company's own site hosts this application ({here}): left for you, nothing was clicked")
+                return "NEEDS_HUMAN", (f"missing: the company's own site hosts this application, open it yourself: {here} "
+                                       "[needs review]")
             kind = _sense(page, text)
             if kind == "none":
                 opened = _open_application(page, ctx)
@@ -1235,8 +1751,13 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                                            "and apply there yourself [needs review]")
                 if opened is not None:
                     page = opened
+                    if page is not watch.current:
+                        watch.attach(page)
                     _check_stop(should_stop)
                     start_url = getattr(page, "url", "") or url
+                    gone = moved(start_url)
+                    if gone:
+                        return gone
                     text = _body(page) or ""
                     start_text_hit = bool(SUCCESS_RE.search(text))
                     kind = _sense(page, text)
@@ -1254,12 +1775,16 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 return "ERROR", f"the application form did not load (posting closed or page changed); screenshot: {shot}"
 
             _check_stop(should_stop)
+            fill_base = str(getattr(page, "url", "") or url)
+            watch.ok = lambda addr: vendor_page_ok(source, addr, url) or vendor_page_ok(source, addr, fill_base)
+            guard()
             host = _hostname(getattr(page, "url", "") or url)
             places_to_pick = [f for f in plan.fills if (f.context or {}).get("city")]
             for f in places_to_pick:
                 f.context["remembered"] = {q: _answers.remembered_place(answers or {}, host, q) for q in location.queries(f.context)}
             results: Dict[str, str] = {}
-            failed = _fill_all(page, plan.fills, on_event, strict=auto_submit, results=results)
+            failed = _fill_all(page, plan.fills, on_event, strict=auto_submit, results=results, guard=guard)
+            guard()
             for f in places_to_pick:
                 for q, option in (f.context.get("chosen") or {}).items():
                     try:
@@ -1268,9 +1793,10 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                         pass
             _check_stop(should_stop)
             if source in REQUIRED_SCAN_SOURCES:
-                failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event)
+                failed += _fill_required_checkboxes(page, plan.fills, answers or {}, on_event, guard)
                 failed += _empty_required(page, plan.fills)
                 _check_stop(should_stop)
+                guard()
             page.screenshot(path=shot, full_page=True)
             on_event("info", f"filled {len(plan.fills) - len(failed)}/{len(plan.fills)} fields; screenshot: {shot}")
             _emit(on_record, "answers", record.fill_rows(plan.fills, results)
@@ -1284,10 +1810,11 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 on_event("alert", f"{len(failed)} field(s) need you. Fix them in the browser window and click Submit. ({msg})")
                 if headless:
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
+                watch.arm(getattr(page, "url", "") or url)
                 outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                           should_stop=should_stop)
+                                           should_stop=should_stop, seen=seen, watch=watch)
                 if outcome == "success":
-                    _confirmed(page, on_record)
+                    _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -1309,14 +1836,15 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 sent: List[str] = []
                 armed = [False]
 
-                def watch(request) -> None:
+                def on_request(request) -> None:
                     if armed[0] and _form_post(request, url_before):
                         sent.append(str(request.method))
                 url_before = getattr(page, "url", "") or ""
-                _listen(page, watch, True)
+                _listen(page, on_request, True)
                 try:
                     before = _body(page) or ""
                     _check_stop(should_stop)
+                    guard()
                     if not _emit(on_record, "submitting", {"url": getattr(page, "url", "") or ""}):
                         on_event("warn", "the application log could not be written before Submit: left for you, not submitted")
                         return "NEEDS_HUMAN", ("missing: the application log could not be written before Submit, so Submit was "
@@ -1340,7 +1868,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                                      "not submitted")
                     return "NEEDS_HUMAN", SUBMIT_NOT_CLICKED_NOTE
                 finally:
-                    _listen(page, watch, False)
+                    _listen(page, on_request, False)
                 try:
                     outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
                                                stop_on_gate=unattended, should_stop=should_stop, start_text=before)
@@ -1380,12 +1908,15 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 on_event("alert", f"READY: the form is filled. Review it in the browser window and click Submit.{why}")
             if no_wait:
                 return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
+            watch.arm(getattr(page, "url", "") or url)
             outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                       should_stop=should_stop)
+                                       should_stop=should_stop, seen=seen, watch=watch)
             if outcome == "success":
-                _confirmed(page, on_record)
+                _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return "SUBMITTED", "submitted by you"
             return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
+        except _Moved as gone:
+            return gone.args[0]
         except _Stopped:
             on_event("warn", STOPPED_NOTE)
             return "ERROR", STOPPED_NOTE

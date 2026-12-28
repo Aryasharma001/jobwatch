@@ -54,8 +54,11 @@ LEAD_BOARDS_KEY = "lead_boards"              # settings: boards that only hold j
 # strict_captcha: 1 = never auto-submit a form that embeds ANY CAPTCHA, even an invisible one (0: only a visible challenge blocks).
 # apply_hours_start / apply_hours_end: whole hours (this computer's local time) between which jobwatch applies on its own; equal = all
 # day, start > end crosses midnight. apply_days: the weekdays it applies on, a bitmask (bit 0 Monday ... bit 6 Sunday), 127 = every day.
+# rehearsal: 1 = practice mode, Auto mode reads, plans, opens and fills every form and never clicks Submit (see practice_on).
+# trust_seen_vendors: 1 = a vendor whose confirmation you completed by hand may apply by itself (apply/learned.py, PROMOTABLE only).
 PACING_DEFAULTS = {"company_cooldown_days": 7, "apply_gap_min": 5, "apply_gap_max": 15, "apply_workers": 10, "apply_headless": 1,
-                   "strict_captcha": 0, "apply_job_timeout_s": 300, "apply_hours_start": 0, "apply_hours_end": 0, "apply_days": 127}
+                   "strict_captcha": 0, "apply_job_timeout_s": 300, "apply_hours_start": 0, "apply_hours_end": 0, "apply_days": 127,
+                   "rehearsal": 0, "trust_seen_vendors": 0}
 PACING_MIGRATION_KEY = "pacing_defaults_v2"   # settings: the old defaults (3 at a time, 20-60 s gap) were moved to the new ones
 ORPHAN_GRACE_S = 15 * 60          # a QUEUED row nothing works on is released as ERROR once it is this old (0 at startup)
 RECOVER_ORPHANS = True            # the command-line one-shot run turns this off: another process may own the queued rows
@@ -102,14 +105,38 @@ def profile_exists() -> bool:
     return paths.profile_path().exists()
 
 
-def load_profile() -> Profile:
+PROFILE_UNREADABLE_TEXT = ("Could not read your profile file (profile.json), so jobwatch uses no saved settings and applies to nothing "
+                           "by itself until it can be read")
+_profile_problem = {"error": "", "told": ""}
+
+
+def load_profile(strict: bool = False) -> Profile:
+    """The saved profile. A file that exists but cannot be read (tried 3 times: on Windows a reader can meet the file while it is
+    being replaced) or holds no settings object: `strict` raises that error; otherwise the defaults come back, which
+    is the same as no profile (applying is off), and apply_tick logs PROFILE_UNREADABLE_TEXT once."""
     p = Profile()
-    try:
-        data = json.loads(paths.profile_path().read_text(encoding="utf-8"))
-    except Exception:
+    data, error = None, None
+    for attempt in range(3):
+        try:
+            data = json.loads(paths.profile_path().read_text(encoding="utf-8"))
+            error = None if isinstance(data, dict) else ValueError("the profile is not a settings object")
+            break
+        except FileNotFoundError as e:
+            error = e
+            break
+        except Exception as e:
+            error = e
+            if not isinstance(e, OSError):
+                break
+            if attempt < 2:
+                time.sleep(0.05)
+    if error is not None:
+        if not isinstance(error, FileNotFoundError):
+            _profile_problem["error"] = type(error).__name__
+        if strict:
+            raise error
         return p
-    if not isinstance(data, dict):
-        return p
+    _profile_problem["error"] = ""
     for k, v in data.items():
         f = _PROFILE_FIELDS.get(k)
         if f is None:
@@ -403,17 +430,30 @@ def _preflight(api, job, plan=None) -> tuple:
 _PARKED_VERDICT_RE = re.compile(r"^\d+ required question\(s\) need you\b")   # apply.runner.preflight: questions, no visible checkbox
 
 
+def _site_verdict(row: dict) -> bool:
+    """The stored verdict of a vendor that can learn its confirmation (apply.learned.PROMOTABLE) came from the site alone: "auto",
+    or "assist" with the vendor's own assist-only reason. It changes when the vendor is promoted or dropped back."""
+    from .apply import learned, runner
+    src = str(row.get("source") or "")
+    if src not in learned.PROMOTABLE:
+        return False
+    return row.get("apply_verdict") == "auto" or (row.get("apply_verdict") == "assist"
+                                                  and str(row.get("apply_reason") or "") == runner.ASSIST_ONLY_SOURCES.get(src))
+
+
 def fresh_verdict(store, row: dict) -> dict:
     """A job parked for questions keeps the "assist" verdict its plan had then ("N required question(s) need you ..."), also once
     they are answered. That verdict is worked out again without a plan (pure, no network), so the job is judged by its site as
-    it is now; every other verdict stays (a visible CAPTCHA checkbox, an assist-only or alert site). Updates `row` and the
-    store; returns `row`. Never raises."""
+    it is now; so is the site-only verdict of a vendor that learns its confirmation (_site_verdict: promoted or dropped back
+    since). Every other verdict stays (a visible CAPTCHA checkbox, an assist-only or alert site). Updates `row` and the store;
+    returns `row`. Never raises."""
     try:
-        if row.get("apply_verdict") != "assist" or not _PARKED_VERDICT_RE.match(str(row.get("apply_reason") or "")):
+        parked = row.get("apply_verdict") == "assist" and _PARKED_VERDICT_RE.match(str(row.get("apply_reason") or ""))
+        if not parked and not _site_verdict(row):
             return row
         jid = int(row["id"])
         v, why = _preflight(apply_api(), store.get_job(jid) or row)
-        if v and (v, why) != ("assist", str(row.get("apply_reason") or "")):
+        if v and (v, why) != (row.get("apply_verdict"), str(row.get("apply_reason") or "")):
             store.set_verdict(jid, v, why)
             row["apply_verdict"], row["apply_reason"] = v, why
     except Exception:
@@ -580,9 +620,14 @@ class _Pacer:
         except Exception:
             self.suppressed = set()
         self.cooling: set = set()
+        practice = practice_ids(store) if applied_besides is None else set()   # a practice fill cools nothing, is no duplicate
         if self.days > 0:
             since = datetime.fromtimestamp(time.time() - self.days * 86400).isoformat(timespec="seconds")
-            if applied_besides is None:
+            if applied_besides is None and practice:
+                self.cooling = {str(r["company"]).lower() for r in store.latest_applications()
+                                if r.get("status") in _ACTIVE_STATUSES and r.get("time", "") >= since and r.get("company")
+                                and int(r["job_id"]) not in practice}
+            elif applied_besides is None:
                 self.cooling = set(store.recent_application_companies(since))
             else:
                 self.cooling = {str(r["company"]).lower() for r in store.latest_applications()
@@ -590,7 +635,8 @@ class _Pacer:
                                 and int(r["job_id"]) != int(applied_besides)}
         self.seen: dict = {}              # identity -> ids of jobs with that identity (a retried job is not its own duplicate)
         for r in store.applied_job_identities():
-            self.seen.setdefault(_identity(r), set()).add(r.get("id"))
+            if r.get("id") not in practice:
+                self.seen.setdefault(_identity(r), set()).add(r.get("id"))
 
     def company_why_not(self, row: dict) -> str:
         """"suppressed" (you are not interested in the company), "cooldown" or ""."""
@@ -615,6 +661,9 @@ class _Pacer:
         if self.days > 0 and row.get("company"):
             self.cooling.add(str(row["company"]).lower())
         self.seen.setdefault(_identity(row), set()).add(row.get("id"))
+
+
+_ACTIVE_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "SUBMITTED", "UNCONFIRMED")    # as Store.recent_application_companies
 
 
 def daily_cap(store=None) -> int:
@@ -642,26 +691,76 @@ def cap_statuses(profile: Optional[Profile] = None) -> tuple:
         return FILLED_OR_SENT
 
 
+CAP_NIGHT_TEXT = ("Daily limit reached: {done} of {cap} applications since {since:%H:%M}. jobwatch carries on at {at:%H:%M}, or raise "
+                  "Applications per day in your profile.")
+CAP_CHECK_FAILED = "Could not check the daily limit, so applications are left for later."
+WINDOW_CHECK_FAILED = "Could not check the applying hours, so applications are left for later."
+_failing: set = set()        # safety checks that could not run (and were logged once) since they last worked
+
+
+def _check_failed(store, key: str, text: str) -> None:
+    """A safety check of Auto mode could not run: logged once until it works again (_check_ok)."""
+    if key in _failing:
+        return
+    _failing.add(key)
+    try:
+        store.log_event("warn", text)
+    except Exception:
+        pass
+
+
+def _check_ok(key: str) -> None:
+    _failing.discard(key)
+
+
+def cap_day_start(store, when=None) -> Optional[datetime]:
+    """When the applying hours cross midnight (apply_hours_start > apply_hours_end) the daily cap counts per night: the cap day
+    starts at the start hour, so 22:00 to 07:00 is one cap day. -> the start of the cap day `when` (default clock()) is in, None
+    for the calendar day (every other window, and the default all-day one)."""
+    p = _pacing(store)
+    start, end = p["apply_hours_start"], p["apply_hours_end"]
+    if start <= end:
+        return None
+    now = _local(when)
+    begin = now.replace(hour=start, minute=0, second=0, microsecond=0)
+    return begin if now >= begin else begin - timedelta(days=1)
+
+
 def applied_today(store, profile: Optional[Profile] = None) -> int:
-    """Today's applications as the daily cap counts them (cap_statuses). The one count behind the cap and "Applied today"."""
-    return int(store.applications_today(cap_statuses(profile)))
+    """This cap day's applications as the daily cap counts them (counts.cap_count: cap_statuses, practice fills never; the cap
+    day is cap_day_start's, else today). The one count behind the cap and "Applied today"."""
+    from . import counts
+    return counts.cap_count(store, profile)
 
 
 def cap_reason(store) -> str:
-    """CAP_TEXT with today's numbers. Never raises."""
+    """CAP_TEXT (CAP_NIGHT_TEXT for a cap day that starts at night) with this cap day's numbers, CAP_CHECK_FAILED while the
+    check cannot run. Never raises."""
     try:
+        if "daily_cap" in _failing:
+            return CAP_CHECK_FAILED
+        since = cap_day_start(store)
+        if since is not None:
+            return CAP_NIGHT_TEXT.format(done=applied_today(store), cap=daily_cap(store), since=since,
+                                         at=since + timedelta(days=1))
         return CAP_TEXT.format(done=applied_today(store), cap=daily_cap(store))
     except Exception:
-        return "Daily limit reached. jobwatch carries on at midnight, or raise Applications per day in your profile."
+        return CAP_CHECK_FAILED
 
 
 def daily_cap_reached(store, running: int = 0) -> bool:
-    """True when today's applications (applied_today) plus the `running` ones already counted on this cap reach the daily cap.
-    Never raises, and never takes a lock of the apply queue (the queue calls it while holding its own)."""
+    """True when this cap day's applications (applied_today) plus the `running` ones already counted on this cap reach the daily
+    cap. A check that cannot run (the profile file cannot be read, the store fails) counts as reached: nothing starts, and that
+    is logged once (CAP_CHECK_FAILED). Never raises, and never takes a lock of the apply queue (the queue calls it while holding
+    its own)."""
     try:
-        return applied_today(store) + max(0, int(running)) >= daily_cap(store)
+        profile = load_profile(strict=True) if profile_exists() else Profile()
+        reached = applied_today(store, profile) + max(0, int(running)) >= int(profile.max_apply_per_day)
     except Exception:
-        return False
+        _check_failed(store, "daily_cap", CAP_CHECK_FAILED)
+        return True
+    _check_ok("daily_cap")
+    return reached
 
 
 def _room(store, profile: Profile, planned: int = 0) -> int:
@@ -928,15 +1027,20 @@ def _ext_load(store) -> int:
 def ext_route(store, row: dict, queued: bool = False) -> str:
     """Where an automatic job goes: "ext" (the paired, recently heard extension takes it), "silent" (paired and routing is on, but
     the extension has not been heard from for EXT_SILENT_S, or it says it is paused or stuck waiting for site access) or "" (the
-    server's own browser: not paired, routing off, a site the extension may not take, or, while this computer has a browser, one it
-    recently parked a job for because it has no access there yet; without a browser such a job still goes to the extension, which
-    sets it aside and runs it again after the Allow click). `queued`: the job already waits in the extension's queue, so the
-    start-up grace of a paired extension still holds it there (it may be filling it right now). Never raises."""
+    server's own browser: not paired, routing off, a site the extension may not take; while this computer has a browser, in Auto
+    mode every job on a site jobwatch's own browsers can fill (pool_can_apply: they run up to apply_workers at once, the
+    extension one at a time), and in every mode a job on a site the extension recently parked a job for because it has no access
+    there yet; without a browser such a job still goes to the extension, which sets it aside and runs it again after the Allow
+    click). `queued`: the job already waits in the extension's queue, so the start-up grace of a paired extension still holds it
+    there (it may be filling it right now). Never raises."""
     try:
         if not _ext_health.paired(store) or not _ext_health.routing_on(store):
             return ""
         job = store.get_job(int(row["id"]))
         if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
+            return ""
+        if not browser_missing() and pool_can_apply(job) and not (queued and _ext_grace(store)) \
+                and auto_mode(load_profile() if profile_exists() else Profile()) == "auto":
             return ""
         if _ext_no_access(store, job) and not browser_missing():
             return ""
@@ -946,6 +1050,23 @@ def ext_route(store, row: dict, queued: bool = False) -> str:
         return "ext"
     except Exception:
         return ""
+
+
+def _ext_grace(store) -> bool:
+    """jobwatch started less than ext.health.GRACE_S ago: a job waiting in the extension's queue may be in its hands."""
+    try:
+        return clock() < float(store.get_setting(_ext_health.GRACE_KEY))
+    except (TypeError, ValueError):
+        return False
+
+
+def pool_can_apply(job: dict) -> bool:
+    """jobwatch's own browser can fill this job's form (the runner's preflight does not call its site alert-only). Pure; never
+    raises (True when the preflight is unavailable)."""
+    try:
+        return _preflight(apply_api(), job)[0] != "alert"
+    except Exception:
+        return True
 
 
 def _ext_heard(store, now: float) -> bool:
@@ -1066,16 +1187,60 @@ def apply_tick(store) -> None:
     """The scheduler's minute tick: first the apply queue gets workers again if jobs wait and none is left to take them
     (APPLY.heal); then, while applying is on and today's cap is not used up, ask for a queueing pass, so a lane that ran dry (a
     retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass already
-    running makes the second step a no-op. Never raises."""
+    running makes the second step a no-op. Also writes PROFILE_UNREADABLE_TEXT to the event log once when the profile file
+    cannot be read, keeps OS alerts quiet inside the applying hours (update_quiet) and watches for a stalled Auto mode
+    (_watch_stall), and reads the learned confirmations again (learned_refresh). Never raises."""
     try:
         APPLY.heal()
+        learned_refresh(store)
         profile = load_profile() if profile_exists() else Profile()
-        if auto_mode(profile) == "off" or _kick_lock.locked() or daily_cap_reached(store):
+        problem = _profile_problem["error"]
+        if problem and problem != _profile_problem["told"]:
+            store.log_event("warn", f"{PROFILE_UNREADABLE_TEXT} ({problem}).")
+        _profile_problem["told"] = problem
+        update_quiet(store, profile)
+        if auto_mode(profile) == "off" or daily_cap_reached(store):
+            _stall["since"] = None
+            return
+        if _kick_lock.locked():
             return
         unpark_answered(store)
         kick_auto_apply(store, profile, reason="periodic check", wait=0)
+        _watch_stall(store, profile)
     except Exception:
         pass
+
+
+STALL_S = 10 * 60
+STALL_TEXT = "Applying looks stalled: "
+STALL_WAITS = ("window", "breaker", "cooldown", "retry", "none")    # LAST_KICK_KEY waits that are no stall
+_stall: dict = {"since": None, "told": False}
+
+
+def _watch_stall(store, profile: Profile) -> None:
+    """Auto mode with the applying hours open and the daily limit not reached: when jobs are ready (count_apply_candidates) but
+    nothing has waited or run in jobwatch's lanes, nor in a browser extension that answers, for STALL_S, log one event
+    (STALL_TEXT and queue_blockers' sentence). Not when the last queueing pass said why it waits (a breaker, a company cooldown,
+    the applying hours, retries later, nothing to apply to: STALL_WAITS). Logged again only after something ran."""
+    now = clock()
+    if APPLY.pending() or (_ext_load(store) and _ext_health.alive(store, now)):
+        _stall.update(since=None, told=False)
+        return
+    last = store.get_setting(LAST_KICK_KEY)
+    waits = isinstance(last, dict) and last.get("wait") in STALL_WAITS
+    if auto_mode(profile) != "auto" or waits or APPLY.paused_vendors() or not apply_window_open(store) \
+            or not store.count_apply_candidates(_applyable_sources(), **_scope_args(profile)):
+        _stall["since"] = None
+        return
+    if _stall["since"] is None:
+        _stall["since"] = now
+        return
+    if now - _stall["since"] < STALL_S or _stall["told"]:
+        return
+    _stall["told"] = True
+    why = queue_blockers(store, profile)
+    text = str((why or {}).get("text") or "nothing says why; jobwatch keeps trying every minute.")
+    store.log_event("warn", STALL_TEXT + text)
 
 
 def migrate_pacing(store) -> bool:
@@ -1979,22 +2144,24 @@ def _scope_args(profile: Profile) -> dict:
 
 
 def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) -> dict:
-    def out(n: int, msg: str) -> dict:
+    def out(n: int, msg: str, wait: str = "") -> dict:
         try:
-            store.set_setting(LAST_KICK_KEY, {"reason": msg, "queued": n, "time": datetime.now().isoformat(timespec="seconds")})
+            store.set_setting(LAST_KICK_KEY, {"reason": msg, "queued": n, "time": datetime.now().isoformat(timespec="seconds"),
+                                              "wait": wait})
         except Exception:
             pass
         return {"queued": n, "reason": msg, "started": True}
 
     with _kick_lock:
         try:
+            learned_refresh(store)
             if RECOVER_ORPHANS:
                 recover_interrupted(store, ORPHAN_GRACE_S)
                 _reroute_ext(store, mode)
             if int(profile.max_apply_per_day) <= 0:
                 return out(0, "Daily limit reached (0 per day). Raise it in your profile to start applying.")
             if mode == "auto" and not apply_window_open(store):
-                return out(0, apply_window_text(store))
+                return out(0, apply_window_text(store), "window")
             needs_now = _needs_count(store)
             if needs_now >= NEEDS_QUEUE_CAP and mode != "auto":
                 return out(0, f"Needs you is full ({needs_now} of {NEEDS_QUEUE_CAP}). Nothing more is queued until you clear some.")
@@ -2017,7 +2184,8 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                                                           max_attempts=APPLY_RETRIES + 1, **_scope_args(profile))
                         if r["id"] not in seen and r["id"] not in back]
                 seen.update(r["id"] for r in rows)
-                rows = [r for r in rows if not excluded_word(profile, r.get("title"))]
+                rows = [r for r in rows if not excluded_word(profile, r.get("title"))
+                        and not (r.get("app_status") and submit_clicked(store, r["id"]))]    # a retry never follows a Submit click
                 for row in rows:
                     if not row.get("apply_verdict"):           # stored before verdicts existed, re-scored, or not strong/stretch
                         api = api or apply_api()
@@ -2062,10 +2230,10 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                                   f"({needs_now} of {NEEDS_QUEUE_CAP}). Jobs that need nobody are still queued.")
                 if waiting_site:
                     return out(0, f"{waiting_site} job(s) wait because applications to their site keep failing and are paused. "
-                                  "Jobs on other sites are queued as usual.")
+                                  "Jobs on other sites are queued as usual.", "breaker")
                 if skipped:
                     return out(0, f"Nothing to queue right now: {skipped} job(s) wait for a company cooldown, were "
-                                  "already applied to on another board, or must be applied to on the site itself.")
+                                  "already applied to on another board, or must be applied to on the site itself.", "cooldown")
                 try:
                     later = store.apply_candidates(_applyable_sources(), CANDIDATE_WINDOW,
                                                    retry_before=datetime.now().isoformat(timespec="seconds"),
@@ -2075,8 +2243,8 @@ def _kick(store, profile: Profile, mode: str, limit: Optional[int], why: str) ->
                     retrying = 0
                 if retrying > 0:
                     return out(0, f"{retrying} job(s) that stopped earlier will be tried again within "
-                                  f"{RETRY_BACKOFF_S // 60} minutes.")
-                return out(0, "No new jobs that can be applied to automatically yet.")
+                                  f"{RETRY_BACKOFF_S // 60} minutes.", "retry")
+                return out(0, "No new jobs that can be applied to automatically yet.", "none")
             store.set_setting("initial_apply_started", True)
             how = ("applying in the background and submitting only when every answer is known (never on a CAPTCHA)"
                    if mode == "auto" else "filling each form for you to check and submit")
@@ -2107,21 +2275,40 @@ def recover_interrupted(store, older_than_s: float = 0.0) -> List[int]:
         return []
 
 
+CLICKED_STATUSES = ("SUBMITTED", "UNCONFIRMED")
+
+
+def submit_clicked(store, job_id: int) -> bool:
+    """True when the job's history holds a row written at or after a Submit click (SUBMITTED, or UNCONFIRMED such as the mark
+    written right before the click), even when a later row (NEEDS_HUMAN after the click, an ERROR from the watchdog) replaced it.
+    Such a job is never queued again by a retry or from Needs you unless you choose to apply again (requeue_answered
+    apply_again). On a read error True, so it is not run again."""
+    try:
+        return any(r.get("status") in CLICKED_STATUSES for r in store.application_history(int(job_id), 1000))
+    except Exception:
+        return True
+
+
 PLAYWRIGHT_MISSING = "Playwright is not installed"
 
 
 def _released(store, profile: Profile, mode: str) -> List[dict]:
     """Jobs set aside only because nothing could run them (no browser for jobwatch and no extension that takes them, the
-    extension silent or paused, Playwright missing) or answered on Needs you and waiting for room: back among the queueing
-    candidates once something on this computer can run them. The same eligibility as apply_candidates, except that a job you
+    extension silent or paused, Playwright missing), answered on Needs you and waiting for room, or filled for practice
+    (is_practice) while practice mode is off now: back among the queueing candidates once something on this computer can run
+    them. The same eligibility as apply_candidates, except that a job you
     answered (ANSWERED_NOTE) stays eligible past the posting-age limit: _kick sends it as yours (origin "answered"). Never raises."""
     notes = {NO_RUNNER_NOTE, NO_RUNNER_PAGE_NOTE, ANSWERED_NOTE, EXT_SILENT_NOTE, EXT_PAUSED_NOTE, EXT_ACCESS_NOTE}
     out: List[dict] = []
     try:
         srcs, missing = set(_applyable_sources()), browser_missing()
+        practiced = bool(store.get_setting(PRACTICE_ROWS_KEY, False)) and not practice_on(store)
+        left = 0
         for r in store.latest_applications():
             st, note = r.get("status"), str(r.get("note") or "")
-            if not ((st == "NEEDS_HUMAN" and note in notes) or (st == "NO_BROWSER" and note.startswith(PLAYWRIGHT_MISSING))):
+            if practiced and is_practice(r):
+                left += 1
+            elif not ((st == "NEEDS_HUMAN" and note in notes) or (st == "NO_BROWSER" and note.startswith(PLAYWRIGHT_MISSING))):
                 continue
             r = fresh_verdict(store, dict(r, id=int(r["job_id"])))
             if r.get("state") not in ("dismissed", "applied_manually") and _skip_if_blocked(store, r, profile):
@@ -2134,6 +2321,8 @@ def _released(store, profile: Profile, mode: str) -> List[dict]:
             if missing and ext_route(store, r) != "ext":
                 continue
             out.append(r)
+        if practiced and not left:
+            store.set_setting(PRACTICE_ROWS_KEY, False)
     except Exception:
         return out
     return out
@@ -2175,7 +2364,7 @@ def _skip_if_blocked(store, row: dict, profile: Profile) -> bool:
     return True
 
 
-def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
+def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> dict:
     """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
     takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
     re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
@@ -2192,8 +2381,11 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
     the per-job form sends it (the extension, marked fill only in ext.queue so its plan never allows Submit, else the assist
     lane; never submitted unattended), and with no room stays in Needs you ("kept"). A job whose title holds a word the profile
     now excludes, or whose company you are not interested in any more, is not sent in any of these ways: it ends SKIPPED with
-    the reason ("skipped"; guards.answered_block). -> {"queued", "waiting", "kept", "skipped"}: job id lists. Never raises."""
+    the reason ("skipped"; guards.answered_block). A job whose Submit was already clicked once (submit_clicked) stays ("kept")
+    unless its id is in `apply_again` (you chose to apply again). -> {"queued", "waiting", "kept", "skipped"}: job id lists.
+    Never raises."""
     out: dict = {"queued": [], "waiting": [], "kept": [], "skipped": []}
+    again_ok = {int(j) for j in apply_again or ()}
     try:
         profile = load_profile() if profile_exists() else Profile()
     except Exception:
@@ -2214,7 +2406,8 @@ def requeue_answered(store, jobs, lock_timeout: float = 10) -> dict:
                     fresh_verdict(store, row)
                 if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
                         or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
-                        or seen.get(_identity(row), set()) - {int(jid)} - unsent:
+                        or seen.get(_identity(row), set()) - {int(jid)} - unsent \
+                        or (int(jid) not in again_ok and submit_clicked(store, int(jid))):
                     out["kept"].append(jid)
                     continue
                 if _skip_if_blocked(store, row, profile):
@@ -2442,8 +2635,11 @@ def queue_blockers(store, profile: Optional[Profile] = None) -> Optional[dict]:
         cap = int(profile.max_apply_per_day)
         done = applied_today(store, profile)
         if done >= cap:
-            at = _midnight()
-            return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"), "text": CAP_TEXT.format(done=done, cap=cap)}
+            since = cap_day_start(store)
+            at = _midnight() if since is None else since + timedelta(days=1)
+            text = CAP_TEXT.format(done=done, cap=cap) if since is None else CAP_NIGHT_TEXT.format(done=done, cap=cap, since=since,
+                                                                                                   at=at)
+            return {"code": "daily_cap", "resume_at": at.isoformat(timespec="seconds"), "text": text}
         needs = _needs_count(store)
         if needs >= NEEDS_QUEUE_CAP and auto_mode(profile) != "auto":
             return {"code": "needs_full", "text": f"Needs you is full ({needs} of {NEEDS_QUEUE_CAP}). Nothing more is queued "
@@ -2637,14 +2833,16 @@ def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
 _PACING_LIMITS = {"company_cooldown_days": (0, 60), "apply_gap_min": (0, 600), "apply_gap_max": (0, 600),
                   "max_apply_per_day": (0, MAX_APPLY_PER_DAY), "apply_workers": (1, APPLY_MAX_WORKERS), "apply_headless": (0, 1), "strict_captcha": (0, 1),
                   "apply_job_timeout_s": tuple(JOB_TIMEOUT_LIMITS), "apply_hours_start": (0, 23), "apply_hours_end": (0, 23),
-                  "apply_days": (1, 127)}
+                  "apply_days": (1, 127), "rehearsal": (0, 1), "trust_seen_vendors": (0, 1)}
+PACING_LIMITS = _PACING_LIMITS
 _PACING_CLAMPED = ("apply_job_timeout_s",)
-_PACING_SWITCHES = ("apply_headless", "strict_captcha")        # 0/1; also accept booleans and on/off, true/false, yes/no
+_PACING_SWITCHES = ("apply_headless", "strict_captcha", "rehearsal", "trust_seen_vendors")   # 0/1; also booleans, on/off, true/false, yes/no
 _PACING_LABELS = {"company_cooldown_days": "Company cooldown (days)", "apply_gap_min": "Shortest gap (seconds)",
                   "apply_gap_max": "Longest gap (seconds)", "max_apply_per_day": "Applications per day",
                   "apply_workers": "Applications at the same time", "apply_headless": "Background browser (headless)",
                   "strict_captcha": "Strict CAPTCHA rule", "apply_job_timeout_s": "Longest time for one application (seconds)",
-                  "apply_hours_start": "Applying hours start", "apply_hours_end": "Applying hours end", "apply_days": "Applying days"}
+                  "apply_hours_start": "Applying hours start", "apply_hours_end": "Applying hours end", "apply_days": "Applying days",
+                  "rehearsal": "Practice mode", "trust_seen_vendors": "Trust the sites you completed by hand"}
 
 
 def _pacing(store) -> dict:
@@ -2667,12 +2865,34 @@ def get_pacing(store, profile: Optional[Profile] = None) -> dict:
     time in Auto mode), "apply_headless" (0/1: those run in a headless browser), "strict_captcha" (0/1: 1 = never auto-submit a
     form that embeds any CAPTCHA, even an invisible one; 0 = only a CAPTCHA that shows a challenge blocks), "apply_job_timeout_s"
     (30-3600: one application running longer is stopped), "apply_hours_start" and "apply_hours_end" (0-23: the hours jobwatch applies
-    on its own, equal = all day), "apply_days" (1-127: the weekdays, bit 0 Monday ... bit 6 Sunday), "max_apply_per_day"}."""
+    on its own, equal = all day), "apply_days" (1-127: the weekdays, bit 0 Monday ... bit 6 Sunday), "rehearsal" (0/1: practice
+    mode, see practice_on), "trust_seen_vendors" (0/1: see seen_vendors), "max_apply_per_day"}."""
     d = _pacing(store)
     if profile is None:
         profile = load_profile() if profile_exists() else Profile()
     d["max_apply_per_day"] = int(profile.max_apply_per_day)
     return d
+
+
+def limits_summary(store, profile: Optional[Profile] = None) -> dict:
+    """The Settings "Limits" box as data, from the values in force now: {"lines": [{"label", "text", "href"}], "now": str}. One
+    plain sentence per limit (applications per day, per company, applying hours, at the same time, per application site, posting
+    age) built by the code the Settings page uses (web.routes.settings.limits_vm, web.views._limits.lines and now_line), plus a
+    "Practice mode" line while practice mode is on. Never raises ({"lines": [], "now": ""})."""
+    try:
+        if profile is None:
+            profile = load_profile() if profile_exists() else Profile()
+        from .web.routes.settings import limits_vm
+        from .web.views import _limits
+        vm = limits_vm(store, profile, get_pacing(store, profile))
+        if vm is None:
+            return {"lines": [], "now": ""}
+        lines = [{"label": label, "text": text, "href": href} for label, text, href in _limits.lines(vm)]
+        if practice_on(store):
+            lines.append({"label": "Practice mode", "text": PRACTICE_TEXT, "href": _limits.PACING})
+        return {"lines": lines, "now": _limits.now_line(vm)}
+    except Exception:
+        return {"lines": [], "now": ""}
 
 
 def _switch(v):
@@ -2684,16 +2904,18 @@ def _switch(v):
 
 def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_gap_min=None, apply_gap_max=None,
                 max_apply_per_day=None, apply_workers=None, apply_headless=None, strict_captcha=None,
-                apply_job_timeout_s=None, apply_hours_start=None, apply_hours_end=None, apply_days=None) -> dict:
-    """Validate (0..60 days, 0..600 s, min <= max, 0..10000 per day, 1..10 workers, 0/1 switches, applying hours 0..23, applying
-    days 1..127 (a weekday bitmask); apply_job_timeout_s is clamped to 30..3600 s) and persist; None (or blank)
+                apply_job_timeout_s=None, apply_hours_start=None, apply_hours_end=None, apply_days=None, rehearsal=None,
+                trust_seen_vendors=None) -> dict:
+    """Validate (0..60 days, 0..600 s, min <= max, 0..10000 per day, 1..10 workers, 0/1 switches (rehearsal too), applying hours
+    0..23, applying days 1..127 (a weekday bitmask); apply_job_timeout_s is clamped to 30..3600 s) and persist; None (or blank)
     keeps a value, so callers that only send the older keys keep working. Raises ValueError with a plain sentence (nothing is
     saved) when a value is invalid. Returns the new get_pacing() dict."""
     cur = get_pacing(store, profile)
     given = {"company_cooldown_days": company_cooldown_days, "apply_gap_min": apply_gap_min, "apply_gap_max": apply_gap_max,
              "max_apply_per_day": max_apply_per_day, "apply_workers": apply_workers, "apply_headless": apply_headless,
              "strict_captcha": strict_captcha, "apply_job_timeout_s": apply_job_timeout_s, "apply_hours_start": apply_hours_start,
-             "apply_hours_end": apply_hours_end, "apply_days": apply_days}
+             "apply_hours_end": apply_hours_end, "apply_days": apply_days, "rehearsal": rehearsal,
+             "trust_seen_vendors": trust_seen_vendors}
     new = dict(cur)
     for k, v in given.items():
         if v is None or (isinstance(v, str) and not v.strip()):
@@ -2732,6 +2954,17 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
             update_profile(lambda disk: setattr(disk, "max_apply_per_day", new["max_apply_per_day"]))
     _coverage_cache.clear()
     APPLY.poke()
+    if new["rehearsal"] != cur["rehearsal"]:
+        try:
+            store.log_event("info", PRACTICE_ON_TEXT if new["rehearsal"] else PRACTICE_OFF_TEXT)
+        except Exception:
+            pass
+    if new["trust_seen_vendors"] != cur["trust_seen_vendors"]:
+        learned_refresh(store)
+        try:
+            store.log_event("info", trust_text(bool(new["trust_seen_vendors"])))
+        except Exception:
+            pass
     try:
         store.log_event("info", "pacing saved: cooldown {company_cooldown_days} day(s), gap {apply_gap_min}-{apply_gap_max} s, "
                                 "{max_apply_per_day} per day, {apply_workers} at a time, headless {apply_headless}, "
@@ -2740,6 +2973,139 @@ def save_pacing(store, profile: Profile, *, company_cooldown_days=None, apply_ga
     except Exception:
         pass
     return get_pacing(store, profile)
+
+
+# ------------------------------------------------------------------------------------------------------- practice mode
+PRACTICE_NOTE = "Practice run: filled, nothing was sent"
+PRACTICE_TEXT = "Practice is on: Auto mode reads, opens and fills every form and sends nothing."
+PRACTICE_ON_TEXT = "Practice mode on: Auto mode reads, opens and fills every form and never clicks Submit."
+PRACTICE_OFF_TEXT = ("Practice mode off: Auto mode submits again, and the jobs filled for practice can be applied to for real.")
+PRACTICE_ROWS_KEY = "practice_rows"       # settings: a practice row may still be the latest row of a job
+
+
+def practice_on(store) -> bool:
+    """Practice mode (setting rehearsal = 1): the unattended pool reads, plans, opens and fills every form with auto_submit off, so
+    each form it would have sent ends FILLED with PRACTICE_NOTE and Submit is never clicked; the extension's plan never allows
+    Submit for a job jobwatch routed and the LinkedIn lane holds jobs of Auto mode. A store that cannot be read, or a stored
+    value that is not off (0, false, off, no), counts as on (nothing is sent). Never raises."""
+    try:
+        v = store.get_setting("rehearsal", 0)
+    except Exception:
+        return True
+    try:
+        return int(_switch(v)) != 0
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
+def practice_written(store) -> None:
+    """A practice row was written: _Pacer and _released look for practice rows from now on. Never raises."""
+    try:
+        store.set_setting(PRACTICE_ROWS_KEY, True)
+    except Exception:
+        pass
+
+
+def is_practice(row: dict) -> bool:
+    """The row (latest application status and note) is a form filled in practice mode."""
+    return row.get("status", row.get("app_status")) == "FILLED" and \
+        str(row.get("note", row.get("app_note")) or "").startswith(PRACTICE_NOTE)
+
+
+def practice_ids(store) -> set:
+    """Ids of the jobs whose latest application row is a practice fill (is_practice); empty without a practice row. Never
+    raises."""
+    try:
+        if not store.get_setting(PRACTICE_ROWS_KEY, False):
+            return set()
+        return {int(r["job_id"]) for r in store.latest_applications() if is_practice(r)}
+    except Exception:
+        return set()
+
+
+def practice_status(store) -> dict:
+    """{"on": bool, "text": PRACTICE_TEXT or ""}: for /api/status and the dashboard. Never raises."""
+    on = practice_on(store)
+    return {"on": on, "text": PRACTICE_TEXT if on else ""}
+
+
+# ------------------------------------------------------------------------------------------- learned confirmations
+TRUST_ON_TEXT = ("Trusting the sites you completed by hand: {names} apply by themselves once you completed one application there "
+                 "yourself and jobwatch recognised its confirmation.")
+TRUST_OFF_TEXT = "Not trusting the sites you completed by hand: {names} fill the form and wait for you to submit."
+
+
+def trust_text(on: bool) -> str:
+    """TRUST_ON_TEXT or TRUST_OFF_TEXT with the names of the sites that can be trusted (apply.learned.PROMOTABLE)."""
+    from .apply import learned
+    names = [learned.label(s) for s in sorted(learned.PROMOTABLE, key=lambda k: learned.label(k).lower())]
+    return (TRUST_ON_TEXT if on else TRUST_OFF_TEXT).format(names=", ".join(names[:-1]) + " and " + names[-1])
+
+
+def learned_refresh(store) -> dict:
+    """Read the learned confirmations (apply/learned.py: signatures, drop-backs, the trust_seen_vendors setting) into the state
+    the runner's preflight and the sites table use. Called by apply_tick, kick_auto_apply and save_pacing. Never raises."""
+    from .apply import learned
+    return learned.load(store)
+
+
+def seen_vendors(store) -> list:
+    """The Settings page's list of sites whose confirmation you completed by hand (apply.learned.rows): {source, label,
+    first_seen, last_seen, count, shape, phrase, form_gone, panel, check, stale, demoted, promotable, promoted, text}. Never
+    raises."""
+    from .apply import learned
+    return learned.rows(store)
+
+
+def learned_status(store) -> dict:
+    """{"trust": bool, "promoted": [{"source", "label", "since"}]}: for /api/status. Never raises."""
+    from .apply import learned
+    try:
+        trust = learned.trusted(store)
+    except Exception:
+        trust = False
+    st = learned.current()
+    return {"trust": trust, "promoted": [{"source": s, "label": learned.label(s), "since": d}
+                                         for s, d in sorted(st["promoted"].items())]}
+
+
+# ------------------------------------------------------------------------------------------------------- quiet alerts
+QUIET_ON_TEXT = ("Alerts are quiet while jobwatch applies in your applying hours: no sound and no popup, every alert still shows "
+                 "in jobwatch")
+QUIET_OFF_TEXT = "Alerts make sound and show popups again"
+_quiet = {"on": False, "at": None}
+
+
+def quiet_wanted(store, profile: Optional[Profile] = None) -> bool:
+    """Auto mode inside applying hours you set (apply_hours_start != apply_hours_end) that are open now: the unattended pool
+    works unattended then, so OS alerts stay quiet (notify.set_quiet). False with the default all-day hours. Never raises."""
+    try:
+        p = _pacing(store)
+        if p["apply_hours_start"] == p["apply_hours_end"]:
+            return False
+        if profile is None:
+            profile = load_profile() if profile_exists() else Profile()
+        return auto_mode(profile) == "auto" and apply_window_open(store)
+    except Exception:
+        return False
+
+
+def update_quiet(store, profile: Optional[Profile] = None, max_age: float = 0.0) -> bool:
+    """Switch notify's quiet mode to quiet_wanted and log each change (QUIET_ON_TEXT, QUIET_OFF_TEXT). `max_age`: a check made
+    less than that many seconds ago is reused (the apply workers ask before every job). -> quiet now. Never raises."""
+    now = time.monotonic()
+    if max_age > 0 and _quiet["at"] is not None and now - _quiet["at"] < max_age:
+        return _quiet["on"]
+    on = quiet_wanted(store, profile)
+    _quiet["at"] = now
+    try:
+        _notify.set_quiet(on)
+        if on != _quiet["on"]:
+            _quiet["on"] = on
+            store.log_event("info", QUIET_ON_TEXT if on else QUIET_OFF_TEXT)
+    except Exception:
+        pass
+    return on
 
 
 # ------------------------------------------------------------------------------------------------------ applying hours
@@ -2780,17 +3146,20 @@ def _next_start(start: int, end: int, days: int, now: datetime) -> datetime:
 def apply_window_open(store, when=None) -> bool:
     """True when jobwatch may start an application on its own at `when` (a datetime or epoch seconds; default clock()): inside the
     applying hours of an applying day (settings apply_hours_start, apply_hours_end, apply_days). Always True with the defaults.
-    Never raises."""
+    Never raises: when the check cannot run it counts as closed, logged once (WINDOW_CHECK_FAILED)."""
     try:
         p = _pacing(store)
-        return _window_open_at(p["apply_hours_start"], p["apply_hours_end"], p["apply_days"], _local(when))
+        is_open = _window_open_at(p["apply_hours_start"], p["apply_hours_end"], p["apply_days"], _local(when))
     except Exception:
-        return True
+        _check_failed(store, "window", WINDOW_CHECK_FAILED)
+        return False
+    _check_ok("window")
+    return is_open
 
 
 def apply_window_text(store, when=None) -> str:
-    """"" while jobwatch may apply on its own (see apply_window_open), else one plain sentence with the hours and the next start.
-    Never raises."""
+    """"" while jobwatch may apply on its own (see apply_window_open), else one plain sentence with the hours and the next start;
+    WINDOW_CHECK_FAILED when the check cannot run. Never raises."""
     try:
         p = _pacing(store)
         start, end, days, now = p["apply_hours_start"], p["apply_hours_end"], p["apply_days"], _local(when)
@@ -2803,7 +3172,8 @@ def apply_window_text(store, when=None) -> str:
         at = f"{nxt:%H:%M} today" if gap == 0 else f"{nxt:%H:%M} tomorrow" if gap == 1 else f"{WEEKDAY_NAMES[nxt.weekday()]} {nxt:%H:%M}"
         return f"Applying hours: jobwatch applies {span}{names}. Next start {at}."
     except Exception:
-        return ""
+        _check_failed(store, "window", WINDOW_CHECK_FAILED)
+        return WINDOW_CHECK_FAILED
 
 
 # --------------------------------------------------------------------------------------------------------- discovery

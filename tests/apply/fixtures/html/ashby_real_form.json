@@ -1,0 +1,150 @@
+{
+ "data": {
+  "jobPosting": {
+   "id": "55555555-aaaa-bbbb-cccc-000000000004",
+   "title": "Backend Engineer",
+   "applicationForm": {
+    "sections": [
+     {
+      "title": null,
+      "fieldEntries": [
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000001",
+         "path": "_systemfield_name",
+         "humanReadablePath": "Name",
+         "title": "Name",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "String",
+         "__autoSerializationID": "StringField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000008",
+         "path": "_systemfield_email",
+         "humanReadablePath": "Email",
+         "title": "Email",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "Email",
+         "__autoSerializationID": "EmailField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000007",
+         "path": "55555555-aaaa-bbbb-cccc-000000000007",
+         "humanReadablePath": "",
+         "title": "LinkedIn URL",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "String",
+         "__autoSerializationID": "StringField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000005",
+         "path": "_systemfield_resume",
+         "humanReadablePath": "Resume",
+         "title": "Resume",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "File",
+         "__autoSerializationID": "FileField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000003",
+         "path": "_systemfield_location",
+         "humanReadablePath": "Location",
+         "title": "Location",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "Location",
+         "locationTypes": [
+          "Country",
+          "Region",
+          "City"
+         ],
+         "__autoSerializationID": "LocationField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000002",
+         "path": "55555555-aaaa-bbbb-cccc-000000000002",
+         "humanReadablePath": "",
+         "title": "Are you legally eligible to work in India?",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "Boolean",
+         "__autoSerializationID": "BooleanField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000009",
+         "path": "55555555-aaaa-bbbb-cccc-000000000009",
+         "humanReadablePath": "",
+         "title": "What is your notice period? ",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "LongText",
+         "__autoSerializationID": "LongTextField"
+        }
+       },
+       {
+        "isRequired": true,
+        "field": {
+         "id": "55555555-aaaa-bbbb-cccc-000000000006",
+         "path": "55555555-aaaa-bbbb-cccc-000000000006",
+         "humanReadablePath": "",
+         "title": "What are your compensation expectations (CTC)?",
+         "isNullable": false,
+         "isPrivate": false,
+         "isDeactivated": false,
+         "isMany": false,
+         "metadata": {},
+         "type": "LongText",
+         "__autoSerializationID": "LongTextField"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

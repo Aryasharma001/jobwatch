@@ -34,8 +34,10 @@ class WireJob:
     verdict: str = ""             # auto | assist | alert
     verdict_reason: str = ""
     app_status: str = ""
+    app_note: Optional[str] = None    # the latest application row's note (a practice fill reads "Practice fill")
     url: str = ""                 # employer posting (http/https only)
     chips: Sequence[Markup] = field(default_factory=tuple)
+    site_mark: str = ""           # how jobwatch handles the job's site, shown when there is no verdict yet ("apply yourself")
 
 
 def _actions(ctx: Ctx, j: WireJob, next_url: str) -> Markup:
@@ -51,23 +53,27 @@ def _actions(ctx: Ctx, j: WireJob, next_url: str) -> Markup:
 
 
 MARKS = {"auto": "auto", "alert": "apply yourself"}
+LONG_TITLE = 60   # the row shows at most two lines of title; a longer one gets its full text as a tooltip
 
 
 def _mark(j: WireJob) -> Optional[Markup]:
     """A small word for how this job gets applied to, kept in the main column so the compact wire (no chips) still shows it."""
     text = MARKS.get(j.verdict)
-    return el("span", text, class_=classes("wire__mark", "wire__mark--" + j.verdict), title=j.verdict_reason or None) if text else None
+    if text:
+        return el("span", text, class_=classes("wire__mark", "wire__mark--" + j.verdict), title=j.verdict_reason or None)
+    return el("span", j.site_mark, class_="wire__mark", title="How jobwatch handles this site") if j.site_mark else None
 
 
 def wire_row(ctx: Ctx, j: WireJob, next_url: str, selected: bool = False, preview: bool = False) -> Markup:
     """One job row. Title is the link; company, location and source in the mono meta line below."""
     href = "/job/%d" % int(j.id)
     new = el("span", "New: ", class_="visually-hidden") if j.is_new else None
-    title = el("a", new, j.title or "Untitled job", href=href, class_="wire__title", data_preview="#job-detail" if preview else None)
+    title = el("a", new, j.title or "Untitled job", href=href, class_="wire__title", data_preview="#job-detail" if preview else None,
+               title=j.title if len(j.title) > LONG_TITLE else None)
     meta = [el("span", j.company or "Company not stated", class_="wire__company"),
             el("span", j.location or "Location not stated", class_=classes("wire__loc", not j.location and "is-missing")),
             el("span", "via " + j.source, class_="wire__src") if j.source else None, _mark(j)]
-    stamps = [verdict_stamp(j.verdict, j.verdict_reason), status_stamp(j.app_status), state_stamp(j.state)]
+    stamps = [verdict_stamp(j.verdict, j.verdict_reason), status_stamp(j.app_status, j.app_note), state_stamp(j.state)]
     age = el("time", j.age, title=j.age_title or None) if j.age else el("span", "--", class_="is-missing")
     return el("li",
               el("div", fit_meter(j.score, j.tier), class_="wire__fit"),

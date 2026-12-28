@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme Corp</title>
+<!-- Field entries as a real Ashby application page rendered them on 2026-12-28 (structure, classes and attributes kept; svg paths
+     shortened; names replaced). The Location and select comboboxes carry no id and no name, and their <label for> points at
+     nothing: only the entry's data-field-path names the question. The script at the bottom stands in for the page's own code. -->
+<style>[hidden]{display:none !important} ._floatingContainer_6x934_106{position:absolute;background:#fff;border:1px solid #ccc}
+._active_6x934_91{background:#def} ._yesno_1v1wl_28 button{padding:4px 12px}</style></head>
+<body>
+<h1>Backend Engineer</h1>
+<form id="application-form" data-outcome="success" novalidate>
+<div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry" data-field-path="_systemfield_name" data-field-entry-id="00000000-0000-0000-0000-000000000000__systemfield_name"><label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_name">Name</label><div><input placeholder="Type here..." name="_systemfield_name" required="" id="_systemfield_name" type="text" class="_input_80epu_28 _input_1jxsh_32 ashby-application-form-input-text" value=""></div></div>
+<div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry" data-field-path="_systemfield_email" data-field-entry-id="00000000-0000-0000-0000-000000000000__systemfield_email"><label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_email">Email</label><div><input placeholder="hello@example.com..." name="_systemfield_email" required="" id="_systemfield_email" type="email" class="_input_80epu_28 _input_1jxsh_32 ashby-application-form-input-text" value=""></div></div>
+<div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry" data-field-path="_systemfield_resume" data-field-entry-id="00000000-0000-0000-0000-000000000000__systemfield_resume"><label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_resume">Resume</label><div role="presentation" class="_container_10xk4_70  ashby-application-form-input-file"><input accept="application/pdf,.pdf,application/msword,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,application/rtf,.rtf,text/plain,.txt" type="file" tabindex="-1" id="_systemfield_resume" required="" style="border: 0px; clip: rect(0px, 0px, 0px, 0px); clip-path: inset(50%); height: 1px; margin: 0px -1px -1px 0px; overflow: hidden; padding: 0px; position: absolute; width: 1px; white-space: nowrap;"><div class="_instructions_10xk4_33 ashby-application-form-input-file-dropzone"><button type="button" class="_button_zyh3g_28 _secondary_zyh3g_115    _button_10xk4_106 ashby-application-form-input-file-dropzone-upload"><svg viewBox="0 0 448 512" fill="none" height="1em"><path d="M0 0h1v1z"></path></svg><span><span>Upload File</span></span></button><p class="_dragInstructions_10xk4_28 ashby-application-form-input-file-dropzone-instructions">or drag and drop here</p></div></div></div>
+<div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry" data-field-path="_systemfield_location" data-field-entry-id="00000000-0000-0000-0000-000000000000__systemfield_location"><label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="_systemfield_location">Location</label><div class="_inputContainer_6x934_28"><input class="_input_6x934_28 ashby-application-form-input-autocomplete" placeholder="Start typing..." aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" role="combobox" value="" data-choices='["Bengaluru, Karnataka, India","Bengaluru Rural, Karnataka, India","Pune, Maharashtra, India"]' data-typed="true"><button class="_container_pjyt6_1 _toggleButton_6x934_32" type="button"><svg viewBox="0 0 640 640" fill="none" height="1em"><path d="M0 0h1v1z"></path></svg></button></div></div>
+<div data-field-path="44444444-aaaa-bbbb-cccc-000000000001" data-field-entry-id="00000000-0000-0000-0000-000000000000_44444444-aaaa-bbbb-cccc-000000000001"><fieldset class="_container_wz442_28 _fieldEntry_1jxsh_28"><label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="44444444-aaaa-bbbb-cccc-000000000001">Notice period</label><div class="_inputContainer_6x934_28"><input class="_input_6x934_28 ashby-application-form-input-autocomplete" placeholder="Start typing..." aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" role="combobox" value="" data-choices='["Immediately","15 days","1 month","2 months","3 months or more"]'><button class="_container_pjyt6_1 _toggleButton_6x934_32" type="button"><svg viewBox="0 0 640 640" fill="none" height="1em"><path d="M0 0h1v1z"></path></svg></button></div></fieldset></div>
+<button type="submit">Submit Application</button>
+</form>
+<div id="result" hidden><h2>Your application was successfully submitted.</h2></div>
+<script>
+// Stand-in for the page's autocomplete: a floating role=listbox of role=option results. data-typed: results come from a lookup
+// after a short "Loading..." (the Location search), else every choice shows on click and typing filters them (a select).
+(function () {
+  var n = 0;
+  document.querySelectorAll('input.ashby-application-form-input-autocomplete').forEach(function (input) {
+    var all = JSON.parse(input.dataset.choices), typed = input.dataset.typed === 'true', pop = null;
+    function close() { if (pop) { pop.remove(); pop = null; } input.setAttribute('aria-expanded', 'false'); }
+    function show(list) {
+      close();
+      pop = document.createElement('div');
+      pop.id = ':r' + (n++) + ':'; pop.setAttribute('role', 'listbox'); pop.tabIndex = -1; pop.className = '_floatingContainer_6x934_106';
+      var box = document.createElement('div'); box.className = '_resultContainer_6x934_119 ashby-application-form-input-autocomplete-popup';
+      list.forEach(function (s) {
+        var o = document.createElement('div'); o.setAttribute('role', 'option'); o.id = ':r' + (n++) + ':'; o.textContent = s;
+        o.className = '_result_6x934_110 ashby-application-form-input-autocomplete-popup-result';
+        o.addEventListener('mousedown', function (e) { e.preventDefault(); input.value = s; input.dataset.chosen = s; close(); });
+        box.appendChild(o);
+      });
+      pop.appendChild(box); document.body.appendChild(pop); input.setAttribute('aria-expanded', 'true');
+    }
+    function matches() { var q = input.value.toLowerCase(); return all.filter(function (s) { return s.toLowerCase().indexOf(q) >= 0; }); }
+    input.addEventListener('click', function () { if (!typed) show(matches()); });
+    input.addEventListener('input', function () {
+      input.dataset.chosen = '';
+      if (!typed) { show(matches()); return; }
+      close();
+      var q = input.value;
+      setTimeout(function () { if (input.value === q && q) show(matches()); }, 250);
+    });
+    input.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    input.addEventListener('blur', function () { setTimeout(function () { if (input.dataset.chosen !== input.value) input.value = ''; close(); }, 150); });
+  });
+  var form = document.getElementById('application-form');
+  form.addEventListener('submit', function (e) { e.preventDefault(); window.__submits = (window.__submits || 0) + 1; document.getElementById('result').hidden = false; });
+})();
+</script>
+</body></html>

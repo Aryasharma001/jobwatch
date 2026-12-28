@@ -12,7 +12,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import notify, outcomes, record
+from . import counts, notify, outcomes, record
 
 SETTING = "daily_summary"
 DAY_KEY = "daily_summary_day"
@@ -22,11 +22,12 @@ FIRST_RUN_DAYS = 7
 DAY_START_HOUR = 8
 WINDOW_S = 24 * 3600
 TOP_REASONS = 3
-HIDDEN_STATES = ("dismissed", "applied_manually")
-GROUPS = (("submitted", "Submitted"), ("needs_you", "Still need you"), ("skipped", "Skipped"),
-          ("errors", "Errors or not confirmed"), ("queued", "Queued"))
-_GROUP_OF = {"SUBMITTED": "submitted", "NEEDS_HUMAN": "needs_you", "FILLED": "needs_you", "SKIPPED": "skipped",
-             "ERROR": "errors", "NO_BROWSER": "errors", "UNCONFIRMED": "errors", "QUEUED": "queued"}
+# (counts bucket, label) of the summary, in this order; a bucket with 0 jobs is left out of the message
+GROUPS = (("sent_confirmed", "Sent and confirmed by the site"), ("marked_by_you", "Marked as applied by you"),
+          ("sent_unconfirmed", "Sent but not confirmed"), ("practice", "Filled for practice"),
+          ("filled_waiting", "Filled, waiting for your Submit click"), ("needs_you", "Need you"),
+          ("no_browser", "No browser could start"), ("error", "Failed with an error"), ("skipped", "Skipped"),
+          ("queued", "Waiting or running"))
 _REASONS = ((re.compile(r"closed|no longer (accepting|available|open)|expired|has been filled", re.I), "the posting was closed"),
             (re.compile(r"apply yourself|open the posting yourself", re.I), "a site jobwatch cannot fill"),
             (re.compile(r"already applied", re.I), "already applied"),
@@ -50,28 +51,32 @@ def plain_reason(note: Any) -> str:
 
 
 def last_24h(store: Any, now: Optional[float] = None) -> Dict[str, Any]:
-    """Jobs whose latest application row was written in the 24 hours before `now`, grouped by where they stand now (GROUPS keys),
-    plus "skip_reasons" [(plain words, jobs)] (the TOP_REASONS most common) and "total"."""
+    """The 24 hours up to `now` as counts.night_counts counts a period (each job once, by its last row in it, in one counts
+    bucket): every counts.BUCKETS key, "skip_reasons" [(plain words, jobs)] (the TOP_REASONS most common), "total" (the jobs in
+    GROUPS), "coverage" (report.coverage_of_period, None without a heartbeat) and the older keys the dashboard reads:
+    "submitted" (sent_confirmed + marked_by_you), "errors" (error), "needs_you", "skipped", "queued"."""
+    from . import report
     t = _clock() if now is None else float(now)
     since = datetime.fromtimestamp(t - WINDOW_S).isoformat(timespec="seconds")
-    out: Dict[str, Any] = {k: 0 for k, _ in GROUPS}
-    reasons: Counter = Counter()
-    for r in store.latest_since(since):
-        group = _GROUP_OF.get(str(r.get("status") or ""))
-        if group is None or (group == "needs_you" and r.get("state") in HIDDEN_STATES):
-            continue
-        out[group] += 1
-        if group == "skipped":
-            reasons[plain_reason(r.get("note"))] += 1
+    rows = store.report_rows(since, datetime.fromtimestamp(t + 1).isoformat(timespec="seconds"))
+    out: Dict[str, Any] = dict(counts.classify(rows))
+    reasons: Counter = Counter(plain_reason(r.get("note")) for r in rows if counts.bucket_of(r) == "skipped")
     out["skip_reasons"] = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_REASONS]
     out["total"] = sum(out[k] for k, _ in GROUPS)
+    out["submitted"] = out["sent_confirmed"] + out["marked_by_you"]
+    out["errors"] = out["error"]
+    out["coverage"] = report.coverage_of_period(store, since, None, t)
     return out
 
 
 def summary_message(d: Dict[str, Any]) -> str:
-    line = ", ".join("%s %d" % (label, int(d.get(k, 0))) for k, label in GROUPS)
+    """The summary text: the coverage sentence when jobwatch did not run all of the 24 hours, then every GROUPS figure that is
+    not 0, then the skip reasons."""
+    cov = (d.get("coverage") or {}).get("headline") or ""
+    line = ", ".join("%s %d" % (label, int(d.get(k, 0))) for k, label in GROUPS if int(d.get(k, 0) or 0))
     why = "; ".join("%s (%d)" % (w, n) for w, n in d.get("skip_reasons") or [])
-    return line + "." + (" Skipped because: " + why + "." if why else "")
+    return " ".join(x for x in (cov, (line + ".") if line else "Nothing was applied to.",
+                                ("Skipped because: " + why + ".") if why else "") if x)
 
 
 def enabled(store: Any) -> bool:

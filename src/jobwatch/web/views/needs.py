@@ -21,8 +21,10 @@ from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, c
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ...apply.resolver import follow_up
+from ...ext import reasons as reason_codes
 from ...ext.questions import category
-from ._ext import ExtState, health_banner, send_control
+from . import _again, _status
+from ._ext import ExtState, send_control
 from ._resume import HREF as RESUME_HREF
 
 NEEDS_CATEGORIES = (
@@ -81,6 +83,8 @@ class NeedItem:
     can_apply: bool = False     # jobwatch can fill forms on this job's site
     ext: ExtState = ExtState()
     resend: bool = False        # the extension ran this job: answering sends it back to the extension
+    verdict: str = ""           # stored preflight verdict (auto | assist | alert): what jobwatch expected before the form opened
+    clicked: bool = False       # engine.submit_clicked: applying again needs the Apply again anyway tick
 
 
 @dataclass(frozen=True)
@@ -167,6 +171,7 @@ class NeedsVM:
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
     sites_summary: str = ""     # sites.summary: how many sites apply by themselves, hand off or are alert only
     asked: Tuple[AskedGroup, ...] = ()      # the questions blocking jobs in Needs you, the one blocking most jobs first
+    status_code: str = ""       # its engine.queue_blockers code
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -193,8 +198,31 @@ def _why(it: NeedItem) -> Markup:
                   el("span", kinds, class_="need__kinds") if kinds else None, class_="need__note")
     else:
         line = el("p", it.note, class_="need__note") if it.note else None
-    reason = el("p", "Why: %s" % it.reason, class_="need__reason") if it.reason and it.reason not in (it.note or "") else None
+    codes = [c for c in stop_codes(it.note) if not c.startswith(reason_codes.MISSING)]
+    if codes:
+        reason = el("p", "Why it stopped: %s." % "; ".join(reason_text(c) for c in codes), class_="need__reason")
+    elif m is None and it.verdict != "auto" and it.reason and it.reason not in (it.note or ""):
+        reason = el("p", "Why: %s" % it.reason, class_="need__reason")
+    else:
+        reason = None
     return join([line, reason])
+
+
+_NOTE_CATEGORY_CODES = {"captcha": reason_codes.CAPTCHA, "code": reason_codes.EMAILED_CODE}
+
+
+def stop_codes(note: object) -> List[str]:
+    """The ext/reasons codes of why this run stopped, read from the runner's or the extension's note only (never from the
+    prediction made before the form was opened): the run's own codes (reasons.run_reasons), the extension's note patterns, and
+    a CAPTCHA or code the note names. "other" is left out; [] when the note says nothing jobwatch recognises."""
+    text = str(note or "")
+    if not text.strip():
+        return []
+    codes = reason_codes.run_reasons({}, "NEEDS_HUMAN", text)
+    codes += reason_codes.note_codes(text)
+    extra = _NOTE_CATEGORY_CODES.get(category(text, ""))
+    codes += [extra] if extra else []
+    return [c for c in dict.fromkeys(codes) if c != reason_codes.OTHER]
 
 
 def _answer_field(name: str, fid: str, label: str, kind: str, options: Sequence[str], hint: str) -> Markup:
@@ -241,8 +269,12 @@ def _form(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
     else:
         body = [el("p", "All questions are answered now.", class_="need__text")]
         label = "Send to the extension again" if it.resend else "Apply now"
+    if it.clicked:
+        body.insert(0, _again.warning())
+        label = "Save answers" if it.questions else "Apply again"
     return el("form", csrf(ctx), hidden("n", len(it.questions)), body,
-              el("div", button(label, kind="primary", type_="submit"), class_="need__submit"),
+              el("div", _again.tick(it.job_id, "need") if it.clicked else None, button(label, kind="primary", type_="submit"),
+                 class_="need__submit"),
               method="post", action="/needs-you/%d" % it.job_id, class_="need__form", data_enhance=True)
 
 
@@ -252,7 +284,7 @@ def _item(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
                         el("p", where, class_="need__meta") if where else None, class_="need__id"),
               tier_stamp(it.tier, it.score), class_="need__head")
     assist = (post_form(ctx, "/job/%d/apply" % it.job_id, "Open the form", next_url=next_url)
-              if it.can_apply and cat not in ("captcha", "code") else None)
+              if it.can_apply and cat not in ("captcha", "code") and not it.clicked else None)
     review = (link_button(RESUME_HREF, "Review suggestions", "primary", "sm", icon_name="check")
               if asks_resume_ok(it.note, it.reason) else None)
     tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, next_url),
@@ -278,7 +310,7 @@ def _lede(n: int) -> Markup:
                "unanswered.", n=fig(n, signal=True))
 
 
-def queues(ctx: Ctx, q: Queues, status_line: str = "") -> Markup:
+def queues(ctx: Ctx, q: Queues) -> Markup:
     auto = tpl("{w} waiting, {r} running, {n} of {c}", w=fig(q.auto_waiting), r=fig(q.auto_running),
                n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap))
     needs = tpl("{n} of {c}", n=fig(q.needs, q.needs > 0), c=str(q.needs_cap))
@@ -291,8 +323,7 @@ def queues(ctx: Ctx, q: Queues, status_line: str = "") -> Markup:
            if q.needs and q.next_job_id is not None else None)
     hint = (el("p", "Next opens the best-fitting waiting job in a visible browser window, one at a time. Nothing starts until you "
                     "press it.", class_="note") if nxt else None)
-    status = el("p", status_line, class_="note needs__status", id="needs-status") if status_line else None
-    return el("div", line, status, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
+    return el("div", line, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
 
 
 ASKED_LEDE = ("Answer each question once: every job waiting on it goes back to applying, and the jobs that still miss something "
@@ -362,15 +393,15 @@ def _pct(v: Optional[int]) -> str:
 
 
 def why_section(why: Why) -> Markup:
-    lede = ("What kept applications from finishing without you in the last 30 days, most common first. Fix the top reasons "
-            "to raise the share jobwatch completes on its own.")
+    lede = ("What kept applications from finishing without you in the last %d days, most common first. Fix the top reasons "
+            "to raise the share jobwatch completes on its own." % reason_codes.WINDOW_DAYS)
     if not why.attempts:
-        return section("Why forms need you", empty("No applications tried in the last 30 days.",
+        return section("Why forms need you", empty("No applications tried in the last %d days." % reason_codes.WINDOW_DAYS,
                                                    "Once jobwatch has tried some, the reasons they needed you are counted here."),
                        id="needs-why", lede=lede)
     summary = tally([Tally("Tried", str(why.attempts)), Tally("Finished without you", str(why.completed)),
                      Tally("Required fields answered", _pct(why.required_pct)), Tally("All fields answered", _pct(why.fill_pct))],
-                    "Application attempts in the last 30 days")
+                    "Application attempts in the last %d days" % reason_codes.WINDOW_DAYS)
     parts: List[object] = [summary]
     if why.reasons:
         parts.append(ledger([Column("Reason"), Column("Applications", numeric=True)],
@@ -380,7 +411,7 @@ def why_section(why: Why) -> Markup:
                             [(vendor, str(n), str(ok), reason_text(top) if top else "None") for vendor, n, ok, top in why.vendors],
                             "By site", caption_visible=True))
     else:
-        parts.append(el("p", "Every application in the last 30 days finished without you.", class_="note"))
+        parts.append(el("p", "Every application in the last %d days finished without you." % reason_codes.WINDOW_DAYS, class_="note"))
     if why.questions:
         parts.append(ledger([Column("Question jobwatch did not recognise"), Column("Times", numeric=True)],
                             [(q, str(n)) for q, n in why.questions], "Questions to turn into saved rules", caption_visible=True))
@@ -442,21 +473,25 @@ def sites_line(vm: NeedsVM) -> Optional[Markup]:
     return el("p", vm.sites_summary, " ", el("a", "See the full list of sites", href="/settings#sites"), class_="note needs__sites")
 
 
+def status_card(vm: NeedsVM) -> Optional[Markup]:
+    return _status.card(_status.RunStatus(vm.status_code, vm.status_line, vm.ext_health), "/needs-you", "needs-status")
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line),
+        body = join([page_head("Needs you", eyebrow="Queue"), status_card(vm), sites_line(vm), queues(ctx, vm.queues),
                      asked_section(ctx, vm.asked), learned,
-                     empty("Nothing needs you.", "jobwatch will tell you when something does."), yourself, why_section(vm.why),
+                     empty("Nothing needs you.", "jobwatch will tell you when something does.", link_button("/jobs", "Browse jobs")), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
     groups = _groups(vm.items)
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
-                           health_banner(vm.ext_health), sites_line(vm), queues(ctx, vm.queues, vm.status_line),
+                           status_card(vm), sites_line(vm), queues(ctx, vm.queues),
                            asked_section(ctx, vm.asked), learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:

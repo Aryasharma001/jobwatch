@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><title>Apply</title></head>
+<body>
+<form id="apply">
+  <label for="resume">Resume</label><input id="resume" name="resume" type="file" required>
+  <div class="Chip_root" id="chip"></div>
+</form>
+<div id="upload-toast" class="Toast_root" hidden>ERROR<br><br><span id="toast-text">resume.pdf failed to upload</span></div>
+<script>
+  document.getElementById("resume").addEventListener("change", (e) => {
+    document.getElementById("chip").textContent = e.target.files[0].name;
+    setTimeout(() => { document.getElementById("upload-toast").hidden = false; }, 300);
+  });
+</script>
+</body></html>

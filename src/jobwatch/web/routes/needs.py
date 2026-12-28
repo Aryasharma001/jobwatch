@@ -5,7 +5,6 @@ visible assist lane, only on that explicit click)."""
 from __future__ import annotations
 
 import re
-import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
@@ -19,6 +18,7 @@ from ...ext import questions as asked_mod
 from ...ext import reasons
 from ...queuesets import QueueSets
 from ..routing import Req, Resp, redirect, safe_next
+from ..views import _again
 from ..views import needs as view
 from . import _shared
 
@@ -47,6 +47,19 @@ def _questions(app: Any, job: dict, answers: Any):
     return app._plan_for(job, answers)
 
 
+def plan_first_page(app: Any, answers: Any) -> None:
+    """Read the form plans of the jobs on the first page of Needs you, as needs_page does (App._plan_for keeps them two minutes),
+    so another page that groups the questions (Before tonight) groups the ones Needs you shows. Never raises."""
+    try:
+        ids = engine.queue_sets(app.store).needs_you_ids[:PER_PAGE]
+        jobs = [j for j in (app.store.get_job(i) for i in ids) if j]
+        if jobs:
+            with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:
+                list(ex.map(lambda j: _questions(app, j, answers), jobs))
+    except Exception:
+        pass
+
+
 def _auto_mode() -> str:
     try:
         return engine.auto_mode(engine.load_profile())
@@ -59,8 +72,9 @@ def _item(app: Any, job: dict, questions: list, err: Any, ext: Any) -> view.Need
     return view.NeedItem(job_id=int(job["id"]), title=str(job.get("title") or ""), company=str(job.get("company") or ""),
                          location=str(job.get("location") or ""), tier=str(job.get("tier") or ""), score=job.get("score"),
                          note=str(job.get("app_note") or ""), reason=str(job.get("apply_reason") or ""),
-                         url=str(job.get("url") or job.get("apply_url") or ""), questions=qs, error=str(err or ""),
-                         can_apply=app.applyable(job.get("source", "")), ext=ext, resend=_ext_job(job) and ext.paired)
+                         verdict=str(job.get("apply_verdict") or ""), url=str(job.get("url") or job.get("apply_url") or ""), questions=qs, error=str(err or ""),
+                         can_apply=app.applyable(job.get("source", "")), ext=ext, resend=_ext_job(job) and ext.paired,
+                         clicked=engine.submit_clicked(app.store, int(job["id"])))
 
 
 def _learned(answers: Any) -> tuple:
@@ -106,14 +120,12 @@ def _alert_items(app: Any) -> tuple:
 
 
 def _fresh_plans(app: Any) -> dict:
-    """The questions of the form plans read in the last two minutes (the jobs shown on Needs you), by job id."""
-    now = time.time()
-    return {jid: qs for jid, (at, qs, err) in list(app.plan_cache.items()) if not err and now - at < 120}
+    return _shared.fresh_plans(app)
 
 
 def _asked_groups(app: Any, answers: Any) -> tuple:
     out = []
-    for g in engine.question_groups(app.store, answers or {}, _fresh_plans(app)):
+    for g in _shared.question_groups(app, answers or {}):
         jobs = []
         for jid in g.job_ids:
             j = app.store.get_job(jid) or {}
@@ -147,11 +159,12 @@ def needs_page(app: Any, req: Req) -> Resp:
                 items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued)))
     asked = _asked_groups(app, answers)
     q = _shared.queue_counts(app.store)
+    code, line = _shared.queue_blocker(app.store)
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
                          next_job_id=q["next_job_id"], auto_cap=q["auto_cap"], needs_cap=q["needs_cap"], stalled=q["stalled"])
     vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
-                      all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=_shared.queue_status_line(app.store),
+                      all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=line, status_code=code,
                       next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
                       sites_summary=sites.summary(sites.site_levels()), asked=asked)
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
@@ -217,8 +230,13 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
     app.plan_cache.clear()
     lost = (" %d answer(s) could not be saved for later jobs." % unsaved) if unsaved else ""
     auto = _auto_mode() == "auto"
+    again = bool(req.f(_again.FIELD))
     if j.get("state") == "dismissed":
         app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
+    elif not again and engine.submit_clicked(app.store, jid_n):
+        dropped = " Answers not marked remember were not kept." if ephemeral else ""
+        app.flash(_again.CLICKED_TEXT + ". The job stays in Needs you: tick %s to apply again." % _again.LABEL + dropped + lost,
+                  "warn")
     elif _ext_job(j) and _shared.ext_status(app.store).get("paired"):
         if not ext_queue.add(app.store, jid_n):
             app.flash("The extension cannot take this job. Open the posting and apply there.", "warn")
@@ -228,7 +246,7 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
             app.flash("Saved. The job is back with the extension, which fills the form again with your answers." + left + lost,
                       "warn" if left or lost else "ok")
     elif auto and not asked_mod.open_questions(app.store, j, asked_mod.with_rules(app._answers(), ephemeral), None):
-        res = engine.requeue_answered(app.store, [(jid_n, ephemeral)])
+        res = engine.requeue_answered(app.store, [(jid_n, ephemeral)], **({"apply_again": [jid_n]} if again else {}))
         if res["queued"]:
             engine.hold_unparking(app.store, [jid_n], on=False)
             engine.unpark_answered(app.store)
@@ -298,7 +316,7 @@ def needs_questions(app: Any, req: Req) -> Resp:
     engine.requeue_answered."""
     api = engine.apply_api()
     plans = _fresh_plans(app)
-    groups = {g.key: g for g in engine.question_groups(app.store, app._answers(), plans)}
+    groups = {g.key: g for g in _shared.question_groups(app, app._answers())}
     saved, unsaved, bad, touched, not_kept, skipped = 0, [], [], set(), [], set()
     extra: dict = {}
     for key in dict.fromkeys(req.fl("g")):

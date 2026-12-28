@@ -5,15 +5,20 @@
 """
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
-from ... import engine
+from ... import counts, engine
 from .. import app as webapp
 from ..routing import Req, Resp, redirect
+from ..views import _limits
 from ..views import onboarding as onboarding_view
 from ..views import start as start_view
 from ..views import welcome as welcome_view
 from ..views._profile_fields import answers_form, profile_form
+from . import overnight
+from .dashboard import practice_now, split_practice
 from .profile import NO_STORE, kick_apply, resume_state, save_profile_form
 
 MODE_FLASH = {"off": "Applying is off. jobwatch only alerts you.",
@@ -22,7 +27,8 @@ MODE_FLASH = {"off": "Applying is off. jobwatch only alerts you.",
 
 
 def welcome(app: Any, req: Req) -> Resp:
-    vm = welcome_view.welcome_vm(engine.load_profile(), engine.profile_exists(), app.market_registry_size())
+    vm = replace(welcome_view.welcome_vm(engine.load_profile(), engine.profile_exists(), app.market_registry_size()),
+                 overnight=overnight.overnight_vm(app))
     return Resp(200, welcome_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -48,7 +54,16 @@ def start(app: Any, req: Req) -> Resp:
     j = app.journey(engine.load_profile())
     labels = webapp.domain_taxonomy()[1]
     stats = (j.get("apply") or {}).get("stats") or app.apply_stats()
-    vm = start_view.start_vm(j, labels, stats)
+    try:
+        stats = split_practice(stats, practice_now(engine.queue_sets(app.store)))
+    except Exception:
+        pass
+    vm = replace(start_view.start_vm(j, labels, stats), overnight=overnight.overnight_vm(app))
+    try:
+        now = datetime.fromtimestamp(engine.clock())
+        vm = replace(vm, since=_limits.since_text(counts.cap_day(app.store, now), now))   # done_today: engine.applied_today
+    except Exception:
+        pass
     return Resp(200, start_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
@@ -84,7 +99,7 @@ def start_mode(app: Any, req: Req) -> Resp:
     engine.set_auto_mode(profile, mode)
     engine.save_profile(profile)
     app.flash(MODE_FLASH[mode] + kick_apply(app, profile, "mode changed on the start page"), "ok")
-    return redirect("/start")
+    return redirect(req.f("next", "/start"))
 
 
 ROUTES = [

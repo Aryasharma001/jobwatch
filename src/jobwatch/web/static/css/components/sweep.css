@@ -22,6 +22,7 @@
     block-size: 8px;
     border-radius: 999px;
     background: var(--dot);
+    transition: background-color var(--dur-panel) var(--ease), border-color var(--dur-panel) var(--ease);
 
     &::after {
       content: "";
@@ -36,7 +37,7 @@
   .sweep--paused .sweep__dot { background: transparent; border: 1.5px solid var(--dot); }
 
   .sweep--checking .sweep__dot::after,
-  .sweep--applying .sweep__dot::after { animation: sweep-pulse 1.6s var(--ease) infinite; }
+  .sweep--applying .sweep__dot::after { animation: sweep-pulse var(--dur-pulse) var(--ease) infinite; }
 
   @keyframes sweep-pulse {
     0% { opacity: .9; scale: 1; }

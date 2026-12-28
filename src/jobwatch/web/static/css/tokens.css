@@ -24,6 +24,8 @@
     /* derived washes: never carry meaning on their own */
     --wash: color-mix(in oklch, var(--ink) 5%, transparent);
     --wash-strong: color-mix(in oklch, var(--ink) 9%, transparent);
+    --wash-press: color-mix(in oklch, var(--ink) 13%, transparent);
+    --scrim: oklch(20% .02 55 / .34);
 
     --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Sitka Text", Cambria, Georgia, ui-serif, serif;
     --font-ui: system-ui, "Segoe UI Variable Text", "Segoe UI", -apple-system, Roboto, sans-serif;
@@ -56,6 +58,10 @@
 
     --dur: 150ms;
     --dur-slow: 180ms;
+    --dur-panel: 220ms;
+    --dur-press: 60ms;
+    --dur-pulse: 1.6s;
+    --busy: .62;
     --ease: cubic-bezier(.2, .7, .3, 1);
 
     --target: 32px;

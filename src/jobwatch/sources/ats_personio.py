@@ -9,7 +9,7 @@ from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceInfo, clean, iso, tget
 
 NAME = "personio"
-INFO = SourceInfo(NAME, "ats", False, "<slug>.jobs.personio.de/xml public XML feed; alert-only")
+INFO = SourceInfo(NAME, "ats", True, "<slug>.jobs.personio.de/xml public XML feed; browser fill supported, you submit")
 
 
 def parse(xml_text: str, token: str, company: str, host: str = "jobs.personio.de") -> List[Job]:

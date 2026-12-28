@@ -127,8 +127,14 @@ class ResolveBasicsTests(HomeTestCase):
         self.assertEqual(resolve(q, self.answers(yoe=2)).option, "No")
         self.assertEqual(resolve(q, self.answers(yoe=3)).option, "Yes")
         self.assertIsNone(resolve(q, self.answers(yoe=None)))
-        self.assertEqual(resolve(Q("Do you have at least 5 years of experience in Python?", "bool"), self.a).value, False)
-        self.assertEqual(resolve(Q("Do you have 3+ years of experience with distributed systems?", "bool"), self.a).value, True)
+        self.assertIs(resolve(Q("Do you have at least 5 years of professional experience?", "bool"), self.a).value, False)
+        # A threshold about a skill is answered only from the years declared for it, never from the total (this used to say
+        # False for Python from the total 4 years; Python is not declared, so it now stays for the person).
+        self.assertIsNone(resolve(Q("Do you have at least 5 years of experience in Python?", "bool"), self.a))
+        self.assertIsNone(resolve(Q("Do you have 3+ years of experience with distributed systems?", "bool"),
+                                  self.answers(skill_years="")))
+        f = resolve(Q("Do you have 3+ years of experience with distributed systems?", "bool"), self.a)
+        self.assertEqual((f.value, f.how), (True, "profile: your years with distributed systems (5) vs 3+"))
 
     def test_years_of_experience_text_and_ranges(self):
         self.assertEqual(resolve(Q("Total years of experience"), self.a).value, "4")
@@ -145,7 +151,10 @@ class ResolveBasicsTests(HomeTestCase):
 
     def test_work_authorization_and_sponsorship(self):
         self.assertEqual(resolve(Q("Are you legally authorized to work in India?", "bool"), self.a).value, True)
-        self.assertEqual(resolve(Q("Will you now or in the future require visa sponsorship?", "select", options=YN), self.a).option, "No")
+        # A question naming no country is answered only for a job known to be in the profile country (it used to be guessed).
+        q = Q("Will you now or in the future require visa sponsorship?", "select", options=YN)
+        self.assertIsNone(resolve(q, self.a))
+        self.assertEqual(resolve(q, self.a, job_country="india").option, "No")
         both = Q("Are you authorized to work in India without requiring visa sponsorship?", "select", options=YN)
         self.assertEqual(resolve(both, self.a).option, "Yes")
         self.assertEqual(resolve(both, self.answers(needs_sponsorship=True)).option, "No")
@@ -273,7 +282,7 @@ class SanctionsTests(HomeTestCase):
 class PlanFixtureTests(HomeTestCase):
     def gh_plan(self, **over):
         qs = parse_greenhouse(load_fixture("greenhouse_questions.json"))
-        return build_plan({}, self.answers(**over), questions=qs)
+        return build_plan({"location": "Bengaluru, India"}, self.answers(**over), questions=qs)       # a job in the profile country
 
     def test_greenhouse_plan(self):
         plan = self.gh_plan()
@@ -311,7 +320,7 @@ class PlanFixtureTests(HomeTestCase):
 
     def test_ashby_plan(self):
         qs = parse_ashby(load_fixture("ashby_job_posting.json"))
-        plan = build_plan({}, self.answers(), questions=qs)
+        plan = build_plan({"location": "Bengaluru, India"}, self.answers(), questions=qs)
         fills = {f.label: f for f in plan.fills}
         self.assertEqual({q.label for q in plan.missing}, {"Why do you want to work at Acme Corp?"})
         self.assertEqual(fills["Name"].value, "Test User")
@@ -383,7 +392,8 @@ class Round3RuleTests(HomeTestCase):
 
     def test_sponsorship_checkbox_group(self):
         opts = ["Yes, I will need sponsorship", "No, I do not need sponsorship"]
-        f = resolve(Q("Will you now or in the future require visa sponsorship?", "multiselect", options=opts), self.a)
+        f = resolve(Q("Will you now or in the future require visa sponsorship?", "multiselect", options=opts), self.a,
+                    job_country="india")                                                   # a job in the profile country
         self.assertEqual(f.options, ["No, I do not need sponsorship"])
 
     def test_fill_carries_the_widget(self):
@@ -412,7 +422,10 @@ class WrongFillGuardTests(HomeTestCase):
                       "Will you now or in the future require sponsorship to work in the UK?"):
             self.assertIsNone(resolve(Q(label, "select", options=YN), self.a), label)
         self.assertEqual(resolve(Q("Are you legally authorized to work in India?", "select", options=YN), self.a).option, "Yes")
-        self.assertEqual(resolve(Q("Are you legally authorized to work in this country?", "select", options=YN), self.a).option, "Yes")
+        # "this country" is the job's country: without one it stays for the person (it used to mean the profile country).
+        self.assertIsNone(resolve(Q("Are you legally authorized to work in this country?", "select", options=YN), self.a))
+        self.assertEqual(resolve(Q("Are you legally authorized to work in this country?", "select", options=YN), self.a,
+                                 job_country="india").option, "Yes")
 
     def test_a_right_to_work_notice_is_not_the_yes_no_question(self):
         notice = "Please note you may be required to provide proof of your right to work later"
@@ -435,7 +448,7 @@ class WrongFillGuardTests(HomeTestCase):
         self.assertIsNone(resolve(Q("If you were referred by a current employee, please provide their full name"), self.a))
         self.assertIsNone(resolve(Q("Will you require sponsorship? If yes, please explain.", "textarea"), self.a))
         self.assertIsNone(resolve(Q("Visa sponsorship details"), self.a))
-        self.assertEqual(resolve(Q("Do you require visa sponsorship?"), self.a).value, "No")
+        self.assertEqual(resolve(Q("Do you require visa sponsorship?"), self.a, job_country="india").value, "No")
 
     def test_skill_specific_experience_in_any_wording_is_not_the_total(self):
         for label in ("How many years of experience do you have securing cloud environments?",
@@ -492,7 +505,7 @@ class MissingReasonTests(HomeTestCase):
     def test_plan_groups_missing_by_category(self):
         from jobwatch.apply.forms import parse_lever
         from tests.apply.test_adapters import LEVER_HTML
-        plan = build_plan({}, self.answers(), questions=parse_lever(LEVER_HTML))
+        plan = build_plan({"location": "Bengaluru, India"}, self.answers(), questions=parse_lever(LEVER_HTML))   # a job in the profile country
         cats = plan.categories()
         self.assertEqual(cats, {"profile answer missing: current_company": ["Current company"]})
         self.assertEqual(plan.captcha, "hcaptcha-invisible")
@@ -502,7 +515,7 @@ class NewSourcePlanTests(HomeTestCase):
     def test_lever_plan(self):
         from jobwatch.apply.forms import parse_lever
         from tests.apply.test_adapters import LEVER_HTML
-        plan = build_plan({}, self.answers(current_company="Example Labs"), questions=parse_lever(LEVER_HTML))
+        plan = build_plan({"location": "Bengaluru, India"}, self.answers(current_company="Example Labs"), questions=parse_lever(LEVER_HTML))
         fills = {f.label: f for f in plan.fills}
         self.assertTrue(plan.ready)
         self.assertEqual(fills["Full name"].value, "Test User")
@@ -514,7 +527,8 @@ class NewSourcePlanTests(HomeTestCase):
 
     def test_workable_plan(self):
         from jobwatch.apply.forms import parse_workable
-        plan = build_plan({}, self.answers(github="https://example.com/gh/test"), questions=parse_workable(load_fixture("workable_form.json")))
+        plan = build_plan({"location": "Bengaluru, India"}, self.answers(github="https://example.com/gh/test"),    # "the country you
+                          questions=parse_workable(load_fixture("workable_form.json")))                        # are applying" needs it
         fills = {f.label: f for f in plan.fills}
         self.assertEqual(fills["Github profile"].value, "https://example.com/gh/test")
         self.assertEqual(fills["Linkedin"].value, "https://example.com/in/test")

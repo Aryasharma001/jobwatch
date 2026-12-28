@@ -30,5 +30,9 @@
       transition-duration: .01ms !important;
       scroll-behavior: auto !important;
     }
+
+    /* pseudo-elements the universal selector does not reach; kept as separate rules so an old browser that does not know one still reads the rest */
+    ::backdrop { transition-duration: .01ms !important; }
+    details::details-content { transition-duration: .01ms !important; }
   }
 }

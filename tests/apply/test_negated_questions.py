@@ -6,8 +6,23 @@ from __future__ import annotations
 
 from jobwatch.apply import options as _opt
 from jobwatch.apply.forms import Question
-from jobwatch.apply.resolver import build_plan, resolve_scored
 from tests.apply._common import HomeTestCase
+
+from jobwatch.apply import places
+from jobwatch.apply import resolver as _resolver
+
+
+# These tests are about wordings. A question naming no country is answered only for a job known to be in the profile country,
+# so the job is put there (before, an unknown job country was guessed to be the profile country).
+def resolve_scored(q, answers, *args, job_country=None, **kw):
+    home = places.country_key(str(answers.get("country") or "")) or ""
+    return _resolver.resolve_scored(q, answers, *args, job_country=home if job_country is None else job_country, **kw)
+
+
+def build_plan(job, answers, questions=None):
+    if isinstance(job, dict) and "location" not in job:
+        job = dict(job, location=str(answers.get("country") or ""))
+    return _resolver.build_plan(job, answers, questions=questions)
 
 YN = ["Yes", "No"]
 NEED_S = ["I require sponsorship", "I do not require sponsorship"]

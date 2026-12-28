@@ -46,9 +46,11 @@ The first rung that gives an answer wins. A conflict anywhere gives no answer.
 
 1. **Declared facts.** Demographic questions only ever get the "decline" option. Work authorisation and sponsorship come only
    from the person's declared status and lists (`apply/workauth.py`); pay only from their own numbers in a currency they gave
-   (`apply/pay.py`). Consent boxes are ticked only when the person allowed it, and never marketing or substantive consents.
+   (`apply/pay.py`). Consent boxes are ticked only when the person allowed it and the whole label is an understood wording, and
+   never marketing, legal or substantive consents (section 4, "Consent boxes").
 2. **Exact remembered answer**: a saved rule whose pattern matches the question.
-3. **Profile rules**: name, email, phone, links, location, education, notice period, languages and the rest of the answers.
+3. **Profile rules**: name, email, phone, links, location, education, notice period, languages and the rest of the answers,
+   and the years per skill the person declared (`skill_years`, section 4, "Years with a skill").
 4. **Similar remembered answer**, for allowlisted plain questions only (section 7): the same question in other words. Never for
    any question off the allowlist, and never for demographics, legal, criminal, work authorisation, sponsorship, pay, consent,
    declarations, identity numbers or questions naming the employer even when their wording touches an allowlisted concept.
@@ -107,7 +109,7 @@ sponsorship asked the other way round are stricter (below). "Can you work withou
 but statement options without a leading Yes / No for that two-fact question go to the person. A leading No with a "but" ("No, but I will in
 the future") is mixed and answers neither way. A work-status question ("What is your work authorisation status?") whose options
 are statuses gets only the option naming the person's declared status for that country. Numeric options ("2-3 years", "6+", pay bands)
-pick the one range that holds the number. Vocabularies: country names, aliases and codes (`synonyms.py`, `places.py`), the
+pick the one range that holds the number (grammar below). Vocabularies: country names, aliases and codes (`synonyms.py`, `places.py`), the
 degree ladder, notice period units, month names, phone dialling codes (`places.DIAL_CODES`).
 
 **Work authorisation and sponsorship fail closed** (`resolver._wa_read`). A question that resolves to `authorized_to_work` or
@@ -115,14 +117,26 @@ degree ladder, notice period units, month names, phone dialling codes (`places.D
 wording of this grammar; anything else goes to the person (no fill, listed as missing).
 
 1. Normalise: HTML-unescape, NFKC, curly apostrophes to straight, whitespace folded. A label over 300 characters, or with a
-   letter outside ASCII and accented Latin (another script), is never answered. "the States" means the United States; "in this
-   country" and "in the country you are applying (for)" mean "here". A long official name is the country ("United States of
+   letter outside ASCII and accented Latin (another script), is never answered. "the States" means the United States. A long official name is the country ("United States of
    America", "Republic of India", "Kingdom of the Netherlands", "People's Republic of China", ... `places.short_country_names`).
+   "At any point in the future" means "in the future". **The job's own country**: when the job's location (`job.location`)
+   names one country (`places.country_of`), "in this country", "in the country (where / in which / which / to which) you are
+   applying (for / to / in)", "in the country (where / in which / which / that) this / the job / role / position / opening is
+   located / based (in)" and "in the country of this job / role" are read as "in <that country>" (`resolver._JOB_PLACE_RE`), and
+   the answer's provenance says so ("the job is in India"). Without a job country none of these wordings is answered. A
+   question that names no country ("Are you authorized to work without restriction?", "Do you require visa sponsorship?") is
+   about the job's country: it is answered from the profile only when the job's country is known and is the profile country.
+   When the job's country is unknown ("Remote", a location the place table cannot read) or is another country, it goes to the
+   person (neither Yes nor No is given). A question naming a country the person declared ("in India") is answered whatever the
+   job's location, and a rule the person saved for the question still answers it. `places.country_of` gives a country only when every comma part of the
+   location is a known place, a way of working ("Remote", "Hybrid") or a code meaning that same country ("Bengaluru, Karnataka,
+   IND", "Seattle, WA"); "Hyderabad, Sindh", "Victoria, Seychelles", "Kingston, Jamaica" and "Ontario, CA" (California, not the
+   Canadian province) give none.
 2. Places, on the whole label before anything is removed: every place named must be a country (a city-state's city counts as the country). A city, a region, or a capitalised
    name the place table does not know ("in Springfield") means no fill. A country the person declared nothing about gets no
    answer from the profile (`_auth_detail`).
 3. Remove the country names, a parenthetical that names only visa types ("(e.g., H-1B, TN, E-3, or O-1)", "(e.g. H-1B visa
-   status)": H-1B, TN, OPT, CPT, L-1, E-3, F-1, J-1, O-1, work / employment visa, visa status), and trailing hints: "(Yes/No)",
+   status)": H-1B, TN, OPT, CPT, L-1, E-3, F-1, J-1, O-1, work / employment visa, visa status, visa transfer), and trailing hints: "(Yes/No)",
    "(Y/N)", "(answer yes or no)", "(required)", "(optional)", "*", a bare "Yes/No" or "yes or no" as the very last words, and the
    final "?", "." or ":". Any other parenthetical ("(i.e. without any visa sponsorship)", "(e.g. in the United States or
    Canada)", "(now or in the future)") means no fill; one holding only the country ("Visa status (Canada)") is the country.
@@ -144,8 +158,9 @@ wording of this grammar; anything else goes to the person (no fill, listed as mi
 | shape | what is left (after filler) | examples |
 |---|---|---|
 | authorised | [legally / lawfully] authorized / eligible / permitted / allowed / entitled work [legally / lawfully]; legally able work; have / hold [current] [legal] right work; have work authorization | "Are you legally authorized to work in India?", "Do you have the legal right to work in India?" |
-| sponsorship | require / need [visa / immigration / employer / employment / work / company ...] sponsorship [[employment / work] visa [status] / work permit] [work]; require / need work permit / visa [work]; require [company / employer / us] sponsor [work] visa; require us sponsor (you); [visa] sponsorship required | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
+| sponsorship | require / need [visa / immigration / employer / employment / work / company ...] sponsorship [[employment / work] visa [status] / work permit / employment] [work / maintain / obtain [lawful / legal] employment]; require / need work permit / visa [work]; require [company / employer / us] sponsor [work] visa; require us sponsor (you); [visa] sponsorship required | "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?", "Do you need visa sponsorship to work in India?" |
 | combined | [legally] authorized / eligible / permitted / allowed / entitled / able work without [requiring / needing / need] [visa / employer ...] sponsorship / visa; have [legal] right work without ...; without ... (authorized / eligible ...) work; authorized work for any employer | "Authorized to work here without requiring sponsorship?", "Are you legally able to work in India without a visa?", "Without requiring sponsorship, are you authorized to work in India?" |
+| unrestricted | an authorised wording followed by "without restriction(s)" (only asked the plain way) | "Are you legally authorized to work in India without restriction?" |
 | status | [what] [current] work authorization [status]; work / visa / immigration / residency / residence / employment eligibility status | "What is your work authorization status in Canada?" |
 
 Any other word left over means no fill: "temporary", "expire", "only", "specific", "previously", "ever", "relocation",
@@ -162,6 +177,9 @@ How each shape is answered:
 - asked the other way round: a bare Yes / No, True / False, checkbox or text box goes to the person (which way it is meant is too
   easy to misread); statement options without a leading Yes / No ("I do not require sponsorship") are matched on the fact.
 - combined: yes only when authorised and needing no sponsorship; Yes / No options only (statements go to the person).
+- unrestricted: a declared `work_status` for that one country decides alone: citizen is Yes, "no right to work yet" is No;
+  permanent resident, work visa, student visa or no declared status go to the person (a visa or a residence permit may carry
+  conditions). Only a bare Yes / No, a checkbox or a yes / no box; the profile's yes / no answers must agree.
 - status: only a status option list (`_status_option`), with the person's declared `work_status` for that country; undeclared,
   or a Yes / No list, goes to the person.
 
@@ -188,6 +206,92 @@ with that word whose statement does not say otherwise ("No - I am a citizen" for
 A hand-written pattern rule answers a work-authorisation question only in the plain shape; a rule the person saved for that
 exact wording still answers it. An office or location question about eligibility or work authorisation ("Are you eligible to
 work from our Seattle office?") is never answered from where the person lives.
+
+**Numeric options** (`options.number_range`, `options.pick_number`). An option is read as a range in days or years:
+
+| option wording | range |
+|---|---|
+| "1-3 years", "1 to 3 years", "9- 12 yrs" (a unit after the last number belongs to both) | 1 to 3, both included |
+| "Less than / under / below / fewer than 1 year" | from 0 up to 1, 1 left out |
+| "Up to / within / not more than / max 30 days" | from 0 up to 30, 30 included |
+| "More than / over / above 2 months" | above 60 days |
+| "5+", "5 or more", "at least 5", "5 and above", "Three plus years" | 5 and up |
+| "30", "1 month", "One year" | exactly that (month = 30 days, week = 7, year = 365) |
+| "Immediately", "Immediate", "Fresher", "No experience", "None", "Zero" | 0 |
+
+Number words zero to twenty count as digits before a unit or a range word ("Three plus years", "One to two years"). The answer
+is the one option that is exactly the number, else the one range holding it. When several hold it and all are nested the
+same way, the tightest wins: all starting at 0 ("Within 1 month", "Within 2 months" for 30 days) the smallest top, all open
+upwards ("5+", "8+" for 9) the largest bottom. Ranges that only touch ("0-30 days" and "30-60 days" for 30), a number in a gap
+("Under 30 days", "31 - 59 days" for 30) or a mix of shapes give no option.
+
+**Notice and experience wordings.** "Possible start date / Notice period" and "notice period / earliest joining date" in a text
+box get the notice period ("30 days"). "Overall Exp", "Total or overall experience in IT" are the total years. A field or a
+skill between "years of" and "experience" ("years of professional Data & Analytics experience", "years of Java experience")
+is not the total; only total, overall, professional, work, relevant, industry, hands-on, full-time, paid, software,
+engineering, development and IT may stand there (`resolver._TOTAL_EXP_WORDS`); a question naming a known skill ("How many
+years have you used Python professionally?") is not the total either. A box asking for months ("Total experience (months)")
+gets the years x 12 when the result is whole months; a box asking for weeks or days, or for years and months, a list of
+choices in months, or a yes/no question in a text box gets nothing. A threshold ("Do you have 5+ years of experience?") is
+answered from the total only when every other word is about total experience (`resolver._total_threshold`: "5+ years of
+professional experience?"); a limit or a negation ("no more than", "not more than", "at most", "up to", "less than", "fewer
+than", "under", "below", "maximum", "within", "in the last", "not", "never") next to a number of years is never read as a
+threshold and goes to the person. A text notice box asking for months or weeks, or for the last working day, gets nothing
+(the notice period is in days; a last working day is a date). "Current / previous company", "current organisation", "most
+recent employer" are the current company, except a label about a reason, leaving, a duration, notice, headcount, size, a
+manager, a contact, a reference, a phone, an e-mail or an address, a yes/no question ("Can we contact your current
+employer?") or the company's pay, notice, location, website, size or industry. A phone or e-mail label about an employer, a
+company, a manager, a reference, a recruiter or an emergency contact never gets the person's own.
+
+**Pay in a scale.** A text box naming lakhs anywhere ("(in lakhs)", "in LPA", "[Lakhs]", "- Lakhs", "(₹ in Lakhs)") gets the
+rupee amount in lakhs (1800000 is "18"); one naming crores ("in Crores", "(in Cr)", "(INR crore)") in crores (2400000 is
+"0.24"); "(in thousands)" in thousands (`pay.in_label_scale`). Lakhs and crores only for rupees; a label naming two scales
+("lakhs or crores"), offering the full amount as well ("INR or LPA", "in full") or a number that would need rounding past two
+decimals goes to the person, and so does take-home, in-hand or net pay (it is not the yearly package), and a monthly or hourly
+box is never answered from the yearly figure (monthly pay in hand is not the yearly package divided by 12). A select or
+multi-select of bands (`pay.pick_band`, current pay too) takes the one band holding the yearly amount, once; a multi-select
+that is not a list of bands gets nothing. "CTC you are seeking" is the expected pay. The fixed or base part of the current
+pay ("Current CTC (fixed component)", "Current base compensation") comes only from `current_fixed_ctc` in the answers; a
+variable, bonus, equity or mixed part goes to the person.
+
+**Years with a skill.** The person may declare `skill_years` in the answers: "Python: 4; AWS: 3" or one "skill: years" per line
+(`resume_infer.parse_skill_years`; a name of letters, digits, spaces and `+ # . / -` up to 40 characters, a number from 0 to
+60, optionally "years"; a known skill's alias counts as the skill, "k8s" is Kubernetes; a line that does not fit, or a skill
+given twice, is rejected and returned for the person to fix). A question naming exactly one skill the person declared, with
+"experience", "worked", "used" or "using" in it and no essay or details wording, is answered from it: a years text box or the
+range holding the years (x 12 in a box asking for months only), and a threshold ("5+ years with Kubernetes?") compared with
+those years rather than the total. Two
+skills named ("Java with Selenium"), a skill not declared, or a question about the level ("What is your experience in SQL?")
+is never answered from the total or as 0; resume inference (rung 5) still applies at its own confidence.
+
+**Web-address fields.** A field whose own type is a web address (Ashby "Url", an `<input type=url>`) takes only the person's
+LinkedIn, GitHub or website address, chosen by its label ("LinkedIn Profile", "GitHub", "Portfolio", "Personal website"), with
+"https://" added when the saved address has no scheme. A label about a company, employer, project, demo, sample, article,
+paper, video, product, app or referral, or any other label, goes to the person.
+
+**Consent boxes** (`resolver._consent_answer`), only when the person turned consent on, and only for an allow-list of
+understood wordings (`resolver._CONSENT_SHAPES`): the WHOLE label, lowercased with its punctuation dropped, must be one of
+them (or two joined by "and"). They are: having read, understood, accepted, acknowledged or agreed to a privacy policy /
+notice / statement, a data protection notice or the terms of use / service / conditions ("I have read and agree to the
+privacy policy", "Do you agree to our privacy notice?", "Please acknowledge that you have read the candidate privacy
+notice"); consenting to the processing or storage of one's personal data for this application, optionally "in accordance
+with" such a notice or for up to 999 days or months ("I consent to Acme Corp processing my personal data in accordance with the
+Privacy Policy"); confirming that the information given is true, accurate, correct or complete ("I confirm the information I
+provided is accurate"); or only the name of such a notice ("Privacy Notice", "GDPR consent", "Candidate Privacy Statement
+Acknowledgement"). A company name of up to three words may stand before the notice. "We value your privacy" and "The personal
+data that you provide for your application will be processed in accordance with our privacy policy (and retained for 90
+days)" in front are a notice and are not counted. Anything else stays for the person: a label over 250 characters, a bare
+"I agree" or "I agree to the terms" (whose terms?), and any label with a word in `resolver.NEVER_TICK_RE` anywhere:
+recording, AI, automated decisions and machine learning, note-takers and transcription, arbitration, class-action and jury
+waivers, releases, claims and indemnity, statements under penalty or perjury, certifying, attesting, declaring,
+"represent and warrant", signatures, criminal history, citizenship, residence, immigration, visas, sponsorship, work
+authorisation and eligibility, pay, checks and screening of any kind (background, credit, drug, medical, identity,
+references), conditions or contingencies of an offer or of employment, relocation, on-site or in-person work, travel,
+licences, age, sharing, selling or transferring data, third parties, years of retention, marketing and future contact,
+termination, disqualification, exclusivity. A chosen option must itself only say yes (a bare "Yes", "I agree", "Acknowledge/
+Confirm", "I have read and agree to the terms above."). One check is accepted: the short acknowledgement that a background
+check will be done (`resolver._BACKGROUND_ACK_RE`: "I understand that a background check will be performed (if I receive an
+offer)"), with nothing released, waived, authorised, agreed or made a condition; any longer wording stays for the person.
 
 **Final confidence** = field classification (profile or rule 1.0, saved rule 0.95, similar question 0.95 or 0.9, resume 0.85)
 x option score.
@@ -227,13 +331,23 @@ x option score.
    runner only. A pick the runner made among several is remembered there.
 6. Still several left: the field is parked ("several places match your city: add your region"). Never the first suggestion,
    never Enter.
+7. A tie for the best score is settled only among the tied suggestions in which every comma part is the city (any listed
+   spelling), a district places.py lists for that city (`places.DISTRICTS`: "Bengaluru Urban"), the person's region (any region
+   of their country when the profile has none) or their country (name or code, "IND" too); with a region in the profile the
+   suggestion must name it. When those name one region, the one with the fewest parts is clicked (then the first by name, so the
+   order the site lists them in does not matter): Lever's "Bengaluru, Bengaluru Urban, Karnataka, IND" and "Bengaluru,
+   Bangalore, Karnataka, IND" are the same city, and "Bengaluru, Bangalore, Karnataka, IND" is clicked. Suggestions naming two
+   regions ("Aurangabad, Maharashtra" and "Aurangabad, Bihar" for a profile without a region) stay parked.
+8. With a region in the profile, a suggestion holding a part jobwatch does not know scores nothing unless it also names that
+   region: "Beṅgalurū, Paramākūdī, Ramānāthpuram, Tamilnaadu, IND" may be another state, so it never beats "Bengaluru, Tamil
+   Nadu, IND", which names another state and scores nothing either.
 
 ## 6. Fill, read back, submit
 
 1. Upload the resume first, let the site re-read it, then fill the rest; the page may overwrite fields from the resume.
 2. Read every widget back (value, selected option text, checked state); a mismatch counts as unfilled.
 3. Let the DOM settle and read text fields again: a later field can reset an earlier one.
-4. Required controls still empty on the page and not in the plan stop the run (Lever, Workable, Recruitee after filling).
+4. Required controls still empty on the page and not in the plan stop the run (Lever, Workable, Recruitee, Breezy after filling).
    Right before Submit, on every vendor, the runner reads again every visible, enabled control marked `required` (input,
    select, textarea) or aria-required="true" (a native control, or role radiogroup, combobox, textbox or checkbox). One that
    is empty, unchosen ("Select...") or unticked (a field revealed by an earlier answer, a consent jobwatch never ticks) stops
@@ -380,9 +494,199 @@ is not running.
 - A new page kind: `runner.classify_page` and a fixture in `tests/apply/fixtures/html/` with a test in
   `tests/apply/test_page_sense.py`.
 - Keep every new rule unambiguous: when two options fit equally well, the answer is no answer.
+- Measure a change on live forms with `scripts/coverage_audit.py` (read-only public reads, no browser, nothing filled or sent):
+  it plans a seeded sample of postings with a fake profile and a synthetic resume and prints the share each vendor could fill
+  unattended and why the rest stop. `--save-forms` keeps the forms read and `--from-forms` plans them again offline, so a
+  resolver change can be compared on the very same postings.
 
 ## Not verified without a real browser
 
 The runner is tested against a fake page (`tests/apply/fakes.py`). Real-browser behaviour (`press_sequentially` timing on live
 type-aheads, the MutationObserver settle, popups opened by Apply buttons, frames, piercing shadow DOM) is covered only by the
-`JOBWATCH_BROWSER=1` tests in `tests/apply/test_browser.py`.
+`JOBWATCH_BROWSER=1` tests in `tests/apply/test_browser.py`, `test_vendor_workable.py` and `test_vendor_recruitee.py`.
+
+Verified in a real local browser against DOM recorded from real pages on 2026-12-28 (GET only, sanitised fixtures
+`workable_apply.html`, `recruitee_apply.html`, `recruitee_custom_domain.html`; the vendors' own scripts are replaced by a small
+fixture script, so only the markup is real):
+- Workable: text and textarea fields by `name`; the custom select through its visible combobox inside `[data-ui=<id>]` (its `name`
+  only matches an aria-hidden value holder); YES/NO questions as `div[role=radio]` wrappers around aria-hidden radios valued
+  `true` / `false` (shown in capitals); the resume by `input[type=file][data-ui=resume]` (no name, random id); "Submit application".
+  The resume never goes into a photo or avatar input, also when the plan's name matches no input.
+- Workable cookie bar: jobwatch never clicks it (a cookie choice is the person's). Typing and uploads work under its backdrop; a
+  click it covers fails that field with "covered by the site's cookie banner" and the person is told to choose a setting first.
+- Recruitee: every standard field by `name`, open questions by label and legend (the page's ids differ from the offers list's),
+  the photo input left alone, Submit found as the form's `button[type=submit]` "Send" (a submit-type button inside a form counts
+  only when its whole text is Send, Submit or Apply, optionally followed by now, application or my application).
+- Recruitee custom-domain careers sites: when the page has no `form#offer-application-form` and its host is not `*.recruitee.com`,
+  the run ends as NEEDS_HUMAN ("the company's own site hosts this application, open it yourself") without clicking anything.
+- Required controls the plan missed (a textarea on Workable, a text question on Recruitee) stop the run on these pages.
+
+Still not verified: how the vendors' own scripts behave (the select's option list, what a wrapper click does, whether Workable's
+backdrop takes clicks), Workable phone, date, multiple choice, photo and education or experience groups (never seen rendered;
+date and multiple are left for the person), Recruitee single choice questions and legal agreements on a rendered page, any real
+confirmation page, and whether Turnstile (Workable) or hCaptcha (Recruitee, recorded as `hcaptcha-invisible`) shows a challenge
+after Submit. Workable stays assist-only and Recruitee unchanged until a person-observed submission confirms the success signal.
+
+### Breezy, Teamtailor and Personio (fills the form, you submit)
+
+Read and filled since 2026-12-28 from DOM recorded on real apply pages (GET only, nothing submitted; sanitised fixtures
+`breezy_apply_get.html`, `breezy_form.html`, `teamtailor_apply_get.html`, `teamtailor_form.html`, `personio_apply_get.html`,
+`personio_form.html`; tests `tests/apply/test_vendor_breezy.py`, `test_vendor_teamtailor.py`, `test_vendor_personio.py`). All three
+are in `runner.ASSIST_ONLY_SOURCES`: jobwatch fills the form in a visible window and the person submits; Auto mode leaves them on
+Needs you without opening a browser.
+- Breezy (`forms.parse_breezy`): the raw page has no form, only `script#portal-data` JSON. Standard fields come from
+  `position.application_form` (`required` / `optional` / `hidden` each), questions from `questions[]`, where the n-th question of
+  a section is the control `section_<section id>_question_<n>` (Yes/No and other choices are radios valued with their own text).
+  Work history, education and other fields only a person fills become a question for the person when the posting requires them.
+  The off-screen honeypot (`hp_7f2b`), the time-stamped `form_token` and the SMS opt-in are never questions, so they are never
+  touched. The page's `required` attributes match its asterisks, so Breezy is in `REQUIRED_SCAN_SOURCES`. Reason it is assist-only:
+  the confirmation (a hidden "Application Submitted" panel in the DOM) has not been seen after a real submission.
+- Teamtailor and Personio (`forms.parse_teamtailor`, `forms.parse_personio`, both through `apply/htmlform.py`): server-rendered
+  forms. Required comes from what the page shows (the asterisk and the "Required" / "(required)" screen-reader text), because the
+  controls carry no `required` attribute (on Teamtailor only the CV input does, once the page's script added it); so neither is in
+  `REQUIRED_SCAN_SOURCES`, and a required question nobody can answer stops the run before a browser opens. Hidden inputs, controls
+  inside `<template>` and hidden or off-screen controls are never questions: Teamtailor's `form_metrics[...]`, `device_signals`,
+  `verify_token`, `ctoken` and `authenticity_token`, Personio's `cf-turnstile-response`.
+- Teamtailor: the raw page hides the consent block with an inline style and has no CV file input yet (Dropzone adds
+  `input[type=file]#candidate_resume_remote_url`), so the reader ignores inline styles there and reads the upload field from its
+  label. Yes/No questions are fieldsets filled by legend and label; the language-style multi-select is a custom dropdown over
+  hidden checkboxes and is left for the person; the privacy confirmation follows the consent setting; the optional future-jobs and
+  SMS consents are left out. The cookie bar is a non-modal `<dialog open>` at the bottom of the page: jobwatch never clicks it,
+  and on the recorded page every control was reachable with it showing. Reason it is assist-only: the hidden behaviour signals (typing, pastes, pointer,
+  device; under Playwright `device_signals` reports `webdriver: true`) that jobwatch never fakes.
+- Personio: the Name group's First and Last inputs become "First name" and "Last name"; checkbox groups (`role=group`, values
+  `opt_<slug>`) are filled by group label and option label; the expected salary (an amount plus currency and period selects) is
+  left for the person; the work-authorisation selects are never guessed. The Turnstile container next to the form is recorded as
+  `turnstile-invisible`; Submit stays disabled until Turnstile passes, which is the reason Personio is assist-only.
+- Apply addresses (`forms.apply_url`) are only the ones the recordings loaded: Breezy `https://<board>.breezy.hr/p/<id>-<slug>/apply`
+  from the posting URL in the feed, Teamtailor `<job link>/applications/new` on `*.teamtailor.com`, Personio
+  `https://<board>.jobs.personio.de/job/<id>/apply?display=en`. A row without those pieces (a custom domain, a `.com` Personio
+  board) is not read and its run reports why. A 404 or 410 on these addresses marks the posting gone.
+- The browser extension gets no install-time access to these three hosts (`sites.TENANT_HOSTS`): every company has its own
+  subdomain of a shared host, and the hosts in `sites.EXTENSION_HOSTS` may be followed from any careers page, which must never lead
+  from one company's page to another's. The extension asks for the one site when a job there is sent to it.
+
+Still not verified: any real confirmation page or wording for the three vendors, whether Teamtailor's server scores or rejects
+script-filled forms by its behaviour signals, whether Personio's Turnstile shows a visible challenge, Teamtailor's intl-tel phone
+widget and Dropzone upload with their own scripts running, Breezy multi-step forms and question types other than text and
+multiple choice, other Personio and Teamtailor question kinds, and custom-domain deployments of all three.
+
+### Pinpoint, Keka, Freshteam, Jobvite and JazzHR (fills the form, you submit); Zoho Recruit (alert only)
+
+Read and filled since 2026-12-28 from pages recorded on one real tenant each (GET only, nothing submitted; sanitised fixtures
+`pinpoint_apply_get.html`, `pinpoint_form.html`, `keka_form.html`, `keka_applicationform.json`, `freshteam_apply_get.html`,
+`freshteam_form.html`, `jobvite_apply_get.html`, `jobvite_form.html`, `jazzhr_form.html`; tests `tests/apply/test_vendor_pinpoint.py`,
+`test_vendor_keka.py`, `test_vendor_freshteam.py`, `test_vendor_jobvite.py`, `test_vendor_jazzhr.py`). All five are in
+`runner.ASSIST_ONLY_SOURCES`, none is in `REQUIRED_SCAN_SOURCES`: jobwatch fills the form in a visible window and the person
+submits; Auto mode leaves them on Needs you without opening a browser. jobwatch never ticks a consent or terms box, never touches
+a CAPTCHA and never writes a hidden or telemetry field on these forms.
+- Pinpoint (`forms.parse_pinpoint`): the raw page has the name, email, LinkedIn and summary inputs (read by htmlform); phone,
+  address, CV and the posting's questions are React fields whose props are JSON in the page. Yes/No questions are radios valued
+  `true` / `false`, so their options are those values. Country is a react-select found by its id; the twin hidden selects and
+  repeated ids are never used. The required data-processing box (its wording changes once the page's script runs) and the eight
+  optional diversity selects are never questions. Address Line 1, Town, Postcode, Country and the CV are required as the rendered
+  page showed them (the raw props carry no flag for them). Reason it is assist-only: the required consent box.
+- Keka (`forms.parse_keka`): two GETs, the apply page and its `/careers/<id>/2/applicationform` list. The list gives order,
+  labels and required flags, the page the controls; a field is required when either says so (they were seen to differ). The
+  image CAPTCHA, the terms box and the data-processing box are never questions, education rows and the skills tag box go to the
+  person when required, the phone country code (a select2 box) and the months half of Experience (it starts at 0) are left as the
+  page shows them. Reason: the picture CAPTCHA and the two consent boxes.
+- Freshteam (`forms.parse_freshteam`): the field list comes from the submit button's `validateform(event, [...])` JSON
+  (`required_in_external_form`); standard fields are found by their `applicant[lead_attributes[...]]` names, the resume follows the
+  hidden `#required_resume` switch, employer and education rows and fields whose controls were never seen go to the person when
+  required. The apply address is the posting page plus `#applicant-form`, which makes the page's own script show the form.
+  Reason: the reCAPTCHA checkbox.
+- Jobvite (`forms.parse_jobvite`): the questions of the first step come from `preloadedData.applyFields` (text and selects are
+  `input-<viewFieldEId>`, radio groups `<viewFieldEId>` valued by the option key); the resume goes into the hidden
+  `#file-input-0`. The pre-screening question and the voluntary self-identification of later steps are never read: the person
+  reaches them with Next. Reason (provisional): later steps, the confirmation page and any check at Submit were never seen.
+- JazzHR (`forms.parse_jazzhr`, htmlform): the form is on the posting page. Required is the label's asterisk only; the
+  "-- No answer --" entry is never an option; a question answered with a row of checkboxes goes to the person; the paste-a-resume
+  box is left out. Reason: the reCAPTCHA checkbox, the asterisk-only required marks and the link that stands in for Submit.
+- Resume first: Freshteam, Jobvite and Keka read an uploaded resume and fill fields from it, so `_fill_all` uploads every file
+  field before it types anything (tested on each of the three: Keka's list names the resume last).
+- Apply addresses are only the ones the recordings loaded: `https://<board>.pinpointhq.com/en/postings/<uuid>/applications/new`,
+  `https://<tenant>.keka.com/careers/applyjob/<id>`, `https://<site>.freshteam.com/jobs/<id>/<slug>#applicant-form`,
+  `https://jobs.jobvite.com/<company>/job/<id>/apply`, `https://<board>.applytojob.com/apply/<id>/<slug>`. Any other row is not read
+  and its run says why; a 404 or 410 there marks the posting gone. All five stay out of the extension's install-time hosts
+  (`sites.TENANT_HOSTS`), and pinpointhq.com, keka.com and freshteam.com joined `runner.HOSTING_SUFFIXES` so one company's page
+  never leads to another's.
+- Zoho Recruit is read from its public RSS for discovery only and is "Alert only": its application opens only after a click on the
+  company's page, and jobwatch does not click Apply.
+- The wait after a page opens is for a form or control a person can see (`runner.FORM_SHOWN_SELECTOR`); on the recorded
+  Teamtailor page the first `form, input` was a checkbox in a closed dialog, which made every run wait the full 30 seconds
+  (`tests/apply/test_vendor_form_wait.py`).
+
+Still not verified: any real confirmation page for the five vendors; Pinpoint's react-select Country and intl-tel phone with the
+page's own scripts, and whether its server enforces the consent box; Keka's resume parser rewriting typed fields and its select2
+phone code; Freshteam's resume parsing and tenants with captcha switched off or custom fields; Jobvite's step 2, a submit-time
+reCAPTCHA, hidden radios on the live page (clicking them may need the label) and whether Angular notices a file set on
+`#file-input-0`; JazzHR's checkbox questions and EEO signature fields; tenants other than the one recorded for every vendor.
+
+### Learned confirmations: Workable, Breezy and Jobvite can apply by themselves after you completed one
+
+Nobody can see a vendor's real confirmation page without sending a real application, so jobwatch learns it from yours. When you
+finish an application in jobwatch's visible window and jobwatch recognises the confirmation (the usual wording or address), and
+jobwatch saw the form go out first (a form request to that site while it waited for you), it keeps a small record for that site (`apply/learned.py`): the dates, how many times, the shape of the final address with the
+company and every id replaced (`*.breezy.hr/p/{id}/apply/done`), the fixed confirmation wording that matched, whether the form
+went away and whether a CAPTCHA or code step showed. Nothing you typed, no name, email, job title or company is kept.
+
+- Recognising: a later page at an address of that shape counts as a confirmation for that site, but only when the form has gone
+  away and the page does not say you already applied. "You've already applied" is always judged before any success wording.
+- Applying by itself: only Workable, Breezy and Jobvite, whose only reason to wait for you was the unseen confirmation, and only
+  while you switch on trusting the sites you completed by hand (setting `trust_seen_vendors`, off by default). A record older than
+  180 days, one where a CAPTCHA or code step showed, or a site dropped back does not count. Teamtailor (hidden behaviour signals),
+  Personio (Turnstile), Pinpoint (consent box), Keka, Freshteam and JazzHR (visible CAPTCHA) never apply by themselves. Every other
+  rule still holds: missing answers, unfilled fields, a challenge, an empty required field right before Submit, and UNCONFIRMED when
+  no confirmation shows.
+- The first automatic application on such a site (while it was learned from one application) runs alone and is announced in the
+  event log ("check Last night"). Any automatic application there that ends without a confirmation, or that met a CAPTCHA, a code
+  step, a form error or the form again after its Submit click, puts the site back to "fills the form, you submit" until you
+  complete another one by hand. Practice mode and the trust setting are read again right before each Submit click, so switching
+  either while jobs run stops their Submit. The browser extension never submits on these sites, learned or not.
+- A page that only says "Thanks for applying!" is not your application: if you open the posting's overview page instead of
+  submitting, nothing was sent, so the job stays "filled, not submitted" and nothing is learned.
+- Checked in a real local browser (`tests/apply/test_learned_confirmation_browser.py`): a fixture vendor where the test clicks
+  Submit as the person, the record that is kept, then automatic runs with trust on (submitted, also when only the learned address
+  recognises the page; not when the form still shows) and off (never clicked). The recorded Recruitee page's hidden success and
+  "already applied" panels and Breezy's hidden "Application Submitted" panel are not in the page's visible text until shown, and
+  with both Recruitee panels showing the page is not taken as a confirmation.
+
+Still not verified: any real vendor's confirmation page, so whether a real Workable, Breezy or Jobvite confirmation is recognised
+the first time; Jobvite's later steps (its first step has no Submit button, so an automatic run stops at "no Submit button found").
+
+
+### Checked on real application pages (2026-12-28, fake identity, nothing submitted)
+jobwatch's own read, plan and fill code ran on 32 real Greenhouse, Lever and Ashby postings in an isolated browser that aborted
+every upload, draft save and other write request. What that showed, and what changed:
+- Ashby's Location (and select) boxes have no id and no name, and their label points at nothing. The filler now finds such a
+  control as the one visible input, select, text area or combobox inside the field's `[data-field-path=<question>]` entry, then
+  picks the suggestion with the place rules above. Real pages went from "Location (field not found on page)" to filled.
+- Greenhouse removes its file input the moment a file is chosen and shows a progress bar until the upload finishes. The filler no
+  longer reads the removed input (that read hung, and the retry then put the resume into the Cover Letter input). A resume never
+  goes into a cover-letter input unless the question is the cover letter, and a file only counts as attached while its input holds
+  it or once the upload widget itself (not just any text on the page) shows its name with no refusal next to it. The input is
+  chosen by its own name or label: a cover letter never goes into a Transcript input or replaces the resume, and an input that says
+  nothing is used for the resume only when it is the only file input. With uploads blocked the run stops honestly ("upload did not
+  register").
+- Lever's location box offered "Bengaluru, Bengaluru Urban, Karnataka, IND" and "Bengaluru, Bangalore, Karnataka, IND" for the same
+  city, so every Lever run stopped at "several places match your city and region" for you to choose. Such a tie is now settled
+  by the rule in section 5 (step 7); the same lists also held "Beṅgalurū, ..., Tamilnaadu, IND", which no longer scores (step 8).
+- One Greenhouse posting's address sent the browser to the company's own careers page, which has its own form and file input,
+  and jobwatch filled it. Now the page must still be the vendor's after the first load, after a CAPTCHA wait and after following
+  an Apply button (`runner.vendor_page_ok`: the address jobwatch opened, else an https page of that vendor's own domain, on a
+  vendor that gives each company its own host the same company's host). Anything else, a company page carrying `?gh_jid=`
+  included, ends as Needs you ("the posting moved to the company's own site (<host>); open it yourself, nothing was filled")
+  before any field is touched, in every mode. Recruitee keeps its own custom-domain check. The check is continuous: a page that
+  moves away later (a redirect seconds after loading, or one fired while the fields are filled) is caught at once by a
+  navigation watch and again before every field, every file and right before Submit, and nothing more is typed, chosen or clicked.
+- Ashby keeps the file in its input and shows the file name while a toast says "resume.pdf failed to upload". After every file,
+  once the page settles, a visible alert, status, live region, toast, error or notification box with failed-upload wording ("error
+  uploading", "too large", "exceeds the 5 MB limit", "unsupported file type", "couldn't upload", or the file's name next to an
+  error word) now makes that file a failed field ("Resume/CV (upload did not register)"), on every vendor.
+Fixtures: `tests/apply/fixtures/html/ashby_real_fields.html`, `ashby_real_form.json`, `greenhouse_real_upload.html`,
+`redirect_away.html`, `redirect_same.html`, `company_form.html`, `upload_toast.html`, `upload_ok.html`; tests:
+`tests/apply/test_real_dom_fields.py`, `test_safe_fill_redirect.py`, `test_safe_fill_upload.py`, `test_location_tiebreak.py`. Not
+verified: that a real Greenhouse upload that finishes shows the file name (uploads were blocked); the moved posting's real
+address (the run did not log it; the `?gh_jid=` form of a company page is covered by tests but was not seen in this run);
+that Ashby's real toast is caught in time when an upload fails slowly (only the blocked upload, which failed at once, was seen).

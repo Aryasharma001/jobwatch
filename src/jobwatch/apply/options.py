@@ -132,6 +132,77 @@ def pick_bool(value: bool, options: Sequence[str], label: str = "") -> Tuple[Opt
     return hits[0], 0.85
 
 
+# ------------------------------------------------------------------------------------------------------- numeric options
+_UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.0, "year": 365.0, "yr": 365.0}
+_UNIT_YEARS = {"day": 1 / 365, "week": 7 / 365, "month": 1 / 12, "year": 1.0, "yr": 1.0}
+_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(days?|weeks?|months?|years?|yrs?)?", re.I)
+_WORD_NUMS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                              "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split())}
+_WORD_NUM_RE = re.compile(r"\b(" + "|".join(_WORD_NUMS) + r")\b(?=\s*(?:\+|plus\b|to\b|-|or\b|and\b|days?\b|weeks?\b|months?\b|"
+                          r"years?\b|yrs?\b))")
+INF = float("inf")
+
+
+def number_range(option: str, unit: Optional[str]) -> Optional[Tuple[float, float, bool, bool]]:
+    """Option text -> (lo, hi, lo_inclusive, hi_inclusive) in `unit` ("days" | "years" | None = plain numbers), or None.
+    "1-3 years" and "1 to 3 years" (the unit belongs to both numbers), "Within 1 month", "Up to 30 days", "Less than 1 year",
+    "More than 2 months", "5+ years", "Three plus years" (number words zero to twenty before a unit or a range word), "Immediately",
+    "Fresher" and "No experience" (zero)."""
+    s = _WORD_NUM_RE.sub(lambda m: _WORD_NUMS[m.group(1)], str(option).lower().replace("–", "-").replace("—", "-"))
+    toks = _NUM_RE.findall(s)
+    table = _UNIT_DAYS if unit == "days" else _UNIT_YEARS
+    if not toks:
+        return (0.0, 0.0, True, True) if re.search(r"\b(immediate|immediately|none|fresher|no experience|zero)\b", s) else None
+    units: list = [(u.lower().rstrip("s") if u else None) for _, u in toks]
+    carry = None
+    for i in range(len(units) - 1, -1, -1):
+        if units[i]:
+            carry = units[i]
+        else:
+            units[i] = carry
+    nums = [float(n) * (table.get(u or "", 1.0) if unit else 1.0) for (n, _), u in zip(toks, units)]
+    if re.search(r"less than|under|below|fewer than|<", s):
+        return (0.0, nums[0], True, False)
+    if re.search(r"up ?to|within|not more than|\bmax(imum)?\b", s):
+        return (0.0, nums[0], True, True)
+    if re.search(r"more than|\bover\b|above|exceed|>", s):
+        return (nums[0], INF, False, True)
+    if "+" in s or re.search(r"at least|or more|and above|minimum|\bmin\b|\bplus\b|greater", s):
+        return (nums[0], INF, True, True)
+    if len(nums) >= 2:
+        lo, hi = sorted(nums[:2])
+        return (lo, hi, True, True)
+    return (nums[0], nums[0], True, True)
+
+
+def holds(v: float, r: Tuple[float, float, bool, bool]) -> bool:
+    lo, hi, li, hinc = r
+    return (v >= lo if li else v > lo) and (v <= hi if hinc else v < hi)
+
+
+def pick_number(value: float, options: Sequence[str], unit: Optional[str] = None) -> Tuple[Optional[str], float]:
+    """The option for a number: the one option that is exactly it, else the one range holding it. When several hold it and they
+    are nested the same way, the tightest: all from zero ("Within 1 month", "Within 2 months") -> the smallest top; all open
+    upwards ("5+", "8+") -> the largest bottom. Ranges that merely touch ("0-30 days", "30-60 days" for 30) give no option."""
+    ranges = [(o, number_range(o, unit)) for o in options]
+    points = [o for o, r in ranges if r is not None and r[0] == r[1] == value]
+    if len(points) == 1:
+        return points[0], 1.0
+    hits = [(o, r) for o, r in ranges if r is not None and holds(value, r)]
+    if len(hits) == 1:
+        return hits[0][0], 1.0
+    if len(hits) > 1:
+        if all(r[0] == 0 and r[1] != INF for _o, r in hits):
+            best = sorted(hits, key=lambda h: h[1][1])
+            if best[0][1][1] < best[1][1][1]:
+                return best[0][0], 1.0
+        if all(r[1] == INF for _o, r in hits):
+            best = sorted(hits, key=lambda h: -h[1][0])
+            if best[0][1][0] > best[1][1][0]:
+                return best[0][0], 1.0
+    return None, 0.0
+
+
 # ---------------------------------------------------------------------------------------------------------- text ladder
 def _negated(s: str) -> bool:
     return re.search(r"\b(not|never|without|cannot)\b|n t\b|^\s*(no|non)\b", s) is not None

@@ -1,0 +1,122 @@
+[
+ {
+  "id": 1001,
+  "fieldName": "First Name",
+  "identifier": "firstName",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1002,
+  "fieldName": "Last Name",
+  "identifier": "lastName",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1003,
+  "fieldName": "Email",
+  "identifier": "email",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1004,
+  "fieldName": "Mobile Phone",
+  "identifier": "phone",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1005,
+  "fieldName": "Middle Name",
+  "identifier": "middleName",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1006,
+  "fieldName": "Experience",
+  "identifier": "workExperience",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1007,
+  "fieldName": "Education Details",
+  "identifier": "educationDetails",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1008,
+  "fieldName": "Skills",
+  "identifier": "skills",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": false,
+  "isRequiredForInternalCandidates": false,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1009,
+  "fieldName": "Current Location",
+  "identifier": "currentLocation",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": false,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1010,
+  "fieldName": "Gender",
+  "identifier": "gender",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": false,
+  "isRequiredForInternalCandidates": false,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1011,
+  "fieldName": "score",
+  "identifier": "00000000-0000-4000-8000-000000000001",
+  "required": false,
+  "validators": [],
+  "isRequiredForReferral": false,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ },
+ {
+  "id": 1012,
+  "fieldName": "Resume/CV",
+  "identifier": "resume",
+  "required": true,
+  "validators": [],
+  "isRequiredForReferral": true,
+  "isRequiredForInternalCandidates": true,
+  "fieldAlignment": "1"
+ }
+]

@@ -11,11 +11,13 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from . import dedupe as _dedupe
+from . import diagnostics as _diagnostics
 from . import outcomes as _outcomes
 from . import paths, posting_time, record
 from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants
@@ -95,9 +97,24 @@ _FIT_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_y
 _DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineering role) is shown only when asked for
 _REMOTE_RX = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere", re.I)
 _MAX_EVENTS = 5000
-_MAX_ATTEMPTS = 5000
-_MAX_APP_EVENTS = 20000
+# Lifecycle events (sleep, keep-awake, restart, start, stop, not running) are what the morning report and report.coverage_of_period
+# read; they are kept apart from the night's info lines, newest _MAX_LIFE_EVENTS of them, whatever their level.
+LIFECYCLE_TEXTS = ("The computer was asleep or paused for about", "Keeping this computer awake", "No longer keeping the computer awake",
+                   "jobwatch was closed or restarted", "jobwatch started", "jobwatch stopped", "jobwatch was not running or the computer was asleep from")
+_MAX_LIFE_EVENTS = 2000
+_LIFE_SQL = "(" + " OR ".join("instr(message, ?) > 0" for _ in LIFECYCLE_TEXTS) + ")"
+_MAX_ATTEMPTS = 50000              # rows kept; attempts_since reads at most _ATTEMPTS_READ unless asked for more
+_ATTEMPTS_READ = 5000
+# Application log: newest 200 rows per job; every _APP_EVENTS_PRUNE_EVERY rows, finished jobs' rows older than
+# _APP_EVENTS_KEEP_DAYS go, and above _APP_EVENTS_SOFT_CAP rows the oldest rows of finished jobs go first; _MAX_APP_EVENTS is
+# the hard ceiling (newest rows by id) checked on every insert.
+_MAX_APP_EVENTS = 400000
+_APP_EVENTS_SOFT_CAP = 360000
+_APP_EVENTS_KEEP_DAYS = 60
+_APP_EVENTS_PRUNE_EVERY = 500
+_OPEN_APP_STATUSES = ("QUEUED", "NEEDS_HUMAN", "FILLED", "NO_BROWSER")
 _MAX_APP_EVENTS_PER_JOB = 200
+TRACKER_DELAY_S = 5.0              # the tracker CSV is rewritten at most once per this many seconds (flush_tracker: now)
 _MAX_EVENT_DATA = 40000
 _WAITING_WHERE = "tier='other' AND needs_description=1 AND description IS NULL AND state != 'dismissed'"
 _HARD_SQL = "(" + " OR ".join("reasons LIKE ?" for _ in HARD_FIRST_REASON_LIKES) + ")"
@@ -159,6 +176,8 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._csv_lock = threading.Lock()
+        self._csv_state = threading.Lock()
+        self._csv_due: Dict[str, Any] = {"dirty": False, "timer": None, "last": float("-inf"), "closed": False}
         self.desc_retry: Dict[str, float] = {}   # in memory only (engine._desc_retry_later): job key -> time it may be asked again
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
@@ -167,12 +186,18 @@ class Store:
                 self._conn.execute("PRAGMA journal_mode=WAL")
             except sqlite3.DatabaseError:
                 pass
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA synchronous=FULL")   # every commit on disk: the Submit-clicked mark must survive a power cut
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._migrate()
 
     # ------------------------------------------------------------------------------------------------ plumbing
     def close(self) -> None:
+        """Write a pending tracker CSV change, then close the connection."""
+        self.flush_tracker()
+        with self._csv_state:
+            self._csv_due["closed"] = True
+        with self._csv_lock:            # an export a timer thread is still writing ends first
+            pass
         with self._lock:
             self._conn.close()
 
@@ -517,10 +542,52 @@ class Store:
         return out
 
     def _export_quietly(self) -> None:
+        """The tracker CSV is out of date: written now when nothing was written in the last TRACKER_DELAY_S, else once by a timer
+        thread when that time is up, so a burst of status writes costs one export per TRACKER_DELAY_S (flush_tracker: now)."""
+        with self._csv_state:
+            st = self._csv_due
+            if st["closed"]:
+                return
+            st["dirty"] = True
+            if st["timer"] is not None:
+                return
+            wait = st["last"] + TRACKER_DELAY_S - time.monotonic()
+            if wait > 0:
+                t = threading.Timer(wait, self._tracker_timer)
+                t.daemon = True
+                try:
+                    t.start()
+                    st["timer"] = t
+                except RuntimeError:
+                    pass                # no thread to spare: the next change or flush_tracker writes it
+                return
+        self.flush_tracker()
+
+    def _tracker_timer(self) -> None:
+        with self._csv_state:
+            self._csv_due["timer"] = None
+        self.flush_tracker()
+
+    def flush_tracker(self) -> bool:
+        """Write the tracker CSV now when a change is not in it yet (call at shutdown). True when written. Never raises: a file
+        locked by a spreadsheet stays pending for the next change or flush; a home folder that is gone is left alone."""
+        with self._csv_state:
+            st = self._csv_due
+            if st["timer"] is not None:
+                st["timer"].cancel()
+                st["timer"] = None
+            if not st["dirty"] or st["closed"]:
+                return False
+            st["dirty"], st["last"] = False, time.monotonic()
+        out = self.path.parent / paths.TRACKER_CSV_NAME
         try:
-            self.export_tracker_csv()
-        except OSError:
-            pass
+            if out.parent.is_dir():
+                self.export_tracker_csv(out, make_dir=False)
+                return True
+        except (OSError, sqlite3.Error):
+            with self._csv_state:
+                st["dirty"] = True
+        return False
 
     def update_description(self, job_id: int, text: str, fit: Optional[Fit] = None) -> None:
         """Store a fetched description. When `fit` is given it replaces the stored fit (an explicit re-score)."""
@@ -872,10 +939,7 @@ class Store:
                 self._add_event_locked(db, jid, "server", "failed" if ran else "released", why, {"status": "ERROR"})
                 released.append(jid)
         if released:
-            try:
-                self.export_tracker_csv()
-            except OSError:
-                pass
+            self._export_quietly()
         return released
 
     def alert_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
@@ -906,7 +970,7 @@ class Store:
     # ------------------------------------------------------------------------------------------------ applications
     def set_application(self, job_id: int, status: str, note: str = "", screenshot: str = "", via: str = "server") -> None:
         """Append a history row for the job's application, record it in the application log (`via`: server, extension or you)
-        and refresh the tracker CSV (next to the database file)."""
+        and mark the tracker CSV (next to the database file) for its next refresh (_export_quietly)."""
         if status not in APP_STATUSES:
             raise ValueError(f"status must be one of {APP_STATUSES}, got {status!r}")
         with self._tx() as db:
@@ -920,10 +984,7 @@ class Store:
             db.execute("UPDATE jobs SET app_status=?, app_note=? WHERE id=?", (status, (note or "")[:2000], job_id))
             self._add_event_locked(db, job_id, via, record.status_kind(status, note), record.status_text(status, note),
                                    {"status": status})
-        try:
-            self.export_tracker_csv()
-        except OSError:
-            pass  # the tracker file is a convenience (it can be locked by a spreadsheet); the database row is saved
+        self._export_quietly()
 
     def list_applications(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
         """Latest application per job (newest first), joined with the job. `status` filters on that latest status."""
@@ -953,8 +1014,9 @@ class Store:
     @staticmethod
     def _add_event_locked(db: sqlite3.Connection, job_id: int, via: str, kind: str, text: str = "",
                           data: Optional[Dict[str, Any]] = None) -> None:
-        """One application-log row inside an open transaction; the log keeps the newest _MAX_APP_EVENTS_PER_JOB rows per job and
-        the newest _MAX_APP_EVENTS overall. `via` and `kind` must come from record.VIAS and record.KINDS."""
+        """One application-log row inside an open transaction; the log keeps the newest _MAX_APP_EVENTS_PER_JOB rows per job, at
+        most _MAX_APP_EVENTS overall, and is pruned by age and size every _APP_EVENTS_PRUNE_EVERY rows (_prune_app_events_locked).
+        `via` and `kind` must come from record.VIAS and record.KINDS."""
         if via not in record.VIAS:
             raise ValueError(f"via must be one of {record.VIAS}, got {via!r}")
         if kind not in record.KINDS:
@@ -967,6 +1029,28 @@ class Store:
         db.execute("DELETE FROM application_events WHERE id <= ?", (cur.lastrowid - _MAX_APP_EVENTS,))
         db.execute("DELETE FROM application_events WHERE job_id = ? AND id <= (SELECT id FROM application_events WHERE job_id = ? "
                    "ORDER BY id DESC LIMIT 1 OFFSET ?)", (job_id, job_id, _MAX_APP_EVENTS_PER_JOB))
+        if cur.lastrowid % _APP_EVENTS_PRUNE_EVERY == 0:
+            Store._prune_app_events_locked(db)
+
+    @staticmethod
+    def _prune_app_events_locked(db: sqlite3.Connection, now: Optional[datetime] = None) -> None:
+        """Rows of finished jobs (latest status not one of _OPEN_APP_STATUSES) older than _APP_EVENTS_KEEP_DAYS go; above
+        _APP_EVENTS_SOFT_CAP rows, the oldest rows of finished jobs go until 90% of it is left. Open jobs keep their log."""
+        open_ids = "SELECT id FROM jobs WHERE app_status IN (%s)" % ",".join("?" * len(_OPEN_APP_STATUSES))
+        cutoff = ((now or datetime.now()) - timedelta(days=_APP_EVENTS_KEEP_DAYS)).isoformat(timespec="seconds")
+        first = db.execute("SELECT time FROM application_events ORDER BY id LIMIT 1").fetchone()
+        if first is not None and first[0] < cutoff:
+            edge = db.execute("SELECT id FROM application_events WHERE time >= ? ORDER BY id LIMIT 1", (cutoff,)).fetchone()
+            bound = edge[0] if edge else db.execute("SELECT MAX(id) + 1 FROM application_events").fetchone()[0]
+            db.execute(f"DELETE FROM application_events WHERE id < ? AND job_id NOT IN ({open_ids})",
+                       (bound, *_OPEN_APP_STATUSES))
+        lo, hi = db.execute("SELECT MIN(id), MAX(id) FROM application_events").fetchone()
+        if lo is None or hi - lo + 1 <= _APP_EVENTS_SOFT_CAP:
+            return
+        n = db.execute("SELECT COUNT(*) FROM application_events").fetchone()[0]
+        if n > _APP_EVENTS_SOFT_CAP:
+            db.execute(f"DELETE FROM application_events WHERE id IN (SELECT id FROM application_events WHERE job_id NOT IN "
+                       f"({open_ids}) ORDER BY id LIMIT ?)", (*_OPEN_APP_STATUSES, n - int(_APP_EVENTS_SOFT_CAP * 0.9)))
 
     def add_application_event(self, job_id: int, via: str, kind: str, text: str = "", data: Optional[Dict[str, Any]] = None) -> None:
         """Append one row to a job's application log (what happened, newest last). `via` is server, extension or you; `kind` is
@@ -1060,14 +1144,18 @@ class Store:
             out.append(d)
         return out
 
-    def applications_today(self, statuses=("FILLED", "SUBMITTED", "UNCONFIRMED")) -> int:
-        """Jobs with an application row of one of `statuses` today (local date); by default filled, submitted or submitted
-        unconfirmed. engine.applied_today picks the statuses the daily cap counts."""
-        today = datetime.now().strftime("%Y-%m-%d")
+    def applications_today(self, statuses=("FILLED", "SUBMITTED", "UNCONFIRMED"), since: Optional[str] = None,
+                           not_note_prefix: str = "") -> int:
+        """Jobs with an application row of one of `statuses` today (local date), or at or after `since` (ISO local time) when
+        given; by default filled, submitted or submitted unconfirmed. `not_note_prefix`: FILLED rows whose note starts with it are
+        not counted (the practice fills). counts.cap_count picks the statuses and the start of the day the daily cap counts."""
+        start = str(since) if since else datetime.now().strftime("%Y-%m-%d")
         marks = ",".join("?" * len(statuses))
+        skip = " AND NOT (status = 'FILLED' AND substr(note, 1, ?) = ?)" if not_note_prefix else ""
+        args = (start, *statuses) + ((len(not_note_prefix), not_note_prefix) if not_note_prefix else ())
         with self._lock:
             return self._conn.execute("SELECT COUNT(DISTINCT job_id) FROM applications WHERE time >= ? "
-                                      f"AND status IN ({marks})", (today, *statuses)).fetchone()[0]
+                                      f"AND status IN ({marks}){skip}", args).fetchone()[0]
 
     def add_attempt(self, job_id: int, via: str, vendor: str, completed: bool, reasons: List[str], questions: List[str],
                     req_done: int, req_total: int, all_done: int, all_total: int) -> None:
@@ -1080,12 +1168,14 @@ class Store:
             if cur.lastrowid % 500 == 0:
                 db.execute("DELETE FROM apply_attempts WHERE id <= ?", (cur.lastrowid - _MAX_ATTEMPTS,))
 
-    def attempts_since(self, since: str) -> List[Dict[str, Any]]:
-        """Apply attempts at or after `since` (local ISO time), newest first, with `reasons` and `questions` as lists."""
+    def attempts_since(self, since: str, until: str = "", limit: int = 0) -> List[Dict[str, Any]]:
+        """Apply attempts at or after `since` (local ISO time) and before `until` when given, newest first, at most `limit`
+        (default _ATTEMPTS_READ), with `reasons` and `questions` as lists."""
         with self._lock:
             rows = self._conn.execute("SELECT job_id, time, via, vendor, completed, reasons, questions, req_done, req_total, "
-                                      "all_done, all_total FROM apply_attempts WHERE time >= ? ORDER BY id DESC LIMIT ?",
-                                      (since, _MAX_ATTEMPTS)).fetchall()
+                                      "all_done, all_total FROM apply_attempts WHERE time >= ? AND (? = '' OR time < ?) "
+                                      "ORDER BY id DESC LIMIT ?",
+                                      (since, until, until, int(limit) or _ATTEMPTS_READ)).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -1093,10 +1183,11 @@ class Store:
             out.append(d)
         return out
 
-    def export_tracker_csv(self, path: Optional[Path] = None) -> Path:
+    def export_tracker_csv(self, path: Optional[Path] = None, make_dir: bool = True) -> Path:
         """Write every application row (oldest first) as CSV: time, company, title, location, url, fit, status, note, last_event (the
-        text of the job's newest application-log entry), outcome and outcome_date (what the person recorded, and the day)."""
-        out = Path(path) if path else self.path.parent / paths.tracker_csv_path().name
+        text of the job's newest application-log entry), outcome and outcome_date (what the person recorded, and the day).
+        Status writes do not call this directly any more: they mark the file for the debounced refresh (_export_quietly)."""
+        out = Path(path) if path else self.path.parent / paths.TRACKER_CSV_NAME
         with self._csv_lock:    # one export at a time: the newest snapshot is always the one left on disk
             with self._lock:
                 rows = self._conn.execute(
@@ -1104,7 +1195,8 @@ class Store:
                     "a.status, a.note, COALESCE((SELECT text FROM application_events e WHERE e.job_id = a.job_id "
                     "ORDER BY e.id DESC LIMIT 1), '') AS last_event, j.outcome, substr(j.outcome_at, 1, 10) AS outcome_date "
                     "FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
-            out.parent.mkdir(parents=True, exist_ok=True)
+            if make_dir:
+                out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_name(f"{out.name}.{threading.get_ident()}.tmp")
             try:
                 with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
@@ -1140,10 +1232,57 @@ class Store:
                        (key, json.dumps(value)))
 
     def log_event(self, level: str, message: str) -> None:
+        """One row in the events log, also written to the diagnostics log file (diagnostics.log_line). Per-field progress lines of
+        a form fill (diagnostics.is_progress) are not kept: the job's application log has its answers. info rows and the other
+        levels are each pruned to their newest _MAX_EVENTS, so a night of info lines never pushes out a warning; the lifecycle
+        events (LIFECYCLE_TEXTS, any level) are pruned on their own to the newest _MAX_LIFE_EVENTS, so neither pushes them out."""
+        message = str(message)
+        if _diagnostics.is_progress(level, message):
+            return
         with self._tx() as db:
-            cur = db.execute("INSERT INTO events(time, level, message) VALUES(?,?,?)", (_now(), level, str(message)[:2000]))
+            cur = db.execute("INSERT INTO events(time, level, message) VALUES(?,?,?)", (_now(), level, message[:2000]))
             if cur.lastrowid % 500 == 0:
-                db.execute("DELETE FROM events WHERE id <= ?", (cur.lastrowid - _MAX_EVENTS,))
+                for which, keep in ((f"level = 'info' AND NOT {_LIFE_SQL}", _MAX_EVENTS),
+                                    (f"level != 'info' AND NOT {_LIFE_SQL}", _MAX_EVENTS), (_LIFE_SQL, _MAX_LIFE_EVENTS)):
+                    db.execute(f"DELETE FROM events WHERE {which} AND id <= (SELECT id FROM events WHERE {which} "
+                               "ORDER BY id DESC LIMIT 1 OFFSET ?)", LIFECYCLE_TEXTS + LIFECYCLE_TEXTS + (keep,))
+        _diagnostics.log_line(level, message, self.path.parent)
+
+    def lifecycle_events(self, since: str, until: str = "") -> List[Dict[str, Any]]:
+        """The lifecycle events (LIFECYCLE_TEXTS) written at or after `since` and before `until` (when given), oldest first, at
+        most _MAX_LIFE_EVENTS."""
+        with self._lock:
+            rows = self._conn.execute(f"SELECT id, time, level, message FROM events WHERE time >= ? AND (? = '' OR time < ?) "
+                                      f"AND {_LIFE_SQL} ORDER BY id DESC LIMIT ?",
+                                      (str(since), str(until), str(until)) + LIFECYCLE_TEXTS + (_MAX_LIFE_EVENTS,)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def events_between(self, since: str, until: str = "", limit: int = 2 * _MAX_EVENTS) -> List[Dict[str, Any]]:
+        """Events written at or after the local ISO time `since` and before `until` (when given), oldest first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT id, time, level, message FROM events WHERE time >= ? AND (? = '' OR time < ?) "
+                                      "ORDER BY id DESC LIMIT ?", (str(since), str(until), str(until),
+                                                                  max(0, int(limit)))).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def report_rows(self, since: str, until: str = "") -> List[Dict[str, Any]]:
+        """For each job with an application row written in [since, until): its last such row {job_id, status, note, time} and
+        the job's {source, url, apply_url}, oldest first. What report.last_night counts (an index range on the row time)."""
+        until = str(until or "9999")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.job_id, a.status, a.note, a.time, j.source, j.url, j.apply_url FROM applications a "
+                "JOIN jobs j ON j.id = a.job_id WHERE a.time >= ? AND a.time < ? AND a.id = (SELECT MAX(b.id) FROM applications b "
+                "WHERE b.job_id = a.job_id AND b.time >= ? AND b.time < ?) ORDER BY a.id",
+                (str(since), until, str(since), until)).fetchall()
+        return [dict(r) for r in rows]
+
+    def applied_times(self, since: str, until: str = "") -> tuple:
+        """(first, last) time of a FILLED, SUBMITTED or UNCONFIRMED row in [since, until), ("", "") when none."""
+        with self._lock:
+            r = self._conn.execute("SELECT MIN(time), MAX(time) FROM applications WHERE time >= ? AND time < ? AND status IN "
+                                   "('FILLED','SUBMITTED','UNCONFIRMED')", (str(since), str(until or "9999"))).fetchone()
+        return (r[0] or "", r[1] or "")
 
     def recent_events(self, n: int = 100) -> List[Dict[str, Any]]:
         with self._lock:

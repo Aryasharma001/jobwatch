@@ -85,6 +85,65 @@ Rows returned as plain dicts (id, key, source, company, token, job_id, title, lo
 description, tier, score, level, families(list), required_yoe, reasons(list), state, first_seen, app_status, app_note).
 SQLite with WAL, thread-safe (one connection per call or a lock): the web server and scheduler share it.
 
+### Overnight: tracker CSV, retention, diagnostics, disk hygiene, alerts, report
+- Tracker CSV: status writes (set_application, reject/restore/outcome, reset_stale_queued) call `_export_quietly`: written at once
+  when nothing was written in the last `TRACKER_DELAY_S` (5 s), else once by a timer thread when that time is up.
+  `flush_tracker() -> bool` writes a pending change now (call it at shutdown); `close()` flushes, then waits for a running export.
+  Atomic as before; a locked file stays pending for the next change or flush; a deleted home folder is never created again.
+  `export_tracker_csv(path, make_dir=True)` is still the synchronous full write (the download route uses it).
+- application_events: newest 200 per job (unchanged); every 500 rows, rows of finished jobs (jobs.app_status not QUEUED,
+  NEEDS_HUMAN, FILLED, NO_BROWSER) older than 60 days go, and above 360,000 rows the oldest rows of finished jobs go until
+  324,000 are left; 400,000 (newest by id) is the hard ceiling. apply_attempts keeps 50,000 rows; `attempts_since(since, until="",
+  limit=0)` reads 5,000 by default.
+- events: `log_event` drops per-field progress lines (`diagnostics.is_progress`: "filled '...'", "answered '...'", "ticked '...'",
+  "opening <url>", "opened the application form at", "filled N/M fields"); info rows and the other levels are each kept to the
+  newest 5,000, and the lifecycle events (`db.LIFECYCLE_TEXTS`: sleep, keep-awake on/off, restart, jobwatch started/stopped, not
+  running from .. to ..; any level) are pruned apart, newest 2,000, so a night of info lines never pushes them out. Every kept event
+  also goes to `diagnostics.log_line` -> `<db folder>/logs/jobwatch.log` (RotatingFileHandler, 1 MB x 5, opened per line, scrubbed
+  like the bundle, with the answers bank's own values cached 30 s). `events_between(since, until)`, `lifecycle_events(since,
+  until="")`, `report_rows(since, until)`, `applied_times(since, until)` are the report reads. `applications_today(statuses,
+  since=None, not_note_prefix="")` leaves out FILLED rows whose note starts with `not_note_prefix` (counts.cap_count passes
+  engine.PRACTICE_NOTE).
+- diagnostics.py: `log_exception(where, exc)` (traceback into the log file, for broad excepts around the apply path),
+  `bundle(store) -> str` ("Copy diagnostics": versions, numeric settings whose names hold no token/code/name, counts, apply queue,
+  abandoned runs, alert counters, last 100 events, all scrubbed plus the answers bank's own values; "applications this cap day
+  (since ..) N of cap" and its buckets come from counts.today_counts). Never raise. `scrub(text, extra)`: e-mails (also `%40`),
+  phones (also `phone=`, `mobile:` ...), home folder and user names in paths (spaces too), document names (quoted, after a folder,
+  or one word); `extra` values as whole tokens only, case-insensitive (a name inside another word stays), two-character values only
+  after `=` or `:`, one character never; `_private_values` adds "first last".
+- paths.py: `sweep_screenshots(keep, now, folder)` (not in `keep` and older than 3 days go; then oldest first until 500 MB, kept
+  ones last; nothing younger than 1 h), `sweep_temp_profiles(now, skip, tmp_dir)` (only `jobwatch-run-*` folders directly in the
+  system temp folder, newest entry older than 1 h, never a symlink or junction). Never raise.
+- apply/runner.py: `housekeeping(store=None)` runs both (screenshots kept for every job whose latest row is NEEDS_HUMAN,
+  UNCONFIRMED, ERROR, NO_BROWSER or QUEUED: the job's own `screenshot_path` name, the stored screenshot and every
+  `screenshot: <path>.png` its note names, a path with spaces included); `maybe_housekeeping(store=None)` starts it in a thread at most hourly and
+  remembers the store (weakly); every unattended run calls it. `abandoned_runs()` lists unattended runs still alive after their
+  should_stop said stop (the watchdog gave up); `too_many_abandoned(limit=8)` is True at `limit` or more.
+- notify.py: loud OS alerts at most LOUD_LIMIT (3) per LOUD_WINDOW_S (600 s); the rest are held and one summary ("N more jobs
+  need you since HH:MM") goes out at most every SUMMARY_EVERY_S (900 s); individual alerts resume after 15 quiet minutes. Soft
+  alerts are not limited. Windows: one popup at a time (others counted). `set_quiet(bool)` / `is_quiet()`: OS alerts off, feed
+  only; when quiet ends and alerts arrived meanwhile (also held loud ones whose summary fell in quiet time), ONE summary
+  (`quiet_summary_text`: "N alerts arrived while alerts were quiet since HH:MM: M are about jobs that need you. ...", kind
+  `quiet_summary`) goes to the feed and as one OS alert (loud when one of them was). `limit_stats()` (also `missed`,
+  `quiet_summaries`), `reset_limits()`. The feed always gets every alert and keeps the newest `FEED_MAX` (1,000), oldest first out.
+- report.py (pure data): `period_for_night(now, start_hour, end_hour) -> (since, until)` and `last_night(store, since, until=None,
+  now=None) -> dict` (counts per status incl. NO_BROWSER, `buckets` (counts.classify, adds up to `jobs`), `confirmed`,
+  `marked_by_you` (never called confirmed by the site), `submitted` (both), `went_out`, `no_browser {total, by_vendor}`, `queued`,
+  needs-you and error and skipped groups, top 10 unanswered question labels by jobs blocked, per-vendor attempts and outcomes
+  (also confirmed, marked_by_you, no_browser) and breaker pauses, sleep/awake/stall/restart/not_running/watchdog/cap/window/breaker
+  events, `coverage`, first and last application, headlines: the coverage sentence first when jobwatch did not run all of the
+  period, "Sent N: X confirmed by the site, Y marked as applied by you, Z sent but not confirmed", a NO_BROWSER line). A sleep or a
+  not-running stretch counts when it overlaps the period (`down_span`: a sleep ends at its event time), also when it ended after it.
+  `coverage_of_period(store, since, until=None, now=None) -> {minutes_total, minutes_running, gaps [{from, to}], complete, headline}`
+  or None without a heartbeat ("jobwatch was running for 3 h 10 min of the 9 h window: the rest it was not running or the computer
+  was asleep."): the period minus sleeps, gaps over 3 min between heartbeats or runs, the time before the first heartbeat ever and a
+  heartbeat that stopped. No answer values, resume text or e-mails.
+- power.py heartbeat: `beat(store, now=None, force=False)` writes settings `alive_at` at most every 60 s (the keeper thread every
+  tick, the scheduler's minute tick too) and logs `GAP_TEXT` "jobwatch was not running or the computer was asleep from <Y-m-d H:M>
+  to <Y-m-d H:M>" when the previous beat is over 3 min old; `alive_since` keeps the first beat. `run_started(store, now)` (Keeper.start)
+  and `run_stopped(store, now)` (Keeper.stop) log "jobwatch started" / "jobwatch stopped". The sleep line is now "The computer was
+  asleep or paused for about N minutes, from HH:MM to HH:MM". Never raise.
+
 ## matching.py (core)
 ```python
 def score(job: Job, profile: Profile) -> Fit
@@ -555,6 +614,9 @@ def start_initial_apply(store, profile, *, limit=None) -> dict   # Start button:
 #   apply_days 1..127 (default 127): the weekdays it applies on, a bitmask (bit 0 Monday ... bit 6 Sunday). The weekday belongs to the
 #                                   day a window STARTED: 22:00 to 07:00 on Mon-Fri covers Saturday 00:00-07:00. Invalid stored values
 #                                   fall back to the default; save_pacing refuses hours outside 0..23 and no day at all
+#   rehearsal 0/1 (default 0): practice mode (see "Practice mode"; the Settings checkbox "Practice run" saves it)
+#   trust_seen_vendors 0/1 (default 0): a vendor of apply.learned.PROMOTABLE whose confirmation you completed by hand applies by
+#                                   itself (see "Learned confirmations"; the Settings checkbox "Trust the sites you completed by hand" saves it)
 # journey()["apply"] adds "applying_now", "waiting", "parallel"; apply_stats() adds "applying_now", "waiting" (not in "total").
 
 # applyqueue.py (re-exported as engine.APPLY / engine.ApplyWorker)
@@ -595,7 +657,13 @@ APPLY.request_refill(store)
   off-limits, and `ext_seen_at` is within `EXT_SILENT_S` = 300 s or the start grace is running), `"silent"` (same, but the extension
   has not been heard for longer, or `ext.health.stalled` says it is paused, or has reported "permission" for `STUCK_S` = 180 s) or `""` (not paired, routing off, a site the extension may not take, or, while
   `browser_missing()` is false, a job whose page host is in `ext_need_access`; without a browser such a job is `"ext"`, so the
-  extension sets it aside in its own list and runs it again after the Allow click). `engine._send` uses it:
+  extension sets it aside in its own list and runs it again after the Allow click). Pool first (product review P1-1): while
+  `browser_missing()` is false, in Auto mode, a job on a site jobwatch's own browser can fill (`engine.pool_can_apply`: the runner's
+  preflight is not "alert") is `""` too, so the parallel pool runs it, not the one-at-a-time extension; a job already waiting in the
+  extension's queue (`queued=True`) stays during the start grace (`engine._ext_grace`), then `reroute_ext_jobs` hands it to the pool
+  (the working job and leased jobs stay as before). Review mode and jobs you send yourself still go to the extension. As every board
+  jobwatch queues automatically is one the pool fills, a paired extension gets automatic jobs only when this computer has no
+  browser for jobwatch. `engine._send` uses it:
   `"ext"` -> `ext.queue.add` and `set_application(QUEUED, "waiting for the extension")` (not when the daily cap, counting what
   waits in the queue, is used up); `"silent"` -> the server runner, or NEEDS_HUMAN "the browser extension has not responded: open
   Edge" (or "...is paused: clear Pause in its popup" / "...is waiting for site access: click Allow in its popup") when `browser_missing()`; `""` -> the server runner,
@@ -676,9 +744,15 @@ APPLY.request_refill(store)
   `unpark_answered`, does not hand an answered job to the extension (where Auto mode submits) or to the LinkedIn lane while the
   window is closed: a job the extension would take waits in Needs you with `ANSWERED_NOTE` and the first `_kick` after the window
   opens sends it; a LinkedIn job (which `_kick` never queues) is "kept", and `unpark_answered` leaves it out until the window opens, so
-  the minute tick sends it then. Jobs for jobwatch's own browser are queued and wait in the heap. Never held by the window: the
-  assist lane (a job you start yourself, Review mode), jobs already in the extension's queue, fill-only jobs and the LinkedIn lane's
-  own paths. `queue_blockers` says it (code `window`, Auto mode) even with nothing queued, after the daily cap.
+  the minute tick sends it then. Jobs for jobwatch's own browser are queued and wait in the heap. Jobs already waiting elsewhere
+  (review F11), in Auto mode only, with the same hold text: the extension's `_offer` (web/routes/ext.py) skips a job jobwatch routed
+  there (latest row QUEUED, not fill-only) while the window is closed, logged once per closing ("Jobs waiting for the browser
+  extension wait for the applying hours too: <window text>"); the LinkedIn lane holds a job Auto mode sent (auto_submit, origin
+  "auto") with `linkedinlane.auto_hold` as its hold, and a job you started behind it still goes (once the mode is not Auto such a
+  job is released and runs with Submit off: `LinkedInLane._do` sends nothing for an Auto mode job outside Auto mode or with
+  practice on). Never held by the window: the
+  assist lane (a job you start yourself, Review mode), jobs you sent to the extension yourself, fill-only jobs and LinkedIn jobs you
+  started. `queue_blockers` says it (code `window`, Auto mode) even with nothing queued, after the daily cap.
 * **Circuit breaker** (`applyqueue.BREAKER_FAILS = 5`, `BREAKER_HOLD_S = 30 * 60`, `engine.clock`). Per form vendor (the key of
   `VENDOR_LIMIT`), unattended runs only. Only the site's failures count: a run whose latest row is ERROR with a note that starts with
   one of `applyqueue.FORM_FAILURES` (the form could not be read or did not load, the watchdog stopped the run because the page did not
@@ -762,6 +836,17 @@ def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, 
     # CAPTCHA / human-verification page, emailed security code step (also after our Submit click: stop, no retry, no second
     # click), or any unfilled field -> NEEDS_HUMAN at once. No mode ever clicks or solves a CAPTCHA widget.
     # NEEDS_HUMAN notes: "missing: <what> [<category>]" (captcha | code | unfilled field | needs review | question categories).
+    # The vendor check is continuous (runner._Watch): from the first goto every main-frame navigation the vendor check refuses
+    # (vendor_page_ok against the address opened, from the fill on also against the page the fill started on) flags the run,
+    # and vendor_page_ok is checked again before every field, every file choice, every extra required checkbox and right before
+    # the Submit click; a move -> NEEDS_HUMAN MOVED_NOTE and a warn, nothing further typed, chosen or clicked. Only the page
+    # being filled is ever touched: popups and other tabs are ignored, iframes are never filled.
+    # Uploads (_upload): the named input, else the one whose own name / id / data attributes / aria-label / label say it is for
+    # this file (_file_role: resume, cover, photo, other such as a transcript); an input that says nothing takes the resume only
+    # when it is the page's only file input; a cover letter only a cover-letter input. Attached only on positive evidence: the
+    # input holds the file, or the control's own containers (up to the form, never one holding another file input) show its
+    # name with no refusal; a visible alert / status / live region / toast / error / notification box with upload-failure
+    # wording, or naming the file next to a refusal word, fails the field.
     # Page sense after load (classify_page): captcha -> NEEDS_HUMAN [captcha]; account wall (password field or "sign in to
     # apply" without a file input) -> NEEDS_HUMAN [login]; "no longer accepting applications" on a page that is not a form ->
     # SKIPPED (CLOSED_NOTE); no form -> an embedded form frame's address is opened, else the one Apply button / link
@@ -795,6 +880,57 @@ def run_apply(job, answers, *, auto_submit=False, on_event=..., headless=False, 
     # after our own Submit click -> UNCONFIRMED (never ERROR, which would be retried). Default None: unchanged behaviour.
 ```
 The human finishes NEEDS_HUMAN jobs through the existing assist flow (job page / Needs you), which runs in the assist lane.
+
+## Unattended overnight safety (power.py, instance.py, cli.py, applyqueue.py, engine.py, guards.py)
+
+* **Keep awake** (`power.py`). One daemon thread (`jobwatch-power`, started by `cli.main`, stopped at shutdown) wakes every
+  `TICK_S` (20 s). While `power.wanted(store)` (Auto mode, and a job is running, or one waits while the applying hours are open and
+  the daily cap is not reached) it calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on Windows, always from that
+  thread (the request belongs to the calling thread), and `ES_CONTINUOUS` alone when the work ends or jobwatch stops. Events, once per
+  change: "Keeping this computer awake while applying" / "No longer keeping the computer awake". The display may still turn off;
+  closing the lid or the power button still sleeps (Windows does not let a program prevent that). Other systems: nothing is called.
+* **Sleep gaps.** `power.asleep_for(elapsed, tick)` is a wait that took over 3 ticks and over `GAP_MIN_S` (180 s): the keeper logs
+  "The computer was asleep or paused for about N minutes". The apply watchdog (`ApplyWorker._guarded`, clocks `wall_clock` /
+  `mono_clock`) moves a running job's deadline on by the sleep (never past a full time limit from now), so a wake-up does not time
+  out every job; a job that ran across a sleep counts neither way for its vendor's breaker (`slot["slept"]`).
+* **One jobwatch per data folder** (`instance.InstanceLock`, file `jobwatch.lock` in `paths.home()`): taken in `cli.main` before the
+  store is opened (`--once` too) and held for the process's life; the operating system drops it when the process ends, crash
+  included (Windows: `msvcrt.locking` on one byte at `LOCK_OFFSET`; elsewhere `fcntl.flock`). The file holds `{"pid", "port"}`; the
+  port is written once the page listens. A second start prints "jobwatch is already running at http://127.0.0.1:PORT/", opens it
+  (not with `--no-browser`) and exits 0 (`--once`: exit 1) without a store, a server or `recover_interrupted`. When the port was busy
+  and the server moved to the next one, cli prints and logs that the browser extension only talks to 8765. On Windows the server
+  binds with `SO_EXCLUSIVEADDRUSE` and without `SO_REUSEADDR`. While this process holds the lock (`instance.held_here(home)`),
+  `web.server.make_server` tries the preferred port again every `PORT_RETRY_S` (0.5 s) for up to `PORT_WAIT_S` (10 s) before the
+  next one (a just-closed jobwatch's exclusive bind lingers on Windows); without the lock it moves on at once.
+* **A browser that will not start holds the lane.** An unattended run whose browser would not start (`run_apply` NO_BROWSER with
+  a note starting `applyqueue.LAUNCH_FAILED`, "could not start Chrome/Chromium") is recorded ERROR with `db.STALE_QUEUED_NOTE`
+  (back to waiting, not an attempt). `LAUNCH_FAILS` (3) in a row hold the unattended lane with `LAUNCH_HOLD` ("jobwatch could not
+  start Chrome: <error>; applying waits and tries one job again every 5 minutes.", the lane's `hold`, logged once as a warn);
+  every `LAUNCH_RETRY_S` (300 s, engine.clock) one job tries again. A run whose browser opened (an "opened" record, or SUBMITTED,
+  UNCONFIRMED or FILLED) clears it; stop() clears it.
+* **A clean stop spends no attempt.** `ApplyWorker.stop` and the LinkedIn lane's stop paths record waiting, never-started jobs as
+  ERROR with `db.STALE_QUEUED_NOTE` (a release; not an attempt, eligible again at once), as a restart does.
+* **Daily cap per night.** With applying hours that cross midnight (start > end) the cap day starts at the start hour
+  (`engine.cap_day_start`; `Store.applications_today(statuses, since=)`), so 22:00 to 07:00 is one cap day; the hold then reads
+  "Daily limit reached: N of M applications since 22:00. jobwatch carries on at 22:00, ..." (`CAP_NIGHT_TEXT`) and `queue_blockers`'
+  `resume_at` is the next start. Every other window keeps the calendar day.
+* **Checks that cannot run fail closed** (Auto decisions). `daily_cap_reached` -> True (`CAP_CHECK_FAILED`, also the hold);
+  `apply_window_open` -> False, `apply_window_text` -> `WINDOW_CHECK_FAILED`; each logged once until it works again
+  (`engine._failing`). A recheck for origin "auto" / "answered" (`guards._fit`, `guards._company`, `guards.recheck`,
+  `applyqueue._recheck`) that raises is `guards.CHECK_FAILED`, recorded as ERROR "..., left for later" (the bounded retry tries it
+  again; never a breaker failure); a job you started yourself is not held by it. `load_profile(strict=True)` raises when the profile
+  file exists but cannot be read (tried 3 times); the default `load_profile()` then returns the defaults (applying off) and
+  `apply_tick` logs `PROFILE_UNREADABLE_TEXT` once. The daily cap and the unattended recheck use the strict read.
+* **Durable Submit mark.** `PRAGMA synchronous=FULL`: every commit, the UNCONFIRMED mark written right before a Submit click
+  included, is on disk before the click.
+* **Stall alert.** `apply_tick` -> `_watch_stall`: Auto mode, applying hours open, daily cap not reached, `count_apply_candidates` > 0,
+  nothing waiting or running in jobwatch's lanes (nor in an extension that answers) for `STALL_S` (10 min), and the last queueing pass
+  did not name a reason to wait (`last_kick["wait"]` in `STALL_WAITS`: window, breaker, cooldown, retry, none) and no vendor is paused
+  -> one event "Applying looks stalled: <queue_blockers text>", again only after something ran.
+* **Submit clicked once.** `engine.submit_clicked(store, job_id)`: the history holds SUBMITTED or UNCONFIRMED (also when a later
+  NEEDS_HUMAN or a watchdog ERROR replaced it). `_kick` never retries such a job; `requeue_answered(..., apply_again=ids)` keeps it
+  ("kept") unless its id is in `apply_again` (the owner chose to apply again). Views: call `submit_clicked` to warn, and pass the id in
+  `apply_again` only after an explicit confirmation.
 
 ## Discovery (engine + discovery/)
 Finds new postings on employers' own job sites through search: link-outs the user opens in their own browser, pasted search
@@ -867,7 +1003,8 @@ region, postal code or country the user typed, none of its parts is suggested.
 ## Extension API (web/routes/ext.py + ext/)
 Site access: `extension/manifest.json` `host_permissions` is `http://127.0.0.1:8765/*` followed by
 `sites.extension_host_patterns()` (`https://*.<domain>/*` from `sites.EXTENSION_HOSTS` for every vendor whose `site_levels` row
-applies or fills by itself: Ashby, Greenhouse, Lever, Recruitee, Workable), so those application pages need no Allow click
+applies or fills by itself: Ashby, Greenhouse, Lever, Recruitee, Workable; not the `sites.TENANT_HOSTS` vendors Breezy, Personio
+and Teamtailor, whose companies each have a subdomain of a shared host), so those application pages need no Allow click
 (`tests/ext/test_hosts.py` fails when the two drift or a pattern is a never-automated site). Every other https site stays
 `optional_host_permissions` (`https://*/*`): the popup and side panel offer **Allow all job sites** from the first run while it is
 not granted (`status().allSites`), and **Allow** per site for a job set aside.
@@ -1245,7 +1382,9 @@ applied yet". A SUBMITTED job with no log at all (recorded before v7) says so in
 `recheck(job, profile, answers, now, fetch_live=None, *, store=None, auto=False, live=True, page_text="") -> Verdict(ok, code, reason)`.
 `job` is a `Store.get_job` row read just now, `profile` the saved profile read just now. It runs (a) when an apply worker takes a job
 (`ApplyWorker._do`, before the form is read), (b) once more right before the Submit click (`run_apply(pre_submit=...)`, called with the page
-text the browser shows) and (c) in `POST /api/ext/plan` (`live=False`). The first failing check wins; a check that cannot be made (no
+text the browser shows; there the unattended pool first re-reads practice mode, which ends the run FILLED with PRACTICE_NOTE when
+it was switched on meanwhile, and for a promoted vendor the trust setting and drop-back, which end it NEEDS_HUMAN when it is no
+longer promoted) and (c) in `POST /api/ext/plan` (`live=False`). The first failing check wins; a check that cannot be made (no
 store, the scorer or the network failed) never blocks.
 
 1. the job's own state and latest row, always: `not_interested` (state dismissed, or latest row NOT_INTERESTED), `applied_by_hand`
@@ -1367,3 +1506,129 @@ applications sent less than N days ago are left out of the rates and how many of
 numbers describe the person's own applications, not why groups differ. No links, no advice, no ranking words. Read on every page
 load: one `applied_for_insights` query (about 0.1 s for 1500 applied jobs with 17 kB log entries among 150000 jobs). Any exception
 in the query or the calculation leaves the card out (the rest of the page is unaffected).
+
+## Overnight wiring, practice mode, forecast (engineWire)
+* **Wiring.** `cli._run`: `runner.maybe_housekeeping(store)` right after `recover_interrupted`; at shutdown, after `APPLY.stop()`,
+  `power.stop()` and `server_close()`, `store.flush_tracker()` (also at the end of `--once`). `Scheduler._heal` calls
+  `runner.maybe_housekeeping(store)` every minute tick (at most hourly runs). `diagnostics.log_exception(where, exc)` in the broad
+  excepts: applyqueue `_record_error` ("apply job N"), the `build_plan` except of `_do` ("read form"), `runner.run_apply`
+  ("run_apply"), both scheduler excepts ("scheduler"), the web handler ("web"), the extension bridge ("ext").
+* **Breaker log.** `ApplyWorker._note_locked` returns the breaker sentence when a run opens (or reopens) a vendor's breaker; the
+  worker logs it as a warn event ("Applications to Greenhouse failed 5 times in a row and are paused for 30 min."), so
+  `report.last_night` finds it.
+* **Hung runs.** While `runner.too_many_abandoned()` the unattended lane starts nothing (`_window_hold`, also after the gap):
+  `applyqueue.ABANDONED_HOLD` "N applications stopped answering and their browsers are still open: new applications wait until they
+  close." is the lane's hold (so `queue_blockers` code `hold`), logged as a warn event once each time it starts. The assist lane is
+  not held.
+* **Quiet alerts.** `engine.quiet_wanted(store, profile=None)`: Auto mode and applying hours you set (start != end) open now.
+  `engine.update_quiet(store, profile=None)` sets `notify.set_quiet` to it and logs each change (`QUIET_ON_TEXT`,
+  `QUIET_OFF_TEXT`); `apply_tick` calls it every minute and every unattended worker before it starts a job (reusing a check
+  younger than `applyqueue.QUIET_RECHECK_S`, 30 s). Quiet = no sound and no
+  popup; every alert still reaches the feed. With the default all-day hours nothing is ever quiet.
+* **Extension plan fails closed.** `POST /api/ext/plan` reads the profile with `load_profile(strict=True)` for a job jobwatch routed
+  (latest row QUEUED); a profile that cannot be read gives `submit_allowed` False with `PROFILE_REASON`. A job you sent yourself
+  keeps the lenient read.
+
+### Practice mode (setting `rehearsal`, engine.py, applyqueue.py)
+* `engine.practice_on(store)` (a store that cannot be read counts as on), `practice_status(store)` -> `{"on", "text"}` (also
+  `/api/status` `practice`), `PRACTICE_TEXT` "Practice is on: Auto mode reads, opens and fills every form and sends nothing.";
+  `save_pacing(rehearsal=)` logs `PRACTICE_ON_TEXT` / `PRACTICE_OFF_TEXT` on a change.
+* The unattended lane runs the whole pipeline (read, plan, re-check, open, fill, verify) with `auto_submit` False: a form it would
+  have sent ends FILLED with note `PRACTICE_NOTE` "Practice run: filled, nothing was sent" (plus "; screenshot: <path>"), a soft
+  feed alert "Practice run: <company>", never "Ready to submit". Submit is never clicked, so no UNCONFIRMED mark is written. A
+  question, a CAPTCHA or an unfilled field still ends NEEDS_HUMAN as on a real night. The extension's plan never allows Submit for a
+  routed job (`ext.PRACTICE_REASON`) and the LinkedIn lane holds Auto mode's jobs (`linkedinlane.PRACTICE_REASON`).
+* A practice row never blocks the real application: Auto mode's cap counts only SUBMITTED / UNCONFIRMED; `_Pacer` leaves practice
+  rows out of the company cooldown and the duplicate check (`practice_ids`, read only while settings key `practice_rows` is set);
+  `_released` puts practice rows back among the candidates once practice mode is off (and clears `practice_rows` when none is
+  left), so the next queueing pass applies to them for real. While practice is on a practised job is not practised again.
+  Review mode's cap counts FILLED but never a practice fill (counts.cap_count). `practice_on` counts any stored value that is not
+  off (0, false, off, no) as on, an unreadable one too (fail safe).
+
+### Forecast and limits (forecast.py, engine.limits_summary; pure reads, no HTML)
+```python
+forecast.tonight(store, profile=None, now=None) -> dict
+    # the applying window open now (from now to its end), else the next one; with all-day hours, until midnight. Keys: mode,
+    # practice, window {open_now, begin, end, hours_left, all_day}, ready, in_flight, eligible, more, needs_person {total, alert,
+    # assist}, waiting {cooldown, duplicate, suppressed, paused}, companies, cap {limit, left (None in practice)}, throughput
+    # {workers, parallel (at most VENDOR_LIMIT per site), run_seconds (median of the last 50 attempts' "started" -> attempt time,
+    # else DEFAULT_RUN_S 180), measured, gap_seconds, ceiling}, expected, binding (off|review|cap|hours|cooldown|ready),
+    # limit_text, headline, sentences; retries (tried jobs that may run again; ready counts only never-tried jobs, counts.READY,
+    # eligible = ready + retries + in_flight), fillable_share (forecast.fillable_share: the share of the last 500 attempts of 14
+    # days that finished without a person, a fully filled unsent or unconfirmed form included, no-browser attempts left out; None
+    # under 20 attempts: "not measured yet"), share_attempts, expected_by_itself and expected_need_you (forecast.by_itself: the
+    # share of min(hours ceiling, cooldown) tries rounded down, at most the cap; once the cap is reached nothing more is tried;
+    # None when not measured, 0 in Off/Review). expected stays the applications the limits let go out. The cooldown limit text:
+    # "one application per company every 7 days, and N companies have a job ready".
+    # Candidates: Store.apply_candidates (CANDIDATES = 5000, retries due by the window start) with
+    # engine._scope_args, excluded_word, submit_clicked, paused vendors and _Pacer in apply_order_key order. Writes nothing.
+    # Missing answers of jobs never read are not known (no form is fetched). 20k jobs / 36k rows: 0.27 s.
+forecast.unblockers(store, limit=20) -> list
+    # engine.question_groups (the Needs you grouping), most jobs first: {key, label, kind, options, jobs, job_ids, category
+    # (resolver.learn_block: demographics, work authorisation or legal, legal, consent, pay, essay, relationships, question),
+    # sensitive, href "/needs-you#asked-q-<key>", text}. Never raises. 20k-job bench: 0.1 s.
+engine.limits_summary(store, profile=None) -> {"lines": [{"label", "text", "href"}], "now": str}
+    # web.routes.settings.limits_vm + web.views._limits.lines / now_line, plus a "Practice mode" line while it is on. Never raises.
+```
+
+### One source of numbers (counts.py; read by report, daily, engine.applied_today, forecast, diagnostics)
+```python
+counts.BUCKETS   # sent_confirmed, marked_by_you, sent_unconfirmed, practice, filled_waiting, needs_you, no_browser, error,
+                 # skipped, queued, not_interested, other: the table in counts.py; LABELS gives plain words
+counts.bucket_of(row) -> str          # {status, note} or {app_status, app_note}: exactly one bucket
+counts.classify(rows) -> {bucket: n}  # rows already one per job; every bucket key
+counts.summary(buckets) -> {went_out, sent, submitted, filled, jobs}
+counts.night_counts(store, since, until=None) -> {since, until, buckets, went_out, sent, submitted, filled, jobs}
+    # each job once, by its last row in [since, until) (Store.report_rows)
+counts.cap_day(store, now=None) -> datetime     # engine.cap_day_start, else local midnight of engine.clock()
+counts.cap_count(store, profile=None, now=None) -> int
+    # jobs with a cap-status row (engine.cap_statuses) since cap_day, practice fills never: engine.applied_today returns it
+counts.today_counts(store, now=None, profile=None) -> night_counts(cap_day, None) + {applied, cap, left}
+counts.shared_counts(stats, coverage, ready=None)   # ready: forecast.tonight's "ready" replaces the coverage "ready" row
+```
+daily.last_24h = classify over the last 24 hours (every bucket key, plus the old keys submitted = confirmed + marked, errors =
+error, needs_you, skipped, queued, and coverage); the 08:00 summary names the buckets that are not 0, after the coverage sentence.
+Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read today_counts / night_counts / last_night's buckets.
+
+### Learned confirmations (apply/learned.py; runner.py, engine.py, applyqueue.py, sites.py)
+* **Capture.** When a run ends SUBMITTED with note "submitted by you" or "finished by hand" (the person clicked Submit in the
+  visible window and `wait_for_outcome` recognised the page), `runner._confirmed(..., by_you=True)` adds `start_url`, `form_gone`
+  (no Submit button showing), `check` ("challenge" or "code" when such a step showed, from `wait_for_outcome(seen=...)`) and
+  `posted` to the "confirmation" record, and `applyqueue._learn` calls `learned.capture(store, source, record)` for a source in
+  APPLY_SOURCES. A person's wait counts a confirmation only after the run saw the form go out: `runner._Watch`, armed for the
+  whole wait, keeps every POST/PUT/PATCH document, xhr or fetch request to the form's site or the job's vendor domain (not
+  telemetry), and `wait_for_outcome(watch=...)` accepts a confirmation only on a page reached after such a request or one that
+  showed after it; anything else (a page that merely says "Thanks for applying!") ends FILLED / NEEDS_HUMAN as before.
+  `learned.capture` refuses a record whose `posted` is not True. The
+  settings key `vendor_seen:<source>` holds `{first_seen, last_seen, count, shape, same_page, phrase, form_gone, panel, check,
+  auto}`: `shape` is `learned.url_shape(final address)` (the vendor's domain as `*.<domain>`, plain path words kept, every other
+  segment `{id}` or `{name}`, no query or fragment; a company's own host gives ""), `phrase` the fixed SUCCESS_RE wording only.
+  No names, emails, answers, titles or company names. A weaker observation (`learned.strength`) never replaces the signal fields
+  of a stronger one; every observation counts; a check once seen is kept. A capture clears `vendor_demoted:<source>`.
+* **State.** `learned.load(store)` (`engine.learned_refresh`: apply_tick, kick_auto_apply, save_pacing, and every capture or
+  drop-back) puts `{"seen", "promoted", "probe"}` in module state; nothing is learned before it ran and a store that cannot be read
+  learns nothing. A signature last seen more than `STALE_DAYS` (180) days ago is neither used nor promoting.
+* **Detection.** `runner.verify_submitted(text, url, source, form_gone=False, start_url="")` judges ALREADY_RE first (never a
+  confirmation), then the ATS patterns, then (only with `form_gone`) `learned.shape_hit`: a new address of the learned shape whose
+  form address is not of that shape. `_success_note` (behind `_succeeded`) does the same on a live page and `wait_for_outcome`
+  logs "the application went through: recognised from the confirmation you completed on <date>". A signature learned on the
+  form's own address (`same_page`) never matches by address.
+* **Promotion.** `runner.preflight`: a source in `learned.PROMOTABLE` = {workable, breezy} (Jobvite is not promotable: only the first step of its wizard is read) is no longer assist-only when
+  `learned.promoted_on(source)`: a fresh signature, no check seen, not dropped back, setting `trust_seen_vendors` = 1. Teamtailor,
+  Personio, Pinpoint, Keka, Freshteam and JazzHR are never promoted. Every other gate is unchanged (plan.missing, visible CAPTCHA
+  checkbox, strict CAPTCHA, unfilled fields, challenge, empty required control before Submit, submit marker, UNCONFIRMED without a
+  confirmation, vendor breaker). `engine.fresh_verdict` re-judges a PROMOTABLE job's stored site-only verdict ("auto", or "assist"
+  with the vendor's ASSIST_ONLY reason); a verdict from the form stays.
+* **Probe and drop-back.** While a promoted vendor's signature has `count` < `PROBE_OBSERVATIONS` (2) and `auto` = 0, the unattended
+  lane runs one job of that vendor at a time (`_pick_locked`) and the first run that clicks Submit logs "First automatic application
+  on <Vendor>: check Last night". A confirmed automatic run adds 1 to `auto`; any automatic run of a promoted vendor that ends
+  UNCONFIRMED, or that clicked Submit and then ended NEEDS_HUMAN (a CAPTCHA, a code step, a form error or the form still showing),
+  sets `vendor_demoted:<source>` (today) and logs a warn "<Vendor> is back to filling the form for you to submit: ...". Jobs
+  already on Needs you stay there. Promotion is for the runner only: `ext.plan.build` keeps every ASSIST_ONLY_SOURCES vendor
+  assist (`submit_allowed` False), by the job's source and by the vendor whose domain serves the page (`_page_vendor`).
+* **Read side.** `engine.seen_vendors(store)` (= `learned.rows`): `[{source, label, first_seen, last_seen, count, shape, phrase,
+  form_gone, panel, check, stale, demoted, promotable, promoted, text}]`; `engine.learned_status(store)` -> `{"trust", "promoted":
+  [{"source", "label", "since"}]}`, also `/api/status` `learned`; `engine.trust_text(on)` is the event logged when the setting
+  changes. `sites` rows: a promoted vendor is "Applies by itself" with `sites.LEARNED_NOTE` ("Learned from your own application on
+  <date>: ..."); an unpromoted one keeps its ASSIST_ONLY reason.
+

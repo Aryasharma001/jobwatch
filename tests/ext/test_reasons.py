@@ -265,7 +265,7 @@ class ExtReport(ExtBase):
         queue.add(self.store, self.jid)
 
     def plan(self, fields=None, jid=None, **extra):
-        body = {"job_id": jid or self.jid, "url": "https://example.com/acme/greenhouse/apply", "captcha": False,
+        body = {"job_id": jid or self.jid, "url": "https://job-boards.greenhouse.io/acme/jobs/1", "captcha": False,
                 "code_gate": False, "fields": fixture_fields("greenhouse") if fields is None else fields}
         body.update(extra)
         s, _h, b = self.ext("POST", "/api/ext/plan", body)

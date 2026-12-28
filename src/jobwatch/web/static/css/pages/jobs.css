@@ -35,9 +35,12 @@
     list-style: none;
     cursor: pointer;
 
+    transition: color var(--dur) var(--ease);
+
     &::-webkit-details-marker { display: none; }
     &::after { content: "+"; color: var(--ink-3); font-size: var(--t-s); }
     &:hover { color: var(--ink); }
+    &:active { color: var(--ink-2); }
   }
 
   .filters__more[open] > .filters__summary { color: var(--ink); }
@@ -137,27 +140,15 @@
       overflow-y: auto;
       overscroll-behavior: contain;
       border-inline-start: 1px solid var(--rule);
+      transition: opacity var(--dur) var(--ease);
 
-      &[aria-busy="true"] { opacity: .6; transition: opacity var(--dur) var(--ease); }
+      &[aria-busy="true"] { opacity: var(--busy); cursor: progress; }
       & .job-detail__title { font-size: var(--t-xl); }
     }
-  }
 
-  /* the list column is narrower than the stage at wide widths: reflow rows by the column, not the stage */
-  @container joblist (max-width: 760px) {
-    .jobs-md .wire { display: block; }
-
-    .jobs-md .wire__row {
-      grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-areas: "fit age" "main main" "chips actions";
-      gap: var(--s-2) var(--s-4);
-    }
-
-    .jobs-md .wire__fit { grid-area: fit; }
-    .jobs-md .wire__main { grid-area: main; }
-    .jobs-md .wire__chips { grid-area: chips; display: flex; justify-content: flex-start; max-inline-size: none; }
-    .jobs-md .wire__age { grid-area: age; }
-    .jobs-md .wire__actions { grid-area: actions; justify-self: end; opacity: 1; }
+    /* nothing listed: the list takes the width and the "pick a job" panel is not shown */
+    .jobs-md:has(.jobs-md__list .empty) { grid-template-columns: minmax(0, 1fr); }
+    .jobs-md:has(.jobs-md__list .empty) .jobs-md__detail { display: none; }
   }
 
   .jobs-md__hint { display: grid; gap: var(--s-2); padding-block: var(--s-9); color: var(--ink-3); }
@@ -179,9 +170,10 @@
     font-weight: 560;
     list-style: none;
     cursor: pointer;
+    transition: color var(--dur) var(--ease);
 
     &::-webkit-details-marker { display: none; }
-    & .icon { color: var(--ink-3); transition: rotate var(--dur) var(--ease); }
+    & .icon { color: var(--ink-3); transition: rotate var(--dur-panel) var(--ease), color var(--dur) var(--ease); }
     &:hover .icon { color: var(--ink); }
   }
 
@@ -216,18 +208,7 @@
 
   .job-detail__title { max-width: 32ch; font-size: clamp(1.75rem, 1.3rem + 1.4vw, 2.5rem); overflow-wrap: anywhere; }
 
-  .job-detail__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 .9em;
-    color: var(--ink-3);
-    font-family: var(--font-mono);
-    font-size: var(--t-xs);
-    line-height: 1.6;
-
-    & > span { overflow-wrap: anywhere; }
-    & > span + span::before { content: "/"; margin-inline-end: .9em; color: var(--rule-strong); }
-  }
+  .job-detail__meta { line-height: 1.6; }
 
   .job-detail__company { color: var(--ink-2); font-weight: 600; }
 

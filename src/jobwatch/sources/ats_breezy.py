@@ -7,7 +7,7 @@ from jobwatch.models import Company, Job
 from jobwatch.sources._common import SourceInfo, iso, jget
 
 NAME = "breezy"
-INFO = SourceInfo(NAME, "ats", False, "<slug>.breezy.hr/json public JSON; alert-only")
+INFO = SourceInfo(NAME, "ats", True, "<slug>.breezy.hr/json public JSON; browser fill supported, you submit")
 
 
 def parse(data: list, token: str, company: str) -> List[Job]:

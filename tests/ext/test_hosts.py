@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from jobwatch import sites
-from jobwatch.apply import forms
+from jobwatch.apply import forms, runner
 from jobwatch.ext import queue
 from jobwatch.sources._common import off_limits_site
 
@@ -39,14 +39,33 @@ class InstallTimeHosts(unittest.TestCase):
 
     def test_every_vendor_that_applies_or_fills_by_itself_is_covered(self):
         doing = sorted(k for r in sites.site_levels() if r.level in (sites.APPLIES, sites.FILLS) for k in r.sources)
-        self.assertEqual(sorted(sites.EXTENSION_HOSTS), doing)
-        pages = [sample(s) for s in doing if s != "recruitee"]
+        self.assertEqual(sorted(set(sites.EXTENSION_HOSTS) | set(sites.TENANT_HOSTS)), doing)
+        self.assertFalse(set(sites.EXTENSION_HOSTS) & set(sites.TENANT_HOSTS))
+        pages = [sample(s) for s in sites.EXTENSION_HOSTS if s != "recruitee"]
         pages += [sample("recruitee", "https://acmecorp.recruitee.com/o/backend-engineer"),
                   sample("lever", "https://jobs.eu.lever.co/acmecorp/1001")]
         for job in pages:
             url = queue.offer_url(job)
             self.assertTrue(queue.site_url(url), url)
             self.assertTrue(any(covers(p, queue.host(url)) for p in self.patterns), url)
+
+    def test_a_vendor_on_one_subdomain_per_company_gets_no_install_time_access(self):
+        links = {"breezy": "https://acmecorp.breezy.hr/p/1001-backend-engineer",
+                 "teamtailor": "https://acmecorp.teamtailor.com/jobs/1001-backend-engineer",
+                 "personio": "https://acmecorp.jobs.personio.de/job/1001",
+                 "pinpoint": "https://acmecorp.pinpointhq.com/en/postings/00000000-0000-4000-8000-000000001001",
+                 "keka": "https://acmecorp.keka.com/careers/jobdetails/1001",
+                 "freshteam": "https://acmecorp.freshteam.com/jobs/1001/backend-engineer",
+                 "jobvite": "https://jobs.jobvite.com/acmecorp/job/1001",
+                 "jazzhr": "https://acmecorp.applytojob.com/apply/1001ABCD/Backend-Engineer"}
+        self.assertEqual(set(links), set(sites.TENANT_HOSTS))
+        for source, domain in sites.TENANT_HOSTS.items():
+            self.assertIn(domain, runner.HOSTING_SUFFIXES, source)
+            url = queue.offer_url(sample(source, links[source]))
+            self.assertTrue(queue.site_url(url), url)
+            self.assertTrue(queue.host(url).endswith("." + domain), url)
+            self.assertFalse(any(covers(p, queue.host(url)) for p in self.patterns), url)
+            self.assertFalse(runner._may_follow("https://acmecorp.%s/jobs" % domain, "https://other.%s/apply" % domain))
 
     def test_no_pattern_is_a_never_automated_site_or_wider_than_one_vendor(self):
         for p in self.patterns:
@@ -55,7 +74,7 @@ class InstallTimeHosts(unittest.TestCase):
             self.assertEqual(off_limits_site("https://" + host), "", p)
             self.assertEqual(queue.off_limits_url("https://jobs." + host + "/"), "", p)
         self.assertEqual(len(set(self.patterns)), len(self.patterns))
-        self.assertEqual(sorted(sites.EXTENSION_HOSTS), sorted(forms.APPLY_SOURCES))
+        self.assertEqual(sorted(set(sites.EXTENSION_HOSTS) | set(sites.TENANT_HOSTS)), sorted(forms.APPLY_SOURCES))
 
 
 if __name__ == "__main__":

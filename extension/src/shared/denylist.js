@@ -51,7 +51,7 @@
     "glitch.me fly.dev amazonaws.com cloudfront.net appspot.com notion.site webflow.io ghost.io carrd.co repl.co surge.sh " +
     "railway.app myworkdayjobs.com sharepoint.com wordpress.com zohorecruit.com zohorecruit.in bamboohr.com breezy.hr personio.de " +
     "personio.com teamtailor.com smartrecruiters.com jobvite.com icims.com taleo.net successfactors.com oraclecloud.com " +
-    "ultipro.com paylocity.com applytojob.com jazz.co").split(" "));
+    "ultipro.com paylocity.com applytojob.com jazz.co pinpointhq.com keka.com freshteam.com").split(" "));
   // Country second levels, under which every name has a different owner. Kept equal to runner.SHARED_SUFFIXES.
   const SHARED_SUFFIXES = new Set(("co.uk org.uk ac.uk gov.uk " +
     "ltd.uk plc.uk me.uk com.au net.au org.au edu.au gov.au co.in firm.in org.in net.in gen.in ind.in ac.in edu.in gov.in res.in " +

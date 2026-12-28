@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from . import daily, engine
+from . import daily, diagnostics, engine, power
 
 FIRST_MARKET_DELAY = 45.0   # seconds after start before the first market sweep
 EXT_SWEEP_S = 60.0          # how often jobs the browser extension can no longer take are sent elsewhere and the apply queues are topped up
@@ -91,6 +91,7 @@ class Scheduler:
             try:
                 self._step()
             except Exception as e:  # never die
+                diagnostics.log_exception("scheduler", e)
                 with self._lock:
                     self._st["last_error"] = f"{type(e).__name__}: {str(e)[:120]}"
                     self._st.update(state="waiting", what="", kind="", progress=None)
@@ -104,16 +105,21 @@ class Scheduler:
     def _heal(self, now: float) -> None:
         """Once a minute, also while a long watch cycle or market sweep runs: take back jobs the extension cannot take and ask for
         a queueing pass, so the apply queues never sit empty while jobs wait. Then the once-a-day summary and follow-up checks
-        (daily.tick, which never raises), after the apply work."""
+        (daily.tick, which never raises), after the apply work, and the hourly sweep of old screenshots and throwaway browser
+        profiles (runner.maybe_housekeeping, which never raises and runs at most hourly). Each minute tick is also a heartbeat
+        (power.beat, which never raises)."""
         with self._lock:
             if now < self._ext_sweep_at:
                 return
             self._ext_sweep_at = now + EXT_SWEEP_S
+        power.beat(self.store, now)
         try:
             engine.reroute_ext_jobs(self.store, wait=False)
             engine.apply_tick(self.store)
         finally:
             daily.tick(self.store)
+            from .apply import runner
+            runner.maybe_housekeeping(self.store)
 
     def _step(self) -> None:
         now = time.time()
@@ -153,6 +159,7 @@ class Scheduler:
             with self._lock:
                 self._st["last_" + kind] = summary
         except Exception as e:
+            diagnostics.log_exception("scheduler", e)
             with self._lock:
                 self._st["last_error"] = f"{type(e).__name__}: {str(e)[:120]}"
             try:

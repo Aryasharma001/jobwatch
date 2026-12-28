@@ -9,9 +9,24 @@ from jobwatch.apply import options as _opt
 from jobwatch.apply import resolver
 from jobwatch.apply.answers import label_regex
 from jobwatch.apply.forms import Question
-from jobwatch.apply.resolver import build_plan, resolve_scored
 from jobwatch.ext import questions as asked_mod
 from tests.apply._common import HomeTestCase
+
+from jobwatch.apply import places
+from jobwatch.apply import resolver as _resolver
+
+
+# These tests are about wordings. A question naming no country is answered only for a job known to be in the profile country,
+# so the job is put there (before, an unknown job country was guessed to be the profile country).
+def resolve_scored(q, answers, *args, job_country=None, **kw):
+    home = places.country_key(str(answers.get("country") or "")) or ""
+    return _resolver.resolve_scored(q, answers, *args, job_country=home if job_country is None else job_country, **kw)
+
+
+def build_plan(job, answers, questions=None):
+    if isinstance(job, dict) and "location" not in job:
+        job = dict(job, location=str(answers.get("country") or ""))
+    return _resolver.build_plan(job, answers, questions=questions)
 
 YN, TF = ["Yes", "No"], ["True", "False"]
 SPONSOR_S = ["I will require sponsorship", "I will not require sponsorship"]
@@ -283,7 +298,7 @@ class MoreWordings(DeclaredProfiles):
                 ("Are you authorized to work in India lawfully?", "Yes", None), ("Are you authorized to work in India legally?", "Yes", None),
                 ("Are you authorized to work in India? Yes/No", "Yes", None), ("Are you authorized to work in India yes or no", "Yes", None),
                 ("Are you authorized to work in the US? yes or no", None, "No"),
-                ("Are you legally authorized to work in this country?", "Yes", "No"),
+                ("Are you legally authorized to work in this country?", "Yes", "No"),   # the job is in the profile country
                 ("Are you authorized to work in the US?", None, "No"),
                 ("Are you legally authorized to work for any employer?", "Yes", "No"),
                 ("Can you work in India without sponsorship?", "Yes", None)]
@@ -293,8 +308,8 @@ class MoreWordings(DeclaredProfiles):
                     self.assertEqual(self.got(label, YN, answers), want)
 
     def test_these_stay_with_the_person(self):
-        for label in ("Are you authorised to work in India on a full-time basis?",
-                      "Are you legally eligible to work in the country in which this role is based?", "Do you hold a valid work permit?",
+        # "the country in which this role is based" left this list: it is the job's country, now known (tests above).
+        for label in ("Are you authorised to work in India on a full-time basis?", "Do you hold a valid work permit?",
                       "Are you authorized to work in India? Note: we do not sponsor.", "Do you require sponsorship? If yes, which visa?",
                       "Yes/No: are you authorized to work in India?", "Are you authorized to work in India, yes or no, please?",
                       "Did you require sponsorship?", "Did you work in India without sponsorship?", "Didn't you need sponsorship?",

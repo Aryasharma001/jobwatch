@@ -19,6 +19,7 @@ from ...db import norm_company
 from ...models import FAMILIES, NOT_INTERESTED_REASONS
 from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
 from ..routing import Req, Resp, redirect, safe_next
+from ..views import _again
 from ..views import job_detail as detail_view
 from ..views import jobs as jobs_view
 from . import _shared
@@ -175,7 +176,8 @@ def job_page(app: Any, req: Req, jid: str) -> Resp:
                                timeline=timeline(app.store, j), related=related(app.store, j, mine),
                                ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)), log=log, sent=sent,
                                outcome=detail_view.OutcomeState(can_set=applied(j), key=str(j.get("outcome") or ""),
-                                                                when=str(j.get("outcome_at") or "")))
+                                                                when=str(j.get("outcome_at") or "")),
+                               clicked=engine.submit_clicked(app.store, int(jid)))
     ctx = app._ctx(req.path)
     return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
 
@@ -234,6 +236,9 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
             app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
         elif not app.applyable(j.get("source", "")):
             app.flash("jobwatch cannot fill applications on this site. Use Open posting and apply there.", "warn")
+        elif not req.f(_again.FIELD) and engine.submit_clicked(app.store, jid):
+            app.flash(_again.CLICKED_TEXT + ". Nothing was started: tick %s on the job's page to apply again." % _again.LABEL,
+                      "warn")
         elif engine.APPLY.submit(app.store, jid, auto_submit=False, origin="ui"):
             app.flash("Starting the application. A browser window will open; watch the status at the top of the page.", "ok")
         else:

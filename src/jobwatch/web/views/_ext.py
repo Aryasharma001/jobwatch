@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from ...ext.health import SILENT_S
+from ...ext.pairing import CODE_TTL_S
 from ..ui.components import button, meta_list, notice, post_form, section, stamp
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
@@ -19,8 +21,8 @@ DISCLOSURE = ("The extension acts on jobs you send it from here and, while routi
               "form's questions and the outcome back here. On a search results page it reads the result links only when you press "
               "its Send this results page button. It talks only to jobwatch on this computer, never to another server.")
 ROUTING_TEXT = ("While routing is on, jobs jobwatch applies to by itself go to the extension when it is paired and has been heard "
-                "from in the last 5 minutes. When it has not, they use this computer's own browser, or wait in Needs you when "
-                "there is none. A site still needs your click on Allow in the extension the first time.")
+                "from in the last %d minutes. When it has not, they use this computer's own browser, or wait in Needs you when "
+                "there is none. A site still needs your click on Allow in the extension the first time." % (SILENT_S // 60))
 BROWSERS = "It works in Chrome and Edge only."
 
 
@@ -98,7 +100,8 @@ def settings_section(ctx: Ctx, vm: ExtensionVM) -> Markup:
     if vm.code:
         steps = el("ol", el("li", "Open the jobwatch extension's popup in Chrome or Edge."),
                    el("li", "Enter this code there."),
-                   el("li", "The code works once, for 10 minutes%s." % (" (until %s)" % vm.code_until if vm.code_until else "")),
+                   el("li", "The code works once, for %d minutes%s." % (CODE_TTL_S // 60,
+                                                                     " (until %s)" % vm.code_until if vm.code_until else "")),
                    class_="ext-code__steps")
         code = el("div", el("p", "Pairing code", class_="ext-code__label", id="ext-code-label"),
                   el("p", vm.code, class_="ext-code__value", aria_labelledby="ext-code-label"), steps,

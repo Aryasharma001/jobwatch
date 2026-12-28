@@ -317,8 +317,10 @@ class Refill(ExtBase):
         self.pair()
         self.set_mode("auto")
         self.store.set_setting(health.SEEN_KEY, engine.clock())
+        # pool_can_apply False: jobs on a site only the extension fills (with a browser, Auto mode sends the others to the pool)
         for p in (mock.patch.object(engine, "setup_checklist", return_value=[]), mock.patch.object(engine, "browser_missing", return_value=False),
-                  mock.patch.object(engine, "_ext_kicked_at", 0.0), mock.patch.object(engine, "AUTO_QUEUE_CAP", 1)):
+                  mock.patch.object(engine, "_ext_kicked_at", 0.0), mock.patch.object(engine, "AUTO_QUEUE_CAP", 1),
+                  mock.patch.object(engine, "pool_can_apply", return_value=False)):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(lambda: self.assertTrue(wait_for(lambda: not apply_threads(), 8)))

@@ -197,6 +197,9 @@ class WithTheExtensionPaired(QueueBase):
         super().setUp()
         engine.save_profile(self.auto_profile())
         pair_store(self.store, seen_ago=5)
+        only_ext = mock.patch.object(engine, "pool_can_apply", return_value=False)   # sites only the extension fills
+        only_ext.start()
+        self.addCleanup(only_ext.stop)
         self.busy = self.strong(1, COMPANIES[0], score=90)
         self.parked = self.strong(2, COMPANIES[1], score=80)
         self.store.set_application(self.parked, "NEEDS_HUMAN", "missing: Are you willing to work night shifts? [question]")

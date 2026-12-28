@@ -120,7 +120,7 @@ class StartView(unittest.TestCase):
     def test_stats_card_counts_only(self):
         html = view.render(Ctx(), view.start_vm(journey(), {}, {"auto_submitted": 3, "filled_waiting": "2", "needs_you": None}))
         card = html.split('id="stats-card"')[1].split("</section>")[0]
-        self.assertIn("<strong>3</strong> submitted by jobwatch", card)
+        self.assertIn("<strong>3</strong> sent and confirmed by the site", card)      # the dashboard's words (counts.LABELS)
         self.assertIn("<strong>2</strong> filled", card)
         self.assertIn("<strong>0</strong> need you", card)
         self.assertNotIn("%", card)

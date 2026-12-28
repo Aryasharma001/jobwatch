@@ -8,7 +8,7 @@ import threading
 import time
 import webbrowser
 
-from . import engine, notify, paths
+from . import engine, instance, notify, paths, power
 from .models import FAMILIES
 
 DEFAULT_PORT = 8765
@@ -89,6 +89,23 @@ def _apply_saved_settings(store, insecure_flag: bool) -> None:
         notify.OS_ENABLED = False
 
 
+def _already_running(args) -> int:
+    """Another jobwatch holds this data folder: say where it is (and open it), never start a second one."""
+    port = instance.holder(paths.home()).get("port")
+    url = f"http://127.0.0.1:{port}/" if isinstance(port, int) and port > 0 else ""
+    if url:
+        print(f"jobwatch is already running at {url}")
+    else:
+        print("jobwatch is already running (it is still starting). Open it in your browser in a moment.")
+    print(f"Only one jobwatch can use {paths.home()} at a time.")
+    if args.once:
+        print("Close it first to run --once.")
+        return 1
+    if url and not args.no_browser:
+        webbrowser.open(url)
+    return 0
+
+
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     if args.setup_cli:
@@ -100,6 +117,16 @@ def main(argv=None) -> int:
         print("Sent a test alert. You should hear a sound and see a popup within a few seconds.")
         time.sleep(8)
         return 0
+    lock = instance.InstanceLock(paths.home())
+    if not lock.acquire():
+        return _already_running(args)
+    try:
+        return _run(args, lock)
+    finally:
+        lock.release()
+
+
+def _run(args, lock) -> int:
     store = _open_store()
     _apply_saved_settings(store, args.insecure)
     engine.migrate_pacing(store)
@@ -116,6 +143,7 @@ def main(argv=None) -> int:
         if not engine.APPLY.wait_idle(0.1):
             print("Waiting for applications in progress to finish (Ctrl-C to stop waiting)...")
             engine.APPLY.wait_idle(3600)
+        store.flush_tracker()
         return 1 if any(r.errors and not r.fetched for r in results) else 0
 
     from .scheduler import Scheduler
@@ -128,6 +156,12 @@ def main(argv=None) -> int:
         print(f"Could not start the local web page on port {args.port}: {e}. Try --port 9000.")
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    lock.record(srv.server_address[1])
+    if args.port and srv.server_address[1] != args.port:
+        moved = (f"Port {args.port} is used by another program, so jobwatch uses port {srv.server_address[1]}. The browser "
+                 f"extension only talks to port {DEFAULT_PORT}.")
+        print(moved)
+        store.log_event("warn", moved)
 
     def preflight():
         from . import net
@@ -139,8 +173,11 @@ def main(argv=None) -> int:
             pass
     threading.Thread(target=preflight, daemon=True).start()
     engine.recover_interrupted(store)        # jobs a previous run left QUEUED were never started: release them before anything queues
+    from .apply import runner
+    runner.maybe_housekeeping(store)         # old screenshots and throwaway browser profiles now, hourly afterwards
     engine.ext_startup(store)                # the extension gets a few minutes to show up before its jobs are rerouted
     sched.start(run_immediately=engine.profile_exists())
+    power.start(store)                       # keeps Windows awake while Auto mode applies; notices when the computer slept
     print(f"jobwatch is running at {url}   (Ctrl-C to stop)")
     print(f"Your data lives in {paths.home()}")
     if not args.no_browser:
@@ -152,7 +189,9 @@ def main(argv=None) -> int:
     finally:
         sched.stop()
         engine.APPLY.stop()
+        power.stop()
         srv.server_close()
+        store.flush_tracker()                # writes the tracker CSV change still pending
     return 0
 
 

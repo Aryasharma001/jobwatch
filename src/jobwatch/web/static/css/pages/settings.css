@@ -2,6 +2,70 @@
 @layer pages {
   .settings__form { gap: var(--s-5); max-inline-size: 52rem; }
 
+  /* Limits: what jobwatch enforces now, one ruled row per limit */
+  .limits { list-style: none; border-block-start: 1px solid var(--rule-strong); }
+
+  .limits__row {
+    display: grid;
+    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+    gap: var(--s-1) var(--s-4);
+    padding-block: var(--s-2);
+    border-block-end: 1px solid var(--rule);
+    font-size: var(--t-s);
+  }
+
+  .limits__label {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-label);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+    padding-block-start: 2px;
+  }
+
+  .limits__text { max-inline-size: var(--prose); }
+  .limits__change { white-space: nowrap; }
+  .limits__now { max-inline-size: var(--prose); margin-block-start: var(--s-3); font-size: var(--t-s); }
+
+  @media (max-width: 559.98px) { .limits__row { grid-template-columns: minmax(0, 1fr); } }
+
+  /* sections waiting for the person sit open under Limits; the rest are grouped in native disclosures */
+  .settings__waiting { display: grid; }
+
+  .settings__group { border-block-end: 1px solid var(--rule-strong); }
+
+  .settings__group:first-of-type { border-block-start: 1px solid var(--rule-strong); margin-block-start: var(--s-6); }
+
+  .settings__group-summary {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-3);
+    min-block-size: var(--target);
+    padding-block: var(--s-4);
+    list-style: none;
+    cursor: pointer;
+
+    &::-webkit-details-marker { display: none; }
+    & > .icon { flex: none; align-self: center; transition: rotate var(--dur) var(--ease); }
+    &:hover .settings__group-title { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+  }
+
+  .settings__group[open] > .settings__group-summary > .icon { rotate: 90deg; }
+
+  .settings__group-text { display: grid; gap: var(--s-1); min-inline-size: 0; }
+
+  .settings__group-title { font-family: var(--font-display); font-size: var(--t-l); font-weight: 560; letter-spacing: -.01em; }
+
+  .settings__group-note { max-inline-size: var(--prose); color: var(--ink-2); font-size: var(--t-s); }
+
+  .settings__group-body { padding-block-end: var(--s-6); }
+
+  .settings__group, .settings__group-body > .section { scroll-margin-block-start: var(--s-6); }
+
+  .settings__form > .field__hint { max-inline-size: var(--prose); }
+
+  .settings__form .choices--grid .choices__list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr)); }
+
   .settings__grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
@@ -24,6 +88,16 @@
 
   .settings__prose { max-inline-size: var(--prose); margin-block-end: var(--s-3); }
 
+  .settings__diag {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    margin-block-start: var(--s-3);
+    color: var(--ink-2);
+    font-size: var(--t-s);
+  }
+
   /* resume suggestions: a ruled ledger of pickable rows; the whole row is the checkbox's label */
   .sugg-list {
     list-style: none;
@@ -41,7 +115,7 @@
     padding: var(--s-3) var(--s-2);
     border-inline-start: 3px solid transparent;
     cursor: pointer;
-    transition: background-color 140ms ease-out;
+    transition: background-color var(--dur) var(--ease);
 
     &:hover { background: color-mix(in oklch, var(--sunken) 60%, transparent); }
 
@@ -107,7 +181,10 @@
   }
 
   #sites .ledger td { vertical-align: top; }
-  #sites .ledger td:nth-child(3), #sites .ledger td:nth-child(4) { min-inline-size: 16rem; }
+  #sites .ledger .stamp { white-space: normal; overflow-wrap: normal; }
+  #sites .ledger td:nth-child(1) { min-inline-size: 7rem; overflow-wrap: normal; }
+  #sites .ledger td:nth-child(2) { min-inline-size: 10rem; }
+  #sites .ledger td:nth-child(3), #sites .ledger td:nth-child(4) { min-inline-size: 11rem; }
 
   .needs__sites { margin-block-end: var(--s-4); }
 

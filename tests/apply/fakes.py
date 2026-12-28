@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import types
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -660,6 +661,7 @@ class FakePage:
 
     def _submit(self) -> None:
         self.submits += 1
+        self.emit("request", types.SimpleNamespace(method="POST", url=self.url, resource_type="document"))   # the form goes out
         form = self._form()
         o = form.attrs.get("data-outcome", "success")
         if o == "success":

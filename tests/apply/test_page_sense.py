@@ -119,9 +119,9 @@ class Browse(HomeTestCase):
         order = []
         real = runner.fill_one
 
-        def spy(page, f):
+        def spy(page, f, *a):
             order.append(f.kind)
-            return real(page, f)
+            return real(page, f, *a)
 
         with mock.patch.object(runner, "fill_one", side_effect=spy):
             self.go(FakePage("greenhouse_form.html", self.clock), auto_submit=False, questions=list(reversed(gh_questions())))

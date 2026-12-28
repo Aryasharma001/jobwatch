@@ -371,6 +371,7 @@ class AJobIsNeverQueuedInTwoPlaces(QueueBase):
 
     def test_a_job_that_is_nowhere_goes_to_the_extension(self):
         jid = self.strong(1, "Acme Corp")
-        self.assertEqual(engine._send(self.store, self.store.get_job(jid), "auto"), "queued")
+        with mock.patch.object(engine, "pool_can_apply", return_value=False):      # a site only the extension fills
+            self.assertEqual(engine._send(self.store, self.store.get_job(jid), "auto"), "queued")
         self.assertEqual(ext_queue.list(self.store), [jid])
 

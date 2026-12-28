@@ -3,8 +3,10 @@
 Every row comes from a constant or a behaviour that exists today:
 
 * a vendor in `sources.ATS` is "Applies by itself" / "Fills the form, you submit" / "Alert only" from what `apply.runner.preflight`
-  answers for that source (it reads `APPLY_SOURCES`, `ASSIST_ONLY_SOURCES`, `_ALERT_SOURCES`, `_ALERT_HOSTS`) and from the source's
-  `applyable` flag; the job feeds in `sources.FEEDS` are one grouped row, level worked out the same way;
+  answers for that source (it reads `APPLY_SOURCES`, `ASSIST_ONLY_SOURCES`, `_ALERT_SOURCES`, `_ALERT_HOSTS` and the learned
+  confirmations of `apply.learned`, which promote a vendor the person completed by hand while the owner trusts such vendors: its
+  row says "learned from your own application on <date>") and from the source's `applyable` flag; the job feeds in
+  `sources.FEEDS` are one grouped row, level worked out the same way;
 * a vendor that only the runner knows (its hard-stop list) is an "Alert only" row with the runner's own reason;
 * the deny-listed boards (`sources._common.OFF_LIMITS`) are one "Never touched" row; with LinkedIn applying switched on
   (apply.linkedin.enabled, passed in as `linkedin`) LinkedIn leaves that row for its own "Applies by itself" row;
@@ -20,7 +22,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Dict, Iterable, List, Mapping, Tuple
 
 from . import sources
-from .apply import resolver, runner
+from .apply import learned, resolver, runner
 from .apply.forms import Question
 from .ext import plan as ext_plan
 from .ext import queue as ext_queue
@@ -44,6 +46,8 @@ APPLIES_NOTES = ("Auto mode submits; Review mode fills and stops. Needs a browse
 ALERT_NOTES = ("The paired extension can still fill the form if you send the job to it from the job page: it never submits "
                "on a site like this.")
 NO_FORM_FILLER = "No form filler for this site yet."
+LEARNED_NOTE = ("Learned from your own application on %s: jobwatch recognised the confirmation you completed by hand, and you "
+                "chose to trust such sites in Settings.")
 NOT_ENABLED = "Reading the form works, but applying is switched off for this site."
 NEVER_HOW = "jobwatch never opens, reads or automates these sites, and a link to one is never queued, not even for the extension."
 NEVER_NOTES = "Their terms forbid automation."
@@ -58,7 +62,8 @@ _LABELS = {
     "smartrecruiters": "SmartRecruiters", "workday": "Workday", "rippling": "Rippling", "radancy": "Radancy sites",
     "amazon": "Amazon jobs", "teamtailor": "Teamtailor", "personio": "Personio", "breezy": "Breezy", "gem": "Gem",
     "bamboohr": "BambooHR", "icims": "iCIMS", "taleo": "Taleo", "successfactors": "SuccessFactors", "keka": "Keka",
-    "darwinbox": "Darwinbox", "applytojob": "ApplyToJob", "jazzhr": "JazzHR", "freshteam": "Freshteam", "oraclecloud": "Oracle",
+    "darwinbox": "Darwinbox", "jazzhr": "JazzHR", "freshteam": "Freshteam", "pinpoint": "Pinpoint", "jobvite": "Jobvite",
+    "zohorecruit": "Zoho Recruit", "oraclecloud": "Oracle",
     "sapsf": "SAP SuccessFactors", "hn_hiring": "Hacker News Who is hiring", "weworkremotely": "We Work Remotely",
     "remoteok": "Remote OK", "workingnomads": "Working Nomads", "himalayas": "Himalayas", "jobicy": "Jobicy",
     "arbeitnow": "Arbeitnow", "remotive": "Remotive",
@@ -67,6 +72,12 @@ _LABELS = {
 # holds access to them from install (manifest host_permissions, kept equal to extension_host_patterns() by a test).
 EXTENSION_HOSTS = {"ashby": ("ashbyhq.com",), "greenhouse": ("greenhouse.io",), "lever": ("lever.co",),
                    "recruitee": ("recruitee.com",), "workable": ("workable.com",)}
+# Vendors that fill but give every company its own subdomain of a shared host (runner.HOSTING_SUFFIXES; Jobvite puts every
+# company on jobs.jobvite.com under its own path, and jobs.jobvite.com is never followed from another site). They stay out of
+# EXTENSION_HOSTS: any host listed there may be followed from any careers page (runner._may_follow, the extension's ATS_HOSTS),
+# and one company's page must never lead to another company's. The extension asks for such a site when a job there is sent to it.
+TENANT_HOSTS = {"breezy": "breezy.hr", "personio": "personio.de", "teamtailor": "teamtailor.com", "pinpoint": "pinpointhq.com",
+                "keka": "keka.com", "freshteam": "freshteam.com", "jobvite": "jobvite.com", "jazzhr": "applytojob.com"}
 
 
 @dataclass(frozen=True)
@@ -113,8 +124,9 @@ def _source_level(key: str, info: Any) -> Tuple[str, str]:
 
 def _vendor_row(key: str, info: Any) -> SiteRow:
     level, why = _source_level(key, info)
-    notes = {APPLIES: APPLIES_NOTES, FILLS: _join(why, "Auto mode leaves it on Needs you; start it there and jobwatch fills the form "
-                                                   "in a visible window."),
+    since = learned.promoted_on(key) if level == APPLIES else ""
+    notes = {APPLIES: _join(LEARNED_NOTE % since if since else "", APPLIES_NOTES),
+             FILLS: _join(why, "Auto mode leaves it on Needs you; start it there and jobwatch fills the form in a visible window."),
              ALERT: _join(why, ALERT_NOTES)}[level]
     return SiteRow(key, label_of(key), level, HOW[level], notes, (key,))
 
@@ -204,8 +216,8 @@ def site_levels(linkedin: bool = False) -> List[SiteRow]:
 
 def extension_host_patterns() -> List[str]:
     """The extension's install-time host permissions after 127.0.0.1: `https://*.<domain>/*` for the vendors that apply or fill
-    by themselves. A KeyError means such a vendor has no EXTENSION_HOSTS entry yet."""
-    keys = sorted(k for r in site_levels() if r.level in (APPLIES, FILLS) for k in r.sources)
+    by themselves, apart from the TENANT_HOSTS vendors. A KeyError means such a vendor has no EXTENSION_HOSTS entry yet."""
+    keys = sorted(k for r in site_levels() if r.level in (APPLIES, FILLS) for k in r.sources if k not in TENANT_HOSTS)
     return ["https://*.%s/*" % d for k in keys for d in EXTENSION_HOSTS[k]]
 
 

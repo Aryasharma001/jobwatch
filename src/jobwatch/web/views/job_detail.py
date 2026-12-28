@@ -11,24 +11,42 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from ... import outcomes, sites
-from ..ui.components import (STATUS_LABELS, Column, actions, button, csrf, external_link, fit_meter, hidden, ledger,
-                             post_form, reject_menu, restore_button, section, stamp, state_stamp, status_stamp, tier_stamp,
-                             verdict_note, verdict_stamp)
+from ..ui.components import (PRACTICE_LABEL, Column, actions, button, csrf, external_link, fit_meter, hidden,
+                             ledger, post_form, reject_menu, restore_button, section, stamp, state_stamp, status_label,
+                             status_stamp, tier_stamp, verdict_note, verdict_stamp)
 from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
+from . import _again
 from ._ext import ExtState, send_control
 from .applications import outcome_stamp
-from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips
+from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips, job_age, posted_phrase
 from .settings import level_stamp
 
 UNCONFIRMED_HINT = "Check the confirmation email or the employer's page."
 STATUS_HINTS = {"UNCONFIRMED": UNCONFIRMED_HINT,
                 "NO_BROWSER": "jobwatch could not open a browser on this computer, so nothing was sent. See the note for what to "
                               "install.",
-                "FILLED": "The form is filled in your browser window. Read it and click Submit there.",
                 "NEEDS_HUMAN": "An answer, a CAPTCHA or a code only you can give. Open Needs you."}
+PRACTICE_HINT = "Filled for practice; nothing was sent."
+PRACTICE_SHOWN = " What jobwatch filled is under What happened below."
+# a FILLED row that is not practice: the run ended with the form filled and not sent (Review mode, or the window you were
+# given closed); no browser window is waiting for a Submit click any more
+FILLED_HINT = ("The form was filled and not sent, and its browser window is closed now. Press Assisted apply to fill it again in a "
+               "window you can see and click Submit there, or open the posting, apply there and press Mark applied.")
+FILLED_HINT_NO_ASSIST = ("The form was filled and not sent, and its browser window is closed now. Open the posting, apply there "
+                         "and press Mark applied.")
+
+
+def status_hint(status: str, note: str = "", applyable: bool = True, filled_shown: bool = False) -> str:
+    """The plain next step under one application row, following what really happened (a practice fill sent nothing; a filled
+    form whose run ended has no window left to click Submit in)."""
+    if status == "FILLED":
+        if status_label(status, note) == PRACTICE_LABEL:
+            return PRACTICE_HINT + (PRACTICE_SHOWN if filled_shown else "")
+        return FILLED_HINT if applyable else FILLED_HINT_NO_ASSIST
+    return STATUS_HINTS.get(status, "")
 DESC_LIMIT = 8000
 
 
@@ -77,6 +95,7 @@ class JobDetail:
     log: Tuple[LogEntry, ...] = ()                    # the application log, oldest first
     sent: Tuple[SentRow, ...] = ()                    # "what was sent": the rows of the newest answer summary
     outcome: OutcomeState = OutcomeState()
+    clicked: bool = False                             # engine.submit_clicked: Assisted apply needs the Apply again anyway tick
 
 
 def _when(iso: str) -> str:
@@ -84,25 +103,31 @@ def _when(iso: str) -> str:
 
 
 def _head(j: JobRow, now: float) -> Markup:
-    seen_short, seen_title = age(j.first_seen, now)
+    phrase = posted_phrase(j, now)
+    if phrase:
+        when = [el("span", el("time", phrase, title=job_age(j, now)[1], datetime=j.posted_ts[:19]))]
+    else:
+        seen_short, seen_title = age(j.first_seen, now)
+        when = [el("span", "posting date unknown", class_="is-missing"),
+                el("span", el("time", "first seen %s ago" % seen_short, title=seen_title, datetime=j.first_seen[:19]))
+                if seen_short else None]
     meta = [el("span", j.company or "Company not stated", class_="job-detail__company"),
             el("span", j.location or "Location not stated", class_=None if j.location else "is-missing"),
-            el("span", "via " + j.source) if j.source else None,
-            el("span", "posted " + (j.posted[:10] or "date unknown")),
-            el("span", el("time", "first seen %s ago" % seen_short, title=seen_title, datetime=j.first_seen[:19])) if seen_short else None]
-    stamps = [tier_stamp(j.tier, j.score), verdict_stamp(j.verdict, j.verdict_reason), status_stamp(j.app_status),
-              state_stamp(j.state), stamp("New", "signal") if j.state == "new" else None]
+            el("span", "via " + j.source) if j.source else None] + when
+    stamps = [tier_stamp(j.tier, j.score), verdict_stamp(j.verdict, j.verdict_reason), status_stamp(j.app_status, j.app_note),
+              state_stamp(j.state), stamp("New to you", "signal", title="You have not opened this job before") if j.state == "new"
+              else None]
     return el("header", el("p", stamps, class_="job-detail__stamps"),
               el("h1", j.title or "Untitled job", class_="job-detail__title", id="job-detail-title"),
               el("p", meta, class_="job-detail__meta"), class_="job-detail__head")
 
 
-def _actions(ctx: Ctx, j: JobRow) -> Markup:
+def _actions(ctx: Ctx, j: JobRow, clicked: bool = False) -> Markup:
     nxt = "/job/%d" % j.id
     saved, dismissed = j.state == "saved", j.state == "dismissed"
     return actions(
         external_link(j.url, "Open posting", kind="primary", size="md", seen_url=nxt + "/seen" if j.state == "new" else ""),
-        apply_form(ctx, j, nxt),
+        None if clicked else apply_form(ctx, j, nxt),
         post_form(ctx, nxt + "/applied", "Mark applied", nxt, icon_name="check", palette="Mark this job as applied"),
         post_form(ctx, nxt + ("/seen" if saved else "/saved"), "Unsave" if saved else "Save", nxt, kind="ghost",
                   icon_name="bookmark", extra_class="is-on" if saved else ""),
@@ -139,15 +164,22 @@ def _why(j: JobRow) -> Markup:
     return section("Why this fit", gauge, reasons, facts, how, id="jd-why")
 
 
-def _timeline(t: Tuple[TimelineEntry, ...]) -> Markup:
+def not_started(j: JobRow) -> str:
+    """What to do on a job with no application yet, naming only the buttons this page shows (see _actions)."""
+    if j.applyable and j.state != "dismissed":
+        return "Not started. Press Assisted apply, or press Mark applied after applying on the posting, and it is tracked here."
+    return ("Not started. jobwatch cannot fill this site: press Open posting, apply there, then press Mark applied, and it is "
+            "tracked here.")
+
+
+def _timeline(j: JobRow, t: Tuple[TimelineEntry, ...], filled_shown: bool = False) -> Markup:
     if not t:
-        return section("Application", el("p", "Not started. Use Assisted apply, or Mark applied after applying on the posting, and "
-                                              "it is tracked here.", class_="note"), id="jd-app")
+        return section("Application", el("p", not_started(j), class_="note"), id="jd-app")
     rows = []
     for e in t:
-        hint = STATUS_HINTS.get(e.status, "")
+        hint = status_hint(e.status, e.note, j.applyable and j.state != "dismissed", filled_shown and e is t[0])
         rows.append(el("li", el("time", _when(e.time), datetime=e.time[:19], class_="timeline__when"),
-                       el("div", status_stamp(e.status), el("p", e.note, class_="timeline__note") if e.note else None,
+                       el("div", status_stamp(e.status, e.note), el("p", e.note, class_="timeline__note") if e.note else None,
                           el("p", hint, class_="timeline__hint") if hint else None, class_="timeline__body"),
                        class_="timeline__item"))
     return section("Application", el("ol", rows, class_="timeline", aria_label="Application history, newest first"), id="jd-app")
@@ -174,7 +206,8 @@ def _outcome(ctx: Ctx, j: JobRow, o: OutcomeState) -> Markup:
 
 
 def headline(status: str, log: Tuple[LogEntry, ...], note: str = "") -> str:
-    """One line on what the application came to, in the words of the status stamps (STATUS_LABELS)."""
+    """One line on what the application came to, in the words of the status stamps (status_label: the row's note decides a
+    practice fill)."""
     if not status:
         return "Not applied yet"
     kinds = [e.kind for e in log]
@@ -187,7 +220,9 @@ def headline(status: str, log: Tuple[LogEntry, ...], note: str = "") -> str:
         return "Submitted, no confirmation seen"
     if status == "NEEDS_HUMAN":
         return "Not submitted: needs you"
-    why = STATUS_LABELS.get(status, status).lower()
+    if status == "FILLED" and status_label(status, note) == PRACTICE_LABEL:
+        return "Filled for practice; nothing was sent"
+    why = status_label(status, note).lower()
     return "Not submitted: " + why + (" (%s)" % note[:120] if note and status in ("ERROR", "SKIPPED", "NO_BROWSER") else "")
 
 
@@ -201,15 +236,16 @@ def _verified(r: SentRow) -> str:
     return "not checked" if r.verified is None else ("yes" if r.verified else "no")
 
 
-def _sent(rows: Tuple[SentRow, ...]) -> Markup:
+def _sent(rows: Tuple[SentRow, ...], practice: bool = False) -> Markup:
     if not rows:
         return Markup("")
+    head = "What was filled (nothing was sent)" if practice else "What was sent"
     table = [[r.label,
               el("span", "not stored", class_="is-missing", title="Sensitive answers are never kept") if r.sensitive
               else (r.answer or el("span", "-", class_="is-missing")),
               r.source, r.basis, "yes" if r.filled else "no",
               _verified(r)] for r in rows]
-    return el("div", el("h3", "What was sent", class_="record__sub"),
+    return el("div", el("h3", head, class_="record__sub"),
               ledger([Column("Question"), Column("Answer"), Column("Source"), Column("Basis"), Column("Filled"), Column("Verified")],
                      table, "What was sent in the newest answer summary"), class_="record__sent")
 
@@ -229,7 +265,7 @@ def _record(vm: JobDetail) -> Markup:
     body = el("ol", items, class_="timeline", aria_label="What happened, oldest first") if items else el(
         "p", "Nothing has been logged for this job yet.", class_="note")
     return section("What happened", el("p", line, class_="record__headline" + (" is-ok" if ok else ""), role="status"), body,
-                   _sent(vm.sent), id="jd-log")
+                   _sent(vm.sent, line == "Filled for practice; nothing was sent"), id="jd-log")
 
 
 def _description(text: str) -> Markup:
@@ -248,7 +284,10 @@ def _related(j: JobRow, rel: Tuple[JobRow, ...]) -> Markup:
 
 def article(ctx: Ctx, vm: JobDetail) -> Markup:
     j = vm.job
-    return el("article", _head(j, vm.now), _actions(ctx, j), _site(j), _extension(ctx, j, vm.ext), _why(j), _timeline(vm.timeline),
+    again = (_again.job_form(ctx, j.id, "/job/%d" % j.id) if vm.clicked and j.applyable and j.state != "dismissed" else
+             el("div", _again.warning(), class_="again") if vm.clicked else None)
+    return el("article", _head(j, vm.now), _actions(ctx, j, vm.clicked), again, _site(j), _extension(ctx, j, vm.ext), _why(j),
+              _timeline(j, vm.timeline, bool(vm.sent)),
               _outcome(ctx, j, vm.outcome), _record(vm),
               _description(vm.description),
               _related(j, vm.related), id="job-detail", class_="job-detail", aria_labelledby="job-detail-title")
@@ -256,4 +295,6 @@ def article(ctx: Ctx, vm: JobDetail) -> Markup:
 
 def render(ctx: Ctx, vm: JobDetail) -> Markup:
     back = el("p", el("a", "All jobs", href="/jobs", class_="job-detail__back-link"), class_="job-detail__back")
-    return document(ctx, vm.job.title or "Job", join([back, article(ctx, vm)]), active="/jobs", heading=False)
+    j = vm.job
+    title = (j.title or "Job") + (" at " + j.company if j.company else "")
+    return document(ctx, title, join([back, article(ctx, vm)]), active="/jobs", heading=False)

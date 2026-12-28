@@ -129,21 +129,32 @@ class ApplicationsViewTest(unittest.TestCase):
     ctx = Ctx(token="tok", path="/applications")
 
     def test_columns_stamps_and_numbers(self):
-        rows = (view.AppRow(5, "Backend Engineer", "Acme Corp", "Remote", "SUBMITTED", "done", "2026-12-13 09:00",
+        # "auto-submitted": a submit by jobwatch (a SUBMITTED row with any other note now reads Marked applied by you)
+        rows = (view.AppRow(5, "Backend Engineer", "Acme Corp", "Remote", "SUBMITTED", "auto-submitted", "2026-12-13 09:00",
                             "https://example.com/x", "auto", "Standard form", "strong", 87.0),
                 view.AppRow(6, "Role", "Acme Corp", status="NEEDS_HUMAN"),
                 view.AppRow(7, "Old", "Acme Corp", status="SKIPPED", tier="excluded", score=0))
-        vm = view.ApplicationsVM(rows, "", {"SUBMITTED": 1, "NEEDS_HUMAN": 1, "SKIPPED": 1}, 1, 3)
+        vm = view.ApplicationsVM(rows, "", {"SUBMITTED": 1, "NEEDS_HUMAN": 1, "SKIPPED": 1},
+                                 today=view.Today("since 22:00", 1, 10, {"sent_confirmed": 1}), submitted_week=3)
         out = str(view.render(self.ctx, vm))
         assert_clean_page(out)
-        for head in ("Company", "Role", "Status", "Lane", "Fit", "When", "Note"):
+        for head in ("Company", "Role", "Status", "Outcome", "Lane", "Fit", "When", "Actions"):
             self.assertIn(">%s</th>" % head, out)
+        for gone in ("Note", "Posting"):                                 # folded into Role and Company: no sideways scroll
+            self.assertNotIn(">%s</th>" % gone, out)
+        self.assertRegex(out, r'<td><a href="/job/5">Backend Engineer</a><span class="apps__loc">Remote</span>'
+                              r'<span class="apps__note">auto-submitted</span></td>')
+        self.assertRegex(out, r'<td><span class="apps__company">Acme Corp</span><span class="apps__posting"><a [^>]*'
+                              r'href="https://example.com/x"')
         self.assertIn('<th scope="col" class="num">Fit</th>', out)
         self.assertIn('<td class="num"><span title="Strong fit">87</span></td>', out)
         self.assertIn('<span class="stamp stamp--ok" title="jobwatch can fill this form: Standard form">Auto</span>', out)
         self.assertIn('<tr class="is-attention">', out)
         self.assertIn('<tr class="is-muted">', out)
-        self.assertIn('<strong class="fig">1</strong> submitted today, <strong class="fig">3</strong> in the last 7 days', out)
+        # "today" is the cap day, named by its start (was: "1 submitted today", a calendar day the daily limit does not use)
+        self.assertIn('Since 22:00: <strong class="fig">1</strong> applied, as the daily limit of 10 counts them '
+                      '(<strong class="fig">1</strong> sent and confirmed by the site', out)
+        self.assertIn('<strong class="fig">3</strong> submitted in the last 7 days', out)
 
     def test_missing_job_id_renders_the_title_without_a_link(self):
         out = str(view.render(self.ctx, view.ApplicationsVM((view.AppRow(0, "No link"),))))
@@ -165,7 +176,11 @@ class ApplicationsRoutesTest(WebBase):
         with self.store._tx() as db:
             db.execute("UPDATE applications SET time=? WHERE job_id=?", (old, d))
         body = self.get("/applications")[2]
-        self.assertIn('<strong class="fig">2</strong> submitted today, <strong class="fig">2</strong> in the last 7 days', body)
+        # counts.today_counts: the cap day (today here, all-day hours); SUBMITTED and UNCONFIRMED both count as applied
+        self.assertIn('Today: <strong class="fig">3</strong> applied', body)
+        self.assertIn('<strong class="fig">0</strong> sent and confirmed by the site, <strong class="fig">2</strong> marked as '
+                      'applied by you, <strong class="fig">1</strong> sent but not confirmed', body)
+        self.assertIn('<strong class="fig">2</strong> submitted in the last 7 days', body)
         self.assertIn("Not confirmed", body)
 
     def test_filter_keeps_the_summary_over_all_applications(self):
@@ -174,7 +189,7 @@ class ApplicationsRoutesTest(WebBase):
         other = self.add_job(2, "Platform Engineer")
         self.store.set_application(other, "NEEDS_HUMAN", "x")
         body = self.get("/applications?status=NEEDS_HUMAN")[2]
-        self.assertIn('<strong class="fig">1</strong> submitted today', body)
+        self.assertIn('Today: <strong class="fig">1</strong> applied', body)
         self.assertEqual(table_job_ids(body), [other])
 
     def test_verdict_comes_from_the_job(self):

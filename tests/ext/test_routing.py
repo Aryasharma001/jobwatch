@@ -28,6 +28,11 @@ class RoutingBase(QueueBase):
         p = mock.patch.object(engine, "browser_missing", return_value=False)
         p.start()
         self.addCleanup(p.stop)
+        # the extension lane: these jobs are on a site jobwatch's own browser cannot fill (engine.pool_can_apply), so in Auto mode a
+        # paired extension takes them; with a browser, a job the pool can fill goes to the pool (tests/web/test_wire_routing.py)
+        q = mock.patch.object(engine, "pool_can_apply", return_value=False)
+        q.start()
+        self.addCleanup(q.stop)
 
     def kick(self):
         r = engine.kick_auto_apply(self.store, self.profile, wait=None)
@@ -426,7 +431,7 @@ class Pages(ExtBase):
                 s, _h, body = self.get(path)
                 self.assertEqual(s, 200)
                 self.assertIn("Waiting for the extension: open your browser", body)
-                self.assertIn('href="/settings#extension"', body)
+                self.assertEqual(body.count("status-card__act"), 1)
 
     def test_no_banner_when_the_extension_is_heard_from_or_unpaired(self):
         self.silent(ago=5)

@@ -219,7 +219,8 @@ class DashboardRoute(WebBase):
         t = text_of(self.get("/")[2])
         self.assertIn("Since you last looked, 1 new strong fit arrived and 1 thing needs you.", t)
         self.assertIn("missing: Notice period", t)                      # needs-you strip lists the item
-        self.assertRegex(t, r"Submitted this week\s*1")
+        # counts.night_counts of 7 days; "done" is not a jobwatch submit note, so it is marked by you, never "confirmed"
+        self.assertRegex(t, r"Submitted, last 7 days\s*1\s*0 confirmed by the site, 1 marked as applied by you")
         self.assertRegex(t, r"Found\s*2\s*Strong\s*2\s*Queued\s*2\s*Submitted\s*1")
 
     def test_found_per_day_counts_by_first_seen(self):

@@ -3,7 +3,7 @@
    Exports: THEMES, normalizeTheme, nextTheme, themeFromQuery, readStoredTheme, applyTheme, cycleTheme, themeLabel, initTheme, syncThemeToggle.
    Hooks:
      [data-theme-toggle]   button; click cycles auto -> light -> dark. Gets aria-label "Theme: <name>. Change theme", data-theme-state="<name>".
-     [data-theme-label]    optional element inside the toggle whose text becomes the current theme name ("Auto", "Light", "Dark").
+     [data-theme-label]    optional element inside the toggle whose text becomes "Theme: <name>" ("Theme: System", "Theme: Light", "Theme: Dark").
    Hook additions: [data-theme-label] (optional).
    Storage key: localStorage "jw_theme". A ?theme= query value is applied but never stored. */
 
@@ -16,7 +16,7 @@ export function nextTheme(current) {
   return THEMES[(THEMES.indexOf(normalizeTheme(current)) + 1) % THEMES.length];
 }
 
-export const themeLabel = (theme) => ({ auto: "Auto", light: "Light", dark: "Dark" })[normalizeTheme(theme)];
+export const themeLabel = (theme) => ({ auto: "System", light: "Light", dark: "Dark" })[normalizeTheme(theme)];
 
 /** Returns "light" | "dark" | "auto" for a ?theme= override, or null when absent or invalid. */
 export function themeFromQuery(search) {
@@ -48,7 +48,7 @@ export function syncThemeToggle(doc = globalThis.document) {
     button.dataset.themeState = shown;
     button.setAttribute("aria-label", `Theme: ${themeLabel(shown)}. Change theme`);
     const label = button.querySelector("[data-theme-label]");
-    if (label) label.textContent = themeLabel(shown);
+    if (label) label.textContent = `Theme: ${themeLabel(shown)}`;
   }
 }
 

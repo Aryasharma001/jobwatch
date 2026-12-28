@@ -14,6 +14,8 @@ Works from any folder. It opens http://127.0.0.1:8765. A landing page (`/welcome
 
 Leave it running. It checks your watchlist every 15 minutes and sweeps the wider market every 2 hours.
 
+To leave it running overnight, follow the checklist in [docs/OVERNIGHT.md](docs/OVERNIGHT.md).
+
 ## Optional extras
 
 ```
@@ -46,6 +48,12 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 - **LinkedIn Easy Apply** (Settings, LinkedIn) is off by default. When on, jobwatch opens only the LinkedIn job links you add, in its own browser window where you signed in yourself; it does not read search results. LinkedIn's terms restrict automation, so LinkedIn may limit your account. See [docs/LINKEDIN.md](docs/LINKEDIN.md).
 - **Add leads** (Dashboard, Jobs): paste "Title at Company" lines or employer links from alert emails. LinkedIn, Indeed and Naukri pages are never fetched; with LinkedIn Easy Apply on, a LinkedIn job link you add is opened in jobwatch's LinkedIn window instead.
 - **Applying hours** (Settings, Pacing): choose when jobwatch applies on its own, for example 22:00 to 07:00 so it works while you sleep, optionally only on some weekdays. The default is all day. Applications you start yourself from a job page are not held back, but jobs you answer in Needs you in Auto mode wait for these hours too.
+- **Leaving it on overnight (Windows):** while Auto mode is applying, jobwatch keeps Windows awake and lets it sleep again when the work is done. The screen may still turn off. Closing the lid or pressing the power button still puts the laptop to sleep, so keep it plugged in with the lid open. It must also be awake when your applying hours begin. If the computer slept anyway, the event log says for how long.
+- **Files over a long night:** jobwatch keeps a plain-text log in `logs/jobwatch.log` in your data folder (at most 6 files of 1 MB; no e-mail addresses, phone numbers or resume names). Screenshots of applications that went through or were filled are deleted after 3 days, and the screenshots folder is kept to about 500 MB, oldest first; screenshots of jobs that need you or were not confirmed are kept longest. Throwaway browser folders (`jobwatch-run-*` in the system temp folder) left behind are removed after an hour. `applications.csv` is rewritten at most every 5 seconds and once more when jobwatch stops.
+- **Alerts:** at most 3 loud alerts (sound and popup) in 10 minutes; after that one summary every 15 minutes says how many more jobs need you. Every alert is still listed on the page, and Windows shows only one popup at a time. In Auto mode, while the applying hours you set are open, alerts make no sound and show no popup at all; they are still listed on the page.
+- **Browser extension and Auto mode:** when jobwatch has its own browser (Playwright and Chrome), Auto mode applies in it, up to ten at once, even with the extension paired. The extension, which works one job at a time, gets the jobs you send it from a job page, Review mode's jobs, and Auto mode's jobs only when this computer has no browser for jobwatch.
+- **Practice mode** (setting `rehearsal`, off by default): Auto mode reads, opens and fills every form as on a real night but never clicks Submit. Each such job ends "Filled" with the note "Practice run: filled, nothing was sent", the daily limit is not used, and once you switch practice off those jobs are applied to for real. While it is on, LinkedIn jobs of Auto mode wait.
+- **One copy at a time:** starting jobwatch again while it runs opens the running copy instead of starting a second one, so two copies never apply to the same jobs.
 - **Vendor pause:** when five applications in a row fail on one applicant-tracking site (usually because the form changed), jobwatch pauses that site for 30 minutes, says so, and keeps going with the others. Then it tries one application to see if the site works again. A fault of jobwatch's own does not count against a site.
 - Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No account, API key or sign-up is needed anywhere.
 
@@ -57,6 +65,10 @@ node --test tests/web/js                                   # client JS helpers (
 python scripts/ui_preview.py --scenario full               # the UI on dummy data: full | empty | fresh; no sweeps, no network
 python scripts/ui_shots.py --out DIR                       # screenshots of every page, light and dark (needs Chrome)
 ```
+
+- `PYTHONPATH=src python scripts/coverage_audit.py --seed 11 --out audit.json --save-forms forms.json` measures how many live
+  Greenhouse, Ashby and Lever postings could be filled unattended and why the rest stop (read-only public reads, never a
+  browser or a submit, fake profile only; `--from-forms forms.json` re-plans the saved forms offline; see docs/AUTOFILL.md).
 
 Headless Chrome enforces a minimum window width of about 500px, so use `--widths 500` for the phone layout.
 The UI design and web structure are described in `docs/UI_DESIGN.md`; module details are in `docs/CONTRACTS.md`.

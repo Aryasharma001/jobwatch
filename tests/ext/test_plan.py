@@ -21,6 +21,11 @@ def by_ref(items):
     return {x["ref"]: x for x in items}
 
 
+VENDOR_PAGES = {"greenhouse": "https://job-boards.greenhouse.io/acme/jobs/1", "ashby": "https://jobs.ashbyhq.com/acme/1/application",
+                "lever": "https://jobs.lever.co/acme/1/apply", "recruitee": "https://acme.recruitee.com/o/engineer/c/new",
+                "workable": "https://apply.workable.com/acme/j/ABC123/apply/"}
+
+
 class PlanBase(ExtBase):
     def setUp(self):
         super().setUp()
@@ -37,8 +42,8 @@ class PlanBase(ExtBase):
             f.write(data)
         return p
 
-    def plan(self, src, fields=None, **extra):
-        body = {"job_id": self.jobs[src], "url": f"https://example.com/acme/{src}/apply", "captcha": False, "code_gate": False,
+    def plan(self, src, fields=None, url=None, **extra):
+        body = {"job_id": self.jobs[src], "url": url or VENDOR_PAGES[src], "captcha": False, "code_gate": False,
                 "fields": fixture_fields(src) if fields is None else fields}
         body.update(extra)
         s, _h, b = self.ext("POST", "/api/ext/plan", body)
@@ -47,6 +52,17 @@ class PlanBase(ExtBase):
 
 
 class Mapping(PlanBase):
+    def test_a_form_on_any_other_site_is_never_submittable_by_the_extension(self):
+        on_vendor = self.plan("ashby")
+        self.assertTrue(on_vendor["submit_allowed"])
+        for url in ("https://careers.acme.example/jobs/1/apply", "https://example.com/acme/ashby/apply",
+                    "https://jobs.lever.co/acme/1/apply"):
+            with self.subTest(url=url):
+                other = self.plan("ashby", url=url)
+                self.assertFalse(other["submit_allowed"])
+                self.assertEqual(other["verdict"], "assist")
+                self.assertIn(ext_plan.OFF_VENDOR_REASON, other["reason"])
+
     def test_response_shape(self):
         b = self.plan("ashby")
         self.assertEqual(set(b), {"fills", "missing", "verdict", "reason", "submit_allowed"})
@@ -104,7 +120,7 @@ class Mapping(PlanBase):
         self.assertNotIn("context", by_ref(self.plan("lever")["fills"])["location-input"])   # a region alone is not enough
 
     def test_a_place_chosen_before_on_this_site_travels_with_the_city_fill(self):
-        self.apply.answers["place_choices"] = [{"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Karnataka, India"},
+        self.apply.answers["place_choices"] = [{"host": "jobs.lever.co", "query": "Bengaluru", "option": "Bengaluru, Karnataka, India"},
                                                {"host": "other.example.com", "query": "Bengaluru", "option": "Bengaluru Rural"}]
         ctx = by_ref(self.plan("lever")["fills"])["location-input"]["context"]
         self.assertEqual(ctx["remembered"], {"Bengaluru": "Bengaluru, Karnataka, India"})
@@ -112,12 +128,12 @@ class Mapping(PlanBase):
     def test_a_remembered_place_naming_another_region_or_country_is_not_reused(self):
         self.apply.answers["region"] = "Karnataka"
         self.apply.answers["place_choices"] = [
-            {"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Maharashtra, India"},
-            {"host": "example.com", "query": "Bengaluru, Karnataka", "option": "Bengaluru, Karnataka, India"},
-            {"host": "example.com", "query": "Bengaluru, India", "option": "Bengaluru, Ontario, Canada"}]
+            {"host": "jobs.lever.co", "query": "Bengaluru", "option": "Bengaluru, Maharashtra, India"},
+            {"host": "jobs.lever.co", "query": "Bengaluru, Karnataka", "option": "Bengaluru, Karnataka, India"},
+            {"host": "jobs.lever.co", "query": "Bengaluru, India", "option": "Bengaluru, Ontario, Canada"}]
         ctx = by_ref(self.plan("lever")["fills"])["location-input"]["context"]
         self.assertEqual(ctx["remembered"], {"Bengaluru, Karnataka": "Bengaluru, Karnataka, India"})
-        self.apply.answers["place_choices"] = [{"host": "example.com", "query": "Bengaluru", "option": "Bengaluru, Ontario, Canada"}]
+        self.apply.answers["place_choices"] = [{"host": "jobs.lever.co", "query": "Bengaluru", "option": "Bengaluru, Ontario, Canada"}]
         self.assertNotIn("remembered", by_ref(self.plan("lever")["fills"])["location-input"]["context"])
 
     def test_recruitee_radio_option_values_and_text(self):
@@ -390,7 +406,7 @@ class FillOnly(PlanBase):
     the person (ext.queue fill_only); a job the person sent with the per-job button, or one the engine queued, is not held."""
 
     def plan_job(self, jid):
-        body = {"job_id": jid, "url": "https://example.com/acme/ashby/apply", "captcha": False, "code_gate": False,
+        body = {"job_id": jid, "url": VENDOR_PAGES["ashby"], "captcha": False, "code_gate": False,
                 "fields": fixture_fields("ashby")}
         s, _h, b = self.ext("POST", "/api/ext/plan", body)
         self.assertEqual(s, 200, b)

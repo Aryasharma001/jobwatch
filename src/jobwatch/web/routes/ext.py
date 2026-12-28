@@ -9,7 +9,7 @@ import json
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from ... import engine, guards
+from ... import diagnostics, engine, guards
 from ...apply import runner
 from ...apply.answers import answers_for_job
 from ...ext import VERSION, files, health, outcome, pairing
@@ -25,6 +25,9 @@ MAX_EXT_BODY = 256 * 1024
 MAX_WAIT_S = 20
 WAITS_FOR_YOU_REASON = "this job waits for you to finish it: check the form and click Submit yourself"
 CAP_REASON = "today's application limit is reached: check the form and click Submit yourself"
+PRACTICE_REASON = "practice mode is on: the form is filled and nothing is sent"
+PROFILE_REASON = "jobwatch could not read your profile file, so it sends nothing by itself: check the form and click Submit yourself"
+WINDOW_LOG = "Jobs waiting for the browser extension wait for the applying hours too: "
 ALLOW_METHODS = "GET, POST, OPTIONS"
 ALLOW_HEADERS = "Authorization, Content-Type"
 
@@ -92,8 +95,30 @@ def _set_aside(store: Any, job: Dict[str, Any]) -> None:
                               via="extension")
 
 
+_window_told = {"on": False}
+
+
+def _window_hold(store: Any) -> str:
+    """In Auto mode outside the applying hours: the hold text (engine.apply_window_text), logged once each time it starts; "" when
+    jobs jobwatch routed to the extension may start. Never raises."""
+    try:
+        why = engine.apply_window_text(store) if _mode() == "auto" else ""
+    except Exception:
+        why = engine.WINDOW_CHECK_FAILED
+    if why and not _window_told["on"]:
+        try:
+            store.log_event("info", WINDOW_LOG + why)
+        except Exception:
+            pass
+    _window_told["on"] = bool(why)
+    return why
+
+
 def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
+    """The next job the extension may take: the first in its queue that is still open. A job jobwatch routed there (latest row
+    QUEUED, not fill-only) waits while Auto mode's applying hours are closed (_window_hold); a job you sent yourself never does."""
     store = app.store
+    closed: Optional[str] = None
     for jid in ext_queue.list(store):
         job = store.get_job(jid)
         if (not job or ext_queue.off_limits(job) or job.get("app_status") in ("SUBMITTED", "UNCONFIRMED")
@@ -104,6 +129,10 @@ def _offer(app: Any, st: State) -> Optional[Dict[str, Any]]:
         if not ext_queue.site_url(url) or ext_queue.off_limits_url(url):
             _set_aside(store, job)
             continue
+        if job.get("app_status") == "QUEUED" and jid not in ext_queue.fill_only(store):
+            closed = _window_hold(store) if closed is None else closed
+            if closed:
+                continue
         if not st.lease(jid):
             continue
         _verdict, why = runner.preflight(job)
@@ -149,7 +178,12 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     mode = _mode()
     answers = answers_for_job(_answers(), job)
     queued = job.get("app_status") == "QUEUED"
-    again = guards.recheck(job, guards.fresh_profile(), answers, engine.clock(), store=app.store, auto=queued, live=False)
+    try:
+        profile = engine.load_profile(strict=queued) if engine.profile_exists() else Profile()
+    except Exception:
+        profile = None              # a job jobwatch routed is held, like in jobwatch's own lanes
+    again = (guards.recheck(job, profile, answers, engine.clock(), store=app.store, auto=queued, live=False) if profile is not None
+             else guards.Verdict(False, guards.CHECK_FAILED, PROFILE_REASON))
     try:
         response = (ext_plan.build(job, req.json, answers, mode) if again.ok else
                     {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False, "reason": again.reason})
@@ -161,6 +195,8 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
         hold = WAITS_FOR_YOU_REASON
     elif response.get("submit_allowed") and queued and _cap_used_by_others(app.store, job["id"]):
         hold = CAP_REASON
+    elif response.get("submit_allowed") and queued and engine.practice_on(app.store):
+        hold = PRACTICE_REASON
     if hold:
         response.update(submit_allowed=False, reason="; ".join(r for r in (response.get("reason"), hold) if r))
     ext_reasons.observe(st, job, req.json, response, mode)
@@ -348,6 +384,7 @@ def serve(app: Any, method: str, path: str, query: dict, headers: Any, rfile: An
         else:
             resp = _dispatch(app, st, method, path, query, headers, rfile, client, origin, alive)
     except Exception as e:
+        diagnostics.log_exception("ext", e)
         try:
             app.store.log_event("error", f"ext: {type(e).__name__}")
         except Exception:

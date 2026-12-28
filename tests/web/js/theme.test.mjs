@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { THEMES, normalizeTheme, nextTheme, themeFromQuery, readStoredTheme, applyTheme, cycleTheme, themeLabel } from "../../../src/jobwatch/web/static/js/modules/theme.js";
+import { THEMES, normalizeTheme, nextTheme, themeFromQuery, readStoredTheme, applyTheme, cycleTheme, themeLabel, syncThemeToggle } from "../../../src/jobwatch/web/static/js/modules/theme.js";
 import { memoryStorage } from "./support.mjs";
 
 test("themes cycle auto -> light -> dark -> auto", () => {
@@ -16,7 +16,7 @@ test("normalizeTheme and labels", () => {
   assert.equal(normalizeTheme("dark"), "dark");
   assert.equal(normalizeTheme("<script>"), "auto");
   assert.equal(themeLabel("dark"), "Dark");
-  assert.equal(themeLabel("zzz"), "Auto");
+  assert.equal(themeLabel("zzz"), "System", "the toggle names the colour theme, never the apply mode word Auto");
 });
 
 test("themeFromQuery accepts only known values", () => {
@@ -47,4 +47,17 @@ test("cycleTheme persists and applies; a query override is never written", () =>
   applyTheme(root, "dark");   // what the ?theme override does: apply only
   assert.equal(attrs["data-theme"], "dark");
   assert.equal(storage.getItem("jw_theme"), "auto");
+});
+
+
+test("syncThemeToggle labels the toggle as the theme, not as a mode", () => {
+  const label = { textContent: "" };
+  const attrs = {};
+  const button = { dataset: {}, setAttribute: (k, v) => { attrs[k] = v; }, querySelector: () => label };
+  for (const [shown, word] of [["auto", "System"], ["light", "Light"], ["dark", "Dark"]]) {
+    syncThemeToggle({ documentElement: { getAttribute: () => shown }, querySelectorAll: () => [button] });
+    assert.equal(label.textContent, `Theme: ${word}`);
+    assert.equal(attrs["aria-label"], `Theme: ${word}. Change theme`);
+    assert.equal(button.dataset.themeState, shown);
+  }
 });

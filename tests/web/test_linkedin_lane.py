@@ -520,7 +520,7 @@ class StopAndTimeTests(LaneBase):
         t0 = time.monotonic()
         self.assertTrue(self.lane.stop(5))
         self.assertLess(time.monotonic() - t0, 3)
-        self.assertEqual(self.app(jid), ("ERROR", "not started: applying was stopped"))
+        self.assertEqual(self.app(jid), ("ERROR", "not started: jobwatch was closed or restarted"))   # no attempt spent
 
     def test_each_job_has_a_time_limit(self):
         self.on()

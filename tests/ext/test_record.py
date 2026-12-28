@@ -36,7 +36,7 @@ class LogBase(ExtBase):
         return p
 
     def plan(self, fields, **extra):
-        body = {"job_id": self.jid, "url": "https://example.com/acme/greenhouse/apply", "captcha": False, "code_gate": False,
+        body = {"job_id": self.jid, "url": "https://job-boards.greenhouse.io/acme/jobs/1", "captcha": False, "code_gate": False,
                 "fields": fields}
         body.update(extra)
         s, _h, b = self.ext("POST", "/api/ext/plan", body)
@@ -96,7 +96,7 @@ class Run(LogBase):
         self.result("submitted", "ok", True, {"filled": 1, "unconfirmed": 0}, confirmation_text="Thanks " * 100)
         conf = [e for e in self.events() if e["kind"] == "confirmation"][0]
         self.assertEqual(len(conf["text"]), 300)
-        self.assertEqual(conf["data"], {"url": "example.com/acme/greenhouse/apply"})
+        self.assertEqual(conf["data"], {"url": "job-boards.greenhouse.io/acme/jobs/1"})
 
     def test_a_confirmation_without_text_still_says_what_it_is(self):
         self.result("submitted", "ok", True)

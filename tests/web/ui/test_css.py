@@ -160,6 +160,88 @@ class LedgerRulesTest(unittest.TestCase):
                 self.assertNotRegex(text, r"\b(rgb|rgba|hsl|hsla)\(")
 
 
+def rule_body(text: str, selector: str) -> str:
+    """The declarations of the first top-level-looking rule whose selector is exactly `selector` (brace-matched), or ''."""
+    m = re.search(r"(?m)^\s*%s\s*\{" % re.escape(selector), text)
+    if not m:
+        return ""
+    depth, i = 0, m.end() - 1
+    start = i
+    while True:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i]
+        i += 1
+
+
+class PolishRulesTest(unittest.TestCase):
+    """Regressions found while polishing: each of these was visibly wrong in a screenshot before it was fixed."""
+
+    def test_rail_tool_icon_pairs_are_toggled_in_the_components_layer(self):
+        # .icon (components layer) makes every svg inline-block; a display:none in the earlier layout layer can never hide it,
+        # which showed the sun and the moon (and sound on and off) side by side.
+        layout = strip_comments((CSS / "layout.css").read_text(encoding="utf-8"))
+        icon = strip_comments((CSS / "components" / "icon.css").read_text(encoding="utf-8"))
+        for cls in ("tool__moon", "tool__off", "tool__sun", "tool__on"):
+            self.assertNotIn(cls, layout)
+            self.assertIn(cls, icon)
+
+    def test_ledger_wrap_is_the_containing_block_of_its_hidden_labels(self):
+        # absolutely positioned .visually-hidden spans in cells escaped the scrolling wrapper and widened the whole page
+        body = rule_body(strip_comments((CSS / "components" / "ledger.css").read_text(encoding="utf-8")), ".ledger-wrap")
+        self.assertRegex(body, r"position:\s*relative")
+        self.assertRegex(body, r"overflow-x:\s*auto")
+
+    def test_no_class_is_ruled_at_top_level_in_two_page_files(self):
+        # .results was defined by the jobs page (a count row) and again by the companies page (a list) and the second leaked
+        # into the first
+        owner = {}
+        for f in manifest():
+            if not f.startswith("pages/") or f == "pages/gallery.css":
+                continue
+            text = strip_comments((CSS / f).read_text(encoding="utf-8"))
+            for sel in re.findall(r"(?m)^  (\.[a-z][a-z0-9_-]*)\s*(?:\{|,)", text):
+                if sel in owner and owner[sel] != f:
+                    self.fail("%s is ruled in %s and %s" % (sel, owner[sel], f))
+                owner[sel] = f
+
+    def test_durations_come_from_tokens(self):
+        times = re.compile(r"(?<![\w.-])\d*\.?\d+m?s\b")
+        for f in manifest():
+            if f in ("tokens.css", "utilities.css"):
+                continue
+            text = strip_comments((CSS / f).read_text(encoding="utf-8"))
+            with self.subTest(file=f):
+                self.assertEqual(times.findall(text), [], "use --dur, --dur-slow, --dur-panel, --dur-press or --dur-pulse")
+        tokens = strip_comments((CSS / "tokens.css").read_text(encoding="utf-8"))
+        for name in ("dur", "dur-slow", "dur-panel"):
+            ms = int(re.search(r"--%s:\s*(\d+)ms;" % name, tokens).group(1))
+            self.assertTrue(150 <= ms <= 220, "%s is %dms" % (name, ms))
+
+    def test_reduced_motion_reaches_the_pseudo_elements_that_animate(self):
+        text = strip_comments((CSS / "utilities.css").read_text(encoding="utf-8"))
+        block = text[text.index("@media (prefers-reduced-motion: reduce)"):]
+        for needle in ("*, *::before, *::after", "::backdrop {", "details::details-content {"):
+            self.assertIn(needle, block)
+        # kept apart from the universal rule: one selector a browser does not know would drop the whole rule
+        self.assertNotIn("::details-content", block.split("}")[0])
+
+    def test_disclosure_animation_is_progressive(self):
+        text = strip_comments((CSS / "components" / "disclosure.css").read_text(encoding="utf-8"))
+        self.assertIn("@supports selector(::details-content)", text)
+        self.assertIn("allow-discrete", text)
+
+    def test_wire_reflows_by_its_container_and_dash_main_is_one(self):
+        wire = strip_comments((CSS / "components" / "wire.css").read_text(encoding="utf-8"))
+        self.assertIn("@container (max-width: 760px)", wire)
+        self.assertNotIn("@container stage", wire)
+        dash = strip_comments((CSS / "pages" / "dashboard.css").read_text(encoding="utf-8"))
+        self.assertRegex(rule_body(dash, ".dash-main"), r"container-type:\s*inline-size")
+
+
 class ClassCoverageTest(unittest.TestCase):
     def test_every_emitted_class_is_styled(self):
         css = strip_comments(bundle())

@@ -31,7 +31,10 @@ _OPEN_INCLUSIVE_RE = re.compile(r"\b(?:and|or) (?:above|over|more|up|higher|grea
 _UPPER_INCLUSIVE_RE = re.compile(r"\bupto\b|\bmax(?:imum)?\b|\b(?:not|no) more than\b|\bwithin\b|\b(?:or|and) (?:less|below|under|lower)\b|<=|≤", re.I)
 _UPPER_EXCLUSIVE_RE = re.compile(r"\b(?:less than|under|below|fewer than)\b|<", re.I)
 _OPEN_EXCLUSIVE_RE = re.compile(r"\b(?:more than|over|above|exceeding|exceeds?|greater than)\b|>", re.I)
-_LABEL_LAKH_RE = re.compile(r"\b(?:in|\()\s*(?:lakhs?|lacs?|lpa)\b|\blpa\b", re.I)
+_LABEL_LAKH_RE = re.compile(r"\b(?:lakhs?|lacs?|lpa)\b", re.I)
+_LABEL_CRORE_RE = re.compile(r"\b(?:crores?|cr)\b", re.I)
+_BOTH_SCALES_RE = re.compile(r"\b(?:inr|rupees?|full)\s*(?:or|/)\s*(?:lakhs?|lacs?|lpa)\b|\b(?:lakhs?|lacs?|lpa)\s*(?:or|/)\s*"
+                             r"(?:inr|rupees?|full)\b|\bin full\b", re.I)
 _LABEL_THOUSAND_RE = re.compile(r"\bin (?:thousands?|k)\b|\(\s*(?:in )?(?:thousands?|k|000s?)\s*\)|\$\s?k\b|in '?000s?", re.I)
 _PART_SPLIT_RE = re.compile(r"[•|;\n]+")
 _ALLOWED_WORDS = frozenset({c.lower() for c in places.CURRENCIES} | {
@@ -135,9 +138,24 @@ def parse_band(text: Any, scale_hint: float = 1.0) -> Optional[Band]:
 
 
 def label_scale(label: str) -> float:
-    if _LABEL_LAKH_RE.search(label or ""):
-        return 1e5
-    return 1e3 if _LABEL_THOUSAND_RE.search(label or "") else 1.0
+    """The scale a pay label asks for: 1e5 for lakhs (any "lakh", "lac" or "LPA" in it: "(in lakhs)", "[Lakhs]", "- LPA",
+    "(\u20b9 in Lakhs)"), 1e7 for crores, 1e3 for thousands, 1.0 for none, and 0.0 when it names more than one (unclear)."""
+    found = {scale for rx, scale in ((_LABEL_LAKH_RE, 1e5), (_LABEL_CRORE_RE, 1e7), (_LABEL_THOUSAND_RE, 1e3)) if rx.search(label or "")}
+    if found - {1e3} and re.search(r"\bthousands?\b", label or "", re.I):
+        found.add(1e3)
+    return found.pop() if len(found) == 1 else 0.0 if found else 1.0
+
+
+def in_label_scale(label: str, number: Optional[float], code: Optional[str]) -> Optional[str]:
+    """A yearly amount written in the scale a text box asks for: 1800000 -> "18" in a "(in lakhs)" or "in LPA" box (rupees only),
+    120000 -> "120" in "(in thousands)". None when the box has no such scale, the scale does not fit the currency, it offers the
+    amount in full as well ("INR or LPA"), it names two scales, or the number would need rounding past two decimals. Lakhs
+    (1e5) and crores (1e7) only for rupees."""
+    scale = label_scale(label)
+    if number is None or scale in (0.0, 1.0) or (scale in (1e5, 1e7) and code != "INR") or _BOTH_SCALES_RE.search(label):
+        return None
+    v = number / scale
+    return fmt(v) if abs(round(v, 2) - v) < 1e-9 else None
 
 
 def parse_number(raw: Any, code: Optional[str] = None) -> Optional[float]:
@@ -163,7 +181,7 @@ def pick_band(label: str, options: Sequence[str], number: float) -> Tuple[bool, 
     pay band (the caller then treats the question as an ordinary choice). The option is chosen only when the unit is unambiguous
     (explicitly yearly, explicitly monthly for every band, or unstated with every number carrying its own scale) and exactly one
     band holds the number."""
-    hint = label_scale(label)
+    hint = label_scale(label) or 1.0
     bands = [(o, parse_band(o, hint)) for o in options if o is not None]
     if not any(b for _, b in bands):
         return False, None, ""

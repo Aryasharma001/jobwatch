@@ -9,10 +9,12 @@ the preview pane [data-region="detail"]; the search input [data-search]; row for
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlencode
 
+from ... import posting_time
+from ... import sites
 from ...models import FAMILIES, LEVELS
 from ..ui.components import (ChipLink, WireJob, button, chip, chip_bar, csrf, empty, field as form_field, icon, link_button,
                              notice, page_head, post_form, search_field, wire)
@@ -79,6 +81,9 @@ class JobRow:
     salary: str = ""
     matched_domains: Tuple[str, ...] = ()     # labels of the job's industries that are also the user's
     reasons: Tuple[str, ...] = ()
+    posted_ts: str = ""                       # the stored posting time, UTC text "YYYY-MM-DDTHH:MM:SSZ", or ""
+    posted_conf: str = ""                     # its posting_time confidence: exact, date_only, inferred, unknown or ""
+    site_level: str = ""                      # sites.for_job level, where a list shows how the job gets applied to
 
 
 @dataclass(frozen=True)
@@ -116,7 +121,18 @@ def job_row(d: Mapping[str, object], mine: Mapping[str, str], applyable: bool = 
                   families=tuple(_text(f) for f in (d.get("families") or ()) if f), remote=bool(d.get("remote")),
                   required_yoe=yoe if isinstance(yoe, int) and not isinstance(yoe, bool) else None, salary=_text(d.get("salary")),
                   matched_domains=tuple(mine[k] for k in (d.get("domains") or ()) if isinstance(k, str) and k in mine),
-                  reasons=tuple(_text(r) for r in (d.get("reasons") or ()) if r))
+                  reasons=tuple(_text(r) for r in (d.get("reasons") or ()) if r), posted_ts=_text(d.get("posted_ts")),
+                  posted_conf=_text(d.get("posted_conf")))
+
+
+def _short(s: float) -> str:
+    if s < 3600:
+        return "%dm" % max(1, int(s // 60))
+    if s < 86400:
+        return "%dh" % int(s // 3600)
+    if s < 86400 * 60:
+        return "%dd" % int(s // 86400)
+    return "%dmo" % int(s // (86400 * 30))
 
 
 def age(iso: str, now: float) -> Tuple[str, str]:
@@ -125,16 +141,57 @@ def age(iso: str, now: float) -> Tuple[str, str]:
         t = datetime.fromisoformat(str(iso)[:19]).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         return "", ""
-    s = max(0.0, now - t)
-    if s < 3600:
-        short = "%dm" % max(1, int(s // 60))
-    elif s < 86400:
-        short = "%dh" % int(s // 3600)
-    elif s < 86400 * 60:
-        short = "%dd" % int(s // 86400)
+    return _short(max(0.0, now - t)), "First seen " + str(iso)[:16].replace("T", " ")
+
+
+KNOWN_DATES = (posting_time.EXACT, posting_time.DATE_ONLY, posting_time.INFERRED)
+_UTC_TEXT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def posted_at(j: JobRow) -> Optional[posting_time.PostedTime]:
+    """The stored posting time with its stored confidence, None when the posting date is not known."""
+    if j.posted_conf not in KNOWN_DATES:
+        return None
+    try:
+        dt = datetime.strptime(j.posted_ts, _UTC_TEXT).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return posting_time.PostedTime(dt, j.posted_conf)
+
+
+def posted_days(j: JobRow, now: float) -> Optional[int]:
+    """Whole days since the job was posted (posting_time.age_days), None when the posting date is not known."""
+    pt = posted_at(j)
+    days = posting_time.age_days(pt, datetime.fromtimestamp(now, timezone.utc)) if pt else None
+    return None if days is None else int(days)
+
+
+def job_age(j: JobRow, now: float) -> Tuple[str, str]:
+    """The age a list shows: ("34d", "Posted 2026-11-24") when the posting date is known, else the first-seen age with a title
+    that says so ("6h", "First seen 2026-12-28 11:00; the posting date is not known")."""
+    pt = posted_at(j)
+    if pt is None:
+        short, title = age(j.first_seen, now)
+        return short, (title + "; the posting date is not known") if title else ""
+    secs = posting_time.age_days(pt, datetime.fromtimestamp(now, timezone.utc)) * 86400
+    if pt.confidence == posting_time.DATE_ONLY:
+        short = "today" if secs < 86400 else "%dd" % int(secs // 86400) if secs < 86400 * 60 else _short(secs)
+        when = pt.dt.strftime("%Y-%m-%d")
     else:
-        short = "%dmo" % int(s // (86400 * 30))
-    return short, "First seen " + str(iso)[:16].replace("T", " ")
+        short, when = _short(secs), pt.dt.strftime("%Y-%m-%d %H:%M UTC")
+    return short, ("Posted about " if pt.confidence == posting_time.INFERRED else "Posted ") + when
+
+
+def posted_phrase(j: JobRow, now: float) -> str:
+    """"posted 34 days ago" ("about" when the board gave a relative time, "today" under a day), "" when the date is unknown."""
+    pt = posted_at(j)
+    days = posted_days(j, now)
+    if pt is None or days is None:
+        return ""
+    about = "about " if pt.confidence == posting_time.INFERRED else ""
+    if days == 0:
+        return "posted %stoday" % about
+    return "posted %s%d %s ago" % (about, days, "day" if days == 1 else "days")
 
 
 def fact_chips(j: JobRow, families: bool = False) -> Tuple[Markup, ...]:
@@ -159,12 +216,17 @@ def apply_form(ctx: Ctx, j: JobRow, next_url: str, row: bool = False) -> Markup:
                      kind="ghost" if row else "secondary", icon_name="bolt", extra_class="wire__apply" if row else "")
 
 
+SITE_MARKS = {sites.APPLIES: "auto", sites.FILLS: "you submit", sites.ALERT: "apply yourself",
+              sites.NEVER: "apply yourself"}
+
+
 def wire_job(ctx: Ctx, j: JobRow, now: float, next_url: str, with_apply: bool = True) -> WireJob:
-    short, title = age(j.first_seen, now)
+    short, title = job_age(j, now)
     chips = fact_chips(j) + ((apply_form(ctx, j, next_url, row=True),) if with_apply else ())
     return WireJob(id=j.id, title=j.title, company=j.company, location=j.location, source=j.source, score=j.score, tier=j.tier,
                    age=short, age_title=title, is_new=j.state == "new", state=j.state, verdict=j.verdict,
-                   verdict_reason=j.verdict_reason, app_status=j.app_status, url=j.url, chips=chips)
+                   verdict_reason=j.verdict_reason, app_status=j.app_status, app_note=j.app_note, url=j.url, chips=chips,
+                   site_mark=SITE_MARKS.get(j.site_level, ""))
 
 
 def url_with(f: JobFilters, **over: object) -> str:

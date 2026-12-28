@@ -46,9 +46,14 @@ class Resp:
         self.stream, self.close = stream, close
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def safe_next(to: str) -> str:
+    """A local path to go back to, else "/". An address with a control character (TAB, line break) is refused too: a browser
+    drops them, so "/<TAB>/example.com" would open the other site "//example.com"."""
     to = str(to or "/")
-    if not to.startswith("/") or to.startswith("//") or "\\" in to or "\r" in to or "\n" in to:
+    if not to.startswith("/") or to.startswith("//") or "\\" in to or _CONTROL.search(to):
         return "/"
     return to
 

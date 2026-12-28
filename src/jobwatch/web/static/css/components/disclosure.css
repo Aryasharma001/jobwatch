@@ -1,0 +1,20 @@
+/* Disclosures: the native <details> panels (Add leads, More filters, Job boards, the Settings groups) ease open and closed where the browser can animate
+   the panel (::details-content with interpolate-size); everywhere else they simply toggle, which is the behaviour without this file. */
+@layer components {
+  @supports selector(::details-content) {
+    .leads, .filters__more, .search__boards, .settings__group {
+      interpolate-size: allow-keywords;
+
+      &::details-content {
+        block-size: 0;
+        overflow: clip;
+        overflow-clip-margin: 6px;
+        opacity: 0;
+        transition: block-size var(--dur-panel) var(--ease), opacity var(--dur-panel) var(--ease),
+          content-visibility var(--dur-panel) allow-discrete;
+      }
+
+      &[open]::details-content { block-size: auto; opacity: 1; }
+    }
+  }
+}

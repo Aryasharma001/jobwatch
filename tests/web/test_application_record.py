@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from jobwatch import engine
 from jobwatch.apply.resolver import Fill
 from jobwatch.models import APP_STATUSES
-from jobwatch.web.ui.components import STATUS_LABELS
+from jobwatch.web.ui.components import status_label
 from jobwatch.web.views import job_detail as view
 
 from tests.web.helpers import WebBase
@@ -181,7 +181,8 @@ class Detail(WebBase):
             body_line = view.headline(status, ())
             if status in ("SUBMITTED", "UNCONFIRMED", "NEEDS_HUMAN"):
                 continue
-            self.assertIn(STATUS_LABELS[status].lower(), body_line)
+            # the stamp of a row is status_label(status, note): a FILLED row with no practice note waits for your Submit click
+            self.assertIn(status_label(status, "").lower(), body_line)
 
     def test_an_old_submission_without_a_log_is_not_called_confirmed(self):
         with self.store._tx() as db:

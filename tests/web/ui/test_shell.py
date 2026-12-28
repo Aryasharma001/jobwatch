@@ -33,6 +33,13 @@ class ShellTest(unittest.TestCase):
             self.assertIn(needle, out)
         self.assertLess(out.index("theme-boot.js"), out.index("app.css"))
 
+    def test_favicon_is_the_served_svg_not_an_empty_data_url(self):
+        out = page()
+        self.assertIn('<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">', out)
+        self.assertNotIn("data:,", out)
+        out = shell.document(Ctx(asset=lambda n: "/static/" + n + "?v=abc"), "T", Markup(""))
+        self.assertIn('<link rel="icon" href="/static/favicon.svg?v=abc" type="image/svg+xml">', out)
+
     def test_asset_urls_come_from_ctx(self):
         out = shell.document(Ctx(asset=lambda n: "/static/" + n + "?v=abc"), "T", Markup(""))
         self.assertIn('href="/static/app.css?v=abc"', out)
@@ -51,6 +58,12 @@ class ShellTest(unittest.TestCase):
         self.assertEqual(out.count("data-live "), 1, "exactly one live block per page")
         self.assertRegex(out, r'<div id="sound-bar" class="sound-bar" hidden>')
         self.assertIn('data-needs-count>3</span>', out)
+
+    def test_theme_toggle_says_it_is_the_theme(self):
+        out = page()
+        self.assertRegex(out, r'data-theme-toggle aria-label="Theme: System\. Change theme"')
+        self.assertIn('<span class="tool__label" data-theme-label>Theme: System</span>', out)
+        self.assertNotRegex(out, r'data-theme-label>Auto<', "the bare word Auto reads as the apply mode")
 
     def test_needs_badge_hidden_at_zero(self):
         self.assertIn('data-needs-count hidden>0</span>', page(needs_count=0))

@@ -62,8 +62,12 @@ class Pick(unittest.TestCase):
         self.assertEqual(location.pick(["Tbilisi, Georgia"], t("Tbilisi", "Georgia"))[0], "Tbilisi, Georgia")
 
     def test_two_left_with_the_region_is_still_no_pick(self):
-        opts = ["Springfield, IL, USA", "Springfield, Illinois, United States"]
+        opts = ["Springfield, Sangamon County, IL, USA", "Springfield, Clark County, IL, USA"]
         self.assertEqual(location.pick(opts, t("Springfield", "United States", "IL")), (None, location.AMBIGUOUS))
+
+    def test_two_ways_of_writing_the_same_place_are_not_a_tie(self):
+        opts = ["Springfield, Illinois, United States", "Springfield, IL, USA"]
+        self.assertEqual(location.pick(opts, t("Springfield", "United States", "IL")), ("Springfield, IL, USA", ""))
 
     def test_never_another_city_or_a_conflicting_region(self):
         self.assertEqual(location.pick(["Mumbai, Maharashtra, India"], BLR), (None, location.NO_MATCH))
@@ -156,9 +160,10 @@ class RunnerPlaces(HomeTestCase):
         self.assertEqual(f.context.get("chosen"), {"Bengaluru": "Bengaluru, Karnataka, India"})
 
     def test_ambiguous_city_retries_with_the_region(self):
-        self.offer(["Springfield, IL, USA", "Springfield, MO, USA", "Springfield, Illinois, United States"])
+        self.offer(["Springfield, Sangamon County, IL, USA", "Springfield, Clark County, IL, USA", "Springfield, MO, USA",
+                    "Springfield, Illinois"])
         note, f = self.fill(t("Springfield", "United States", "Illinois"))
-        self.assertEqual(self.box.value, "Springfield, Illinois, United States")
+        self.assertEqual(self.box.value, "Springfield, Illinois")
 
     def test_still_ambiguous_raises_naming_the_reason_and_never_takes_the_first(self):
         self.offer(["Springfield, IL, USA", "Springfield, MO, USA"])
@@ -184,6 +189,7 @@ class RunnerPlaces(HomeTestCase):
         from jobwatch.apply.forms import Question
         from tests.apply.fakes import FakePlaywright
         self.offer(["Springfield, IL, USA", "Springfield, MO, USA"])
+        self.page.url = "https://job-boards.greenhouse.io/acme/jobs/1"          # where the runner opens this job
         qs = [Question("Location (City)", True, "text", "job_application[location]")]
         a = self.answers(city="Springfield", country="United States")
         with mock.patch.object(resolver, "read_form", return_value=qs), \
@@ -200,6 +206,7 @@ class RunnerPlaces(HomeTestCase):
         from jobwatch.apply.forms import Question
         from tests.apply.fakes import FakePlaywright
         self.offer(["Springfield, IL, USA", "Springfield, MO, USA"])
+        self.page.url = "https://job-boards.greenhouse.io/acme/jobs/1"          # where the runner opens this job
         qs = [Question("Location (City)", True, "text", "job_application[location]")]
         a = self.answers(city="Springfield", country="United States", region="MO")
         with mock.patch.object(resolver, "read_form", return_value=qs), \

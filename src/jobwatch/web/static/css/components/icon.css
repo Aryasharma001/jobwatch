@@ -9,4 +9,19 @@
     color: inherit;
     pointer-events: none;
   }
+
+  /* The rail tools show one icon of a pair (sun or moon, sound on or off). These rules sit in the same layer as .icon, after it,
+     because a rule in an earlier layer can never hide an element that .icon makes inline-block. */
+  .tool__moon, .tool__off { display: none; }
+
+  :root[data-theme="dark"] .tool__sun { display: none; }
+  :root[data-theme="dark"] .tool__moon { display: inline-block; }
+
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="auto"] .tool__sun { display: none; }
+    :root[data-theme="auto"] .tool__moon { display: inline-block; }
+  }
+
+  .tool[aria-pressed="false"] .tool__on { display: none; }
+  .tool[aria-pressed="false"] .tool__off { display: inline-block; }
 }

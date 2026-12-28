@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:atom='http://www.w3.org/2005/Atom' version='2.0'>
+<channel>
+<title>Acme Corp - Careers</title><language>en-US</language><link>https://acme.zohorecruit.com/jobs/Careers/rss</link><pubDate>Wed, 23 Dec 2026 01:49:25 PST</pubDate><ttl>5</ttl><description>Post jobs to job search engines, job boards and the web in just a click</description><copyright>![CDATA[Zoho Corp, Inc]]</copyright>
+<item>
+<title><![CDATA[Senior Software Developer]]></title>
+<link>https://acme.zohorecruit.com/jobs/Careers/100000000000000001/Senior-Software-Developer?source=RSS</link><description><![CDATA[Category: Technology <br><br>Location: Remote Ontario Canada <br><br><br><span id="spandesc"><div><b>The opportunity</b><br/></div><div>Acme Corp is hiring. This is a placeholder description for a test fixture.<br/></div></span>]]></description><guid isPermaLink='false'>100000000000000001</guid><pubDate>Tue, 22 Dec 2026 12:00:00 PST</pubDate>
+</item>
+<item>
+<title><![CDATA[Growth Engineer]]></title>
+<link>https://acme.zohorecruit.com/jobs/Careers/100000000000000002/Growth-Engineer?source=RSS</link><description><![CDATA[Category: Technology <br><br>Location: New York NY United States <br><br><br><span id="spandesc"><div><b>The opportunity</b><br/></div><div>Acme Corp is hiring. This is a placeholder description for a test fixture.<br/></div></span>]]></description><guid isPermaLink='false'>100000000000000002</guid><pubDate>Mon, 21 Dec 2026 09:30:00 PST</pubDate>
+</item>
+<item>
+<title><![CDATA[Head of Engineering]]></title>
+<link>https://acme.zohorecruit.com/jobs/Careers/100000000000000003/Head-of-Engineering?source=RSS</link><description><![CDATA[Category: Technology <br><br>Location:     <br><br><br><span id="spandesc"><div><b>The opportunity</b><br/></div><div>Acme Corp is hiring. This is a placeholder description for a test fixture.<br/></div></span>]]></description><guid isPermaLink='false'>100000000000000003</guid><pubDate>Sun, 20 Dec 2026 08:00:00 PST</pubDate>
+</item>
+</channel>
+</rss>

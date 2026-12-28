@@ -503,6 +503,9 @@ class AnsweredWhenClosed(AnsweredBase):
         self.jid = self.strong(1, "Acme Corp")
         self.park(self.jid)
         pair_store(self.store, seen_ago=10)
+        only_ext = mock.patch.object(engine, "pool_can_apply", return_value=False)   # a site only the extension fills
+        only_ext.start()
+        self.addCleanup(only_ext.stop)
 
     def opens(self):
         self.now = today_at(23)

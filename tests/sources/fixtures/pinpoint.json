@@ -1,0 +1,133 @@
+{
+ "data": [
+  {
+   "id": "5001",
+   "benefits": "<div>Placeholder benefits.</div>",
+   "benefits_header": "Benefits",
+   "compensation": null,
+   "compensation_minimum": null,
+   "compensation_maximum": null,
+   "compensation_currency": null,
+   "compensation_frequency": null,
+   "compensation_visible": false,
+   "deadline_at": null,
+   "description": "<div><!--block-->Acme Corp is hiring. This is a placeholder description for a test fixture.</div>",
+   "employment_type": "full_time",
+   "employment_type_text": "Full Time",
+   "key_responsibilities": "<div>Build and run services.</div>",
+   "key_responsibilities_header": "What you\u2019ll be doing ",
+   "reporting_to": "",
+   "skills_knowledge_expertise": "<div>Python or Go.</div>",
+   "skills_knowledge_expertise_header": "What you\u2019ll bring to the role",
+   "title": "Software Engineer",
+   "url": "https://acme.pinpointhq.com/en/postings/00000000-0000-4000-8000-000000000001",
+   "path": "/en/postings/00000000-0000-4000-8000-000000000001",
+   "workplace_type": "hybrid",
+   "workplace_type_text": "Hybrid",
+   "job": {
+    "id": "6001",
+    "requisition_id": "101",
+    "department": {
+     "id": "1",
+     "name": "Engineering"
+    },
+    "division": null,
+    "structure_custom_group_one": null
+   },
+   "location": {
+    "id": "7001",
+    "city": "Springfield",
+    "name": "Springfield, UK",
+    "postal_code": null,
+    "province": null,
+    "street_address": null
+   }
+  },
+  {
+   "id": "5002",
+   "benefits": "<div>Placeholder benefits.</div>",
+   "benefits_header": "Benefits",
+   "compensation": null,
+   "compensation_minimum": null,
+   "compensation_maximum": null,
+   "compensation_currency": null,
+   "compensation_frequency": null,
+   "compensation_visible": false,
+   "deadline_at": null,
+   "description": "<div><!--block-->Acme Corp is hiring. This is a placeholder description for a test fixture.</div>",
+   "employment_type": "full_time",
+   "employment_type_text": "Full Time",
+   "key_responsibilities": "<div>Build and run services.</div>",
+   "key_responsibilities_header": "What you\u2019ll be doing ",
+   "reporting_to": "",
+   "skills_knowledge_expertise": "<div>Python or Go.</div>",
+   "skills_knowledge_expertise_header": "What you\u2019ll bring to the role",
+   "title": "Platform Engineer (Remote)",
+   "url": "https://acme.pinpointhq.com/en/postings/00000000-0000-4000-8000-000000000002",
+   "path": "/en/postings/00000000-0000-4000-8000-000000000002",
+   "workplace_type": "remote",
+   "workplace_type_text": "Fully remote",
+   "job": {
+    "id": "6002",
+    "requisition_id": "102",
+    "department": {
+     "id": "1",
+     "name": "Engineering"
+    },
+    "division": null,
+    "structure_custom_group_one": null
+   },
+   "location": {
+    "id": "7002",
+    "city": "London",
+    "name": "London, UK",
+    "postal_code": null,
+    "province": null,
+    "street_address": null
+   }
+  },
+  {
+   "id": "5003",
+   "benefits": "<div>Placeholder benefits.</div>",
+   "benefits_header": "Benefits",
+   "compensation": null,
+   "compensation_minimum": null,
+   "compensation_maximum": null,
+   "compensation_currency": null,
+   "compensation_frequency": null,
+   "compensation_visible": false,
+   "deadline_at": null,
+   "description": "<div><!--block-->Acme Corp is hiring. This is a placeholder description for a test fixture.</div>",
+   "employment_type": "full_time",
+   "employment_type_text": "Full Time",
+   "key_responsibilities": "<div>Build and run services.</div>",
+   "key_responsibilities_header": "What you\u2019ll be doing ",
+   "reporting_to": "",
+   "skills_knowledge_expertise": "<div>Python or Go.</div>",
+   "skills_knowledge_expertise_header": "What you\u2019ll bring to the role",
+   "title": "Accountant",
+   "url": "https://acme.pinpointhq.com/en/postings/00000000-0000-4000-8000-000000000003",
+   "path": "/en/postings/00000000-0000-4000-8000-000000000003",
+   "workplace_type": "hybrid",
+   "workplace_type_text": "Hybrid",
+   "job": {
+    "id": "6003",
+    "requisition_id": "103",
+    "department": {
+     "id": "1",
+     "name": "Engineering"
+    },
+    "division": null,
+    "structure_custom_group_one": null
+   },
+   "location": {
+    "id": "7003",
+    "city": "London",
+    "name": "London, UK",
+    "postal_code": null,
+    "province": null,
+    "street_address": null
+   }
+  }
+ ]
+}

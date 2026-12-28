@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
-from ... import engine, outcomes
+from ... import counts, engine, outcomes
 from ...queuesets import QueueSets
 from ..routing import Req, Resp, safe_next
 from ..ui.components import STATUS_LABELS
+from ..views import _limits
 from ..views import applications as view
 from . import _shared
 
@@ -47,17 +48,24 @@ def applications_page(app: Any, req: Req) -> Resp:
         sets = engine.queue_sets(app.store)
     except Exception:
         sets = QueueSets()
-    now = datetime.now()
-    today, week = now.strftime("%Y-%m-%d"), (now - timedelta(days=6)).strftime("%Y-%m-%d")
-    done: List[str] = [str(r.get("time") or "")[:10] for r in sets.rows if r.get("status") == "SUBMITTED"]
+    now = datetime.fromtimestamp(engine.clock())
+    try:
+        today = counts.today_counts(app.store, now)
+        week = counts.night_counts(app.store, now - timedelta(days=7), None)
+        since = _limits.since_text(counts.cap_day(app.store, now), now)
+    except Exception:
+        today, week, since = None, None, "today"
     health, waiting = engine.ext_health(app.store), set(engine.ext_waiting_ids(app.store))
     note = health["text"] if health["banner"] else ""
     rows = [r for r in sets.rows_for(status) if not outcome or outcomes.matches(r, outcome, cut)]
+    code, line = _shared.queue_blocker(app.store)
     vm = view.ApplicationsVM(rows=tuple(_row(r, note if r["chip"] == "QUEUED" and int(r["job_id"]) in waiting else "", cut)
                                         for r in rows), status=status, counts=dict(sets.chips),
-                             submitted_today=sum(1 for d in done if d == today), submitted_week=sum(1 for d in done if d >= week),
+                             today=view.Today(since=since, applied=int(today["applied"]), cap=int(today["cap"]),
+                                              buckets=dict(today["buckets"])) if today else None,
+                             submitted_week=int(week["submitted"]) if week else 0,
                              ext_health=health if health["banner"] else None, next_url=safe_next(req.raw_target),
-                             status_line=_shared.queue_status_line(app.store), outcome=outcome,
+                             status_line=line, status_code=code, outcome=outcome,
                              outcome_counts=outcomes.counts(sets.rows_for(), cut), followup_days=days,
                              insights=_insights(app, days))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})

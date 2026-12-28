@@ -481,6 +481,7 @@ class TestApplications(StoreCase):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
+        self.s.flush_tracker()
         p = paths.tracker_csv_path()
         with open(p, newline="", encoding="utf-8-sig") as f:
             rows = list(csv.reader(f))

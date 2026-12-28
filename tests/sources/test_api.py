@@ -16,11 +16,13 @@ class Listing(unittest.TestCase):
         src = S.list_sources()
         for name in ("greenhouse", "lever", "ashby", "rippling", "radancy", "smartrecruiters", "amazon", "workday", "workable", "hn_hiring"):
             self.assertIn(name, src)
-        self.assertEqual({n for n, i in src.items() if i.applyable}, {"greenhouse", "ashby", "lever", "workable", "recruitee"})
+        applyable = {"greenhouse", "ashby", "lever", "workable", "recruitee", "breezy", "teamtailor", "personio", "pinpoint", "keka",
+                     "freshteam", "jobvite", "jazzhr"}
+        self.assertEqual({n for n, i in src.items() if i.applyable}, applyable)
         self.assertEqual(src["greenhouse"].kind, "ats")
         self.assertEqual(src["hn_hiring"].kind, "feed")
-        self.assertEqual(set(S.APPLYABLE), {"greenhouse", "ashby", "lever", "workable", "recruitee"})
-        self.assertEqual(len(S.APPLYABLE), 5)
+        self.assertEqual(set(S.APPLYABLE), applyable)
+        self.assertEqual(len(S.APPLYABLE), 13)
         self.assertEqual(src["arbeitnow"].kind, "feed")
 
 

@@ -183,8 +183,11 @@ class Dashboard(OutcomeBase):
         assert_classes_styled(self, body)
         day = body.split('id="dash-day"', 1)[1].split("</section>", 1)[0]
         values = re.findall(r'<dt class="tally__label">([^<]+)</dt><dd class="tally__value">(?:<a [^>]*>)?<strong[^>]*>(\d+)', day)
-        self.assertEqual(values, [("Submitted", "1"), ("Still need you", "0"), ("Skipped", "1"), ("Errors or not confirmed", "0"),
-                                  ("Queued", "1")])
+        # one tally per counts bucket in counts.LABELS words (was Submitted / Errors or not confirmed, which lumped buckets the
+        # Last night page keeps apart); "sent" is not a jobwatch submit note, so the applied one is marked by you
+        self.assertEqual(values, [("Sent and confirmed by the site", "0"), ("Marked as applied by you", "1"),
+                                  ("Sent but not confirmed", "0"), ("Need you", "0"), ("Failed with an error", "0"),
+                                  ("Skipped", "1"), ("Waiting or running", "1")])
         self.assertIn("Most common skip reasons: the posting was closed (1).", day)
         follow = body.split('id="dash-followup"', 1)[1].split("</section>", 1)[0]
         self.assertIn('href="/applications?outcome=noreply"', follow)

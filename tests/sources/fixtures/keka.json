@@ -1,0 +1,74 @@
+[
+ {
+  "id": 20001,
+  "title": "Senior Software Engineer",
+  "description": "<div><!--block-->Acme Corp is hiring. This is a placeholder description for a test fixture.</div>",
+  "departmentIdentifier": "00000000-0000-4000-8000-000000000001",
+  "departmentName": "Engineering",
+  "excerpt": "Acme Corp is hiring.",
+  "jobLocations": [
+   {
+    "id": 1,
+    "name": "Pune",
+    "city": "Pune",
+    "state": "MH",
+    "countryCode": "IN",
+    "countryName": "India"
+   }
+  ],
+  "jobType": 2,
+  "experience": "8-15Years",
+  "salaryRange": {
+   "minimum": 1000000.0,
+   "maximum": 2000000.0,
+   "currency": "INR",
+   "salaryPeriod": 4,
+   "cultureInfo": "en-IN"
+  },
+  "salaryRangeFormat": "INR 10,00,000.00 - 20,00,000.00",
+  "publishedOn": "2026-12-15T09:11:51.42Z",
+  "publishedSinceDays": 172,
+  "skillNames": [
+   "Python"
+  ],
+  "jobNumber": "ACME-001"
+ },
+ {
+  "id": 20002,
+  "title": "Backend Developer",
+  "description": "<div><!--block-->Acme Corp is hiring. This is a placeholder description for a test fixture.</div>",
+  "departmentIdentifier": "00000000-0000-4000-8000-000000000002",
+  "departmentName": "Engineering",
+  "excerpt": "Acme Corp is hiring.",
+  "jobLocations": [
+   {
+    "id": 2,
+    "name": "Bengaluru",
+    "city": "Bengaluru",
+    "state": "KA",
+    "countryCode": "IN",
+    "countryName": "India"
+   },
+   {
+    "id": 3,
+    "name": "Remote office",
+    "locationIdentifier": "00000000-0000-4000-8000-000000000009"
+   }
+  ],
+  "jobType": 2,
+  "salaryRange": {
+   "minimum": 0.0,
+   "maximum": 0.0,
+   "currency": "INR",
+   "salaryPeriod": 0,
+   "cultureInfo": "en-IN"
+  },
+  "salaryRangeFormat": "INR 0.00 - 0.00",
+  "publishedOn": "0001-01-01T00:00:00",
+  "publishedSinceDays": 173,
+  "skillNames": [
+   "Python"
+  ],
+  "jobNumber": "ACME-002"
+ }
+]

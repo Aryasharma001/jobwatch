@@ -8,10 +8,10 @@ from pathlib import Path
 from unittest import mock
 
 from jobwatch import sites, sources
-from jobwatch.apply import forms, runner
+from jobwatch.apply import forms, learned, runner
 from jobwatch.ext import plan as ext_plan
 from jobwatch.ext import queue as ext_queue
-from jobwatch.sources import ats_greenhouse, ats_teamtailor
+from jobwatch.sources import ats_gem, ats_greenhouse
 from jobwatch.sources._common import OFF_LIMITS
 from jobwatch.sites import ALERT, APPLIES, FILLS, NEVER, STOPS
 
@@ -70,7 +70,7 @@ class Derivation(unittest.TestCase):
             row = one(key)
             self.assertEqual(row.level, ALERT, key)
             self.assertIn(why.rstrip("."), row.notes, key)
-        for key in ("smartrecruiters", "workday", "icims", "taleo", "successfactors", "keka", "darwinbox"):
+        for key in ("smartrecruiters", "workday", "icims", "taleo", "successfactors", "darwinbox", "zohorecruit"):
             self.assertIn(key, keys(ALERT))
 
     def test_every_hard_stop_host_rule_is_covered_by_a_row(self):
@@ -144,17 +144,17 @@ class Derivation(unittest.TestCase):
 class Mutations(unittest.TestCase):
     def test_adding_a_vendor_to_apply_sources_changes_the_table(self):
         before = rows()
-        self.assertEqual(one("teamtailor", before).level, ALERT)
-        a, b = patch_apply_sources(runner.APPLY_SOURCES + ("teamtailor",))
-        with a, b, mock.patch.object(ats_teamtailor.INFO, "applyable", True):
+        self.assertEqual(one("gem", before).level, ALERT)
+        a, b = patch_apply_sources(runner.APPLY_SOURCES + ("gem",))
+        with a, b, mock.patch.object(ats_gem.INFO, "applyable", True):
             after = rows()
-        self.assertEqual(one("teamtailor", after).level, APPLIES)
-        self.assertEqual(keys(APPLIES, after), keys(APPLIES, before) | {"teamtailor"})
+        self.assertEqual(one("gem", after).level, APPLIES)
+        self.assertEqual(keys(APPLIES, after), keys(APPLIES, before) | {"gem"})
 
     def test_a_vendor_in_apply_sources_that_is_not_applyable_is_not_listed_as_applying(self):
-        a, b = patch_apply_sources(runner.APPLY_SOURCES + ("teamtailor",))
+        a, b = patch_apply_sources(runner.APPLY_SOURCES + ("gem",))
         with a, b:
-            row = one("teamtailor")
+            row = one("gem")
         self.assertEqual(row.level, ALERT)
         self.assertIn("switched off", row.notes)
 
@@ -173,6 +173,17 @@ class Mutations(unittest.TestCase):
             row = one("ashby")
         self.assertEqual(row.level, FILLS)
         self.assertIn("Ashby is not verified", row.notes)
+
+    def test_a_learned_and_trusted_vendor_applies_by_itself_with_the_date(self):
+        state = {"seen": {}, "promoted": {"breezy": "2026-12-20"}, "probe": frozenset()}
+        with mock.patch.object(learned, "_state", state):
+            row = one("breezy")
+            self.assertEqual(row.level, APPLIES)
+            self.assertIn("Learned from your own application on 2026-12-20", row.notes)
+            self.assertEqual(keys(FILLS), {k for k in runner.APPLY_SOURCES if k in runner.ASSIST_ONLY_SOURCES} - {"breezy"})
+        row = one("breezy")
+        self.assertEqual(row.level, FILLS)
+        self.assertIn(runner.ASSIST_ONLY_SOURCES["breezy"].split(":")[0], row.notes)
 
     def test_changing_the_hard_stop_list_changes_the_table(self):
         with mock.patch.dict(runner._ALERT_SOURCES, {"ashby": "Ashby now needs an account to apply"}):
@@ -231,11 +242,11 @@ class Summary(unittest.TestCase):
         table = rows()
         counts = sites.level_counts(table)
         self.assertEqual(counts[APPLIES], 4)
-        self.assertEqual(counts[FILLS], 1)
+        self.assertEqual(counts[FILLS], 9)
         self.assertEqual(counts[NEVER], 1)
         self.assertEqual(sum(counts.values()), len(table))
         text = sites.summary(table)
-        self.assertEqual(text, "4 sites apply by itself, 1 fills and hands off, %d alert only." % counts[ALERT])
+        self.assertEqual(text, "4 sites apply by itself, 9 fill and hand off, %d alert only." % counts[ALERT])
 
     def test_singular(self):
         one_each = [sites.SiteRow("a", "A", APPLIES, "h"), sites.SiteRow("b", "B", FILLS, "h"), sites.SiteRow("c", "C", ALERT, "h")]

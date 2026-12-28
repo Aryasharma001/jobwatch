@@ -15,7 +15,7 @@ import { initSound, setSoundEnabled, soundEnabled, syncSoundButton } from "./mod
 
 function builtins() {
   return [
-    { label: "Change theme", hint: "auto, light, dark", run: () => cycleTheme() },
+    { label: "Change theme", hint: "system, light, dark", run: () => cycleTheme() },
     { label: "Keyboard shortcuts", hint: "?", run: () => openDialog($("#shortcuts")) },
     { label: "Toggle sound", hint: "alerts", run: () => setSoundEnabled(!soundEnabled()) },
   ];

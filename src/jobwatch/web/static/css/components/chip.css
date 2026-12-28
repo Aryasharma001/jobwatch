@@ -24,7 +24,8 @@
     text-decoration: none;
     transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 
-    &:hover { border-color: var(--ink-3); color: var(--ink); }
+    &:hover { border-color: var(--ink-3); background: var(--wash); color: var(--ink); }
+    &:active { background: var(--wash-press); }
 
     &[aria-current="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
     &[aria-current="true"] .chip__count { color: color-mix(in oklch, var(--paper) 72%, var(--ink)); }
@@ -59,6 +60,8 @@
     transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease);
 
     &:hover { background: var(--signal-wash); color: var(--signal); }
+    &:active { background: color-mix(in oklch, var(--signal-wash), var(--signal) 10%); }
+    &:focus-visible { outline-offset: -2px; }
   }
 
   @media (forced-colors: active) {

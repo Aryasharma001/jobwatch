@@ -6,10 +6,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
 
+from ...applyqueue import MAX_WORKERS
 from ..ui.components import link_button, page_head, section
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
+from . import _overnight
 
 TITLE = "How jobwatch works"
 
@@ -20,6 +22,7 @@ class WelcomeVM:
     market_size: Optional[int] = None    # companies in the built-in registry; None when unknown
     watch_every: str = "15 minutes"      # fmt_interval() of the profile's intervals
     market_every: str = "2 hours"
+    overnight: Optional[_overnight.OvernightVM] = None     # the overnight checklist; None leaves it out
 
 
 def fmt_interval(minutes: object) -> str:
@@ -65,10 +68,10 @@ def _setup(vm: WelcomeVM) -> Sequence[Tuple[str, str]]:
              "answers. Anything missing is asked once on Needs you, then remembered."),
             ("Pick Review before Auto", "Watch a few applications being filled and submit them yourself. Switch to Auto when you "
              "trust the answers."),
-            ("Set a daily cap", "Most applications per day keeps the pace human. jobwatch also waits a random pause after each "
-             "submitted application and leaves a company alone for a cooldown."),
+            ("Set a daily cap", "Most applications per day sets how many go out each day. jobwatch also waits a random pause "
+             "after each application and leaves a company alone for a cooldown, so job sites are not hit in bursts."),
             ("Choose how many at once", "In Auto mode several applications run at the same time, each in its own browser, hidden "
-             "by default. Settings, Pacing sets how many (one to six) and whether the windows show."),
+             "by default. Settings, Pacing sets how many (1 to %d) and whether the windows show." % MAX_WORKERS),
             ("Use exclude words", "List words that should rule a job out, such as a role type or technology you do not want."),
             ("Check Needs you daily", "Questions jobwatch will not guess wait there. Answer once and it remembers."),
             ("Click the page once for sound", "Browsers block sound until you interact with the page. One click anywhere turns "
@@ -117,6 +120,8 @@ def render(ctx: Ctx, vm: WelcomeVM) -> Markup:
                  section("Optimal setup", tips, eyebrow="Use it optimally", id="setup",
                          lede="A few minutes of setup make the difference between a list of links and applications that go out "
                               "while you work."),
+                 _overnight.checklist(vm.overnight, eyebrow="Overnight")
+                 if vm.overnight is not None else None,
                  section("What it cannot do", limits, eyebrow="What it will never do", id="limits"),
                  el("div", end, class_="welcome__end")])
     return document(ctx, TITLE, el("div", body, class_="welcome"), heading=False)

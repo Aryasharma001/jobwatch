@@ -627,8 +627,8 @@ class DashboardLines(unittest.TestCase):
         assert_clean_page(out)
         assert_no_injection(out)
         self.assertIn("Where your jobs went", out)
-        self.assertIn("12</strong> software jobs stored", out)
-        self.assertIn('fig--signal">5</strong> ready now', out)
+        self.assertIn('fig">12</strong> software jobs in the rows below', out)
+        self.assertIn('fig--signal">5</strong> ready now and not queued yet', out)
         self.assertIn("Most of them on ", out)
         self.assertNotIn('href="javascript:', out)
         self.assertIn("Applying to: Strong and stretch fits.", out)
@@ -641,8 +641,8 @@ class DashboardLines(unittest.TestCase):
     def test_did_rows_split_jobwatch_and_you(self):
         out = str(dv.render(Ctx(token="tok", path="/"), dv.DashboardVM(now=time.time(),
                                                                          did=(("auto_submitted", 2), ("by_you", 7)))))
-        self.assertIn("<strong>2</strong> submitted by jobwatch", out)
-        self.assertIn("<strong>7</strong> submitted by you", out)
+        self.assertIn("<strong>2</strong> sent and confirmed by the site", out)      # wording of dashboard.DID_ROWS
+        self.assertIn("<strong>7</strong> marked as applied by you", out)
         self.assertIn("Where your applications stand", out)
         self.assertNotIn("did by itself", out)
 
@@ -684,7 +684,7 @@ class ProfilePage(WebBase):
         self.assertEqual(status, 200)
         self.assertIn("Applying to: Strong fits only.", body)
         self.assertIn("Where your jobs went", body)
-        self.assertIn("1</strong> software job stored", body)
+        self.assertIn('fig">1</strong> software job in the rows below', body)
 
 
 class FormView(unittest.TestCase):

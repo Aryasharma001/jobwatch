@@ -17,7 +17,8 @@ from tests.apply.test_adapters import CARD, CARD2, LEVER_HTML
 from tests.apply.test_runner import ASHBY_JOB, ActionTimeoutTests, RunnerBase, gh_questions
 
 LEVER_JOB = Job(source="lever", company="Acme Corp", token="acme", id="11111111-aaaa", title="Backend Engineer",
-                url="https://jobs.lever.co/acme/11111111-aaaa", apply_url="https://jobs.lever.co/acme/11111111-aaaa/apply")
+                url="https://jobs.lever.co/acme/11111111-aaaa", apply_url="https://jobs.lever.co/acme/11111111-aaaa/apply",
+                location="Bengaluru, India")   # a question naming no country is answered only for a job in the profile country
 RECRUITEE_JOB = Job(source="recruitee", company="Acme Corp", token="acme", id="4000001", title="Backend Engineer",
                     url="https://acme.recruitee.com/o/backend-engineer", apply_url="https://acme.recruitee.com/o/backend-engineer/c/new")
 WORKABLE_JOB = Job(source="workable", company="Acme Corp", token="acme", id="ABC123", title="Backend Engineer",

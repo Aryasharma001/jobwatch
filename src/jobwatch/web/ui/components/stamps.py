@@ -23,7 +23,7 @@ VERDICT_NOTES = {"auto": "jobwatch can fill and submit this form when every requ
                  "assist": "jobwatch fills the form in your browser; you read it and click Submit.",
                  "alert": "jobwatch cannot fill this site. You get the alert and the link, and you apply yourself."}
 
-STATUS_LABELS = {"QUEUED": "Queued", "STALLED": "Stalled", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, waiting for you to submit",
+STATUS_LABELS = {"QUEUED": "Queued", "STALLED": "Stalled", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, not sent",
                  "SUBMITTED": "Submitted", "UNCONFIRMED": "Not confirmed", "ERROR": "Error", "NO_BROWSER": "No browser",
                  "SKIPPED": "Skipped", "NOT_INTERESTED": "Not interested"}
 STATUS_VARIANT = {"QUEUED": "muted", "STALLED": "stretch", "NEEDS_HUMAN": "signal", "FILLED": "signal", "SUBMITTED": "ok", "UNCONFIRMED": "stretch",
@@ -78,11 +78,29 @@ def verdict_note(verdict: str, reason: str = "") -> Markup:
               class_=classes("verdict", "verdict--" + verdict))
 
 
-def status_stamp(status: str) -> Markup:
-    """Application status. UNCONFIRMED never reads as submitted."""
+PRACTICE_LABEL = "Practice fill"                         # a FILLED row of practice mode: nothing was sent
+FILLED_WAITING_LABEL = "Filled, waiting for you to submit"
+MARKED_LABEL = "Marked applied by you"                   # a SUBMITTED row jobwatch did not submit: never "confirmed"
+
+
+def status_label(status: str, note: str = "") -> str:
+    """The words of one application row (status and note) by its counts bucket: a practice fill, a form waiting for your Submit
+    click and a job you marked as applied each have their own; the other statuses STATUS_LABELS."""
+    from .... import counts
+    bucket = counts.bucket_of({"status": status, "note": note}) if status in ("FILLED", "SUBMITTED") else ""
+    return {"practice": PRACTICE_LABEL, "filled_waiting": FILLED_WAITING_LABEL,
+            "marked_by_you": MARKED_LABEL}.get(bucket) or STATUS_LABELS.get(status, status)
+
+
+def status_stamp(status: str, note: Optional[str] = None) -> Markup:
+    """Application status. UNCONFIRMED never reads as submitted. With the row's note (status_label): a practice fill reads
+    "Practice fill" (muted: nothing was sent), a SUBMITTED row you marked "Marked applied by you"."""
     if not status:
         return Markup("")
-    return stamp(STATUS_LABELS.get(status, status), STATUS_VARIANT.get(status, "muted"))
+    if note is None:
+        return stamp(STATUS_LABELS.get(status, status), STATUS_VARIANT.get(status, "muted"))
+    label = status_label(status, note)
+    return stamp(label, "muted" if label == PRACTICE_LABEL else STATUS_VARIANT.get(status, "muted"))
 
 
 def state_stamp(state: str) -> Markup:

@@ -17,6 +17,7 @@ from ..ui.components.forms import PATH_STATES
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
+from . import _once
 from ._profile_fields import (FAMILY_LABELS, AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields, applying_fields,
                               domain_mode_form, domain_tools, looking_fields, no_rules)
 
@@ -60,6 +61,7 @@ class ProfileVM:
     rules_total: int = 0
     places: Tuple[Place, ...] = ()
     variants: Tuple[Variant, ...] = ()
+    once: Optional[_once.OnceVM] = None     # skill years and fixed pay (POST /profile/once); None leaves the section out
 
 
 def _answer_text(v: Any) -> str:
@@ -171,8 +173,10 @@ def _background(ctx: Ctx, d: DomainsForm) -> Markup:
 
 
 def render(ctx: Ctx, vm: ProfileVM) -> Markup:
-    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("answers", "Answers"),
-             ("resume-variants", "Resume variants")]
+    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("answers", "Answers")]
+    if vm.once is not None:
+        index.append((_once.ANCHOR, "Skill years and pay"))
+    index.append(("resume-variants", "Resume variants"))
     if vm.domains is not None:
         index.append(("background", "Your background"))
     index.append(("rules", "Remembered answers"))
@@ -186,7 +190,8 @@ def render(ctx: Ctx, vm: ProfileVM) -> Markup:
                            el("span", "Changes to what you look for re-rank every stored job.", class_="note")),
               method="post", action="/profile", class_="form profile-form")
     body = el("div", page_index(index),
-              el("div", form, _variants(ctx, vm), _background(ctx, vm.domains) if vm.domains is not None else None,
+              el("div", form, _once.once_section(ctx, vm.once, "/profile#" + _once.ANCHOR) if vm.once is not None else None,
+                 _variants(ctx, vm), _background(ctx, vm.domains) if vm.domains is not None else None,
                  _rules(ctx, vm), class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

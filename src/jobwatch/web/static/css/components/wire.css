@@ -1,4 +1,5 @@
-/* The wire: [fit 96px | main | chips | age 64px | actions], hairlines, signal margin bar on new jobs. */
+/* The wire: [fit 96px | main | chips | age 64px | actions], hairlines, signal margin bar on new jobs. Rows reflow by the width of
+   the nearest size container (a .jobs-md__list, a .dash-main, else the stage), not by the viewport. */
 @layer components {
   .wire {
     display: grid;
@@ -53,7 +54,6 @@
   .wire__main { grid-column: 2; min-width: 0; }
 
   .wire__title {
-    display: block;
     color: var(--ink);
     font-family: var(--font-display);
     font-size: 1.0625rem;
@@ -62,6 +62,11 @@
     letter-spacing: -.005em;
     text-decoration-color: transparent;
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
 
     &:hover { text-decoration-color: currentColor; }
     &:visited { color: var(--ink-2); }
@@ -71,19 +76,37 @@
 
   .wire__row--muted .wire__title { color: var(--ink-3); }
 
-  .wire__meta {
+  /* A mono meta line: items divided by a hairline. Every item draws its divider on its left edge, one pixel outside the line
+     box's clip, so the item that starts a wrapped line loses its divider instead of showing a stray one. */
+  .wire__meta, .job-detail__meta {
+    --sep: .6em;
+
     display: flex;
     flex-wrap: wrap;
-    gap: 0 .9em;
-    margin-block-start: 3px;
+    overflow: hidden;
+    margin-inline-start: calc(-1 * var(--sep));
     color: var(--ink-3);
     font-family: var(--font-mono);
     font-size: var(--t-xs);
     line-height: 1.45;
 
-    & > span { overflow-wrap: anywhere; }
-    & > span + span::before { content: "/"; margin-inline-end: .9em; color: var(--rule-strong); }
+    & > span {
+      position: relative;
+      margin-inline-start: -1px;
+      padding-inline: var(--sep);
+      overflow-wrap: anywhere;
+    }
+
+    & > span::before {
+      content: "";
+      position: absolute;
+      inset-block: .2em;
+      inset-inline-start: 0;
+      border-inline-start: 1px solid var(--rule-strong);
+    }
   }
+
+  .wire__meta { margin-block-start: 3px; }
 
   .wire__company { color: var(--ink-2); }
   .wire__loc, .wire__src { color: var(--ink-3); }
@@ -131,23 +154,24 @@
   .wire--compact .wire__age { grid-column: 3; }
   .wire--compact .wire__actions { grid-column: 4; }
 
-  @container stage (max-width: 760px) {
+  @container (max-width: 760px) {
     .wire, .wire--compact { display: block; }
 
-    .wire__row, .wire--compact .wire__row {
+    .wire__row {
       grid-template-columns: minmax(0, 1fr) auto;
       grid-template-areas: "fit age" "main main" "chips actions";
       gap: var(--s-2) var(--s-4);
     }
 
+    /* no chips column in the compact wire: the actions share the first line with the fit meter and the age */
+    .wire--compact .wire__row {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-areas: "fit age actions" "main main main";
+    }
+
     .wire__fit { grid-area: fit; }
     .wire__main { grid-area: main; }
-    .wire__chips, .wire--compact .wire__chips {
-      grid-area: chips;
-      display: flex;
-      justify-content: flex-start;
-      max-inline-size: none;
-    }
+    .wire__chips { grid-area: chips; justify-content: flex-start; max-inline-size: none; }
     .wire__age, .wire--compact .wire__age { grid-area: age; }
     .wire__actions, .wire--compact .wire__actions { grid-area: actions; justify-self: end; opacity: 1; }
   }

@@ -15,26 +15,38 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from ... import outcomes
 from ... import sites as site_table
-from ...models import MAX_APPLY_PER_DAY
-from ..ui.components import (Choice, Column, button, choices, csrf, empty, field, form_actions, hidden, icon, ledger, meta_list, check,
-                             page_head, page_index, post_form, section, stamp)
+from ...apply import learned
+from ...applyqueue import JOB_TIMEOUT_LIMITS, MAX_WORKERS
+from ...engine import PACING_LIMITS
+from ...engine import PACING_DEFAULTS
+from ...engine import _PACING_LABELS
+from ...models import MAX_APPLY_PER_DAY, Profile
+from ..ui.components import (Choice, Column, button, choices, csrf, empty, field, form_actions, hidden, icon, ledger, link_button,
+                             meta_list, check, page_head, post_form, section, stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _discovery, _ext, _linkedin, _resume
+from . import _discovery, _ext, _limits, _linkedin, _resume
 
 TITLE = "Settings"
+EVENTS_SHOWN = 100            # recent events the page lists (the route reads this many)
 NEXT = "/settings"
 # (key, label, min, max, default, hint)
+def _number(key: str, label: str, hint: str = "") -> Tuple[str, str, int, int, int, str]:
+    lo, hi = PACING_LIMITS[key]
+    return key, label, lo, hi, PACING_DEFAULTS[key], hint
+
+
 PACING_NUMBERS: Sequence[Tuple[str, str, int, int, int, str]] = (
-    ("company_cooldown_days", "Days to wait before applying to the same company again", 0, 60, 7, ""),
-    ("apply_gap_min", "Shortest pause between applications (seconds)", 0, 600, 5, ""),
-    ("apply_gap_max", "Longest pause between applications (seconds)", 0, 600, 15, ""),
-    ("apply_job_timeout_s", "Longest time one application may take (seconds)", 30, 3600, 300,
-     "A single application that does not finish in this time is stopped and marked as an error."),
-    ("max_apply_per_day", "Most applications per day", 0, MAX_APPLY_PER_DAY, 10, "The same daily cap as in your profile."),
-    ("apply_workers", "Applications at the same time", 1, 10, 10,
-     "Auto mode only, 1 to 10. Each runs in its own browser; 1 means one after another."))
+    _number("company_cooldown_days", "Days to wait before applying to the same company again"),
+    _number("apply_gap_min", "Shortest pause between applications (seconds)"),
+    _number("apply_gap_max", "Longest pause between applications (seconds)"),
+    ("apply_job_timeout_s", "Longest time one application may take (seconds)", JOB_TIMEOUT_LIMITS[0], JOB_TIMEOUT_LIMITS[1],
+     PACING_DEFAULTS["apply_job_timeout_s"], "A single application that does not finish in this time is stopped and marked as an error."),
+    ("max_apply_per_day", "Most applications per day", 0, MAX_APPLY_PER_DAY, Profile().max_apply_per_day,
+     "The same daily cap as in your profile."),
+    ("apply_workers", "Applications at the same time", 1, MAX_WORKERS, PACING_DEFAULTS["apply_workers"],
+     "Auto mode only, 1 to %d. Each runs in its own browser; 1 means one after another." % MAX_WORKERS))
 # (key, label, default, hint)
 PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
     ("apply_headless", "Run Auto applications in a hidden window", 1,
@@ -42,16 +54,45 @@ PACING_SWITCHES: Sequence[Tuple[str, str, int, str]] = (
     ("strict_captcha", "Never auto-submit a form that embeds any CAPTCHA, even an invisible one", 0,
      "Off: only a CAPTCHA that shows a challenge stops Auto. On: any CAPTCHA on the form stops it and the job waits on Needs you."))
 SWITCH_CHOICES = (("1", "On"), ("0", "Off"))
+PRACTICE_LABEL = "Practice run: fill forms but never submit"
+PRACTICE_HINT = ("Auto mode reads, opens and fills every form as on a real night and never clicks Submit, so nothing is sent. "
+                 "Questions, CAPTCHAs and fields it cannot fill still come to Needs you. Turn it off when the forms look right: "
+                 "the jobs filled for practice are then applied to for real.")
+TRUST_LABEL = _PACING_LABELS["trust_seen_vendors"]
+
+
+def _names(keys: Any) -> str:
+    names = sorted((learned.label(k) for k in keys), key=str.lower)
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+TRUST_HINT = ("With this on, a site applies by itself only after you finished one application there yourself, with jobwatch "
+              "filling the form, and jobwatch recognised the confirmation. Only %s can work this way. Every other safety check "
+              "still applies. The first automatic application on a site runs alone as a test, and the site goes back to filling "
+              "the form for you to submit if one ends without a confirmation." % _names(learned.PROMOTABLE))
+SEEN_NOTE = ("Sites where you finished an application yourself after jobwatch filled the form. jobwatch keeps only the wording "
+             "and the shape of the address of the confirmation, never what you typed.")
+SEEN_EMPTY = ("No site yet.", "Finish one application yourself after jobwatch fills it, and it appears here.")
+DIAGNOSTICS_HREF = "/diagnostics"
 HOUR_CHOICES = tuple((str(h), "%02d:00" % h) for h in range(24))
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 ALL_DAYS = 127
 LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.FILLS: "", site_table.ALERT: "signal", site_table.STOPS: "stretch",
                site_table.NEVER: "muted"}
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
-INDEX = (("checking", "Checking and alerts"), ("followup", "Follow-ups and daily summary"),
-         ("run", "Run now"), ("pacing", "Pacing"), ("sites", "Where jobwatch applies"),
-         ("skipped", "Skipped companies"), (_resume.ANCHOR, "Resume suggestions"), ("extension", "Browser extension"), (_linkedin.ANCHOR, "LinkedIn"), ("discovery", "Web search"),
-         ("certificates", "Certificates"), ("data", "Your data"), ("events", "Recent events"))
+# (anchor of the <details>, title, what it holds, the section anchors inside it, in page order)
+GROUPS: Sequence[Tuple[str, str, str, Tuple[str, ...]]] = (
+    ("group-applying", "Applying", "Pacing, applying hours, sites, skipped companies, resume suggestions, the browser extension "
+     "and LinkedIn.", ("pacing", "sites", "skipped", _resume.ANCHOR, "extension", _linkedin.ANCHOR)),
+    ("group-checking", "Checking and alerts", "How often jobwatch checks, sound and alerts, follow-ups, run-now tools and web "
+     "search.", ("checking", "followup", "run", "discovery")),
+    ("group-computer", "This computer", "Certificates, the data folder, the recent events and the diagnostics text.",
+     ("certificates", "data", "events", "diagnostics")))
+TITLES = {"checking": "Checking and alerts", "followup": "Follow-ups and daily summary", "run": "Run now", "pacing": "Pacing",
+          "sites": "Where jobwatch applies", "skipped": "Skipped companies", _resume.ANCHOR: "Resume suggestions",
+          "extension": "Browser extension", _linkedin.ANCHOR: "LinkedIn", "discovery": "Web search",
+          "certificates": "Certificates", "data": "Your data", "events": "Recent events", "diagnostics": "Copy diagnostics"}
+INDEX = ((_limits.ANCHOR, "Limits"),) + tuple((a, TITLES[a]) for _g, _t, _n, anchors in GROUPS for a in anchors)
 
 
 @dataclass(frozen=True)
@@ -80,6 +121,8 @@ class SettingsVM:
     linkedin: _linkedin.LinkedInVM = _linkedin.LinkedInVM()
     followup_days: int = outcomes.FOLLOWUP_DEFAULT
     daily_summary: bool = True
+    limits: Optional[_limits.LimitsVM] = None         # the Limits summary; None leaves it out
+    seen: Tuple[Tuple[str, str], ...] = ()            # (site, sentence) of every site whose confirmation you completed by hand
 
 
 def _minutes(v: Any) -> str:
@@ -100,7 +143,9 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                 resume: Optional[_resume.ResumeVM] = None,
                 suppressed: Sequence[Tuple[str, str]] = (), sites: Optional[Sequence[site_table.SiteRow]] = None,
                 sites_now: str = "", linkedin: Optional[_linkedin.LinkedInVM] = None,
-                followup_days: int = outcomes.FOLLOWUP_DEFAULT, daily_summary: bool = True) -> SettingsVM:
+                followup_days: int = outcomes.FOLLOWUP_DEFAULT, daily_summary: bool = True,
+                limits: Optional[_limits.LimitsVM] = None,
+                seen: Sequence[Tuple[str, str]] = ()) -> SettingsVM:
     """Pure: engine values in, view-model out."""
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
@@ -113,7 +158,8 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       suppressed=tuple((str(n), str(d)) for n, d in suppressed),
                       sites=tuple(site_table.site_levels() if sites is None else sites), sites_now=str(sites_now or ""),
                       linkedin=linkedin or _linkedin.LinkedInVM(), followup_days=int(followup_days),
-                      daily_summary=bool(daily_summary))
+                      daily_summary=bool(daily_summary), limits=limits,
+                      seen=tuple((str(site), str(text)) for site, text in seen))
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -192,6 +238,11 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
               el("div", numbers, class_="settings__grid"),
               el("h3", "Auto mode", class_="settings__sub"),
               el("div", switches, class_="settings__grid"),
+              check("rehearsal", PRACTICE_LABEL, str(p.get("rehearsal", 0)) == "1", hint=PRACTICE_HINT, id="rehearsal"),
+              hidden("rehearsal_form", "1"),
+              check("trust_seen_vendors", TRUST_LABEL, str(p.get("trust_seen_vendors", 0)) == "1", hint=TRUST_HINT,
+                    id="trust_seen_vendors"),
+              hidden("trust_seen_vendors_form", "1"),
               el("h3", "Applying hours", class_="settings__sub"),
               el("p", "jobwatch applies on its own only between these times, by this computer's clock; leave both "
                       "the same for all day. A window that crosses midnight, such as 22:00 to 07:00, works, and it counts as the "
@@ -206,8 +257,8 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
               form_actions(button("Save pacing", "primary", type_="submit")),
               method="post", action="/settings/pacing", class_="form settings__form")
     return section("Pacing", form, id="pacing",
-                   lede="Applying slowly and unevenly is kinder to employers and looks like a person. jobwatch waits a random "
-                        "time between the two pauses, and applies to a company at most once per cooldown.")
+                   lede="Applications are spaced out so job sites are not hit in bursts: jobwatch waits a random time between "
+                        "the two pauses, and applies to a company at most once per cooldown.")
 
 
 def level_stamp(level: str) -> Markup:
@@ -219,7 +270,11 @@ def _sites(vm: SettingsVM) -> Markup:
     rows = [(el("strong", r.label), level_stamp(r.level), r.how, r.notes) for r in vm.sites]
     table = ledger(cols, rows, "Where jobwatch applies, site by site",
                    empty=empty("No sites are listed.", "This is a bug: please report it."))
-    return section("Where jobwatch applies", el("p", vm.sites_now, class_="sites__now") if vm.sites_now else None, table, id="sites",
+    seen = ledger((Column("Site"), Column("What jobwatch learned")), [(el("strong", site), text) for site, text in vm.seen],
+                  "Sites you have completed by hand", empty=empty(*SEEN_EMPTY))
+    return section("Where jobwatch applies", el("p", vm.sites_now, class_="sites__now") if vm.sites_now else None, table,
+                   el("h3", "Sites you have completed by hand", class_="settings__sub"), el("p", SEEN_NOTE, class_="note"), seen,
+                   id="sites",
                    lede="What jobwatch can do on each site, read from the code that does it. The line below says what that means "
                         "with your current settings.")
 
@@ -267,19 +322,65 @@ def _events(vm: SettingsVM) -> Markup:
             for e in vm.events]
     table = ledger(cols, rows, "Recent events", empty=empty("No events yet.", "Checks, sweeps and applications are logged here "
                                                                               "as they happen."))
-    return section("Recent events", table, id="events", lede="The last 100 things jobwatch did. Answers and personal details are "
-                                                             "never logged.")
+    return section("Recent events", table, id="events", lede="The last %d things jobwatch did. Answers and personal details are "
+                                                             "never logged." % EVENTS_SHOWN)
+
+
+def _diagnostics() -> Markup:
+    return section("Copy diagnostics",
+                   el("p", "A plain text page with jobwatch's version, settings as numbers, counts, the apply queue and the last "
+                           "events, to paste into a message when something went wrong overnight. E-mail addresses, phone numbers, "
+                           "file paths and your saved answers are removed first. Nothing is sent anywhere: you copy it yourself.",
+                      class_="note"),
+                   el("p", link_button(DIAGNOSTICS_HREF, "Open the diagnostics text", size="sm", icon_name="external"),
+                      " Select all of it and copy it.", class_="settings__diag"),
+                   id="diagnostics")
+
+
+def needs_action(vm: SettingsVM) -> Tuple[str, ...]:
+    """The sections that hold something waiting for you, shown open right under Limits instead of inside their closed group:
+    resume suggestions waiting for an OK, a pairing code just made, a failed network check, certificate checks switched off."""
+    out = []
+    if vm.resume.items:
+        out.append(_resume.ANCHOR)
+    if vm.extension.code:
+        out.append("extension")
+    if vm.network is not None and not vm.network[0]:
+        out.append("run")
+    if vm.insecure:
+        out.append("certificates")
+    return tuple(out)
+
+
+def index(groups: Sequence[Tuple[str, str, str, Tuple[str, ...]]] = GROUPS) -> Markup:
+    """nav.index[data-spy]: Limits, then each group with the sections in it on one wrapped line."""
+    def link(anchor: str, text: str, cls: str = "index__link") -> Markup:
+        return el("a", text, href="#" + anchor, class_=cls)
+    items = [el("li", link(_limits.ANCHOR, "Limits"))]
+    items += [el("li", link(g, title), el("ul", [el("li", link(a, TITLES[a], "index__sublink")) for a in anchors],
+                                          class_="index__sub"))
+              for g, title, _note, anchors in groups]
+    return el("nav", el("p", "On this page", class_="index__title"), el("ol", items, class_="index__list"), class_="index",
+              data_spy=True, aria_label="On this page")
+
+
+def _group(anchor: str, title: str, note: str, body: Sequence[Markup]) -> Markup:
+    summary = el("summary", icon("chevron-right"), el("span", el("span", title, class_="settings__group-title"),
+                                                      el("span", note, class_="settings__group-note"), class_="settings__group-text"),
+                 class_="settings__group-summary")
+    return el("details", summary, el("div", list(body), class_="settings__group-body"), class_="settings__group", id=anchor)
 
 
 def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     head = page_head(TITLE, eyebrow="How jobwatch runs",
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
-    body = el("div", page_index(INDEX),
-              el("div", _checking(ctx, vm), _followup(ctx, vm), _run(ctx, vm), _pacing(ctx, vm), _sites(vm), _skipped(ctx, vm),
-                 _resume.settings_section(ctx, vm.resume),
-                 _ext.settings_section(ctx, vm.extension),
-                 _linkedin.settings_section(ctx, vm.linkedin),
-                 _discovery.settings_section(ctx, vm.discovery), _certificates(ctx, vm), _data(vm), _events(vm),
-                 class_="indexed__body"),
-              class_="indexed")
+    parts = {"checking": _checking(ctx, vm), "followup": _followup(ctx, vm), "run": _run(ctx, vm), "pacing": _pacing(ctx, vm),
+             "sites": _sites(vm), "skipped": _skipped(ctx, vm), _resume.ANCHOR: _resume.settings_section(ctx, vm.resume),
+             "extension": _ext.settings_section(ctx, vm.extension), _linkedin.ANCHOR: _linkedin.settings_section(ctx, vm.linkedin),
+             "discovery": _discovery.settings_section(ctx, vm.discovery), "certificates": _certificates(ctx, vm),
+             "data": _data(vm), "events": _events(vm), "diagnostics": _diagnostics()}
+    first = needs_action(vm)
+    waiting = el("div", [parts[a] for a in first], class_="settings__waiting") if first else None
+    groups = [_group(g, title, note, [parts[a] for a in anchors if a not in first]) for g, title, note, anchors in GROUPS]
+    body = el("div", index(), el("div", _limits.summary(vm.limits), waiting, groups, class_="indexed__body"), class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><title>Careers at Acme Corp</title></head>
+<body>
+<h1>Software Engineer</h1>
+<form id="apply" onsubmit="event.preventDefault(); fetch('/__submitted');">
+  <label for="first_name">First Name</label><input id="first_name" name="first_name" required>
+  <label for="email">Email</label><input id="email" name="email" type="email" required>
+  <label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" required>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  fetch("/__landed_" + location.hostname);
+  let typed = false;
+  document.addEventListener("input", (e) => { if (e.target.type !== "file" && !typed) { typed = true; fetch("/__typed"); } });
+  document.getElementById("resume").addEventListener("change", () => fetch("/__file_chosen"));
+</script>
+</body></html>

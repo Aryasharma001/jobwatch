@@ -1,6 +1,9 @@
 # jobwatch
 
-A local app that finds every software job on public job boards, scores each one against your profile, alerts you (sound and popup) when a new one fits, and fills in applications in your own browser. No account, no AI service. Its own requests go only to public job boards; on a site you turn on under Settings, Signed-in sites, it works in its own browser window where you signed in yourself.
+A local app that finds every software job on public job boards, scores each one against your profile, alerts you (sound and
+popup) when a new one fits, and fills in applications in your own browser. No account needed. Its own requests go only to public
+job boards (and, only if you add a key for the optional AI answers, to the AI provider you chose); on a site you turn on under
+Settings, Signed-in sites, it works in its own browser window where you signed in yourself.
 
 ## Setup
 
@@ -45,11 +48,24 @@ data folder. Nothing is deleted. jobwatch then starts with the first-run questio
 them.
 
 These stay: your sign-ins in jobwatch's own site windows (turn each site on again under Settings, Signed-in sites), the
-screenshots, and every job jobwatch sent or may have sent, or that you marked as applied, so it never applies to one of them
-twice. Pair the browser extension again if you use it.
+screenshots, your AI keys (`ai.json`), and every job jobwatch sent or may have sent, or that you marked as applied, so it never
+applies to one of them twice. Pair the browser extension again if you use it.
 
 To undo, stop jobwatch, delete `jobwatch.db`, `jobwatch.db-wal` and `jobwatch.db-shm` in your data folder, then move everything
 from the `old-profiles/<date-time>` folder back into the data folder.
+
+## AI answers (optional)
+
+With AI answers on, jobwatch answers the technology questions forms ask (years with one, yes or no, which ones) itself,
+only from what you stated: your years with each skill (Profile, "What I can tell jobwatch once") and your own saved
+answers, so fewer jobs wait in Needs you; it never answers No by itself, and your resume never answers these questions
+(resume suggestions you accept in Settings become your saved answers). Essays are your own About me, Why I am looking and
+Projects texts from Facts about me, used only for plainly worded questions, or, for "tell us about yourself", a plain
+sentence built from your title, years, employer and skill years. With a free key from Groq, Cloudflare Workers AI or
+OpenRouter (or a model on this computer through Ollama or LM Studio), a model only reads unusual question wordings.
+Nothing about you is sent: not your resume, your name, your contact details or any answer of yours. Add a key under Settings,
+AI answers. How to get a free key, what is sent, the limits and how to remove AI answers:
+[docs/AI_ANSWERS.md](docs/AI_ANSWERS.md).
 
 ## How applying works
 
@@ -58,6 +74,29 @@ from the `old-profiles/<date-time>` folder back into the data folder.
 - **Auto:** it also submits, but only when every required question is answered.
 - **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself. An optional limit also skips postings older than the number of days you choose.
 - Unanswered questions go to **Needs you**. You answer once and it remembers.
+- **Your resume** (Profile) is read on this computer only. What jobwatch reads there is a suggestion you confirm under
+  Settings, Resume suggestions; nothing from it fills a form by itself unless you tick "Use answers from my resume without
+  asking me" there (off by default: a resume can be misread, for example a skill you only want to learn).
+- **Facts about me** (Profile): the answers jobwatch never guesses, given once and used on every form where the form's wording
+  fits: work authorisation (yes or no, the countries where you may work or would need sponsorship, your status country by
+  country), pay (current and expected CTC written as 18 LPA or 1800000, expected pay in other currencies, the lowest yearly pay
+  you accept), notice period (60 days, 8 weeks or 2 months; kept in days, and a form asking in weeks or months gets a whole
+  number only), start date, relocation, on-site work, being over 18, whether you worked for an employer, and consent boxes. Left
+  empty, that question waits for you on Needs you. Work authorisation, pay, age, employer, consent and demographic answers are
+  never sent to an AI model; demographic questions only ever get "decline to self-identify".
+- **Clear checks** (top of Needs you, and the Needs you card on the dashboard): one button opens the jobs that wait for you (a
+  CAPTCHA, an emailed or SMS code, a box only you may tick, a question only you can answer) one after another in jobwatch's
+  window, with every answer it knows filled in and the rest left for you. You do the check and press Submit on the site;
+  jobwatch records the result and opens the next one. Skip closes a form without sending it, Stop opens nothing more. jobwatch
+  never solves a check and never presses anything for you; a job whose Submit was already clicked opens only if you tick Apply
+  again anyway, and if the form already went out when you skip or close it, it is recorded as sent without a confirmation, never
+  tried again. On LinkedIn and signed-in sites a question is still answered on the job's card first.
+  Greenhouse sometimes emails a security code before it takes an application: jobwatch records that as not sent,
+  Clear checks opens the job again, presses Submit once so Greenhouse emails you a fresh code, and you type it
+  and press Submit application. During the hours you are usually awake (Settings, Pacing) an application jobwatch
+  sends by itself that hits the code step opens in a visible window (once per job and day), presses Submit for you
+  and stays open for 15 minutes with a loud alert, one such window at a time. jobwatch never reads your mail or types
+  the code.
 - It never bypasses a CAPTCHA, emailed security code or login. You do that step.
 - **Signed-in sites** (Settings, Signed-in sites): LinkedIn, Naukri, Indeed, Glassdoor, Instahyre, Wellfound, Cutshort and other sites without a form filler (a Workday or iCIMS employer, for example) are alert only until you turn the site on. Then jobwatch opens its own window for that site and you sign in there yourself; it never types or stores your password and never creates an account. In Auto mode, during your applying hours, it searches the seven boards for your roles (at most 4 runs a day per site, or press Search now on the site's row) and applies there to the jobs that pass your location, level and role filters, in every fit tier, one at a time, up to the site's own daily limit (20 a day for a board, 15 for LinkedIn, 10 for another site) and your daily limit. A security check pauses that site for 6 hours. On every signed-in site, LinkedIn included, its first application by itself is a test (no site's signed-in pages were seen in testing): when the site does not confirm it, jobwatch from then on fills there, keeps the window open for 15 minutes for you to finish each form, and leaves the last step to you, until you turn the site on again or, on a site other than LinkedIn, apply to one there yourself in its window. The first time Auto mode runs, jobwatch invites you once to each of the seven boards; any other site asks once jobs wait there (all Workday employers in one notification, all iCIMS employers in another). These sites' terms restrict automated use, so a site may limit your account; you carry that risk when you turn one on. See [docs/SESSIONS.md](docs/SESSIONS.md). The dashboard also gives you search links to open yourself.
 - **LinkedIn Easy Apply** (Settings, LinkedIn: the same switch as LinkedIn's row under Signed-in sites) is off by default. When on, jobwatch opens the LinkedIn job links you add and, in Auto mode during your applying hours, your own LinkedIn job searches, in its own browser window where you signed in yourself, and fills Easy Apply. See [docs/LINKEDIN.md](docs/LINKEDIN.md).
@@ -70,7 +109,8 @@ from the `old-profiles/<date-time>` folder back into the data folder.
 - **Practice mode** (setting `rehearsal`, off by default): Auto mode reads, opens and fills every form as on a real night but never clicks Submit; on a signed-in site it fills the first page only and never presses Next, Continue or Submit. Each such job ends "Filled" with the note "Practice run: filled, nothing was sent", the daily limit is not used, and once you switch practice off those jobs are applied to for real. While it is on, LinkedIn jobs of Auto mode wait.
 - **One copy at a time:** starting jobwatch again while it runs opens the running copy instead of starting a second one, so two copies never apply to the same jobs.
 - **Vendor pause:** when five applications in a row fail on one applicant-tracking site (usually because the form changed), jobwatch pauses that site for 30 minutes, says so, and keeps going with the others. Then it tries one application to see if the site works again. A fault of jobwatch's own does not count against a site.
-- Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No account, API key or sign-up is needed anywhere.
+- Settings has pacing (pauses between applications, one application per company per cooldown) and web search options. No
+  account, key or sign-up is needed for anything except the optional AI answers.
 
 ## Development
 

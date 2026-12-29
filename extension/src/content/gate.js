@@ -13,6 +13,8 @@
   const APPLY_CHROME = 'nav, footer, aside, [role="navigation"], [role="contentinfo"], [role="complementary"]';
   const MAX_SAME_BUTTONS = 2;
   const FORM_FRAME = { width: 300, height: 200 };
+  // Greenhouse's emailed code step (its own job-board front end): the fieldset and the first of its eight code boxes.
+  const CODE_STEP = ["fieldset#email-verification", "#security-input-0"];
   const CLOSED_TEXT = [
     /no longer (?:accepting|taking) (?:applications|applicants|candidates)/i,
     /(?:job|position|posting|role|vacancy|opening|requisition) (?:is|has been|was) (?:no longer (?:available|open|active)|closed|filled|removed|expired)\b/i,
@@ -46,7 +48,10 @@
       return { src: f.getAttribute("src") ?? "", visible: dom.isVisible(f), width: r.width, height: r.height };
     });
     const text = [dom.visibleText(root), ...shadows.flatMap((s) => [...s.children].map((c) => dom.visibleText(c)))].join(" ");
-    return detectChallenge({ frames, text });
+    const found = detectChallenge({ frames, text });
+    if (found.codeGate || !CODE_STEP.some((sel) => [...root.querySelectorAll(sel)].some((el) => dom.isVisible(el)))) return found;
+    const note = `${found.note ? `${found.note} ` : ""}The page asks for a code sent to you.`;
+    return { ...found, codeGate: true, hit: true, note };
   }
 
   function decideSubmit({ submitAllowed = false, verdict = "assist", requiredEmpty = [], unconfirmed = [], missing = [], captcha = false, codeGate = false } = {}) {

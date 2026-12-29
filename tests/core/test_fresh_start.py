@@ -152,6 +152,20 @@ class StartOver(TempHome):
         self.assertIn("companies you marked not interested", out)
         self.assertIn("To undo: stop jobwatch", out)
 
+    def test_the_ai_keys_stay(self):
+        from jobwatch.ai import keys
+        self.fill()
+        keys.save_entry(1, {"provider": "groq", "key": "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"})
+        before = (self.home / "ai.json").read_bytes()
+        code, out = self.main("--new-profile", "--yes")
+        self.assertEqual(code, 0)
+        [backup] = self.backups()
+        self.assertEqual((self.home / "ai.json").read_bytes(), before)
+        self.assertFalse((backup / "ai.json").exists())
+        self.assertEqual([e["provider"] for e in keys.load()], ["groq"])
+        self.assertIn("your AI keys", out)
+        self.assertNotIn("TESTKEY", out)
+
     def test_refused_while_jobwatch_runs_and_nothing_moves(self):
         self.fill()
         other = instance.InstanceLock(self.home)

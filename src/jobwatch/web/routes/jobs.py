@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from ... import engine
 from ...apply import linkedin
+from ...applyqueue import PERSON
 from ...ext import queue as ext_queue
 from ...db import norm_company
 from ...models import FAMILIES, NOT_INTERESTED_REASONS
@@ -217,7 +218,7 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
         elif not req.f(_again.FIELD) and engine.submit_clicked(app.store, jid):
             app.flash(_again.CLICKED_TEXT + ". Nothing was started: tick %s on the job's page to apply again." % _again.LABEL,
                       "warn")
-        elif engine.APPLY.submit(app.store, jid, auto_submit=False, origin="ui"):
+        elif engine.APPLY.submit(app.store, jid, auto_submit=False, origin=PERSON):
             app.flash("Starting the application. A browser window will open; watch the status at the top of the page.", "ok")
         else:
             app.flash("That application is already running or queued.", "info")

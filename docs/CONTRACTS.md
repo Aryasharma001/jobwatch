@@ -3,7 +3,9 @@
 Goal: a simple local app that removes job applying as a roadblock. It (1) sees essentially every software-engineering (SDE, any
 level) opening in the market as soon as it appears, (2) scores each against the user's profile, (3) alerts loudly the moment
 something new fits, and (4) fills (and, only when every required answer is known, optionally submits) the application in the
-user's own browser. Anything it cannot answer goes to a "needs you" queue. No AI, no tokens, no accounts.
+user's own browser. Anything it cannot answer goes to a "needs you" queue. No accounts. AI answers are optional and off until the
+owner adds a key (docs/AI_ANSWERS.md): then only form questions and profile/resume text, with contact details removed, go to the
+provider the owner chose.
 
 Hard rules for everyone:
 * Python >= 3.9, `from __future__ import annotations`, works on **Windows, macOS, Linux** (no bash-isms, use pathlib).
@@ -195,7 +197,9 @@ Applyable (browser auto-fill supported by apply agent) = greenhouse, ashby; ever
 ## apply/ (apply agent)
 ```python
 # apply/answers.py
-def load_answers() -> dict; def save_answers(a: dict) -> None; def add_rule(match_regex: str, answer, kind_hint=None) -> None
+def load_answers() -> dict; def save_answers(a: dict) -> None
+def add_rule(match_regex, answer, kind_hint=None, options=None, exact=False, ai=None, load=None, save=None) -> bool
+#   ai: the AI marker (rule["ai"], see "AI answers"); load / save: the answers store to use (default the file).
 # save_answers: unique temp file in the same folder, flush + fsync, os.replace tried REPLACE_TRIES (8) times REPLACE_WAIT_S
 #   (0.05 s) apart on PermissionError (the error is raised after the last try, the temp file removed, the old file intact);
 #   temp files older than STALE_TMP_S (a day) are removed. LOCK: hold it around any load_answers -> save_answers sequence
@@ -203,6 +207,7 @@ def load_answers() -> dict; def save_answers(a: dict) -> None; def add_rule(matc
 def default_answers() -> dict       # all keys with empty/safe defaults, incl. rules: []
 def answers_for_job(answers, job) -> dict   # copy with the resume variant chosen for this job (docs/AUTOFILL.md, "Which
 #   resume is sent"); call it wherever answers are loaded to plan or fill ONE job. Never raises; no variants -> same content.
+#   AI rules made for another profile fingerprint are left out (fresh_ai; "AI answers" at the end of this file).
 def new_resume_variant(existing, label, path, families, keywords) -> (dict | None, reason)   # Profile validation, max 6
 # apply/forms.py
 def read_form(job: Job | dict) -> list[Question]        # greenhouse: jobs/{id}?questions=true ; ashby: non-user-graphql ApiJobPosting
@@ -253,7 +258,7 @@ def run_market_sweep(store, profile, *, on_event=...) -> CycleResult            
 # fresh.py : start_over(home, *, yes=False, ask=None, say=print) -> None (started over; cli then starts as usual) | 0 (not
 #            "y"/"yes": nothing changed) | 1 (failed: everything moved back). cli.main calls it while it holds the instance lock
 #            (another jobwatch on the folder: "Close it first to start over with a new profile.", exit 1). Every entry of home
-#            except old-profiles/, jobwatch.lock, browser/, linkedin-browser/, site-browsers/ and screenshots/ is renamed
+#            except old-profiles/, jobwatch.lock, browser/, linkedin-browser/, site-browsers/, screenshots/ and ai.json is renamed
 #            (os.replace, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>[-N]/. A new jobwatch.db (Store()) then
 #            gets, by ATTACH of the moved file (only read), every job with an application row SUBMITTED, UNCONFIRMED or FILLED
 #            or state applied_manually, with its applications, apply_attempts and application_events rows, ids unchanged,
@@ -1648,3 +1653,149 @@ Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read tod
   `sessionlane.LANES.submit(store, job_id, auto_submit=True, origin="auto")`.
 * applyqueue routes a claimed job to `LANES.submit` right after LinkedIn's check (submit and `_do`); `cancel`, `stop`,
   `pending`, `live_ids` and `status()["lanes"]["session:<site>"]` include the lanes.
+
+
+## AI keys, providers and the client (src/jobwatch/ai/; docs/AI_ANSWERS.md is binding)
+
+* `ai/providers.py` (data file `data/ai_providers.json`, "checked": "2026-12-29"; limits are data, never code constants):
+  `load() -> {key: provider}` in file order (validated once; a damaged file raises ValueError with a sentence), `get(key)`,
+  `keys()` (recommended first), `label(key)`, `checked()`, `model_ids(p)`, `json_mode(p, model)` (json_schema | json_object |
+  prompt), `default_cap(p)` (80% of limits.rpd, else the provider's default_cap, else 100), `base_url(entry)` (the entry's own
+  address for local/other, the provider's with `{account_id}` filled in for the rest; no trailing slash), `validate(data)`.
+  Built in: groq (recommended), cloudflare, openrouter (`:free` ids and `openrouter/free` only), local (loopback only, no key),
+  other (any https OpenAI-compatible address + key). Each has label, base_url, needs_key/needs_account_id/needs_base_url,
+  default_model, length_param (max_completion_tokens for groq, max_tokens for the rest), models [{id, json_mode, extras,
+  reasoning_allowance}] (groq gpt-oss: reasoning_effort "low" + include_reasoning false, allowance 1500; groq
+  qwen3.8-27b: reasoning_effort "none"; cloudflare gpt-oss: allowance 1500), limits {rpm, rpd, tpm, tpd, checked, note},
+  key_page (official https URL), help_page, signup_note, privacy (one sentence), recommended. `length_param(p)`,
+  `extras(p, model)`, `reasoning_allowance(p, model)`; extras never carry RESERVED fields.
+* `ai/keys.py`: `<data folder>/ai.json` = `{"on": bool, "keys": [entry, entry]}` (paths.ai_path(); stays on --new-profile),
+  entry `{provider, key, account_id, model, base_url, daily_cap, on}`, at most MAX_KEYS (2), first used first, one per
+  provider. `load() -> [entry]` (normalised, never raises), `enabled()`, `set_enabled(on)`, `check(entry, others) -> entry`
+  (ValueError with one plain sentence that never holds the key), `save_entry(slot, entry) -> entry` (blank key keeps the
+  saved one of the same provider; past the last key it is added), `remove(slot)` (the other becomes key 1), `masked(key)`
+  ("••••" + last 4), `secrets()` (keys and account ids; diagnostics._private_values blanks them out of the log and
+  bundle),
+  `LOCK`. Written atomically: temp file in the same folder, fsync, chmod 600, os.replace retried on PermissionError.
+* `ai/redact.py`: `redact(text, private=()) -> str` removes e-mail addresses, phone numbers, web addresses, street-address
+  lines, runs of 6+ digits and id-like codes (capitals with 4+ digits); `private` literal values (the name) as whole words.
+  Pure, never raises.
+* `ai/client.py` (urllib only; never the feeds' insecure switch; redirects never followed; https only except loopback):
+  `ask_json(store, system, user, schema, *, max_tokens=1200, deadline=None) -> AskResult(ok, data, provider, model, error,
+  wait_until, calls)` (deadline, a time.time() value: no request starts within MIN_REQUEST_S of it, socket timeouts are cut
+  to the time left, no pacing or retry wait runs past it, running out gives ok False, error LATE, wait_until None and does
+  not cool the key):
+  keys in order; per key `state` ready | off | broken | capped (owner's daily cap, UTC day) | exhausted (provider's daily limit
+  until its reset) | cooling; pacing by limits.rpm/tpm (waits up to SHORT_WAIT_S, else cools the key); POST
+  `<base>/chat/completions` {model, messages [system, user], <length_param>: max_tokens + the model's reasoning allowance (at
+  most MAX_LENGTH 6000), temperature 0, response_format json_schema (strict when the schema says additionalProperties false)
+  | json_object | none, the schema in the system prompt unless json_schema, then the model's extras}; a 400/422 naming an
+  extra is retried once without the extras, a 400/422 with response_format once without it; a reply cut off at the limit
+  (finish_reason "length", empty or partial JSON) once with the limit doubled (at most MAX_LENGTH). TPM pacing counts the
+  prompt plus half the limit, allowance included. data = the reply's JSON object (fences and text
+  around it tolerated; the schema's top-level `required` keys present), else one retry, then the other key. 429: per minute
+  (retry-after <= 60 s, "per minute" wording) waits once when short, else cools; per day (retry-after or reset > 60 s,
+  x-ratelimit-remaining-requests 0 with a long x-ratelimit-reset-requests, x-ratelimit-reset epoch, "per day"/"daily"/"quota"
+  wording, "try again in" durations) -> exhausted until then (next UTC midnight when unknown), event "AI answers: <provider>
+  reached its daily limit ...". 401/403 (key), 402 and 404 (model) -> broken until clear(), warn event. 5xx, 408, timeouts and
+  network errors -> cooling COOL_BASE_S * 2^(fails-1), at most COOL_MAX_S. At most MAX_CALLS (4) requests per call. Every
+  request is counted before it is sent. wait_until = the earliest time a key can be used again (None: only the owner can fix
+  it). error = plain sentences without the key. Never raises.
+  `available(store)`: on and a saved key that is switched on and not broken (limits and cooling do not change it).
+  `ready(store)`: on and a saved key in state ready right now (not off, broken, cooling, capped or exhausted).
+  A format or extras fallback that worked is kept in `learned` {model, mode, extras} and sent first for that model until
+  `clear()` (saving the key again); loopback means "localhost" or an IP address that is_loopback, nothing else.
+  `status(store) -> [{slot, provider, label, masked, model, requests, cap, tokens, state, until, sentence, on}]`.
+  `test_key(entry, store=None) -> (ok, sentence)` (one request, max_tokens 16; a 429 is ok "accepted the key, but ..."; with
+  store it is counted and a key/model problem stops the key, a success clears it). `models(entry) -> (ids, sentence)` (GET
+  `<base>/models`; known models first; speech/guard/embedding models left out; on failure the known list and a sentence).
+  `token_limit(store)` (limits.tpm of the first ready key), `clear(store, provider)`, `next_reset(now)`.
+  Store setting `ai_usage` {provider: {day, requests, tokens, cooling_until, exhausted_until, fails, last_error, broken,
+  learned}}.
+* Web: `routes/ai.py` (area "ai") GET `/settings/ai` (no network on a GET), POST `/settings/ai/switch` (ai_on 1|0), POST
+  `/settings/ai/key/<1|2>/save|test|models|remove` (CSRF like every form; flashes one sentence; save calls client.clear;
+  models keeps the live list in store setting `ai_models` {provider: {ids, at}} for the model field's datalist).
+  `views/_ai.py`: the page (switch, two key sections: state stamp, "Today: N of M requests.", masked key, privacy sentence and
+  "Get a free key" link, the form with an always-empty password field; the providers ledger with limits "checked
+  2026-12-29") and `settings_card(ctx)`, the #ai section in Settings' Applying group linking to `/settings/ai`. A link to
+  `/ai-answers` shows when that route exists.
+
+
+## AI answers (src/jobwatch/ai/answer.py; docs/AUTOFILL.md, "Answers from your AI model")
+
+* `facts_of(profile, answers) -> Facts` {skills: SKILLS canon -> years from the owner's `skill_years` above 0 (`_declared`;
+  above yoe + 1: dropped), shown (canon -> as the owner wrote it), title, employer (`_name_like`: plain names, no
+  `_PLACEHOLDER_NAME_RE`, no `_STATUS_RE`, never the person's own name), years_total, owned (`_owned`: the owner's own rules
+  for a technology question, `_own_key(wording, kind, choices)` -> answer)}; skills keyed by `_tech`, with `_DISTINCT`
+  names (angularjs, spring boot, pyspark, asp.net) apart. `stated_years(label, answers, threshold=False)` -> (technology,
+  years) for resolver rung 4b. The resume is never read. Kept per
+  version of its inputs; never raises. `profile_fingerprint(answers) -> str`: Facts.as_list() and VERSION (4); "" when
+  unreadable.
+* `shape(question, company="") -> (shape, technology) | None`: "years", "yesno", "list" (exactly `_LIST_LABEL_RE`), "map"
+  (a text box asking "how long" about one technology in `_MAP_WORDS`), "about" (a textarea, `_ABOUT_RE`: "tell us (a bit)
+  about yourself"), "level" (never eligible). `sensitive(question, company="") -> bool`: the deny layers (`_DENY_RE`,
+  money, record.sensitive_category on label and options, learn_block sensitive reasons, `_reuse_class` "" classifiers,
+  declines, residence, knowing someone); also resolver._own_text's gate; True on any error. `eligible(question,
+  company="") -> bool`: a shape other than level, not `_about_company`, not `sensitive`, no profile fact only the person
+  gives. Never raises (False).
+* `code_answer(question, facts, company="")` / `_code(form, tech, question, facts)`: jobwatch's own answer, None = unknown:
+  the owner's own answer for this same wording and field first (a No included); yesno Yes in skills (bool or Yes/No
+  select only); years the skill years
+  (months when asked; a text box, or the one matching year-range choice); list the choices in skills (one for a select);
+  about `about_text`. Never a No, 0, "none of these" or empty selection of its own. `about_text(facts) -> str | None`:
+  "<title> with <yoe> years of experience, most recently at <employer>. I work with <up to MAX_ABOUT_SKILLS skills, most
+  years first>.", parts with a missing or unclean fact left out.
+* `usable(question, rule, company="", answers=None) -> bool` (resolver.resolve_scored at fill time): eligible, and the rule
+  equals `_code` from the owner's data now (a mapped one with marker["form"]); an about rule only while answers["about_me"]
+  is empty. Any other rule (an older essay) never.
+* Requests: mappings only (`MAP_SYSTEM`, MAP_SCHEMA {answers: [{id, shape, technology}]}, `_user_map`: the question labels
+  through redact with `_private(answers)`, nothing else); `_ask_map` keeps only "years" for the technology jobwatch found
+  in a "how long" label. `batches(items, base_chars, budget)`: <= BATCH (10) within the token budget.
+* Marker `ai`: {source: "code" | "template", provider, model, quote (CODE_QUOTE, OWN_QUOTE when the owner's own answer
+  decided, TEMPLATE_QUOTE), at, profile_fp, question, form (mapped)}. `mark_rows`: source SOURCE_CODE ("your skill years
+  and answers") or SOURCE_TEMPLATE ("your title, years, employer and skill years"), basis the marker's quote.
+* `answer_waiting(store, *, max_calls=None) -> {"asked", "answered", "unknown", "calls", "jobs_ready"}`: one pass at a time
+  (module lock); with client.available. Open questions of ext.questions.waiting_jobs (answers without stale AI rules), eligible
+  ones, minus ASKED_KEY entries of this fingerprint ("answered" | "unknown"; a failed request that reached a provider, any
+  error or a reply with none of the ids, "failed" twice -> "unknown"), completable jobs first; technology and about questions
+  by `_code` with no request, then one client.ask_json per mapping batch; stops at the first failure (wait_until -> no tick
+  before it). Kept: grouped ->
+  `answers.add_rule(label_regex(label), answer, kind, options, exact=True, ai=marker,
+  load, save)` of engine.apply_api() (first wording, then each wording the bank does not answer yet); one job's question ->
+  `answers.keep_job_rules`. Then `engine.unpark_answered(store)` -> jobs_ready, one info event. Never raises.
+* `answer_missing(store, job, missing, deadline=PLAN_DEADLINE_S) -> [rule]` (applyqueue `_ai_first`, after build_plan): the
+  same for one plan's missing questions, at most one mapping request, only when client.ready (else available), skipped while
+  a pass runs; in
+  its own thread waited for at most `deadline` (45 s); ask_json gets the same absolute time as `deadline=` (a reply it cut
+  off, error client.LATE, does not count against the question), a later reply saved for the next run; applyqueue adds the rules
+  to this run and calls `build_plan(job, answers, questions=plan.questions)` (captcha kept), else `build_plan(job, answers)`.
+  Never raises; [] changes nothing.
+* `tick(store, now=None) -> bool` (engine.ai_answer_tick from apply_tick, Auto mode only): a daemon thread runs
+  answer_waiting PERIOD_S (600 s) after the last pass, or DEBOUNCE_S (60 s) after it when a job newly waits for a question.
+* Rule marker `answers.AI` = "ai" (above). resolver.resolve_scored keeps an AI rule only when `usable(question, rule,
+  company, answers)`. `resolver._own_text(q, label, answers, company) -> (decided, fill)` (rung 7, before the profile
+  keys): the owner's `about_me`, `why_looking`, `projects` only for whole wordings (`_ABOUT_ME_RE`, `_why_re(company)`,
+  `_PROJECTS_RE`, a `_TEXT_LIMIT_RE` limit the text must fit), never a text over 2000 characters, naming another company
+  (`_other_company`) or for a `sensitive` label. The total years (rung 7 "yoe") only for `_PLAIN_YOE_RE` whole wordings.
+  ext.questions.fingerprint / job_fingerprint leave out stale AI rules and count a marker by profile_fp only; answerable
+  resolves with answers.without_stale_ai. `answers.fresh_ai(rules,
+  answers, fp=None)` drops AI rules of another fingerprint (all of them when it cannot be read; the same list when none);
+  `answers.without_stale_ai(answers)` applies it to the bank and every job's answers; `answers_for_job` applies it.
+* Log: `mark_rows(store, job_id, rows)` (applyqueue._log_answers, ext.outcome._log_summary): a "saved rule" row answered by
+  an AI rule of this job gets the marker's source and quote (above; an older marker: SOURCE and 'your resume or profile says
+  "<quote>"'; sensitive rows: source only); counts the use in store setting USED_KEY
+  {"[<job id>:]<match>": [job ids]}. Never raises.
+* `entries(store) -> [{scope "bank" | job id, index, match, question, answer, quote, at, provider, model, job_id, jobs,
+  current}]`, `remove(scope, index, match) -> bool` (only an AI rule with that pattern), `remove_all() -> int`.
+* For Needs you (sitting.py, routes/needs.py, the nav badge): `may_answer(store, job, q) -> bool` (eligible, sendable, not
+  asked for the current fingerprint; the fingerprint and ASKED_KEY read at most every STATE_TTL_S, 5 s; never raises).
+  `pending_ids(store) -> set[int]`: the waiting jobs whose every open question (at least one) the next pass may still ask, as
+  the last pass kept them in store setting PENDING_KEY ("ai_pending" {bank: ext.questions.fingerprint, jobs: {id: stamp}};
+  written at the end of every pass with "at", empty when AI answers are off or a pass fails). On read: empty unless Auto
+  mode, client.ready (else available), the same bank fingerprint and a pass less than PENDING_MAX_AGE_S (3 h) old; a job is
+  dropped when its latest application row (status, time, note) changed or it is
+  dismissed / applied by hand. Read again after PENDING_TTL_S (2 s); a pass refreshes it at once. Never raises. The minute
+  tick also starts a pass (DEBOUNCE_S after the last) when the bank fingerprint differs from the kept one.
+* Web: `routes/ai_answers.py` (area "ai_answers") GET `/ai-answers`, POST `/ai-answers/<bank|job id>/<i>/remove` (match),
+  POST `/ai-answers/remove-all`; `views/ai_answers.py` (ledger: question, answer, quote, for which jobs, used by, when,
+  Remove; link to `/settings#ai`).

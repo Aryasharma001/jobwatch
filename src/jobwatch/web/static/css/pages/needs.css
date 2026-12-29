@@ -76,6 +76,14 @@
     padding-block: var(--s-4); border-block-end: 1px solid var(--rule); list-style: none;
   }
 
+  .needs__checks-start { display: grid; gap: var(--s-3); justify-items: start; }
+
+  .needs__ai { margin-block-end: var(--s-5); color: var(--ink-2); font-size: var(--t-s); }
+
+  .needs__ai-summary { cursor: pointer; font-family: var(--font-mono); font-size: var(--t-xs); }
+
+  .needs__ai-list { display: grid; gap: var(--s-1); margin-block-start: var(--s-2); padding-inline-start: var(--s-5); }
+
   @media (max-width: 699.98px) {
     .need { padding-inline-end: 0; }
   }

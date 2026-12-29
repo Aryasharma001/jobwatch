@@ -190,3 +190,26 @@ test("formScope: one form, the nearest shared container without a form, refusal 
   assert.equal(formScope([$("a1"), $("f1")]).scope, null, "a field outside any form next to one inside is a second container");
   assert.equal(formScope([]).scope, null);
 });
+
+test("Greenhouse's real emailed code step and reCAPTCHA rejection stop the helper as a code step and a CAPTCHA", () => {
+  const legend = "A verification code was sent to test@example.com. To submit your application, "
+    + "enter the 8-character code to confirm you're a human.";
+  assert.ok(codeGateText(legend));
+  assert.ok(captchaText("Please complete the reCAPTCHA and resubmit your application."));
+  for (const t of ["Enter the code of conduct", "Security code reviews every sprint", "A 6-digit code of honour"]) {
+    assert.ok(!codeGateText(t), t);
+  }
+  const doc = loadFixture("greenhouse_code_form.html");
+  const dom = makeDom(doc);
+  assert.equal(pageChallenge(doc, dom).hit, false, "nothing before Submit");
+  doc.getElementById("code-step").hidden = false;
+  const g = pageChallenge(doc, dom);
+  assert.deepEqual([g.captcha, g.codeGate], [false, true]);
+  assert.match(g.note, /code sent to you/);
+  assert.equal(decideSubmit({ submitAllowed: true, verdict: "auto", codeGate: g.codeGate }).submit, false);
+  for (const box of doc.querySelectorAll("fieldset#email-verification legend, #email-verification-label")) box.textContent = "";
+  assert.equal(pageChallenge(doc, dom).codeGate, true, "the step's boxes alone still count");
+  doc.getElementById("code-step").hidden = true;
+  doc.getElementById("recaptcha-error").hidden = false;
+  assert.deepEqual([pageChallenge(doc, dom).captcha, pageChallenge(doc, dom).codeGate], [true, false]);
+});

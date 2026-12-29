@@ -28,8 +28,10 @@ ANSWER_TEXT: Sequence[Tuple[str, str, str]] = (
     ("phone", "Phone (with country code)", "+91 98765 43210"), ("linkedin", "LinkedIn URL", ""),
     ("github", "GitHub URL (optional)", ""), ("website", "Portfolio or website (optional)", ""),
     ("city", "Current city", ""), ("country", "Country", ""), ("current_company", "Current company", ""),
-    ("notice_days", "Notice period in days", "30"), ("current_ctc", "Current CTC, as you want it written", ""),
-    ("expected_ctc", "Expected CTC", ""), ("how_heard", "How did you hear about us?", "Company website"),
+    ("notice_days", "Notice period (days, weeks or months)", "60 days or 2 months"),
+    ("current_ctc", "Current CTC per year, as you want it written", "18 LPA or 1800000"),
+    ("expected_ctc", "Expected CTC per year", "24 LPA or 2400000"),
+    ("how_heard", "How did you hear about us?", "Company website"),
     ("university", "University or college", ""), ("graduation_year", "Graduation year", ""),
     ("degree", "Degree", "B.Tech Computer Science"))
 ANSWER_BOOL: Sequence[Tuple[str, str]] = (
@@ -66,9 +68,25 @@ ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
      "answers No; leave it empty to answer language questions yourself."),
     ("former_employers", "Companies you have worked for (optional)", "e.g. Acme Corp, Example Bank",
      "Comma separated, current and past. \"Have you worked at X before?\" is answered Yes for these and No for any other "
-     "company. The employers on your resume count too; questions about affiliates or relatives are left for you."))
+     "company. The employers on your resume count too only with \"Use answers from my resume without asking me\" on "
+     "(Settings, Resume suggestions); questions about affiliates or relatives are left for you."),
+    ("about_me", "About me (optional)", "e.g. Backend engineer who builds payment systems in Go and Python.",
+     "In your own words, used exactly as written only for these questions in these words: \"Tell us about yourself\", "
+     "\"Describe yourself\", \"Introduce yourself\", \"About you\"; a question asking for fewer words or characters than "
+     "this text has waits for you. A text naming a company goes only to that company. Left empty, with AI answers on, "
+     "\"Tell us about yourself\" gets one plain sentence from your title, years, employer and years with each skill."),
+    ("why_looking", "Why I am looking (optional)", "e.g. I want to build developer tools with a small product team.",
+     "In your own words, used exactly as written only for \"Why are you interested in this role?\", \"Why do you want to "
+     "work here?\", \"Why this company?\" and the same with the company's own name; any question asking more waits for you. "
+     "A text naming a company goes only to that company. Left empty, those questions wait for you."),
+    ("projects", "Projects (optional)", "e.g. Payments ledger: rebuilt the settlement service in Go, cutting batch time "
+     "from hours to minutes.",
+     "In your own words, used exactly as written only for \"Describe a project\" and plain wordings like \"Describe a "
+     "project you led\" or \"Describe a side project\"; a question about a failed, confidential or other kind of project "
+     "waits for you. Left empty, project questions wait for you."))
 MORE_KINDS = {"available_from": "date", "expected_pay_other": "textarea", "min_pay": "textarea", "work_status": "textarea",
-              "graduation_month": "select"}
+              "graduation_month": "select", "projects": "textarea", "about_me": "textarea", "why_looking": "textarea"}
+MORE_MAXLENGTH = {"projects": "2000", "about_me": "2000", "why_looking": "2000"}
 MONTH_CHOICES = (("", "not answered (ask me)"),) + tuple(
     (str(i), m) for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September",
                                        "October", "November", "December"), 1))
@@ -77,6 +95,30 @@ ESSENTIAL_KEYS = ("first_name", "last_name", "email", "phone", "city", "country"
 AUTOCOMPLETE = {"first_name": "given-name", "last_name": "family-name", "email": "email", "phone": "tel", "city": "address-level2",
                 "country": "country-name", "region": "address-level1", "postal_code": "postal-code"}
 BOOL_CHOICES = (("", "not answered (ask me)"), ("yes", "Yes"), ("no", "No"))
+# Facts about me: the answers to the questions jobwatch never guesses. (heading, answers keys, sent to a model: never, so
+# always False) in the order shown; the keys keep their ans_<key> names.
+FACT_GROUPS: Sequence[Tuple[str, Tuple[str, ...], bool]] = (
+    ("Work authorisation",
+     ("authorized_to_work", "needs_sponsorship", "work_authorised_in", "needs_sponsorship_in", "work_status"), False),
+    ("Pay", ("current_ctc", "expected_ctc", "expected_pay_other", "min_pay"), False),
+    ("You and the employer", ("adult", "worked_here_before"), False),
+    ("Joining", ("notice_days", "available_from"), False),
+    ("Where and how you work", ("willing_to_relocate", "willing_onsite"), False),
+    ("In your own words", ("about_me", "why_looking", "projects"), False))
+FACT_KEYS = frozenset(k for _h, keys, _sent in FACT_GROUPS for k in keys)
+FACT_HINTS = {
+    "notice_days": "Written as 60, 60 days, 8 weeks, 2 months or immediate; jobwatch keeps it in days (a month is 30 days). A "
+                   "form asking in weeks or months gets a whole number only, never a rounded one.",
+    "current_ctc": "Your whole yearly package in your own country's currency, written as forms should see it: 18 LPA or 1800000. "
+                   "A box asking in lakhs gets 18. The fixed part alone is under Skill years and pay.",
+    "expected_ctc": "The same way: 24 LPA or 2400000. A list of ranges gets the one range that holds it."}
+FACTS_LEDE = ("Answered once, used on every form; jobwatch never guesses these, so leave one empty and that question waits for "
+              "you on Needs you. These facts and your resume are never sent to an AI model. With AI answers on, answers "
+              "come only from what you stated here, in your years with each skill and in your saved answers; your resume "
+              "only suggests answers you confirm in Settings, and a model only reads unusual question wordings.")
+SENT_NOTE = "also given to your AI model as background when AI answers are on"
+DEMOGRAPHICS_NOTE = ('Gender, race, disability, veteran status and similar questions: always "decline to self-identify" when the '
+                     "form offers it, otherwise left for you. jobwatch never answers them any other way.")
 
 MODES = ("off", "review", "auto")
 MODE_CHOICES = (
@@ -202,7 +244,8 @@ def about_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                           inputmode="decimal"),
                     field("past_employers", "Where have you worked? (comma separated, optional)", vm.past_employers,
                           placeholder="e.g. Acme Corp, Example Bank", wide=True,
-                          hint="Only used to rank matches from similar industries higher. It never hides a job and stays on this computer."),
+                          hint="Ranks matches from similar industries higher and never hides a job. It stays on this computer, "
+                               "except as background for the optional AI answers (sent only to the AI provider you chose)."),
                     id=id)
 
 
@@ -246,8 +289,61 @@ def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                     lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 
 
+def _text_field(vm: AnswersForm, key: str, label: str, ph: str, hint: str = "") -> Markup:
+    return field("ans_" + key, label, vm.text.get(key, ""), placeholder=ph, maxlength="300", autocomplete=AUTOCOMPLETE.get(key),
+                 hint=hint, wide=bool(hint))
+
+
+def _bool_field(vm: AnswersForm, key: str, label: str) -> Markup:
+    return field("ans_" + key, label, vm.bools.get(key, ""), kind="select", choices=BOOL_CHOICES)
+
+
+def _more_field(vm: AnswersForm, key: str, label: str, ph: str, hint: str) -> Markup:
+    kind = MORE_KINDS.get(key, "text")
+    extra = {} if kind in ("select", "date") else {"maxlength": MORE_MAXLENGTH.get(key, "600" if kind == "textarea" else "300")}
+    return field("ans_" + key, label, vm.text.get(key, ""), kind=kind, placeholder=ph, hint=hint,
+                 choices=MONTH_CHOICES if kind == "select" else None, rows=3, wide=bool(hint) or kind == "textarea",
+                 autocomplete=AUTOCOMPLETE.get(key), **extra)
+
+
+def _consent_field(vm: AnswersForm) -> Markup:
+    return el("div", check("ans_consent", 'Tick privacy, consent and "my information is accurate" boxes for me '
+                                          "(only if you accept them)", vm.consent), class_="field--wide")
+
+
+def _work_modes_field(vm: AnswersForm) -> Markup:
+    return el("div", choices("Ways of working you accept (optional)", "ans_preferred_work_mode", WORK_MODES,
+                             current=vm.work_modes, kind="checkbox",
+                             hint="Checked with your on-site answer above when a form asks about remote, hybrid or "
+                                  "on-site work."), class_="field--wide")
+
+
+def facts_fields(vm: AnswersForm, id: Optional[str] = None) -> Markup:
+    """Facts about me: FACT_GROUPS with the same ans_<key> fields answers_fields shows when facts_apart is off."""
+    text = {k: (label, ph) for k, label, ph in ANSWER_TEXT}
+    bools = dict(ANSWER_BOOL)
+    more = {k: (label, ph, hint) for k, label, ph, hint in ANSWER_MORE}
+    items: list = []
+    for heading, keys, sent in [g for g in FACT_GROUPS if not g[2]] + [("Consent", (), False)] + [g for g in FACT_GROUPS if g[2]]:
+        items.append(el("p", el("strong", heading), " (%s)" % SENT_NOTE if sent else None, class_="note field--wide"))
+        for key in keys:
+            if key in bools:
+                items.append(_bool_field(vm, key, bools[key]))
+            elif key in text:
+                items.append(_text_field(vm, key, *text[key], hint=FACT_HINTS.get(key, "")))
+            elif key in more:
+                items.append(_more_field(vm, key, *more[key]))
+        if heading == "Consent":
+            items.append(_consent_field(vm))
+        elif heading == "Where and how you work":
+            items.append(_work_modes_field(vm))
+    items.append(el("p", DEMOGRAPHICS_NOTE, class_="note field--wide"))
+    return fieldset("Facts about me", *items, lede=FACTS_LEDE, id=id)
+
+
 def answers_fields(vm: AnswersForm, essentials_only: bool = False, id: Optional[str] = None,
-                   legend: str = "Answers for application forms", lede: str = "") -> Markup:
+                   legend: str = "Answers for application forms", lede: str = "", facts_apart: bool = False) -> Markup:
+    """facts_apart: leave out what facts_fields shows (the page renders that fieldset too)."""
     resume = el("div",
                 field("ans_resume_path", "Full path to your resume (PDF)", vm.resume_path, id="resume_path",
                       placeholder="C:\\Users\\you\\resume.pdf or /Users/you/resume.pdf", describedby="resume-status",
@@ -255,31 +351,23 @@ def answers_fields(vm: AnswersForm, essentials_only: bool = False, id: Optional[
                 path_check(vm.resume_state, RESUME_NOTE, id="resume-status"),
                 class_="field--wide resume-field")
     items = [hidden("ans_present", "1"), resume]
+    skip = FACT_KEYS if facts_apart else frozenset()
     for key, label, ph in ANSWER_TEXT:
-        if essentials_only and key not in ESSENTIAL_KEYS:
+        if (essentials_only and key not in ESSENTIAL_KEYS) or key in skip:
             continue
-        items.append(field("ans_" + key, label, vm.text.get(key, ""), placeholder=ph, maxlength="300",
-                           autocomplete=AUTOCOMPLETE.get(key)))
+        items.append(_text_field(vm, key, label, ph))
     if not essentials_only:
         items.append(field("ans_cover_letter_path", "Cover letter file (optional)", vm.cover_letter_path, wide=True))
-        for key, label in ANSWER_BOOL:
-            items.append(field("ans_" + key, label, vm.bools.get(key, ""), kind="select", choices=BOOL_CHOICES))
-        items.append(el("div", check("ans_consent", 'Tick privacy, consent and "my information is accurate" boxes for me '
-                                                    "(only if you accept them)", vm.consent), class_="field--wide"))
+        items += [_bool_field(vm, key, label) for key, label in ANSWER_BOOL if key not in skip]
+        if not facts_apart:
+            items.append(_consent_field(vm))
         items.append(el("p", "Optional details some forms ask for. Anything left empty is asked on Needs you, never guessed.",
                         class_="note field--wide"))
-        for key, label, ph, hint in ANSWER_MORE:
-            kind = MORE_KINDS.get(key, "text")
-            extra = {} if kind in ("select", "date") else {"maxlength": "600" if kind == "textarea" else "300"}
-            items.append(field("ans_" + key, label, vm.text.get(key, ""), kind=kind, placeholder=ph, hint=hint,
-                               choices=MONTH_CHOICES if kind == "select" else None, rows=3, wide=bool(hint) or kind == "textarea",
-                               autocomplete=AUTOCOMPLETE.get(key), **extra))
-        items.append(el("div", choices("Ways of working you accept (optional)", "ans_preferred_work_mode", WORK_MODES,
-                                       current=vm.work_modes, kind="checkbox",
-                                       hint="Checked with your on-site answer above when a form asks about remote, hybrid or "
-                                            "on-site work."), class_="field--wide"))
-        items.append(el("p", "Gender, race, disability and similar questions are never answered for you except by choosing "
-                             '"decline to self-identify".', class_="note field--wide"))
+        items += [_more_field(vm, key, label, ph, hint) for key, label, ph, hint in ANSWER_MORE if key not in skip]
+        if not facts_apart:
+            items.append(_work_modes_field(vm))
+            items.append(el("p", "Gender, race, disability and similar questions are never answered for you except by choosing "
+                                 '"decline to self-identify".', class_="note field--wide"))
     return fieldset(legend, *items, lede=lede or "Stored only on this computer, in your jobwatch folder.", id=id)
 
 

@@ -4,7 +4,7 @@
 CAPTCHA rule and applying hours and days (POST /settings/pacing), resume suggestions waiting for the user's OK (views/_resume.py, POST
 /settings/resume/accept), the browser extension (views/_ext.py), web search (views/_discovery.py), certificates, the data folder,
 the signed-in sites (views/_sessions.py, POST /sessions/<key>/...), LinkedIn Easy Apply (views/_linkedin.py, POST
-/settings/linkedin and /settings/linkedin/sign-in) and recent events.
+/settings/linkedin and /settings/linkedin/sign-in), the AI answers card (views/_ai.py: a link to /settings/ai) and recent events.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
 next to the rail's copies); one-button forms are form[data-enhance].
@@ -26,7 +26,7 @@ from ..ui.components import (Choice, Column, button, choices, csrf, empty, field
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _discovery, _ext, _limits, _linkedin, _resume, _sessions
+from . import _ai, _discovery, _ext, _limits, _linkedin, _resume, _sessions
 
 TITLE = "Settings"
 EVENTS_SHOWN = 100            # recent events the page lists (the route reads this many)
@@ -82,16 +82,16 @@ LEVEL_STAMP = {site_table.APPLIES: "ok", site_table.SIGNED_IN: "ok", site_table.
 LEVEL_VARIANT = {"error": "signal", "warn": "stretch", "warning": "stretch", "info": "muted"}
 # (anchor of the <details>, title, what it holds, the section anchors inside it, in page order)
 GROUPS: Sequence[Tuple[str, str, str, Tuple[str, ...]]] = (
-    ("group-applying", "Applying", "Pacing, applying hours, sites, signed-in sites, skipped companies, resume suggestions, the "
-     "browser extension and LinkedIn.", ("pacing", "sites", _sessions.ANCHOR, "skipped", _resume.ANCHOR, "extension",
-                                         _linkedin.ANCHOR)),
+    ("group-applying", "Applying", "Pacing, applying hours, sites, signed-in sites, skipped companies, resume suggestions, AI "
+     "answers, the browser extension and LinkedIn.", ("pacing", "sites", _sessions.ANCHOR, "skipped", _resume.ANCHOR, _ai.ANCHOR,
+                                                     "extension", _linkedin.ANCHOR)),
     ("group-checking", "Checking and alerts", "How often jobwatch checks, sound and alerts, the daily summary, run-now tools and "
      "web search.", ("checking", "followup", "run", "discovery")),
     ("group-computer", "This computer", "Certificates, the data folder, the recent events and the diagnostics text.",
      ("certificates", "data", "events", "diagnostics")))
 TITLES = {"checking": "Checking and alerts", "followup": "Daily summary", "run": "Run now", "pacing": "Pacing",
           "sites": "Where jobwatch applies", _sessions.ANCHOR: _sessions.TITLE, "skipped": "Skipped companies", _resume.ANCHOR: "Resume suggestions",
-          "extension": "Browser extension", _linkedin.ANCHOR: "LinkedIn", "discovery": "Web search",
+          _ai.ANCHOR: _ai.TITLE, "extension": "Browser extension", _linkedin.ANCHOR: "LinkedIn", "discovery": "Web search",
           "certificates": "Certificates", "data": "Your data", "events": "Recent events", "diagnostics": "Copy diagnostics"}
 INDEX = ((_limits.ANCHOR, "Limits"),) + tuple((a, TITLES[a]) for _g, _t, _n, anchors in GROUPS for a in anchors)
 
@@ -248,6 +248,16 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
               choices("Days jobwatch applies on", "apply_days", [Choice(str(i), n) for i, n in enumerate(DAY_NAMES)],
                       current=_apply_days(p), kind="checkbox"),
               hidden("apply_days_form", "1"),
+              el("h3", "When you are awake", class_="settings__sub"),
+              el("p", "During these hours, when Greenhouse emails you a security code for an application jobwatch sends "
+                      "by itself, it opens in a visible window (once per job and day) and stays open for 15 minutes "
+                      "with a loud alert so you can type the code and press Submit application; one such window at a "
+                      "time. Outside these hours the job waits for Clear checks on Needs you. "
+                      "jobwatch never reads your mail or types the code.",
+                 class_="field__hint"),
+              el("div", [field(k, label, str(p.get(k, d)), kind="select", choices=HOUR_CHOICES)
+                         for k, label, d in (("awake_from", "I'm usually awake from", 8), ("awake_to", "to", 23))],
+                 class_="settings__grid"),
               form_actions(button("Save pacing", "primary", type_="submit")),
               method="post", action="/settings/pacing", class_="form settings__form")
     return section("Pacing", form, id="pacing",
@@ -305,7 +315,9 @@ def _data(vm: SettingsVM) -> Markup:
     return section("Your data",
                    meta_list([("Data folder", el("span", vm.data_dir or "unknown", class_="mono"))]),
                    el("p", "Your profile, the answers bank, the job database and the application tracker live in this folder, on "
-                           "this computer only. Your personal details leave it only in the application forms you apply to.",
+                           "this computer only. Your personal details leave it only in the application forms you apply to. AI "
+                           "answers are optional and off until you add a key; then only form questions and your profile and "
+                           "resume text, with your contact details removed, go to the AI provider you chose.",
                       class_="note"),
                    id="data")
 
@@ -373,6 +385,7 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
                      lede="Timing, alerts, pacing and the optional extras. Every setting applies from the next check or application.")
     parts = {"checking": _checking(ctx, vm), "followup": _daily(ctx, vm), "run": _run(ctx, vm), "pacing": _pacing(ctx, vm),
              "sites": _sites(vm), _sessions.ANCHOR: _sessions.settings_section(ctx, vm.sessions), "skipped": _skipped(ctx, vm), _resume.ANCHOR: _resume.settings_section(ctx, vm.resume),
+             _ai.ANCHOR: _ai.settings_card(ctx),
              "extension": _ext.settings_section(ctx, vm.extension), _linkedin.ANCHOR: _linkedin.settings_section(ctx, vm.linkedin),
              "discovery": _discovery.settings_section(ctx, vm.discovery), "certificates": _certificates(ctx, vm),
              "data": _data(vm), "events": _events(vm), "diagnostics": _diagnostics()}

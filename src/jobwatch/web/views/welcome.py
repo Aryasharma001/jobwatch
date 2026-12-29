@@ -49,7 +49,8 @@ def welcome_vm(profile: object, has_profile: bool, market_size: object) -> Welco
 def _steps(vm: WelcomeVM) -> Sequence[Tuple[str, str]]:
     size = "%d companies" % vm.market_size if vm.market_size else "the companies in its built-in registry"
     return (("Create your profile", "Your role, years of experience, the kinds of work and places you want. Optionally, where you "
-             "have worked, so similar industries rank higher. Your details for application forms stay on this computer."),
+             "have worked, so similar industries rank higher. Your details for application forms stay on this computer, "
+             "except what you send with the optional AI answers (no contact details, only to the provider you chose)."),
             ("First market sweep", "jobwatch reads the public job boards of %s plus open job feeds and stores every software "
              "opening. The first sweep is quiet (no alerts) and can take several minutes. You watch its progress." % size),
             ("Review the ranked list", "Each job gets a score from 0 to 100 and a label: Excellent fit (90 and up), Strong fit (80 to "
@@ -102,8 +103,10 @@ def render(ctx: Ctx, vm: WelcomeVM) -> Markup:
                      lede="jobwatch watches public job boards, scores each opening against your profile, alerts you the moment a "
                           "new one fits, and fills the application in your own browser.",
                      actions=[_cta(vm)])
-    fine = el("p", "Runs only on this computer. No account and no AI service. Your details go only to the application forms "
-                   "you choose to apply to.", class_="welcome__fine")
+    fine = el("p", "Runs only on this computer. No account needed. Your details go only to the application forms you choose "
+                   "to apply to. AI answers are optional and off until you add a key; then only form questions and your profile "
+                   "and resume text, with your contact details removed, go to the AI provider you chose.",
+              class_="welcome__fine")
     steps = el("ol", [el("li", el("span", "%02d" % i, class_="welcome__num", aria_hidden="true"),
                          el("div", el("h3", title, class_="welcome__step-title"), el("p", text), class_="welcome__step-body"),
                          class_="welcome__step") for i, (title, text) in enumerate(_steps(vm), 1)],

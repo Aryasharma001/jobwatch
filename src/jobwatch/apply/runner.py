@@ -99,8 +99,21 @@ CODE_NAME_RE = re.compile(r"\b(?:security|verification) code\b(?!\s+(?:review|sc
 CHECK_PAGE_MAX = 1500
 _CHECK_PART_MAX = 300
 _CHECK_ALERT_MAX = 1000             # an alert, status or live region: a notice, read up to this long
-CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the captcha|i.m not a robot|are you a robot|"
+CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the (?:re-?)?captcha|i.m not a robot|are you a robot|"
                           r"checking if the site connection is secure", re.I)
+# Greenhouse's answer to a Submit its invisible reCAPTCHA scored low (its own job-board front end, 2026-12): the code step it
+# renders inside #application-form (fieldset#email-verification, inputs #security-input-0..7) with this legend, or, with no
+# address to send a code to, this rejection. Neither accepted anything: the application goes only with a second POST.
+GH_STEP_RE = re.compile(
+    r"a verification code was sent to .{0,200}?enter the 8-character code to confirm you.re a human",
+    re.I | re.S)
+GH_RECAPTCHA_RE = re.compile(r"please complete the re-?captcha and (?:re-?submit|submit\b.{0,30}\bagain)", re.I)
+GH_CODE_NOTE = ("missing: Greenhouse emailed you a security code to confirm you're a human, so nothing was sent yet. Clear "
+                "checks opens it again with every answer filled [code]")
+GH_CAPTCHA_NOTE = ("missing: Greenhouse answered 'Please complete the reCAPTCHA and resubmit your application', so nothing was "
+                   "sent. Clear checks opens it again with every answer filled [captcha]")
+GH_HOLD_S = 15 * 60          # how long a Greenhouse code step stays open for the person (code_wait)
+_GH_HOLD = threading.Lock()  # an unattended run holds its code-step window only while no other one does
 ALREADY_RE = re.compile(r"you.ve already (applied|submitted)|already applied (to|for) this", re.I)
 SUBMIT_RE = re.compile(r"^\s*submit", re.I)
 SUBMIT_WORD_RE = re.compile(r"(send|submit|apply)( (now|application|my application))?", re.I)
@@ -154,6 +167,8 @@ class FillError(Exception):
 
 
 STOPPED_NOTE = "stopped: the apply watchdog gave up on this job (the page did not respond in time)"
+BY_YOU_SENT_NOTE = ("the form was sent from the window but no confirmation page was seen before it closed or stopped: check "
+                    "your email before applying again")
 
 
 class _Stopped(Exception):
@@ -1215,6 +1230,8 @@ _TELEMETRY_PATH_RE = re.compile(r"(?:^|[/._-])(?:%s)(?:s|er|ers|ing|ings|ed|or|o
 # /candidate/track): it may be a form step, not analytics (_Watch.maybe). /g/collect or /api/analytics/collect are not.
 _APPLICATION_PATH_RE = re.compile(r"appl(?:y|ies|ied|ication|icant)|candidate|submi(?:t|ssion)|resume|(?<![a-z])jobs?(?![a-z])",
                                   re.I)
+# What a page asks while the person types (location or school type-ahead, suggestions): never the form going out.
+_HELPER_PATH_RE = re.compile(r"type-?ahead|auto-?complete|suggest|geocod", re.I)
 
 
 def _path_of(url: str) -> str:
@@ -1248,6 +1265,67 @@ def _form_post(request, page_url: str, telemetry: bool = False) -> bool:
                         or any(t == d or t.endswith("." + d) for ds in sites.EXTENSION_HOSTS.values() for d in ds))
 
 
+def _greenhouse(job: Any, page) -> bool:
+    if job_ref(job)["source"] == "greenhouse":
+        return True
+    host = _hostname(getattr(page, "url", "") or "")
+    return host == "greenhouse.io" or host.endswith(".greenhouse.io")
+
+
+_GH_STEP_SELECTORS = ("fieldset#email-verification", "#security-input-0")
+
+
+def gh_step(page, job: Any) -> str:
+    """After jobwatch's Submit on a Greenhouse job, with no confirmation (its /confirmation address or confirmation wording):
+    "code" when Greenhouse's emailed code step shows (its fieldset or first code box, or its legend), "captcha" for its
+    reCAPTCHA rejection, else "" (anything less certain is judged as before). Never raises."""
+    try:
+        if not _greenhouse(job, page):
+            return ""
+        text = _body(page) or ""
+        if verify_submitted(text, getattr(page, "url", "") or "", "greenhouse"):
+            return ""
+        if GH_STEP_RE.search(text):
+            return "code"
+        for sel in _GH_STEP_SELECTORS:
+            try:
+                loc = page.locator(sel)
+                if loc.count() and loc.first.is_visible():
+                    return "code"
+            except Exception:
+                pass
+        return "captcha" if GH_RECAPTCHA_RE.search(text) else ""
+    except Exception:
+        return ""
+
+
+def gh_wait(page, job: Any, watch: "_Watch", on_event, on_record, start_url: str, source: str,
+            should_stop: Optional[Callable[[], bool]] = None, seconds: float = 0.0) -> Tuple[str, str]:
+    """Greenhouse's code step is showing after jobwatch's Submit: keep the window open up to `seconds` (GH_HOLD_S) for the
+    person to type the emailed code and press Submit application. jobwatch types and presses nothing meanwhile. A confirmation
+    after their form request: SUBMITTED; their form request with no confirmation: UNCONFIRMED (never retried); no request when
+    the time is up, the window is closed or the run is stopped: GH_CODE_NOTE (nothing was sent)."""
+    seconds = seconds or GH_HOLD_S
+    if not _emit(on_record, "waiting", {"seconds": seconds, "check": "code"}):
+        return "NEEDS_HUMAN", GH_CODE_NOTE
+    title = str((job.get("title") if isinstance(job, dict) else getattr(job, "title", "")) or "this job")
+    company = str((job.get("company") if isinstance(job, dict) else getattr(job, "company", "")) or "")
+    on_event("alert", "Greenhouse emailed you a code for %s%s: type it in the open window and press Submit application."
+             % (title, " at " + company if company else ""))
+    watch.arm(getattr(page, "url", "") or start_url)
+    try:
+        outcome = wait_for_outcome(page, seconds, on_event, start_url, source, should_stop=should_stop, watch=watch,
+                                   start_text=_body(page) or "", titles=_titles_of(job))
+    except _Stopped:
+        outcome = "stopped"
+    if outcome == "success":
+        _confirmed(page, on_record, start_url, by_you=True, posted=True)
+        return "SUBMITTED", "submitted by you"
+    if watch.sent_form():
+        return "UNCONFIRMED", BY_YOU_SENT_NOTE
+    return "NEEDS_HUMAN", GH_CODE_NOTE
+
+
 def _submission(request, form_url: str, source: str, telemetry: bool = False) -> bool:
     """_form_post to the form's site, or a request of the same kind to the job's own vendor (VENDOR_DOMAINS)."""
     if _form_post(request, form_url, telemetry):
@@ -1268,6 +1346,8 @@ class _Watch:
         self.left = ""
         self.navs = 0
         self.posts: List[Tuple[int, float]] = []
+        self.sends = 0                      # posts not to a type-ahead or suggestion address (sent_form)
+        self.maybe_sends = 0                # the same for `maybe`
         self.maybe: List[Tuple[int, float]] = []
         self.form_url = ""
         self.current = None
@@ -1294,11 +1374,20 @@ class _Watch:
         try:
             if self.form_url and _submission(request, self.form_url, self.source):
                 self.posts.append((self.navs, time.monotonic()))
+                if not _HELPER_PATH_RE.search(_path_of(str(getattr(request, "url", "") or ""))):
+                    self.sends += 1
             elif self.form_url and _APPLICATION_PATH_RE.search(_path_of(str(getattr(request, "url", "") or ""))) and \
                     _submission(request, self.form_url, self.source, telemetry=True):
                 self.maybe.append((self.navs, time.monotonic()))
+                if not _HELPER_PATH_RE.search(_path_of(str(getattr(request, "url", "") or ""))):
+                    self.maybe_sends += 1
         except Exception:
             pass
+
+    def sent_form(self) -> bool:
+        """sent(), except a request to a type-ahead or suggestion address (_HELPER_PATH_RE): what a stopped, closed or timed-out
+        attended window decides by, so the person's typing in a location box does not count as the form going out."""
+        return bool(self.sends or self.maybe_sends)
 
     def sent(self) -> bool:
         """May a press have sent something: a form request, or one of that kind to a telemetry-looking address of the site."""
@@ -1684,8 +1773,14 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
               unattended: bool = False, strict_captcha: bool = False,
               should_stop: Optional[Callable[[], bool]] = None,
               on_record: Optional[Callable[[str, Any], None]] = None,
-              pre_submit: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None) -> Tuple[str, str]:
+              pre_submit: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None, attended: bool = False,
+              code_wait: bool = False) -> Tuple[str, str]:
     """Plan the application, fill it in the user's browser, and (only when everything is answered) optionally submit.
+    code_wait: after jobwatch's own Submit, Greenhouse's emailed code step (gh_step) keeps the visible window open up to
+    GH_HOLD_S for the person to type the code and press Submit application (gh_wait); an unattended run does so only while it
+    holds the one slot (_GH_HOLD) and never headless. jobwatch never types into the code boxes.
+    attended: a person started this run and watches its visible window (never with auto_submit, unattended or headless): a
+    form with required questions jobwatch cannot answer still opens, every known answer filled and the rest left for them.
     unattended: nobody is watching (Auto mode's background workers): never wait for a human, throwaway browser profile.
     strict_captcha: never submit a form that embeds any CAPTCHA, even an invisible one. should_stop: checked between steps and in
     every wait; once True the browser is closed and ("ERROR", STOPPED_NOTE) returned (UNCONFIRMED after our Submit click).
@@ -1705,8 +1800,10 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
     if plan.missing:
         labels = "; ".join(q.label[:50] for q in plan.missing)
         cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))
-        on_event("alert", f"{len(plan.missing)} required question(s) need your answer: {labels}")
-        return "NEEDS_HUMAN", f"missing: {labels} [{cats}]"
+        if not (attended and not auto_submit and not unattended and not headless):
+            on_event("alert", f"{len(plan.missing)} required question(s) need your answer: {labels}")
+            return "NEEDS_HUMAN", f"missing: {labels} [{cats}]"
+        on_event("alert", f"{len(plan.missing)} required question(s) are left for you to answer in the window: {labels}")
     verdict, why = preflight(job, plan)
     captcha = str(getattr(plan, "captcha", "") or "")
     if strict_captcha and captcha and verdict == "auto":
@@ -1726,7 +1823,8 @@ def run_apply(job: Any, answers: Dict[str, Any], *, auto_submit: bool = False,
     try:
         return _run_in_browser(job, plan, sync_playwright, auto_submit and verdict == "auto", on_event, headless,
                                answers=answers, assist_reason=why if verdict == "assist" else "", unattended=unattended,
-                               should_stop=should_stop, on_record=on_record, pre_submit=pre_submit)
+                               should_stop=should_stop, on_record=on_record, pre_submit=pre_submit,
+                               code_wait=code_wait and not headless)
     except Exception as e:
         from .. import diagnostics
         diagnostics.log_exception("run_apply", e)
@@ -1740,7 +1838,8 @@ CAPTCHA_PAGE_NOTE = "missing: a CAPTCHA / human verification page is showing (on
 def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool,
                     answers: Optional[Dict[str, Any]] = None, assist_reason: str = "",
                     unattended: bool = False, should_stop: Optional[Callable[[], bool]] = None,
-                    on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None) -> Tuple[str, str]:
+                    on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None,
+                    code_wait: bool = False) -> Tuple[str, str]:
     """One browser session. unattended: a fresh throwaway profile directory (always removed; one left behind is swept later, see
     housekeeping) and no waiting for a human; the run counts in abandoned_runs() while it outlives a stop request."""
     if unattended:
@@ -1750,7 +1849,7 @@ def _run_in_browser(job, plan: Plan, sync_playwright, auto_submit: bool, on_even
     try:
         key = _track_run(job, profile_dir, should_stop) if unattended else None
         return _browse(job, plan, sync_playwright, auto_submit, on_event, headless, answers, assist_reason, unattended,
-                       profile_dir, should_stop, on_record, pre_submit)
+                       profile_dir, should_stop, on_record, pre_submit, code_wait)
     finally:
         if profile_dir:
             shutil.rmtree(profile_dir, ignore_errors=True)
@@ -1867,7 +1966,8 @@ def maybe_housekeeping(store=None, now: Optional[float] = None) -> bool:
 
 def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headless: bool, answers, assist_reason: str,
             unattended: bool, profile_dir: Optional[str], should_stop: Optional[Callable[[], bool]] = None,
-            on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None) -> Tuple[str, str]:
+            on_record: Optional[Callable[[str, Any], None]] = None, pre_submit=None,
+            code_wait: bool = False) -> Tuple[str, str]:
     shot = screenshot_path(job)
     url = apply_url(job)
     source = job_ref(job)["source"]
@@ -1879,6 +1979,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
         except RuntimeError as e:
             on_event("warn", str(e))
             return "NO_BROWSER", str(e)
+        watch = None
         try:
             _check_stop(should_stop)
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -2010,6 +2111,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                                            titles=_titles_of(job))
                 if outcome == "success":
                     _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
+                elif watch.sent_form():
+                    return "UNCONFIRMED", BY_YOU_SENT_NOTE
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -2066,7 +2169,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     _listen(page, on_request, False)
                 try:
                     outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
-                                               stop_on_gate=unattended, should_stop=should_stop, start_text=before,
+                                               stop_on_gate=unattended or code_wait, should_stop=should_stop, start_text=before,
                                                titles=_titles_of(job))
                 except _Stopped:        # Submit was clicked: an ERROR here would be retried and could apply twice
                     on_event("warn", "stopped by the apply watchdog after clicking Submit, before a confirmation showed")
@@ -2075,6 +2178,17 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if outcome == "success":
                     _confirmed(page, on_record)
                     return "SUBMITTED", "auto-submitted"
+                gh = gh_step(page, job) if outcome != "closed" else ""
+                if gh == "code" and code_wait and (not unattended or _GH_HOLD.acquire(blocking=False)):
+                    try:
+                        return gh_wait(page, job, watch, on_event, on_record, start_url, source, should_stop)
+                    finally:
+                        if unattended:
+                            _GH_HOLD.release()
+                if gh:
+                    on_event("warn", "Greenhouse asked for the code it emailed you; nothing was sent" if gh == "code" else
+                             "Greenhouse asked to complete its reCAPTCHA and resubmit; nothing was sent")
+                    return "NEEDS_HUMAN", GH_CODE_NOTE if gh == "code" else GH_CAPTCHA_NOTE
                 try:
                     page.screenshot(path=shot, full_page=True)
                 except Exception:
@@ -2111,10 +2225,14 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
             if outcome == "success":
                 _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return "SUBMITTED", "submitted by you"
+            if watch.sent_form():
+                return "UNCONFIRMED", BY_YOU_SENT_NOTE
             return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
         except _Moved as gone:
             return gone.args[0]
         except _Stopped:
+            if watch is not None and watch.form_url and watch.sent_form():
+                return "UNCONFIRMED", BY_YOU_SENT_NOTE      # the person's form went out: never back to waiting
             on_event("warn", STOPPED_NOTE)
             return "ERROR", STOPPED_NOTE
         finally:

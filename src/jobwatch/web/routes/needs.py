@@ -1,7 +1,9 @@
 """Needs you: GET /needs-you (the queue, best fit first like the engine's apply order, ten to a page, plus the strong jobs on
 sites jobwatch cannot fill), POST /needs-you/<id> (save answers, remembered ones for every job and the others for this job alone,
 then optionally apply again), POST /needs-you/questions (answers for questions many jobs wait on; every job they complete applies
-again) and POST /needs-you/next (the next waiting job into the visible assist lane, only on that explicit click)."""
+again), POST /needs-you/next (the next waiting job into the visible assist lane, only on that explicit click) and POST
+/needs-you/checks/<start|skip|stop> (the Clear checks sitting, jobwatch.sitting). With AI answers on, the jobs that wait only for
+questions the AI model may still answer are not listed as needing you (one collapsed line names them)."""
 from __future__ import annotations
 
 import re
@@ -9,10 +11,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
-from ... import engine, sessionlane, sessions, sites
+from ... import engine, sessionlane, sessions, sites, sitting
 from ...apply import answers as answers_mod
 from ...apply.answers import label_regex
 from ...apply.resolver import follow_up
+from ...applyqueue import OPENED_NOTE, PERSON
 from ...ext import queue as ext_queue
 from ...ext import questions as asked_mod
 from ...ext import reasons
@@ -25,6 +28,7 @@ from . import sessions as sessions_routes
 
 PER_PAGE = 10
 ALERT_LIMIT = 50
+AI_LISTED = 30      # jobs named in the collapsed "being answered by your AI model" line
 EXT_NOTE = "browser extension"
 
 
@@ -154,10 +158,48 @@ ASKED_PER_PAGE = 20
 ASKED_FLASH = "needs_asked_flash"    # stash: the flash of a grouped save, shown at the top of its section
 
 
-def _asked_groups(app: Any, answers: Any, req: Req) -> dict:
+def _ai_jobs(app: Any, sets: Any) -> list:
+    """The jobs in Needs you the AI model is still answering (sitting.ai_pending, the set the nav badge and the dashboard
+    leave out too), best fit first; [] when AI answers are off: Needs you is then as before."""
+    ai = sitting.ai_pending(app.store, fallback=True, cached=_fresh_plans(app))
+    return [i for i in sets.needs_you_ids if i in ai]
+
+
+def _checks(app: Any, ai_ids: Any = ()) -> view.Checks:
+    """The Clear checks panel (jobwatch.sitting). `ai_ids`: jobs the AI model is still answering (not counted as waiting for an
+    answer only the person can give)."""
+    st = sitting.state(app.store) or {}
+    on = st.get("current") is not None
+    try:      # while a sitting is on: the jobs it still opens; else the jobs a new one would open
+        hj = sitting.human_jobs(app.store, app.applyable, bool(st.get("again")) and on, set(st.get("seen") or ()) if on else (),
+                                ai=ai_ids)
+    except Exception:
+        hj = {"open": [], "clicked": [], "asked": [], "opened": []}
+    if not st:
+        return view.Checks(ready=len(hj["open"]), clicked=len(hj["clicked"]), asked=len(hj["asked"]), opened=len(hj["opened"]))
+    cur, last = st.get("current"), st.get("last") or {}
+    job = app.store.get_job(int(cur)) if cur is not None else None
+    current = view.AskedJob(int(cur), str(job.get("company") or ""), str(job.get("title") or "")) if job else None
+    words = {"submitted": "sent", "unconfirmed": "sent, but the site showed no confirmation page: check your email",
+             "left": "not sent, back in Needs you", "skipped": "skipped, back in Needs you",
+             "other": "ended another way: see the job", "not_opened": "could not be opened",
+             "opened": "closed without a confirmation: on its card press Mark applied if you sent it, else Reopen"}
+    done = app.store.get_job(int(last["job_id"])) if last.get("job_id") is not None else None
+    said = ("%s: %s." % (done.get("company") or done.get("title") or "The last job", words.get(last.get("outcome"), "done"))
+            if done else "")
+    return view.Checks(ready=len(hj["open"]), clicked=0 if on else len(hj["clicked"]), asked=len(hj["asked"]),
+                       opened=len(hj["opened"]),
+                       on=current is not None, current=current, stopped=bool(st.get("stopped")),
+                       tally=tuple((str(k), int(v)) for k, v in (st.get("tally") or {}).items()), last=said)
+
+
+def _asked_groups(app: Any, answers: Any, req: Req, ai: Any = None) -> dict:
     """The NeedsVM fields of "Questions blocking N jobs": page `qpage` of the groups (ASKED_PER_PAGE, the one blocking most
-    jobs first) and the totals over every page. `ask=<key>` (links from other pages) opens the page holding that question."""
+    jobs first) and the totals over every page. `ask=<key>` (links from other pages) opens the page holding that question.
+    `ai`: the jobs the AI model is still answering; a question only they ask is left out."""
     groups = _shared.question_groups(app, answers or {})
+    if ai:
+        groups = [g for g in groups if not set(g.job_ids) <= ai]
     pages = max(1, -(-len(groups) // ASKED_PER_PAGE))
     try:
         page = min(max(1, int(req.q("qpage", "1"))), pages)
@@ -184,16 +226,19 @@ def needs_page(app: Any, req: Req) -> Resp:
         sets = engine.queue_sets(app.store)
     except Exception:
         sets = QueueSets()
+    answers = app._answers()
+    ai_ids = _ai_jobs(app, sets)
+    by_ai = set(ai_ids)
     cat_of = {int(r["job_id"]): view.needs_category(r.get("note"), r.get("apply_reason")) for r in sets.rows
-              if r["chip"] == "NEEDS_HUMAN"}
+              if r["chip"] == "NEEDS_HUMAN" and int(r["job_id"]) not in by_ai}
     counts = Counter(cat_of.values())
     category = req.q("category")
     category = category if counts.get(category) else ""
-    ids = [i for i in sets.needs_you_ids if not category or cat_of.get(i) == category]
+    waiting = [i for i in sets.needs_you_ids if i not in by_ai]
+    ids = [i for i in waiting if not category or cat_of.get(i) == category]
     pages = max(1, -(-len(ids) // PER_PAGE))
     page = min(_page_number(req), pages)
     jobs = [j for j in (app.store.get_job(i) for i in ids[(page - 1) * PER_PAGE:page * PER_PAGE]) if j]
-    answers = app._answers()
     items: List[view.NeedItem] = []
     rows: dict = {}
     paired, queued = bool(_shared.ext_status(app.store).get("paired")), _shared.ext_queued(app.store)
@@ -201,18 +246,21 @@ def needs_page(app: Any, req: Req) -> Resp:
         with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:
             for j, (qs, err) in zip(jobs, ex.map(lambda j: _questions(app, j, answers), jobs)):
                 items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued), rows))
-    asked = _asked_groups(app, answers, req)
+    asked = _asked_groups(app, answers, req, by_ai)
+    ai_jobs = tuple(view.AskedJob(i, str(j.get("company") or ""), str(j.get("title") or ""))
+                    for i, j in ((i, app.store.get_job(i)) for i in ai_ids[:AI_LISTED]) if j)
     q = _shared.queue_counts(app.store)
     code, line = _shared.queue_blocker(app.store)
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], lane_waiting=q["lane_queued"],
-                         lane_running=q["lane_running"], needs=q["needs"],
+                         lane_running=q["lane_running"], needs=max(0, q["needs"] - len(by_ai)),
                          next_job_id=q["next_job_id"], auto_cap=q["auto_cap"], needs_cap=q["needs_cap"], stalled=q["stalled"])
     vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
-                      all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=line, status_code=code,
+                      all_total=len(waiting), alerts=_alert_items(app), status_line=line, status_code=code,
                       next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
                       sites_summary=view.sites_summary(sites.site_levels(sessions=sessions_routes.states(app.store))),
-                      sessions=sessions_routes.pending_vm(app.store), **asked)
+                      sessions=sessions_routes.pending_vm(app.store), checks=_checks(app, by_ai), ai_jobs=ai_jobs,
+                      ai_total=len(ai_ids), **asked)
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 
@@ -229,6 +277,29 @@ def needs_next(app: Any, req: Req) -> Resp:
     else:
         app.flash("That application is already open or queued.", "info")
     return redirect("/needs-you")
+
+
+def checks_post(app: Any, req: Req, action: str) -> Resp:
+    """POST /needs-you/checks/<start|skip|stop> (start: apply_again; all: next): the Clear checks sitting (jobwatch.sitting)."""
+    back = safe_next(req.f("next", "/needs-you"))
+    if action == "start":
+        did = sitting.start(app.store, app.applyable, again=bool(req.f(_again.FIELD)))
+        st = sitting.state(app.store) or {}
+        job = app.store.get_job(int(st["current"])) if did == "started" and st.get("current") is not None else None
+        if job:
+            app.flash("Opening %s in jobwatch's window. Do the check there and press Submit on the site; the next job opens "
+                      "after that." % (job.get("title") or "the first job"), "ok")
+        elif did == "busy":
+            app.flash("Clear checks is already on.", "info")
+        else:
+            app.flash("No job is waiting for you in Clear checks right now.", "info")
+    elif action == "skip":
+        app.flash("Skipped: that form closes without being sent and the next job opens in a moment." if sitting.skip(app.store)
+                  else "No job is open in Clear checks.", "info")
+    else:
+        app.flash("Clear checks stopped: nothing more opens. A form that is open stays open until you finish or close it."
+                  if sitting.stop(app.store) else "Clear checks is not on.", "info")
+    return redirect(back)
 
 
 def _job_rule(label: str, answer: Any, kind: Any) -> dict:
@@ -300,6 +371,7 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
     lost = (" %d answer(s) could not be saved for later jobs." % unsaved) if unsaved else ""
     auto = _auto_mode() == "auto"
     again = bool(req.f(_again.FIELD))
+    opened = str(j.get("app_note") or "") == OPENED_NOTE
     if j.get("state") == "dismissed":
         app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
     elif not again and engine.submit_clicked(app.store, jid_n):
@@ -307,7 +379,9 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
         app.flash(_again.CLICKED_TEXT + ". The job stays in Needs you: tick %s to apply again." % _again.LABEL + dropped + lost,
                   "warn")
     elif req.f(view.SAVE_ONLY):
-        _save_only(app, j, plan, ephemeral, lost, auto)
+        _save_only(app, j, plan, ephemeral, lost, auto and not opened)
+    elif opened:                    # maybe sent unseen: never an automatic path, only the visible window again
+        _try_again(app, jid_n, ephemeral, lost)
     elif _ext_job(j) and _shared.ext_status(app.store).get("paired"):
         if not ext_queue.add(app.store, jid_n):
             app.flash("The extension cannot take this job. Open the posting and apply there.", "warn")
@@ -370,7 +444,7 @@ def _save_only(app: Any, job: dict, plan: Any, unkept: list, lost: str, auto: bo
 
 def _try_again(app: Any, jid: int, rules: list, lost: str) -> None:
     """The job in the visible assist lane: it fills the form and you click Submit."""
-    if engine.APPLY.submit(app.store, jid, auto_submit=False, extra_rules=rules, origin="ui"):
+    if engine.APPLY.submit(app.store, jid, auto_submit=False, extra_rules=rules, origin=PERSON):
         app.flash("Thanks. Trying the application again now; watch the status at the top." + lost, "warn" if lost else "ok")
     else:
         app.flash("That application is already running.", "info")
@@ -553,6 +627,7 @@ ROUTES = [
     ("POST", re.compile(r"/needs-you/learned/(\d+)/(approve|discard)"), needs_learned),
     ("GET", "/needs-you", needs_page),
     ("POST", "/needs-you/next", needs_next),
+    ("POST", re.compile(r"/needs-you/checks/(start|skip|stop)"), checks_post),
     ("POST", "/needs-you/questions", needs_questions),
     ("POST", re.compile(r"/needs-you/(\d+)"), needs_submit),
 ]

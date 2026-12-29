@@ -13,7 +13,7 @@ from typing import Any, List, Tuple
 
 from ... import engine
 from ...apply import answers as answers_mod
-from ...apply import pay, places, resume_infer, workauth
+from ...apply import pay, places, resolver, resume_infer, workauth
 from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS
 from .. import app as webapp
 from . import _shared
@@ -69,6 +69,8 @@ def clean_more(key: str, raw: str) -> Tuple[str, List[str]]:
         return (raw, []) if raw in [str(i) for i in range(1, 13)] else ("", [raw[:40]] if raw else [])
     if key in ("languages", "former_employers"):
         return ", ".join(x[:80] for x in split_list(raw)[:30]), []
+    if key in ("projects", "about_me", "why_looking"):
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", raw.replace("\r\n", "\n"))[:2000], []
     return raw[:120], []
 
 
@@ -175,10 +177,17 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
             for key, _l, _p in ANSWER_TEXT:
                 if "ans_" + key in req.form:
                     a[key] = req.f("ans_" + key).strip()[:300]
+            if "ans_notice_days" in req.form and a["notice_days"]:
+                days = resolver.notice_days(a["notice_days"])
+                if days is None:
+                    warn += (" Your notice period is kept as you typed it, but only forms with a text box can use it: "
+                             "write it as 60 days, 8 weeks or 2 months so choice lists are answered too.")
+                else:
+                    a["notice_days"] = "%g" % days
             if "ans_resume_path" in req.form:
                 a["resume_path"] = clean_path(req.f("ans_resume_path"))
                 if a["resume_path"] and not os.path.isfile(os.path.expanduser(a["resume_path"])):
-                    warn = " Your resume file was not found at that path, so applications cannot upload it yet."
+                    warn += " Your resume file was not found at that path, so applications cannot upload it yet."
             if "ans_cover_letter_path" in req.form:
                 a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
             dropped: List[str] = []

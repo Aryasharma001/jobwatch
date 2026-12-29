@@ -7,7 +7,8 @@ Pure functions: a NeedsVM in, Markup out. Hooks used: form[data-enhance] (answer
 from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>; its Save
 answers button adds save_only=1); the Next button is POST /needs-you/next. "Questions blocking N jobs" shows its questions a
 page at a time (qpage) and posts g, a_<key>, rem_<key>, skip_<key>, next to POST /needs-you/questions from a Save answers button
-under every question or the one at the end.
+under every question or the one at the end. Clear checks at the top posts to POST /needs-you/checks/start (apply_again, next),
+.../skip and .../stop.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ... import sites as site_table
 from ...apply.resolver import follow_up
+from ...applyqueue import OPENED_NOTE
 from ...ext import reasons as reason_codes
 from ...ext.questions import category
 from . import _again, _sessions, _status
@@ -174,6 +176,20 @@ class AskedGroup:
 
 
 @dataclass(frozen=True)
+class Checks:
+    """Clear checks (jobwatch.sitting): the jobs that wait only for the person at the form, opened one after another."""
+    ready: int = 0              # jobs a sitting opens now (its Submit not clicked yet)
+    clicked: int = 0            # waiting jobs whose Submit was already clicked once: opened only with Apply again anyway
+    asked: int = 0              # LinkedIn and signed-in-site jobs a question still holds: answered on their card first
+    opened: int = 0             # jobs opened for you that closed without a confirmation: Mark applied or Reopen on their card
+    on: bool = False            # a sitting is on (or its last open job is still open after Stop)
+    current: Optional[AskedJob] = None     # the job open in jobwatch's window now
+    stopped: bool = False       # Stop was pressed: nothing more opens
+    tally: Tuple[Tuple[str, int], ...] = ()     # (sitting outcome, jobs) of this sitting
+    last: str = ""              # what happened to the job that ended last, in words
+
+
+@dataclass(frozen=True)
 class NeedsVM:
     items: Tuple[NeedItem, ...] = ()        # the rows of this page only
     mode: str = "off"           # off | review | auto
@@ -199,6 +215,9 @@ class NeedsVM:
     asked_total: int = 0        # questions blocking jobs, over every questions page
     asked_jobs: int = 0         # jobs those questions block
     asked_flash: str = ""       # the flash of a save on the questions form: shown at the top of that section instead
+    checks: Optional[Checks] = None     # the Clear checks panel; None leaves it out
+    ai_jobs: Tuple[AskedJob, ...] = ()  # jobs the AI model is still answering (not listed as needing you), the first ones
+    ai_total: int = 0           # all of them
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -325,6 +344,10 @@ def _form(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
         body = [el("p", "This step needs you in the browser window. Press the button to reopen it, finish the step there, "
                         "then click Submit.", class_="need__text")]
         label = "Reopen and apply"
+    elif it.note == OPENED_NOTE:
+        body = [el("p", "jobwatch saw no confirmation, so it never opens this job again by itself. Press Reopen to open it in "
+                        "the window again.", class_="need__text")]
+        label = "Reopen"
     else:
         body = [el("p", "All questions are answered now.", class_="need__text")]
         label = "Send to the extension again" if it.resend else "Apply now"
@@ -342,11 +365,14 @@ def _item(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
     head = el("div", el("div", el("h3", el("a", it.title or "Untitled job", href="/job/%d" % it.job_id), class_="need__title"),
                         el("p", where, class_="need__meta") if where else None, class_="need__id"),
               tier_stamp(it.tier, it.score), class_="need__head")
+    opened = it.note == OPENED_NOTE
     assist = (post_form(ctx, "/job/%d/apply" % it.job_id, "Open the form", next_url=next_url)
-              if it.can_apply and cat not in ("captcha", "code") and not it.clicked else None)
+              if it.can_apply and cat not in ("captcha", "code") and not it.clicked and not opened else None)
+    applied = post_form(ctx, "/job/%d/applied" % it.job_id, "Mark applied", next_url=next_url) if opened else None
     review = (link_button(RESUME_HREF, "Review suggestions", "primary", "sm", icon_name="check")
               if asks_resume_ok(it.note, it.reason) else None)
-    tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, next_url),
+    tools = el("div", review, external_link(it.url, "Open posting"), assist, applied,
+               send_control(ctx, it.job_id, it.ext, next_url),
                reject_menu(ctx, it.job_id, it.title, it.company, next_url),
                class_="actions need__tools")
     return el("article", head, _why(it), _form(ctx, it, cat, next_url), tools, class_="need", id="need-%d" % it.job_id,
@@ -576,6 +602,89 @@ def status_card(vm: NeedsVM) -> Optional[Markup]:
     return _status.card(_status.RunStatus(vm.status_code, vm.status_line, vm.ext_health), "/needs-you", "needs-status")
 
 
+CHECKS_ID = "needs-checks"
+CHECKS_ACTION = "/needs-you/checks/"     # + start | skip | stop
+CHECKS_LEDE = ("Opens every job that waits for you, one after another, in jobwatch's window with every known answer filled: a "
+               "CAPTCHA, an emailed or SMS code, a box only you may tick, a question only you can answer. You do that step and "
+               "press Submit on the site; jobwatch records it and opens the next job. It never solves a check and never presses "
+               "anything for you.")
+CHECKS_HOW = ("Solve the check, fill anything left empty, tick a box only if you accept it, then press Submit on the site. Skip "
+              "closes this form without sending it and opens the next; if you already pressed Submit there, wait for jobwatch to "
+              "notice instead.")
+TALLY_TEXT = (("submitted", "sent"), ("unconfirmed", "sent without a confirmation page"), ("left", "still need you"),
+              ("opened", "closed without a confirmation"), ("skipped", "skipped"), ("other", "ended another way (see each job)"),
+              ("not_opened", "could not be opened"))
+
+
+def _tally(tally: Sequence[Tuple[str, int]]) -> str:
+    got = dict(tally)
+    return ", ".join("%d %s" % (got[k], words) for k, words in TALLY_TEXT if got.get(k))
+
+
+def _checks_start(ctx: Ctx, c: Checks, next_url: str) -> Markup:
+    label = "Clear checks (%d)" % c.ready if c.ready else "Clear checks"
+    again = (el("div", el("p", "%s already had a Submit click: they open only if you tick %s." %
+                          (_plural(c.clicked, "job"), _again.LABEL), class_="again__warn"),
+                check(_again.FIELD, _again.LABEL, id="checks-again"), class_="again__row") if c.clicked else None)
+    return el("form", csrf(ctx), hidden("next", next_url), again,
+              button(label, kind="primary", type_="submit", icon_name="chevron-right"),
+              method="post", action=CHECKS_ACTION + "start", class_="needs__checks-start")
+
+
+def checks_section(ctx: Ctx, c: Optional[Checks], next_url: str = "/needs-you") -> Optional[Markup]:
+    """The Clear checks panel: Start (POST /needs-you/checks/start, apply_again, next) while no sitting is on; the open job,
+    how many are left, Skip and Stop (POST .../skip, .../stop) while one is."""
+    if c is None:
+        return None
+    done = _tally(c.tally)
+    last = el("p", c.last, class_="note") if c.last else None
+    if c.on and c.current is not None:
+        job = el("a", c.current.title or "Untitled job", href="/job/%d" % c.current.job_id)
+        where = tpl("Open now in jobwatch's window: {job}{at}.", job=job,
+                    at=" at " + c.current.company if c.current.company else "")
+        if c.stopped:
+            text = el("p", "Stopped: nothing more opens. ", where, " It stays open until you finish it or close it.",
+                      class_="need__text")
+            return section("Clear checks", text, last, id=CHECKS_ID)
+        left = el("p", "%s after this one." % ("1 job" if c.ready == 1 else "%d jobs" % c.ready) if c.ready else
+                  "This is the last one.", class_="need__meta")
+        tools = el("div", post_form(ctx, CHECKS_ACTION + "skip", "Skip", next_url, kind="secondary", size="md"),
+                   post_form(ctx, CHECKS_ACTION + "stop", "Stop", next_url, kind="ghost", size="md"), class_="actions")
+        return section("Clear checks", el("p", where, class_="need__text"), left, el("p", CHECKS_HOW, class_="note"), tools,
+                       last, el("p", "So far: %s." % done, class_="note") if done else None, id=CHECKS_ID)
+    asked = (el("p", "%s on LinkedIn or a signed-in site %s for an answer only you can give: answer %s below first, its "
+                     "own window stops at such a question." % ("1 job" if c.asked == 1 else "%d jobs" % c.asked,
+                                                               "waits" if c.asked == 1 else "wait",
+                                                               "it" if c.asked == 1 else "them"),
+                class_="note") if c.asked else None)
+    summary = el("p", "Last Clear checks: %s." % done, class_="need__text") if done else None
+    opened = (el("p", "%s opened for you and closed without a confirmation: on %s card press Mark applied if you sent it, "
+                      "otherwise Reopen. Clear checks never opens %s again by itself." %
+                 ("1 job was" if c.opened == 1 else "%d jobs were" % c.opened, "its" if c.opened == 1 else "each",
+                  "it" if c.opened == 1 else "them"), class_="note") if c.opened else None)
+    if not c.ready and not c.clicked:
+        body = el("p", "No job is waiting for you in Clear checks right now.", class_="note")
+        return section("Clear checks", summary, body, asked, opened, id=CHECKS_ID, lede=CHECKS_LEDE)
+    return section("Clear checks", summary, _checks_start(ctx, c, next_url), asked, opened, id=CHECKS_ID, lede=CHECKS_LEDE)
+
+
+def ai_line(vm: NeedsVM) -> Optional[Markup]:
+    """The jobs the AI model is still answering, one collapsed line: they do not need you."""
+    if not vm.ai_total:
+        return None
+    head = ("1 job is being answered by your AI model" if vm.ai_total == 1 else
+            "%d jobs are being answered by your AI model" % vm.ai_total)
+    items = [el("li", el("a", j.title or "Untitled job", href="/job/%d" % j.job_id),
+                el("span", j.company, class_="need__meta") if j.company else None) for j in vm.ai_jobs]
+    more = vm.ai_total - len(vm.ai_jobs)
+    return el("details", el("summary", head, class_="needs__ai-summary"),
+              el("p", "They wait only for questions your AI model may still answer from your profile and resume, so they are "
+                      "not listed as needing you. Once answered they go out by themselves; a question it cannot answer brings "
+                      "the job back here.", class_="note"),
+              el("ul", items, class_="needs__ai-list"), el("p", "and %d more" % more, class_="note") if more > 0 else None,
+              class_="needs__ai")
+
+
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
     moved = bool(vm.asked and vm.asked_flash and ctx.flash == vm.asked_flash)
@@ -584,9 +693,10 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     ctx = replace(ctx, flash="", flash_undo=None) if moved else ctx
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
+    checks = checks_section(ctx, vm.checks, vm.next_url)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url),
-                     sites_line(vm), queues(ctx, vm.queues),
+        body = join([page_head("Needs you", eyebrow="Queue"), checks, status_card(vm),
+                     _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm), queues(ctx, vm.queues), ai_line(vm),
                      asked, learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does.", link_button("/jobs", "Browse jobs")), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
@@ -594,9 +704,9 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     groups = _groups(vm.items)
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
-    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
+    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))), checks,
                            status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm),
-                           queues(ctx, vm.queues),
+                           queues(ctx, vm.queues), ai_line(vm),
                            asked, learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:

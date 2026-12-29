@@ -43,7 +43,7 @@
 
   .needs-strip__note { flex-basis: 100%; color: var(--ink-2); overflow-wrap: anywhere; }
 
-  .needs-strip__go { align-self: center; }
+  .needs-strip__go { display: flex; flex-wrap: wrap; align-items: center; align-self: center; gap: var(--s-2); }
 
   .briefing + .stats, .needs-strip + .stats { margin-block-start: var(--s-6); }
 

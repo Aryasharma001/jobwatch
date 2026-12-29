@@ -80,8 +80,11 @@ def setup_cli() -> None:
 
 
 def _open_store():
+    from .apply.answers import note_store
     from .db import Store
-    return Store()
+    store = Store()
+    note_store(store)
+    return store
 
 
 def _apply_saved_settings(store, insecure_flag: bool) -> None:

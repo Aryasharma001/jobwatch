@@ -19,7 +19,7 @@ from ..ui.html import Markup, el, join
 from ..ui.shell import document
 from . import _once
 from ._profile_fields import (FAMILY_LABELS, AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields, applying_fields,
-                              domain_mode_form, domain_tools, looking_fields, no_rules)
+                              domain_mode_form, domain_tools, facts_fields, looking_fields, no_rules)
 
 TITLE = "Profile & answers"
 MAX_RULES = 50
@@ -169,11 +169,13 @@ def _rules(ctx: Ctx, vm: ProfileVM) -> Markup:
 def _background(ctx: Ctx, d: DomainsForm) -> Markup:
     return section("Your background", domain_tools(ctx, d), domain_mode_form(ctx, d), id="background",
                    lede="jobwatch guesses your industries from where you have worked, your title and the jobs you save or apply "
-                        "to. It is only used to rank matches; it stays on this computer.")
+                        "to. It ranks matches and stays on this computer, except as background for the optional AI answers "
+                        "(sent only to the AI provider you chose).")
 
 
 def render(ctx: Ctx, vm: ProfileVM) -> Markup:
-    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("answers", "Answers")]
+    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("facts", "Facts about me"),
+             ("answers", "Answers")]
     if vm.once is not None:
         index.append((_once.ANCHOR, "Skill years and pay"))
     index.append(("resume-variants", "Resume variants"))
@@ -182,10 +184,12 @@ def render(ctx: Ctx, vm: ProfileVM) -> Markup:
     index.append(("rules", "Remembered answers"))
     head = page_head(TITLE, eyebrow="Your profile",
                      lede="What jobwatch looks for, how it applies, and the answers it puts into application forms. "
-                          "Everything here stays on this computer.")
+                          "Everything here stays on this computer, except what application forms ask for and, with the "
+                          "optional AI answers, your facts and resume text without contact details, sent only to the AI "
+                          "provider you chose.")
     form = el("form", csrf(ctx),
               about_fields(vm.form, id="about"), looking_fields(vm.form, id="looking"), applying_fields(vm.form, id="applying"),
-              answers_fields(vm.answers, id="answers"),
+              facts_fields(vm.answers, id="facts"), answers_fields(vm.answers, id="answers", facts_apart=True),
               form_actions(button("Save", "primary", type_="submit"),
                            el("span", "Changes to what you look for re-rank every stored job.", class_="note")),
               method="post", action="/profile", class_="form profile-form")

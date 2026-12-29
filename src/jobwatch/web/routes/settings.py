@@ -1,5 +1,5 @@
 """Settings: GET/POST /settings, GET /diagnostics (text to copy), POST /settings/followup (the daily summary),
-POST /settings/pacing, POST /settings/discovery, POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing,
+POST /settings/pacing, POST /settings/discovery, POST /settings/resume/accept|auto, POST /settings/extension/pair|revoke|routing,
 POST /settings/linkedin, POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
 
 The extension pairing code is shown on the next settings page only (it is single use and lives 10 minutes); the bearer token
@@ -13,8 +13,8 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ... import (applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, paths, sessionlane, sessions,
-                sites)
+from ... import (applyqueue, awake, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, paths, sessionlane,
+                sessions, sites)
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
@@ -80,6 +80,8 @@ def settings_get(app: Any, req: Req) -> Resp:
     except Exception:
         data_dir = ""
     pacing = app.pacing()
+    if isinstance(pacing, dict):
+        pacing = dict(pacing, **dict(zip((awake.FROM_KEY, awake.TO_KEY), awake.hours(app.store))))
     vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, pacing, data_dir,
                                    extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE)),
                                    discovery=_shared.discovery_vm(app.store), resume=_shared.resume_vm(app.store),
@@ -140,6 +142,12 @@ def save_pacing(app: Any, req: Req) -> Resp:
         vals["rehearsal"] = 1 if req.f("rehearsal") else 0
     if req.f("trust_seen_vendors_form"):
         vals["trust_seen_vendors"] = 1 if req.f("trust_seen_vendors") else 0
+    if req.f(awake.FROM_KEY) and req.f(awake.TO_KEY):
+        try:
+            awake.save(app.store, req.f(awake.FROM_KEY), req.f(awake.TO_KEY))
+        except ValueError as e:
+            app.flash("Not saved: %s" % e, "warn")
+            return redirect("/settings#pacing")
     try:
         saved = fn(app.store, engine.load_profile(), **vals)
     except ValueError as e:
@@ -225,6 +233,25 @@ def accept_resume(app: Any, req: Req) -> Resp:
         return back
     app.flash(str(msg or "")[:300] or "Saved. jobwatch uses these answers from the next application.", "ok")
     return back
+
+
+def save_resume_auto(app: Any, req: Req) -> Resp:
+    """resume_auto: "1" when "Use answers from my resume without asking me" is ticked; saved under the answers-file lock."""
+    from ...apply import answers as answers_mod
+    api = engine.apply_api()
+    on = req.f("resume_auto") == "1"
+    try:
+        with answers_mod.LOCK:
+            a = api.load_answers() or {}
+            a["resume_auto"] = on
+            api.save_answers(a)
+    except Exception as e:
+        app.flash("Could not save that setting (%s)." % type(e).__name__, "warn")
+        return redirect(_resume.HREF)
+    app.plan_cache.clear()
+    app.flash("Answers from your resume now fill required questions by themselves." if on else
+              "Answers from your resume now wait for your OK.", "ok")
+    return redirect(_resume.HREF)
 
 
 def pair_extension(app: Any, req: Req) -> Resp:
@@ -333,6 +360,7 @@ ROUTES = [
     ("POST", "/settings/pacing", save_pacing),
     ("POST", "/settings/discovery", save_discovery),
     ("POST", "/settings/resume/accept", accept_resume),
+    ("POST", "/settings/resume/auto", save_resume_auto),
     ("POST", "/settings/extension/pair", pair_extension),
     ("POST", "/settings/extension/revoke", revoke_extension),
     ("POST", "/settings/extension/routing", set_ext_routing),

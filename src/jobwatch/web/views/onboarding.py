@@ -37,7 +37,8 @@ def render(ctx: Ctx, vm: OnboardingVM) -> Markup:
              button("Back", icon_name=None, data_wizard_back=True, hidden=True),
              button("Next", "primary", data_wizard_next=True, hidden=True),
              button("Save and start the first sweep", "primary", type_="submit", data_wizard_finish=True),
-             el("p", "Everything stays on this computer.", class_="note"),
+             el("p", "Everything stays on this computer, unless you later add a key for the optional AI answers.",
+                class_="note"),
              class_="wizard__nav form-actions")
     form = el("form", csrf(ctx),
               _step(STEPS[0][0], about_fields(vm.form)),

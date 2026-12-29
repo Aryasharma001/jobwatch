@@ -33,7 +33,14 @@ CONSENT = "consent or declaration"
 
 
 def category(note: object, reason: object = "") -> str:
-    """Needs you's group key for a waiting job, from its note and stored preflight reason: captcha, code, essay, question, other."""
+    """Needs you's group key for a waiting job, from its note and stored preflight reason: captcha, code, essay, question, other.
+    A job opened for the person that closed without a confirmation (applyqueue.OPENED_NOTE) is "other": no answer sends it."""
+    try:
+        from ..applyqueue import OPENED_NOTE
+    except Exception:
+        OPENED_NOTE = None
+    if OPENED_NOTE is not None and str(note or "") == OPENED_NOTE:
+        return "other"
     t = ("%s %s" % (note or "", reason or "")).lower()
     asks = "missing:" in t and bool(re.search(r"\d+ required question\(s\) need you", t))
     if ("captcha" in t and not asks) or ("human" in t and "verify" in t):
@@ -118,28 +125,42 @@ _SEEN: Dict[tuple, bool] = {}
 _SEEN_MAX = 50000       # MAX_JOBS jobs with up to MAX_PER_JOB questions each fit in one pass
 
 
+def _stable(rules: Any) -> List[Any]:
+    """Rules as they answer questions: an AI answer's marker (answers.AI) counts only by its profile fingerprint, never by
+    when, by which model or with which quote it was made."""
+    ai = answers_mod.AI
+    return [dict(r, **{ai: {"profile_fp": r[ai].get("profile_fp")}}) if isinstance(r, dict) and isinstance(r.get(ai), dict)
+            else r for r in rules or []]
+
+
 def fingerprint(answers: Dict[str, Any]) -> str:
-    """The answers bank's state without the answers saved for single jobs (job_fingerprint adds one job's)."""
-    bank = {k: v for k, v in answers.items() if k != answers_mod.JOB_ANSWERS} if isinstance(answers, dict) else {}
+    """The answers bank's state without the answers saved for single jobs (job_fingerprint adds one job's), as it answers
+    questions: AI answers made for another profile left out (answers.without_stale_ai) and the others counted by _stable."""
+    bank: Dict[str, Any] = {}
+    if isinstance(answers, dict):
+        bank = {k: v for k, v in answers_mod.without_stale_ai(answers).items() if k != answers_mod.JOB_ANSWERS}
+        if isinstance(bank.get("rules"), list):
+            bank["rules"] = _stable(bank["rules"])
     return hashlib.sha1(json.dumps(bank, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def job_fingerprint(answers: Dict[str, Any], job: Dict[str, Any], fp: str = "") -> str:
-    """fingerprint(answers) (`fp` when given) plus the rules saved for this job alone, so saving one job's answers changes
-    only that job's state."""
+    """fingerprint(answers) (`fp` when given) plus the rules saved for this job alone (as fingerprint counts them), so saving
+    one job's answers changes only that job's state."""
     fp = fp or fingerprint(answers)
-    own = answers_mod.job_rules(answers, job)
+    own = _stable(answers_mod.fresh_ai(answers_mod.job_rules(answers, job), answers))
     return fp + "+" + hashlib.sha1(json.dumps(own, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16] if own else fp
 
 
 def answerable(q: Dict[str, Any], answers: Dict[str, Any], company: str, fp: str = "") -> bool:
-    """The resolver answers this question now. Remembered per answers bank (`fp`, fingerprint), so a page that lists the same
-    jobs again does not resolve every question again."""
+    """The resolver answers this question now; an AI answer made for another profile never counts (answers.without_stale_ai).
+    Remembered per answers bank (`fp`, fingerprint), so a page that lists the same jobs again does not resolve every question
+    again."""
     key = (fp or fingerprint(answers), q["label"], q.get("kind") or "", tuple(q.get("options") or ()), company)
     ok = _SEEN.get(key)
     if ok is None:                  # read once into a local: another thread may clear the memo meanwhile
         try:
-            ok = resolver.resolve(question(q), answers or {}, company) is not None
+            ok = resolver.resolve(question(q), answers_mod.without_stale_ai(answers or {}), company) is not None
         except Exception:
             ok = False
         if len(_SEEN) >= _SEEN_MAX:

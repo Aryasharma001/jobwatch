@@ -186,7 +186,11 @@ def resume_vm(store: Any) -> _resume.ResumeVM:
                                         preview=str(it.get("value_preview") or "")[:120], confidence=_float(it.get("confidence")),
                                         evidence=str(it.get("evidence") or "")[:80],
                                         needs_confirmation=bool(it.get("needs_confirmation", True))))
-    return _resume.ResumeVM(available=True, has_resume=bool(st.get("has_resume")), items=tuple(items))
+    try:
+        auto = (engine.apply_api().load_answers() or {}).get("resume_auto") is True
+    except Exception:
+        auto = False
+    return _resume.ResumeVM(available=True, has_resume=bool(st.get("has_resume")), items=tuple(items), auto=auto)
 
 
 # --------------------------------------------------------------------------------------------- description checks

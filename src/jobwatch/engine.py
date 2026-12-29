@@ -778,10 +778,19 @@ def _room(store, profile: Profile, planned: int = 0) -> int:
 
 
 def _needs_count(store) -> int:
+    """Jobs in Needs you that need a person: the ones the AI model is still answering (ai.answer.pending_ids) are left out,
+    as every page and the nav badge leave them out."""
     try:
-        return len(queue_sets(store).needs_you_ids)
+        ids = queue_sets(store).needs_you_ids
     except Exception:
         return 0
+    try:
+        from .ai import answer as _ai
+        fn = getattr(_ai, "pending_ids", None)
+        pending = set(fn(store)) if callable(fn) else set()
+    except Exception:
+        pending = set()
+    return len(set(ids) - pending)
 
 
 AUTO_TIERS = {"strong": ("strong",), "stretch": ("strong", "stretch"), "all": ("strong", "stretch", "other")}
@@ -1189,8 +1198,9 @@ def apply_tick(store) -> None:
     retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass already
     running makes the second step a no-op. Also writes PROFILE_UNREADABLE_TEXT to the event log once when the profile file
     cannot be read, keeps OS alerts quiet inside the applying hours (update_quiet), raises the signed-in sites' notifications
-    (session_alerts), starts the signed-in sites' due searches (session_searches), watches for a stalled Auto mode
-    (_watch_stall), and reads the learned confirmations again (learned_refresh). Never raises."""
+    (session_alerts), starts the signed-in sites' due searches (session_searches) and, in Auto mode, the AI answers pass
+    (ai_answer_tick), watches for a stalled Auto mode (_watch_stall), and reads the learned confirmations again
+    (learned_refresh). Never raises."""
     try:
         APPLY.heal()
         learned_refresh(store)
@@ -1203,6 +1213,7 @@ def apply_tick(store) -> None:
         session_alerts(store)
         if auto_mode(profile) == "auto":
             session_searches(store)
+            ai_answer_tick(store)
         if auto_mode(profile) == "off" or daily_cap_reached(store):
             _stall["since"] = None
             return
@@ -1211,6 +1222,16 @@ def apply_tick(store) -> None:
         unpark_answered(store)
         kick_auto_apply(store, profile, reason="periodic check", wait=0)
         _watch_stall(store, profile)
+    except Exception:
+        pass
+
+
+def ai_answer_tick(store) -> None:
+    """Auto mode, each minute tick: the owner's AI model answers the questions jobs wait on in Needs you, in a background
+    thread when a pass is due (ai.answer.tick). Never raises."""
+    try:
+        from .ai import answer as _ai_answer
+        _ai_answer.tick(store)
     except Exception:
         pass
 
@@ -2457,6 +2478,18 @@ def submit_clicked(store, job_id: int) -> bool:
     return maybe_sent(store, job_id)
 
 
+def opened_unconfirmed(store, job_id: int) -> bool:
+    """The job's latest run opened it for the person and closed without a confirmation (applyqueue.OPENED_NOTE): they may
+    have pressed Submit there, so, like a Submit click, nothing sends it again by itself (requeue_answered keeps it unless you
+    choose to apply again, unpark_answered and the AI answers pass leave it); only its card's Reopen or Mark applied moves it.
+    True when it cannot be told."""
+    try:
+        from .applyqueue import OPENED_NOTE
+        return str((store.get_job(int(job_id)) or {}).get("app_note") or "") == OPENED_NOTE
+    except Exception:
+        return True
+
+
 PLAYWRIGHT_MISSING = "Playwright is not installed"
 
 
@@ -2559,7 +2592,8 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
     extension, which uses only saved answers, would take it). A job on a board auto mode does not apply on, a job that breaks
     your location, level or role filters, and (without a browser, or in Review mode) one auto mode would not pick, goes out as
     the per-job form sends it (the extension, marked fill only in ext.queue so its plan never allows Submit, else the assist
-    lane; never submitted unattended), and with no room stays in Needs you ("kept"). A job whose title holds a word the profile
+    lane; never submitted unattended), and with no room stays in Needs you ("kept"). A job opened for you that closed without a
+    confirmation (opened_unconfirmed) is kept like a clicked one. A job whose title holds a word the profile
     now excludes, or whose company you are not interested in any more, is not sent in any of these ways: it ends SKIPPED with
     the reason ("skipped"; guards.answered_block). A job whose Submit was already clicked once (submit_clicked) stays ("kept")
     unless its id is in `apply_again` (you chose to apply again). -> {"queued", "waiting", "kept", "skipped"}: job id lists.
@@ -2587,7 +2621,8 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                 if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
                         or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
                         or seen.get(_identity(row), set()) - {int(jid)} - unsent \
-                        or (int(jid) not in again_ok and submit_clicked(store, int(jid))):
+                        or (int(jid) not in again_ok
+                            and (submit_clicked(store, int(jid)) or opened_unconfirmed(store, int(jid)))):
                     out["kept"].append(jid)
                     continue
                 if _skip_if_blocked(store, row, profile):
@@ -2683,7 +2718,7 @@ def unpark_answered(store) -> List[int]:
         for job in _asked.waiting_jobs(store, queue_sets(store)):
             jid = int(job["id"])
             jfp = _asked.job_fingerprint(answers, job, fp)
-            if (jid in held or seen.get(str(jid)) == jfp or not _asked.asked(store, job)
+            if (jid in held or seen.get(str(jid)) == jfp or opened_unconfirmed(store, jid) or not _asked.asked(store, job)
                     or _asked.open_questions(store, job, answers, None, fp)):
                 continue
             if too_old(job, profile, clock()):                      # the LinkedIn lane would skip it at submit time

@@ -146,7 +146,7 @@ class SingleJobFormAppliesLikeTheGroupedOne(QuestionQueueBase):
         status, _h, _b = self.post("/needs-you/%d" % jid, {"n": "1", "label_0": "Are you willing to work night shifts?",
                                                           "kind_0": "select", "q_0": "Yes"})
         self.assertEqual(status, 303)
-        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, "ui")])
+        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, applyqueue.PERSON)])
 
     def test_review_mode_keeps_the_visible_window(self):
         p = engine.load_profile()
@@ -155,7 +155,7 @@ class SingleJobFormAppliesLikeTheGroupedOne(QuestionQueueBase):
         jid = self.park(1, "Acme Corp", [("Are you willing to work night shifts?", "select", ["Yes", "No"])], ext=False)
         self.post("/needs-you/%d" % jid, {"n": "1", "label_0": "Are you willing to work night shifts?", "kind_0": "select",
                                          "q_0": "Yes"})
-        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, "ui")])
+        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, applyqueue.PERSON)])
 
 
 class StartsByItself(QueueBase):
@@ -435,7 +435,7 @@ class AnswersOnTheSingleJobFormMustBeComplete(QuestionQueueBase):
         status, _h, _b = self.post("/needs-you/%d" % jid, {"n": "2", "label_0": NIGHT[0], "kind_0": "select", "q_0": "Yes",
                                                           "label_1": TRAVEL[0], "kind_1": "select"})
         self.assertEqual(status, 303)
-        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, "ui")])
+        self.assertEqual([(i, kw["auto_submit"], kw["origin"]) for i, kw in self.sent], [(jid, False, applyqueue.PERSON)])
 
 
 class AnsweredLinkedInJobs(LaneBase):

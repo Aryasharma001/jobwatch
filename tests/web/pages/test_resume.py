@@ -56,8 +56,9 @@ class ResumeView(unittest.TestCase):
         self.assertNotIn("<form", none)
         empty = self.render(_resume.ResumeVM(available=True, has_resume=True))
         self.assertIn("Nothing to confirm.", empty)
-        self.assertIn("used automatically for required questions", empty)
-        self.assertNotIn("<form", empty)
+        self.assertIn("need your OK first", empty)
+        self.assertNotIn('action="/settings/resume/accept"', empty)
+        self.assertIn('action="/settings/resume/auto"', empty)
         for html in (none, empty):
             assert_clean_fragment(html)
 

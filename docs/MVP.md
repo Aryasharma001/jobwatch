@@ -401,6 +401,38 @@ a time without waiting for all of them, and asked for a command to start over wi
 * Status at the end of the round (2026-12-29): the full suites pass on both interpreters (4,494 tests each) and the Node tests
   376 of 376. Windows timings and real signed-in pages were not measured here.
 
+### Iteration 12 (2026-12-29 to 30): AI answers with the owner's own key, Clear checks, Facts about me, Greenhouse's code step
+
+The owner asked for answers to Needs you questions from 1-2 free-tier AI keys, for Needs you to hold only human steps, and for
+jobs to open with every answer filled so only the check and Submit are left; later, for Greenhouse's emailed verification code.
+
+* Free-tier providers were checked on their official pages on 2026-12-29 (docs/AI_ANSWERS.md): Groq (recommended: no card, no
+  training on prompts), Cloudflare Workers AI, OpenRouter's free models, a model on the owner's computer, or any
+  OpenAI-compatible key. Not offered: Gemini's free tier (its terms say not to send personal information), Cohere and NVIDIA
+  trials (personal use or data forbidden); Cerebras, Mistral, Hugging Face, GitHub Models and SambaNova have no usable free tier
+  now. Settings, AI answers takes up to two keys (Test, Remove, daily caps, fallback on limits); keys stay in ai.json in the data
+  folder, masked on pages and kept out of logs and diagnostics. CAPTCHA or code solving was asked for and declined.
+* Seven independent reviews broke each design for unattended model answers (sensitive questions or resume lines reaching a model,
+  false No, invented essays, resume misreadings). The design that held: unattended answers come only from what the owner stated
+  (Years with each skill, saved answers, owner-written About me / Why I am looking / Projects on whole plain wordings, a fixed
+  "tell us about yourself" sentence); jobwatch never answers No by itself; a model with the owner's key only maps unusual
+  "X, how long" wordings and is sent nothing about the person. The resolver's automatic resume answers are now off unless the
+  owner ticks "Use answers from my resume without asking me", and the total-years answer fills only plain total-experience
+  questions (it used to answer "how many years have you lived in the US?" with the years of experience).
+* Needs you: jobs the AI is answering are counted out everywhere; Clear checks opens human-step jobs one after another, every
+  known answer filled (also with questions left for the person); a job opened for the person and closed without a confirmation is
+  never sent again by itself. Facts about me gathers the sensitive answers given once (minimum pay and notice in weeks or months
+  were added).
+* Greenhouse (its docs and its own page code, read without submitting): a low reCAPTCHA score at Submit sends nothing, emails an
+  8-character code and shows #email-verification. jobwatch records such jobs as not sent (no daily-cap place, not in Applied
+  today); in Clear checks it presses the first Submit on a complete form and the person types the code; during the owner's waking
+  hours (Settings, "When you are awake") a background run opens one visible window with an alert. The extension now stops at it.
+* Review 8 found no P0 and no P1. Open P2s for the next round: Greenhouse's Snowplow analytics POSTs count as the person's send
+  (a held code window, a Skip or a close then ends UNCONFIRMED: safe, but the job leaves Clear checks); Clear checks' own Submit
+  press also runs in Review mode; gh_wait does not pass start_text_hit; with resume_auto on the resume can still answer No.
+* Status at the end of the round (2026-12-30): the full suites pass on both interpreters (4,768 tests each) and the Node tests
+  377 of 377. No real provider call and no live Greenhouse application were made.
+
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by

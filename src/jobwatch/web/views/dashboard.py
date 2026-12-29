@@ -118,6 +118,8 @@ class DashboardVM:
     unseen_strong: int = 0            # strong fits still in state "new": "since you last looked"
     needs_you: int = 0
     needs: Tuple[NeedItem, ...] = ()
+    checks: int = 0                   # jobs Clear checks would open now (jobwatch.sitting.human_jobs)
+    checks_on: bool = False           # a Clear checks sitting has a job open
     new_strong_today: int = 0
     submitted_week: int = 0           # counts.night_counts of the last 7 days: submitted (confirmed plus marked by you)
     confirmed_week: int = 0           # ... of them sent and confirmed by the site
@@ -186,7 +188,17 @@ def _setup(text: str) -> Markup:
               class_="dash-setup", role="status")
 
 
-def _needs(vm: DashboardVM) -> Markup:
+def _checks(ctx: Ctx, vm: DashboardVM) -> Optional[Markup]:
+    """Clear checks from the Needs you card: start it (POST /needs-you/checks/start), or follow the one that is on."""
+    if vm.checks_on:
+        return link_button("/needs-you#needs-checks", "Clear checks is on", size="sm", icon_name="chevron-right")
+    if vm.checks:
+        return post_form(ctx, "/needs-you/checks/start", "Clear checks (%d)" % vm.checks, "/needs-you#needs-checks",
+                         kind="primary", size="sm", icon_name="chevron-right")
+    return None
+
+
+def _needs(ctx: Ctx, vm: DashboardVM) -> Markup:
     if not vm.needs_you:
         return Markup("")
     items = [el("li", el("a", n.title or "Untitled job", href="/needs-you", class_="needs-strip__title"),
@@ -198,8 +210,9 @@ def _needs(vm: DashboardVM) -> Markup:
               el("h2", el("span", str(vm.needs_you), class_="needs-strip__count"), " ",
                  _plural(vm.needs_you, "job needs you", "jobs need you"), class_="needs-strip__title-row", id="needs-strip-title"),
               el("ul", items, class_="needs-strip__list") if items else None,
-              el("p", link_button("/needs-you", "Open Needs you" if more <= 0 else "Open Needs you (%d more)" % more, size="sm",
-                                  icon_name="chevron-right"), class_="needs-strip__go"),
+              el("div", _checks(ctx, vm),
+                 link_button("/needs-you", "Open Needs you" if more <= 0 else "Open Needs you (%d more)" % more, size="sm",
+                             icon_name="chevron-right"), class_="needs-strip__go"),
               class_="needs-strip", aria_labelledby="needs-strip-title")
 
 
@@ -386,5 +399,5 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
                 class_="dash-night")
              if vm.night or vm.tonight else None)
     body = join([head, _setup(vm.setup), net, status_card(vm), _sessions.card(ctx, vm.sessions, "/"), _practice(vm.practice),
-                 _briefing(vm), night, _needs(vm), _stats(vm), grid, foot])
+                 _briefing(vm), night, _needs(ctx, vm), _stats(vm), grid, foot])
     return document(ctx, "Dashboard", body, active="/", heading=False)

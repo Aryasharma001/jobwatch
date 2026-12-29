@@ -113,7 +113,7 @@ class OnboardingTests(Fakes, WebBase):
         body = self.get("/onboarding")[2]
         self.assertIn('name="past_employers"', body)
         self.assertIn("Where have you worked?", body)
-        self.assertIn("stays on this computer", body)
+        self.assertIn("It stays on this computer, except as background for the optional AI answers", body)
         self.assertNotIn('name="domains"', body)    # no domain picker at this stage
 
     def test_onboarding_saves_employers_starts_sweep_and_goes_to_start(self):

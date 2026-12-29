@@ -47,15 +47,35 @@ The first rung that gives an answer wins. A conflict anywhere gives no answer.
 1. **Declared facts.** Demographic questions only ever get the "decline" option. Work authorisation and sponsorship come only
    from the person's declared status and lists (`apply/workauth.py`); pay only from their own numbers in a currency they gave
    (`apply/pay.py`). Consent boxes are ticked only when the person allowed it and the whole label is an understood wording, and
-   never marketing, legal or substantive consents (section 4, "Consent boxes").
+   never marketing, legal or substantive consents (section 4, "Consent boxes"). These are Profile, **Facts about me**. "The
+   lowest salary you would accept", "minimum expected / acceptable CTC" and "salary floor" (resolver key `min_pay`) get the
+   person's `min_pay` line in the question's currency (or their country's), never for a yes/no wording ("Is a minimum of 10 LPA
+   acceptable?") or a part of the pay (base, bonus, equity), and a bare "Minimum salary" is left for them. The notice period is
+   kept in days (`resolver.notice_days` reads "60", "8 weeks", "2 months", "immediate"); a box asking in weeks or months gets the
+   whole number (a month is 30 days, a week 7) and nothing when it does not divide, and a choice list gets the option for the
+   days even when the person typed "2 months".
 2. **Exact remembered answer**: a saved rule whose pattern matches the question.
 3. **Profile rules**: name, email, phone, links, location, education, notice period, languages and the rest of the answers,
    and the years per skill the person declared (`skill_years`, section 4, "Years with a skill").
 4. **Similar remembered answer**, for allowlisted plain questions only (section 7): the same question in other words. Never for
    any question off the allowlist, and never for demographics, legal, criminal, work authorisation, sponsorship, pay, consent,
    declarations, identity numbers or questions naming the employer even when their wording touches an allowlisted concept.
-5. **Resume inference** for a required question the profile does not answer.
-6. Otherwise the question is **parked** for the person (Needs you) with the reason.
+5. **Resume inference** for a required question the profile does not answer, only when the owner turned on "Use answers
+   from my resume without asking me" (Settings, Resume suggestions; answers key `resume_auto`, off by default). Off, the
+   resume answers nothing by itself: every answer read there is a suggestion to confirm (`resume_infer.pending_suggestions`
+   lists them all, confident ones included) and the question waits with its "confirm resume suggestion" reason; on, the
+   high-confidence ones fill as before (a resume can be misread, a skill someone only wants to learn, for example).
+6. Otherwise the question is **parked** for the person (Needs you) with the reason. With AI answers on, a technology question
+   or "tell us about yourself" is answered first (section "Answers from your AI model"); a kept answer is a saved rule from
+   then on, so it enters this ladder at rungs 2 and 4, and every use of it is checked again.
+   The owner's own About me, Why I am looking and Projects texts (profile keys `about_me`, `why_looking`, `projects`) answer
+   only whole plain wordings, as written (`resolver._own_text`, rung 3): "tell us about yourself", "describe yourself",
+   "introduce yourself", "about you"; "why are you interested in this role", "why do you want to work here / at <asking
+   company>", "why this company", "why <asking company>"; "describe a (side / recent / ...) project", "... you led". A
+   length limit in the wording ("in 3 words", "max 200 characters") the text does not fit, a text naming another company
+   (the owner's other employers, a company of the job store, a name before Corp / Inc / Ltd / LLC / Labs / Technologies /
+   Industries in any case; a "max N lines" limit counts about 100 characters a line), a sensitive wording
+   (`ai.answer.sensitive`) or a text over 2000 characters: the question waits.
 
 ### Which resume is sent
 
@@ -226,11 +246,16 @@ upwards ("5+", "8+" for 9) the largest bottom. Ranges that only touch ("0-30 day
 ("Under 30 days", "31 - 59 days" for 30) or a mix of shapes give no option.
 
 **Notice and experience wordings.** "Possible start date / Notice period" and "notice period / earliest joining date" in a text
-box get the notice period ("30 days"). "Overall Exp", "Total or overall experience in IT" are the total years. A field or a
-skill between "years of" and "experience" ("years of professional Data & Analytics experience", "years of Java experience")
-is not the total; only total, overall, professional, work, relevant, industry, hands-on, full-time, paid, software,
-engineering, development and IT may stand there (`resolver._TOTAL_EXP_WORDS`); a question naming a known skill ("How many
-years have you used Python professionally?") is not the total either. A box asking for months ("Total experience (months)")
+box get the notice period ("30 days"). The total years of experience answer a box only when its whole wording is a plain
+total-experience one (`resolver._PLAIN_YOE_RE`): "(total / overall) years of (professional / work / relevant / industry)
+experience", "how many years of (...) experience do you have (in total)", "total (work / professional) experience
+(years)", "total or overall (work) exp (in months)", "years of experience in total", "experience in years", "how many years
+have you been working (professionally)", "work experience (years)". Any other wording waits for the person, also when it may mean
+the total ("How many years in
+IT?", "Years in the industry"): a question about part of a career (in or outside a country, remotely, as a team lead,
+part-time, freelance, unpaid, after a career break, with children) or about where someone lived, a visa or a marriage
+never gets the total. A question naming a known skill ("How many years have you used Python professionally?") is not the
+total either. A box asking for months ("Total experience (months)")
 gets the years x 12 when the result is whole months; a box asking for weeks or days, or for years and months, a list of
 choices in months, or a yes/no question in a text box gets nothing. A threshold ("Do you have 5+ years of experience?") is
 answered from the total only when every other word is about total experience (`resolver._total_threshold`: "5+ years of
@@ -260,7 +285,11 @@ variable, bonus, equity or mixed part goes to the person.
 given twice, is rejected and returned for the person to fix). A question naming exactly one skill the person declared, with
 "experience", "worked", "used" or "using" in it and no essay or details wording, is answered from it: a years text box or the
 range holding the years (x 12 in a box asking for months only), and a threshold ("5+ years with Kubernetes?") compared with
-those years rather than the total. Two
+those years rather than the total, but only when the whole wording is a plain one about that skill
+(`ai.answer.plain_skill_question`: "How many years of experience do you have with X?", "Years of X", "Do you have 5+ years
+of experience with X?"); years of part of the work with it ("... in a team lead role", "... managing X developers", "...
+in the United States", "How many years since you last used X?") wait for the person. A years rule accepted from the resume
+suggestions answers only such a plain wording too. Two
 skills named ("Java with Selenium"), a skill not declared, or a question about the level ("What is your experience in SQL?")
 is never answered from the total or as 0; resume inference (rung 5) still applies at its own confidence.
 
@@ -483,6 +512,153 @@ The answers bank (`answers.json`) is written through a temporary file of its own
 (retried briefly when another program holds the file open); every read-modify-write in jobwatch holds `answers.LOCK`. The
 command-line setup (`cli.setup_cli`) is a separate process, so that in-process lock does not cover it: run it while jobwatch
 is not running.
+
+## Answers from your AI model
+
+`ai/answer.py`, on top of the client in `ai/client.py` (keys and providers: docs/AI_ANSWERS.md). Nothing about the person
+reaches a model; code decides every answer, only from what the owner stated. The resume never answers anything here.
+
+**The owner's facts** (`facts_of(profile, answers)`). "skills": the SKILLS technologies of the owner's `skill_years`
+("Years with each skill") above 0; an entry above the total experience + 1 is dropped whole. A choice of year ranges is read
+in each choice's own unit ("6 months to 1 year", "12+ months"; a bare number in the question's), "less than" and "more than"
+exclusive; a number in no choice or in two is unknown. AngularJS, Spring Boot, PySpark and ASP.NET are kept apart from
+Angular, Spring, Spark and .NET (`answer._DISTINCT`): one never answers the other, here and in rung 4b. "owned": the
+owner's own saved answers (rules without an `ai` marker) to a technology question, by wording, kind of field and choices
+(`_owned`); one wins over everything else, a No included, but only for that same wording and field, never another one.
+"Are you proficient / skilled / experienced in X?" is no plain yes/no: it waits. Rung 4b and the total-years threshold
+read "more than / over / greater than / exceeding N" as strict ("N+" and "at least N" are not), and rung 4b answers only
+skill years above 0 and at most the total experience + 1. A job opened for the person that closed without a confirmation
+(`applyqueue.OPENED_NOTE`, `engine.opened_unconfirmed`) is no question job: no answer, no AI pass and no requeue sends it
+again unless the person chooses to apply again. A two-letter company (EA, HP) in the job store or the owner's employers
+counts in an owner text only as written.
+"title" and "employer": the owner's current title and company, kept only as plain names (`_name_like`: every word
+capitalised, an acronym, a number or a technology; no placeholder, `_PLACEHOLDER_NAME_RE`; no status, job search, family,
+faith, politics, health, service, quota or place word, `_STATUS_RE`; nothing private or sensitive; not the person's own
+name), dropped whole otherwise. The total years of experience.
+
+**What is answered, and how** (`eligible`, `shape`, `_code`). Only these shapes, each a whole wording, never one about the
+asking company (`_about_company`), never a `sensitive` one; anything else is never answered:
+1. years with one known technology (a text box, or choices that are all year counts or ranges, none starting at 16 or more):
+   the owner's own answer, else the skill years (in months when the question asks months); a choice only when exactly one
+   option holds the number; never 0 of jobwatch's own; otherwise unknown;
+2. yes/no experience with one known technology (a yes/no control or a Yes / No select only): the owner's own answer, else
+   Yes when it is in "skills"; never No of jobwatch's own; otherwise unknown;
+3. "Which of the following (technologies / tools / languages / frameworks) have you used / worked with / do you know?"
+   exactly, choices all known technologies: the options in "skills" (one for a single choice); never "none of these" or
+   nothing; any qualifier is not eligible;
+4. a "how long" wording of one known technology in a text box that no years shape matches ("Kafka, how long", every other
+   word a plain question word): one mapping request carries the question label only (`MAP_SYSTEM`, through redact); a
+   reply counts only when it says years for the technology jobwatch found, and the answer is then the skill years;
+5. "tell us about yourself" (a textarea, that wording only) while the owner's About me is empty: `about_text`, "<title>
+   with <years> years of experience, most recently at <employer>. I work with <up to 5 skills, most years first>.", each
+   part only from a clean fact; no title and no skills: unknown.
+Levels and proficiency ratings are never answered (nothing grounds them). No model ever writes an answer.
+
+**How often** (`answer_waiting`, `tick`). In Auto mode with a usable key, the minute tick (`engine.apply_tick`) starts a
+background pass about a minute after a job starts waiting in Needs you and every 10 minutes, one pass at a time. A pass takes
+the open questions of the waiting jobs (the Needs you groups, so one answer serves every job asking the same thing, and the
+questions that belong to one job), the jobs that can then go out first, answers the technology questions and "tell us about
+yourself" at once, and sends "how long" wordings up to 10 a request, smaller when the provider's tokens per minute need it.
+Each question is handled once per profile fingerprint (the owner's facts): whatever came back, including "not in the facts",
+is remembered in the store setting `ai_asked`, so a second pass
+sends nothing; a request that reached a provider and failed twice (limits, network, a reply answering none of the ids) counts
+as "not in the facts", so the question goes back to the person. A pass stops at the first failed request; when the client says
+no key is usable until a time, no pass starts before it. Then `engine.unpark_answered` sends every job that
+is complete now. A job with a question that may not be asked stays in Needs you. Each pass also keeps the waiting jobs whose
+every open question it may still ask (`pending_ids`, store setting `ai_pending`), which Needs you leaves out; a job whose
+application row changed since, and every job when the answers bank changed, no key is ready right now (`client.ready`) or the
+last pass is more than three hours old, is not in it. The answers bank's fingerprint (`ext.questions.fingerprint`) leaves out
+AI answers of another profile and counts an AI answer only by its profile fingerprint, so an answer made again changes nothing.
+
+**At plan time** (`applyqueue`, `answer_missing`). When a job's plan misses required questions of these shapes that were not
+answered for this profile, technology questions and "tell us about yourself" are answered at once from the owner's facts
+(no request), and "how long" wordings go out in one mapping request, only while a key is ready right now, waited for at most 45
+seconds with the client
+getting the same absolute deadline; kept answers are added to this run's answers and the form is planned again from the
+questions already read. A later reply is saved for the next run.
+
+**Where answers live.** A kept answer is a rule with an `ai` marker `{source: code | template, provider, model, quote, at,
+profile_fp, question}` (a mapped one also keeps its `form`), marked `exact` for its wording: a grouped
+question's in the answers bank, a question of one job in that job's own answers. `answers.answers_for_job` leaves out AI rules
+made for another profile fingerprint, and at fill time `resolver.resolve_scored` uses an AI rule only when `ai.answer.usable`
+agrees: the question is eligible and the rule is still jobwatch's own answer from the owner's data now (the sentence only
+while About me is empty); an older model-written essay never is. The application log's row says "your skill years and
+answers" for a code answer and "your title, years, employer and skill years" for the sentence. The AI answers page (`/ai-answers`)
+lists every
+AI answer; Remove forgets one, Remove all every one.
+
+## Greenhouse's emailed security code
+
+Greenhouse (job-boards.greenhouse.io; legacy boards.greenhouse.io pages and embeds now redirect there) sends every application
+with an invisible reCAPTCHA Enterprise score. When the score is low it accepts nothing: it emails an 8-character code to the
+address typed in the form and shows, inside `#application-form`, `fieldset#email-verification` with the legend "A verification
+code was sent to {email}. To submit your application, enter the 8-character code to confirm you're a human.", the label
+"Security code" and eight boxes `#security-input-0..7`; the application goes only with a second POST that carries the code, and
+a confirmation then shows (`/confirmation`). With no address to send to it answers "Please complete the reCAPTCHA and resubmit
+your application." (now a challenge in `runner.CHALLENGE_RE` and in the extension). There is no resend control.
+
+- After jobwatch's own Submit on a Greenhouse job, that step or that sentence with no confirmation (`runner.gh_step`) is **not
+  sent**: NEEDS_HUMAN with `runner.GH_CODE_NOTE` or `GH_CAPTCHA_NOTE`, and `applyqueue._do` writes the signed-in lane's
+  NOTHING_SENT_NOTE row right after the Submit marker, so the marker is no press everywhere (`engine.submit_clicked` False, no
+  daily-cap place, not in Applied today or the night counts). Any other or less certain outcome keeps today's rule (possibly
+  sent).
+- Clear checks takes such a job without Apply again anyway. When its last row is GH_CODE_NOTE and its plan misses nothing (no
+  practice mode), the sitting's run (origin `applyqueue.SITTING`) fills the form and jobwatch presses Submit once
+  (`run_apply(auto_submit=True, code_wait=True)`); Greenhouse emails a new code and `runner.gh_wait` keeps the window open up to
+  15 minutes (GH_HOLD_S) for the person to type it and press Submit application. Their request and then a confirmation:
+  SUBMITTED; their request and no confirmation: UNCONFIRMED (never retried); no request when the time is up, the window is
+  closed or Skip is pressed: GH_CODE_NOTE again. Accepted at the first press: a normal SUBMITTED. With an answer missing or a
+  box to tick, the person presses Submit as on any job.
+- In Auto mode, during the hours the owner is usually awake (Settings, Pacing, "I'm usually awake from / to", default 08:00 to
+  23:00, `jobwatch/awake.py`) and with the background browser off, an unattended run that reaches the code step keeps its
+  window open the same way with a loud alert naming the job; only one such window at a time (`runner._GH_HOLD`), and the apply
+  watchdog waits for it (the "waiting" record). A headless run (the default background browser) that ends there with
+  GH_CODE_NOTE gets, once it has left the lane, ONE visible follow-up run (`ApplyWorker._gh_follow_up`, origin
+  `applyqueue.FOLLOW_UP`, the Clear checks path: filled, its first Submit pressed only when nothing is missing, then the same
+  15-minute hold and loud alert). It takes `runner._GH_HOLD` when it starts and frees it when it ends (`_done_locked`), so there
+  is never a second such window; it starts only in Auto mode, inside the applying hours, outside practice mode and at most once
+  per job and awake period (setting `gh_follow_ups`, `awake.period`); a code step in the follow-up itself ends at GH_CODE_NOTE
+  and the job waits for Clear checks. Otherwise the job waits for Clear checks.
+- jobwatch never reads mail, never types into the code boxes and never solves a check.
+
+## Needs you and Clear checks
+
+Needs you lists the jobs that need the person. With AI answers on (a usable key and Auto mode), a job that waits only for
+questions the AI pass may still ask is not listed (one collapsed line names them): it is answered and sent by itself, and comes
+back once the model said "not in your profile". What stays is a CAPTCHA, an emailed or SMS code, a box only the person may tick,
+a question nobody could answer, a site sign-in or a security pause.
+
+**Clear checks** (`jobwatch/sitting.py`) opens those jobs one after another in jobwatch's visible window, the way Reopen and
+apply does (`APPLY.submit` with `auto_submit=False`; LinkedIn and the signed-in sites through their own lanes): every known
+answer is filled (Facts about me, remembered rules, the job's own answers, AI answers), the person solves the check, ticks any
+box they accept and presses Submit on the site, and the run's own Submit detection records SUBMITTED or UNCONFIRMED, or the job
+still needs them. Only then does the next job open, so never two at once. A run the person starts on one job (the sitting, a
+card's Open
+the form or Save answers and apply now / Reopen and apply, the job page's Assisted apply: origin `applyqueue.PERSON`, never
+auto_submit, never unattended or headless) is **attended** (`runner.run_apply(attended=True)`, passed by `applyqueue._do`): the
+form opens even when required questions have no answer, every known answer is filled and the rest, with any legal box, is left
+for the person. Left unsent with no form request seen (closed or timed out, or a field left for them), it goes back to Needs
+you with `applyqueue.OPENED_NOTE` ("Opened for you and closed without a confirmation. If you sent it, press Mark applied;
+otherwise press Reopen."), never FILLED: the person may have sent it where jobwatch could not see. Such a job never goes to an
+automatic path and Clear checks never opens it again; its card shows Reopen (the visible window only, also in Auto mode) and
+Mark applied. A complete form a card's button opened and left unsent is FILLED as before. Every other run (origin "ui" from a
+grouped save or Next,
+Review mode's own runs, every unattended or auto-submitting run) still stops before a browser opens. Jobs left out: sites jobwatch
+cannot fill, a job parked on a signed-in site's sign-in or pause, a job
+the AI model is still answering, a LinkedIn or signed-in-site job with an open question (those flows stop at it in their own
+window, so it is answered on its card first), and a job whose Submit was already clicked unless the person ticked Apply again
+anyway. Skip stops the open run before any Submit (`APPLY.cancel`) and puts the job back in Needs you with its note when its
+form had not opened yet; once it had opened (an "opened" log row since the sitting started it), a run ending filled or
+skipped without a confirmation gets OPENED_NOTE instead. When the window's watch already saw the form go out (a form request,
+`_Watch.sent_form`:
+`sent()` without requests, `maybe` ones included, to a type-ahead, autocomplete, suggestion or geocoding address), a stopped,
+closed or timed-out
+attended run is UNCONFIRMED (`runner.BY_YOU_SENT_NOTE`) instead, so jobwatch never applies to it again by itself. A file
+upload or another same-site request the person's typing causes still counts (the safe side); every other use of `sent()` is
+unchanged. Needs you's cap (`engine._needs_count`, NEEDS_QUEUE_CAP) leaves out the jobs the AI model is still answering
+(`ai.answer.pending_ids`), as the pages do. Stop opens nothing more and leaves the open form open. The sitting
+lives in the store setting `clear_checks`, so a page reload shows it and a restart ends it. Nothing is ever pressed, solved or
+ticked for the person.
 
 ## Safety lines (never crossed)
 

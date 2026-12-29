@@ -227,7 +227,7 @@ class MonthsBoxTests(HomeTestCase):
     def test_years_become_months_only_when_the_box_asks_for_months_alone(self):
         a = self.answers(yoe=6, skill_years="Python: 4")
         self.assertEqual(val(resolve(Q("How many months of experience do you have with Python?"), a)), "48")
-        self.assertEqual(val(resolve(Q("Total or overall experience in IT (in months)"), a)), "72")
+        self.assertIsNone(resolve(Q("Total or overall experience in IT (in months)"), a))
         self.assertEqual(val(resolve(Q("Total experience (months)"), a)), "72")
         self.assertEqual(val(resolve(Q("Total years of experience"), a)), "6")
         self.assertEqual(val(resolve(Q("How many years of experience do you have with Python?"), a)), "4")
@@ -292,8 +292,13 @@ class SomeoneElsesAnswerTests(HomeTestCase):
                       "Current organization's total headcount", "Name of your current company's manager",
                       "Most recent employer phone number", "Most recent employer contact email", "Reference phone number",
                       "Do you currently work at a company that is a competitor of ours? Name your current company",
-                      "If serving notice, last working day", "Notice period (in months)", "Notice period (weeks)"):
+                      "If serving notice, last working day"):
             self.assertIsNone(resolve(Q(label), a), label)
+        # a notice period asked in months or weeks gets the owner's days as a whole number only, never rounded
+        self.assertEqual(val(resolve(Q("Notice period (in months)"), a)), "2")
+        self.assertIsNone(resolve(Q("Notice period (weeks)"), a))                                  # 60 days: not whole weeks
+        self.assertEqual(val(resolve(Q("Notice period (weeks)"), self.answers(notice_days=56))), "8")
+        self.assertIsNone(resolve(Q("Notice period (in months)"), self.answers(notice_days=45)))   # not whole months
         self.assertIsNone(resolve(Q("Expected take-home salary (in lakhs)"), self.answers(country="India")))
         self.assertIsNone(resolve(Q("Expected in-hand salary"), self.answers(country="India")))
         self.assertEqual(val(resolve(Q("Current company"), a)), "Globex")

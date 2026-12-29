@@ -175,12 +175,12 @@ class NoticeAndExperienceTests(Base):
         ranges = ["0-5 yrs", "5-8 yrs", "9- 12 yrs", "13-20 yrs", "20+ yrs"]
         self.assertEqual(val(resolve(Q("Overall Exp", "select", ranges), self.a())), "0-5 yrs")
         self.assertIsNone(resolve(Q("Overall Exp", "select", ranges), self.a(yoe=5)))
-        self.assertEqual(val(resolve(Q("What's the Total or Overall Experience in IT? (in Yrs)"), self.a())), "4")
+        self.assertIsNone(resolve(Q("What's the Total or Overall Experience in IT? (in Yrs)"), self.a()))
         self.assertIsNone(resolve(Q("How many years of experience in IT security do you have?"), self.a()))
         self.assertIsNone(resolve(Q("How many total years of professional Data & Analytics experience do you have?", "select",
                                     ["Less than one year", "One year", "Two years", "Three plus years"]), self.a()))
         self.assertIsNone(resolve(Q("How many years of Java experience do you have?"), self.a()))
-        self.assertEqual(val(resolve(Q("How many years of hands-on software engineering experience do you have?"), self.a())), "4")
+        self.assertIsNone(resolve(Q("How many years of hands-on software engineering experience do you have?"), self.a()))
 
     def test_employer_and_name_wordings(self):
         for label in ("Current/Previous Company: Please add previous company if you are currently unemployed", "Current Organization:",
@@ -260,7 +260,7 @@ class SkillYearsTests(Base):
         self.assertEqual(val(resolve(Q("How many years of Python experience?", "select", ["0-2 years", "3-5 years", "6+ years"]), a)),
                          "3-5 years")
         self.assertEqual(val(resolve(Q("Do you have 5+ years of experience with Kubernetes?", "select"), a)), "No")
-        self.assertEqual(val(resolve(Q("How many years of experience with Cucumber?"), a)), "0")
+        self.assertIsNone(resolve(Q("How many years of experience with Cucumber?"), a))
 
     def test_undeclared_or_several_skills_are_never_guessed(self):
         a = self.a(skill_years="Python: 3; Java: 4")

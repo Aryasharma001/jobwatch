@@ -11,7 +11,7 @@ import importlib
 from typing import Any
 
 AREAS = ("dashboard", "jobs", "needs", "applications", "companies", "profile", "settings", "onboarding", "search", "ext",
-         "overnight", "sessions")
+         "overnight", "sessions", "ai", "ai_answers")
 
 
 def register(app: Any) -> None:

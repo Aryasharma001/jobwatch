@@ -142,7 +142,7 @@ class ResolveBasicsTests(HomeTestCase):
         f = resolve(Q("How many years of experience do you have?", "select", options=["0-2 years", "3-5 years", "6+ years"]), self.a)
         self.assertEqual(f.option, "3-5 years")
         self.assertIsNone(resolve(Q("Years of experience with Kubernetes"), self.a))   # skill-specific counts are not guessed
-        self.assertEqual(resolve(Q("Years of experience in software development"), self.a).value, "4")
+        self.assertIsNone(resolve(Q("Years of experience in software development"), self.a))
 
     def test_age_gate_not_confused_with_years_threshold(self):
         f = resolve(Q("Are you at least 18 years of age?", "select", options=YN), self.a)

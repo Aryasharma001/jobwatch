@@ -50,9 +50,9 @@ class FakeByHand(RunnerBase):
         self.clock.at(60, lambda: self.page.reveal("result"))
         self.clock.at(120, lambda: self.page.emit("request", types.SimpleNamespace(method="POST", url="http://local/job",
                                                                                    resource_type="fetch")))
-        (status, _note), records = self.go()
-        self.assertEqual(status, "FILLED")
-        self.assertNotIn("confirmation", records)
+        (status, note), records = self.go()
+        self.assertEqual((status, note), ("UNCONFIRMED", runner.BY_YOU_SENT_NOTE))   # a form request went out: may be sent,
+        self.assertNotIn("confirmation", records)                                     # never submitted, never applied again
 
     def test_a_request_elsewhere_or_a_get_is_not_the_form_going_out(self):
         def noise():

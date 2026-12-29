@@ -1,11 +1,12 @@
 """`python run.py --new-profile`: start over with a new profile. Owner: web.
 
 Everything in the data folder is moved (renamed, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>/ except the
-sign-in browser folders, the screenshots, the instance lock and old-profiles itself. A new jobwatch.db then keeps only the jobs
-that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a practice fill excepted, or state
-applied_manually) with all their application rows, attempts and application log, ids unchanged, so jobwatch never applies to
-them twice, and the companies you marked not interested (jobwatch never applies there by itself). A failure moves everything
-back. cli.main calls start_over while it holds the instance lock (the lock file stays in place), then starts as usual.
+sign-in browser folders, the screenshots, the AI keys (ai.json), the instance lock and old-profiles itself. A new jobwatch.db
+then keeps only the jobs that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a practice
+fill excepted, or state applied_manually) with all their application rows, attempts and application log, ids unchanged, so
+jobwatch never applies to them twice, and the companies you marked not interested (jobwatch never applies there by itself). A
+failure moves everything back. cli.main calls start_over while it holds the instance lock (the lock file stays in place),
+then starts as usual.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from .engine import PRACTICE_NOTE
 
 BACKUP_DIR = "old-profiles"
 DB_NAME = "jobwatch.db"
-STAY = (BACKUP_DIR, instance.LOCK_NAME, "browser", "linkedin-browser", "site-browsers", "screenshots")
+STAY = (BACKUP_DIR, instance.LOCK_NAME, "browser", "linkedin-browser", "site-browsers", "screenshots", "ai.json")
 SENT_STATUSES = ("SUBMITTED", "UNCONFIRMED")
 KEPT_SETTINGS = (SUPPRESSED_KEY,)
 COPIED = (("jobs", "id"), ("applications", "job_id"), ("apply_attempts", "job_id"), ("application_events", "job_id"))
@@ -76,8 +77,9 @@ def start_over(home, *, yes: bool = False, ask: Optional[Callable[[str], str]] =
     say(f"Your old profile, answers and job list are in {backup}")
     say(f"Kept {kept} job{'' if kept == 1 else 's'} you applied to (or that may have been sent), so jobwatch never applies "
         "to them twice.")
-    say("Kept your sign-ins in jobwatch's site windows, your screenshots and the companies you marked not interested. Turn "
-        "your sites on again under Settings, Signed-in sites, and pair the browser extension again if you use it.")
+    say("Kept your sign-ins in jobwatch's site windows, your screenshots, your AI keys and the companies you marked not "
+        "interested. Turn your sites on again under Settings, Signed-in sites, and pair the browser extension again if you "
+        "use it.")
     say(f"To undo: stop jobwatch, delete jobwatch.db, jobwatch.db-wal and jobwatch.db-shm in {home}, then move everything "
         f"from {backup} back into {home}.")
     return None

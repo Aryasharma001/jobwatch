@@ -670,6 +670,8 @@ class FakePage:
             self.url = self.url.rstrip("/") + "/confirmation"
         elif o == "code":
             self.reveal("code-step")
+        elif o.startswith("reveal:"):              # show one element by id (greenhouse_code_form: the reCAPTCHA rejection)
+            self.reveal(o.split(":", 1)[1])
         elif o == "captcha":
             self.reveal("captcha-frame")
         elif o == "errors":

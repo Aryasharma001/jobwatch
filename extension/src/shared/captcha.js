@@ -13,6 +13,7 @@
     /complete the security check/i,
     /press (?:and|&) hold/i,
     /checking (?:if the site connection is secure|your browser)/i,
+    /please complete the re-?captcha and (?:re-?submit|submit)/i, // Greenhouse: its invisible reCAPTCHA turned the Submit down
   ];
 
   const CODE_TEXT = [
@@ -20,6 +21,10 @@
     /check your (?:email|inbox|phone) for (?:a |the |your )?(?:\w+ )?code/i,
     /we(?:'ve| have)? (?:just )?sent (?:you )?(?:a|an) (?:[\w-]+ )?(?:code|one[- ]time password)/i,
     /enter the code from (?:your )?(?:email|text|sms)/i,
+    // Greenhouse's emailed step: "A verification code was sent to {email}. ...
+    // enter the 8-character code to confirm you're a human."
+    /\b(?:verification|security) code (?:was|has been) (?:just )?sent to\b/i,
+    /\benter the \d+[- ](?:character|digit) code\b/i,
   ];
 
   const CONFIRM_TEXT = [

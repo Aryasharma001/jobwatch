@@ -150,7 +150,8 @@ _MARKETING_RE = re.compile(r"marketing|newsletter|promotional|text messages?|\bs
                            r"future (opportunities|roles|jobs|positions)|keep me (informed|updated|posted)|talent (pool|community|network)|"
                            r"contact me", re.I)
 _ADULT_RE = re.compile(r"\b(18|eighteen)\b.*\b(years?|age|older|above)\b|legal age|age of majority|over 18|at least 18|18 or (older|over)", re.I)
-_THRESHOLD_RES = (re.compile(r"(?:more than|at least|over|minimum(?: of)?|min\.?|atleast|greater than)\s*(\d+)\+?\s*(?:years?|yrs?)", re.I),
+_THRESHOLD_RES = (re.compile(r"(?:more than|at least|over|minimum(?: of)?|min\.?|atleast|greater than|exceeding|in excess of)\s*"
+                             r"(\d+)\+?\s*(?:years?|yrs?)", re.I),
                   re.compile(r"(\d+)\s*\+\s*(?:years?|yrs?)", re.I),
                   re.compile(r"(\d+)\s*(?:or more|and above|and up)\s*(?:years?|yrs?)", re.I))
 _QUESTION_FORM_RE = re.compile(r"^(do|does|did|have|has|are|is|can|could|will|would)\b", re.I)
@@ -176,6 +177,20 @@ _SUBSTANTIVE_CONSENT_RE = re.compile(r"record(ed|ing|s)?\b|\bai\b|artificial int
 _DETAIL_RE = re.compile(r"\b(explain|details?|describe|elaborate|specify|please provide|if yes|if so|if you (answered|selected)|"
                         r"full name|name of)\b", re.I)
 _RESIDENCE_RE = re.compile(r"\b(reside|resides|resident|residing|live|living|located|based)\b", re.I)
+# The profile's years of experience answer only a question about work: "how many years" alone may ask how long someone lived
+# somewhere, held a visa or citizenship, or was married.
+_WORK_YEARS_RE = re.compile(r"\b(?:experience|exp|work|worked|working|professional(?:ly)?|industry|career|employ\w*|software|"
+                            r"engineering|development|developer|coding|programming)\b", re.I)
+# The total-years rung answers only these whole wordings (after the trailing punctuation): any other "how many years"
+# question may ask about part of a career (abroad, remotely, as a lead, part-time) and waits for the person.
+_PLAIN_YOE_RE = re.compile(
+    r"(?:total |overall )?years of (?:professional |work |relevant |industry )?experience|"
+    r"how many years of (?:total |overall )?(?:professional |work |relevant |industry )?experience do you have(?: in total)?|"
+    r"(?:total|overall)(?: or (?:total|overall))? (?:work |professional )?(?:experience|exp)"
+    r"(?: \((?:in )?(?:years|yrs|months)\))?|years of experience in total|experience in years|"
+    r"how many years have you been working(?: professionally)?|work experience(?: \((?:in )?(?:years|yrs|months)\))?")
+_NOT_WORK_YEARS_RE = re.compile(r"\b(?:lived?|living|lives|resided?|resides|residing|residen\w*|stay(?:ed|ing)?|citizen\w*|"
+                                r"visa|green card|permit|married|marriage|age|old|born|school|studied|study(?:ing)?)\b", re.I)
 _REQUIRE_VISA_RE = re.compile(r"\b(require|requires|need|needs)\b[^?]*\b(visa|work permit|permit|right to work|work authori[sz]ation)\b", re.I)
 _AUTHORISED_RE = re.compile(r"authori[sz]ed|eligible|legally (able|entitled|permitted)|(have|has) the right to work|"
                             r"(entitled|permitted|allowed) to work", re.I)
@@ -270,6 +285,9 @@ _STD: List[Tuple[str, str]] = [
     (r"(current|present|most recent|latest)( ?/ ?previous)? (company|employer|organi[sz]ation)\b"
      r"(?![^?]*\b(notice|ctc|salary|compensation|comp|pay|location|address|city|website|size|industry)\b)", "current_company"),
     (r"current (job )?(title|role|position|designation)(?![^?]*\b(notice|ctc|salary|compensation|comp|pay)\b)", "current_title"),
+    (r"\b(minimum|lowest|least)\b[^?]*\b(salary|ctc|compensation|pay)\b[^?]*\b(accept\w*|consider\w*|expect\w*|work for|join)|"
+     r"\b(minimum|lowest) (acceptable|expected) (annual |yearly )?(salary|ctc|compensation|pay)\b|"
+     r"\b(salary|ctc|compensation|pay) floor\b", "min_pay"),
     (r"(expected|desired|target|expecting).*(ctc|salary|compensation|comp\b|pay\b)|salary expectation|compensation expectation|"
      r"\b(ctc|salary|compensation|pay)\b[^?]*\b(seeking|looking for)\b|"
      r"expectation.*(ctc|salary)|ctc expectation|(salary|compensation|pay) (requirements?|expectations?)|"
@@ -311,6 +329,21 @@ _SOMEONE_ELSE_RE = re.compile(r"\b(employer|company|organi[sz]ation|manager|supe
                               r"emergency|hr)\b", re.I)
 _NOT_A_PERIOD_RE = re.compile(r"\blast (working )?(day|date)\b|\blwd\b|reliev\w*", re.I)
 _NOT_THE_PACKAGE_RE = re.compile(r"take[- ]?home|in[- ]?hand|\bnet\b|after tax", re.I)
+_NOTICE_VALUE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(days?|weeks?|wks?|months?|mos?)?")
+
+
+def notice_days(raw: Any) -> Optional[float]:
+    """A notice period as the owner wrote it ("60", "60 days", "8 weeks", "2 months", "immediate") in days, a month being 30 days
+    and a week 7; None for anything else ("30-60 days", "negotiable")."""
+    s = re.sub(r"\s+", " ", str(raw if raw is not None else "")).strip().lower()
+    if re.fullmatch(r"immediate(ly)?( joiner)?", s):
+        return 0.0
+    m = _NOTICE_VALUE_RE.fullmatch(s)
+    if not m:
+        return None
+    return float(m.group(1)) * {"d": 1, "w": 7, "m": 30}[(m.group(2) or "d")[0]]
+
+
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult", "consent")
 _UNITS = {"notice_days": "days", "yoe": "years", "graduation_year": None}
 # Degree names that mean the same qualification: (level, kind, pattern). A kind of None is the level in general ("Bachelor's").
@@ -445,6 +478,19 @@ def _yes_no_shape(label: str, q: Question) -> bool:
         (q.kind in ("text", "textarea") and _QUESTION_FORM_RE.match(label) is not None)
 
 
+_MORE_THAN_RE = re.compile(r"\b(?:more than|over|greater than|exceeding|in excess of)\s*\d+\s*(?:years?|yrs?)\b", re.I)
+
+
+def _passes(years: float, n: int, label: str) -> bool:
+    """A number of years against a threshold: "more than / over / greater than / exceeding N" is strict, "N+" and "at least
+    N" are not."""
+    return years > n if _MORE_THAN_RE.search(label) else years >= n
+
+
+def _vs(n: int, label: str) -> str:
+    return f"more than {n}" if _MORE_THAN_RE.search(label) else f"{n}+"
+
+
 def _threshold(label: str, q: Question) -> Optional[int]:
     """'Do you have more than 3+ years of experience?' -> 3, only for yes/no style questions without a limit (_LIMIT_RE)."""
     if not _yes_no_shape(label, q) or _LIMIT_RE.search(label):
@@ -501,15 +547,17 @@ def _skill_years_rule(q: Question, label: str, answers: Dict[str, Any]) -> Tuple
     named = resume_infer.skills_named(label, list(declared))
     if len(named) != 1 or named[0] not in declared:
         return False, None
-    years = declared[named[0]]
-    how = f"profile: your years with {named[0]} ({_fmt_num(years)})"
     if _limited_years(label, q):
         return True, None
     n = _threshold(label, q)
-    if n is not None:
-        return True, _choose(q, years >= n, f"{how} vs {n}+", key="threshold")
-    if not _YEARS_ASKED_RE.search(label) or q.kind not in ("text", "select"):
+    if n is None and (not _YEARS_ASKED_RE.search(label) or q.kind not in ("text", "select")):
         return False, None
+    years = _stated_skill_years(label, named[0], declared, answers, n is not None)
+    if years is None:
+        return True, None        # years of part of the work with it, another technology of the same alias, or none stated
+    how = f"profile: your years with {named[0]} ({_fmt_num(years)})"
+    if n is not None:
+        return True, _choose(q, _passes(years, n, label), f"{how} vs {_vs(n, label)}", key="threshold")
     if q.kind == "text" and _QUESTION_FORM_RE.match(label):
         return True, None        # a yes/no question in a text box is not a number of years
     if q.kind == "select":
@@ -518,6 +566,45 @@ def _skill_years_rule(q: Question, label: str, answers: Dict[str, Any]) -> Tuple
     return True, None if written is None else _fill(q, written, how + (" in months" if written != _fmt_num(years) else ""))
 
 
+def _stated_skill_years(label: str, name: str, declared: Dict[str, float], answers: Dict[str, Any],
+                        threshold: bool) -> Optional[float]:
+    """The owner's stated years for a plain years (or threshold) wording about `name`: a known technology through
+    ai.answer.stated_years (its own name, so AngularJS is not Angular; above 0 and at most the total experience + 1), a
+    name the owner declared themselves (resume_infer.skills_named) by the same rules; None otherwise."""
+    from . import resume_infer   # here, not at the top: resume_infer imports this module
+    if name in resume_infer.SKILLS:
+        try:
+            from ..ai.answer import stated_years
+        except Exception:
+            return None
+        hit = stated_years(label, answers, threshold)
+        return hit[1] if hit else None
+    years, yoe = declared.get(name), _to_float(answers.get("yoe"))
+    if not years or years <= 0 or (yoe is not None and years > yoe + 1) or not _plain_skill(label, name, threshold):
+        return None
+    return years
+
+
+def _plain_skill(label: str, skill: str, threshold: bool = False) -> bool:
+    """The whole label is a plain years-with-one-technology wording about `skill` (ai.answer.plain_skill_question); False
+    when that cannot be read."""
+    try:
+        from ..ai.answer import plain_skill_question
+        return plain_skill_question(label, skill, threshold)
+    except Exception:
+        return False
+
+
+def _skill_rule_skill(rule: Dict[str, Any]) -> str:
+    """The skill a rule accepted from the resume suggestions is for (its match is resume_infer.skill_rule_regex), else ""."""
+    hit = _SKILL_RULES.get("map")
+    if hit is None:
+        from . import resume_infer   # here, not at the top: resume_infer imports this module
+        hit = _SKILL_RULES["map"] = {resume_infer.skill_rule_regex(c): c for c in resume_infer.SKILLS}
+    return hit.get(str(rule.get("match") or ""), "")
+
+
+_SKILL_RULES: Dict[str, Any] = {}
 _FAMILY = {"textarea": "text", "bool": "choice", "checkbox": "choice", "select": "choice"}
 _YES_NO_RE = re.compile(r"^\s*(yes|no)\b", re.I)
 
@@ -638,6 +725,9 @@ def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: S
                 continue
             try:
                 if re.search(str(r.get("match", "")), label, re.I):
+                    skill = _skill_rule_skill(r)
+                    if skill and not _plain_skill(label, skill):
+                        continue  # a resume suggestion's years answer only a plain years-with-that-skill question
                     return r
             except re.error:
                 continue
@@ -660,8 +750,31 @@ def resolve_scored(question: Any, answers: Dict[str, Any], company: str = "", po
                    job_country: str = "") -> Optional[Fill]:
     """resolve() with every answer that reached options.ACCEPT, whatever its band (Fill.confidence)."""
     q = _as_question(question)
+    rules = answers.get("rules") or []
+    if any(isinstance(r, dict) and "ai" in r for r in rules):
+        answers = dict(answers, rules=_ai_allowed(q, rules, company, answers))
     f = _resolve(q, answers, company, posting_pay, job_country)
     return f if f is not None else _similar_rule(q, answers.get("rules") or [], company)
+
+
+def _ai_allowed(q: Question, rules: Sequence[Any], company: str, answers: Any = None) -> List[Any]:
+    """`rules` with an AI rule (rule["ai"]) kept only when ai.answer.usable says it may answer this question now (the same
+    gate as when it was made, checked again against the owner's data in `answers`); none when that cannot be read."""
+    try:
+        from ..ai.answer import usable
+    except Exception:
+        return [r for r in rules if not (isinstance(r, dict) and "ai" in r)]
+    question = {"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}
+    return [r for r in rules if not (isinstance(r, dict) and "ai" in r) or usable(question, r, company, answers)]
+
+
+def _ai_barred(q: Question, company: str) -> bool:
+    """No AI rule may answer this question (ai.answer.eligible says no, or it cannot be read)."""
+    try:
+        from ..ai.answer import eligible
+        return not eligible({"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}, company)
+    except Exception:
+        return True
 
 
 _LEGAL_RE = re.compile(r"non-?compete|non-?solicit|restrictive covenant|litigation|lawsuit|\bsued\b|terminat|dismiss|debar|disciplin|"
@@ -674,7 +787,8 @@ _LEGAL_RE = re.compile(r"non-?compete|non-?solicit|restrictive covenant|litigati
 _ABOUT_EMPLOYER_RE = re.compile(r"\b(here|our (company|organi[sz]ation|team|mission|products?|values|culture)|this (company|"
                                 r"organi[sz]ation|role|position|job|team|opportunity)|the (company|role|position)|join(ing)? us|"
                                 r"with us|for us)\b", re.I)
-_NO_REUSE_KEYS = ("consent", "authorized_to_work", "needs_sponsorship", "expected_ctc", "current_ctc", "worked_here_before", "adult")
+_NO_REUSE_KEYS = ("consent", "authorized_to_work", "needs_sponsorship", "expected_ctc", "current_ctc", "min_pay",
+                  "worked_here_before", "adult")
 # The only questions whose answer is learned from typing and reused for other wordings: the person's own non-sensitive facts that
 # stay the same from one employer to the next (docs/AUTOFILL.md, section 7). A concept is added here on purpose, with a row in
 # that table and in tests/apply/test_reuse_allowlist.py; anything not listed is answered only from its exact wording.
@@ -944,7 +1058,7 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if n is not None:
         if not has_yoe or _to_float(yoe) is None or not _total_threshold(label):
             return None
-        return _choose(q, _to_float(yoe) >= n, f"profile: {_fmt_num(yoe)} yrs vs {n}+", key="threshold")
+        return _choose(q, _passes(_to_float(yoe), n, label), f"profile: {_fmt_num(yoe)} yrs vs {_vs(n, label)}", key="threshold")
 
     # 6. Sanctions / export-control declarations: the only multi-select with a safe default ("None of the above").
     if kind == "multiselect" and _SANCTIONS_RE.search(label):
@@ -954,6 +1068,9 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     # 7. Profile-backed label rules ("country code" next to a phone number is the dialling code, not the country).
     if _DIAL_RE.search(label) and kind in ("text", "select"):
         return _dial_answer(q, answers)
+    decided, own = _own_text(q, label, answers, company)
+    if decided:
+        return own
     key = next((k for rx, k in _STD_RX if rx.search(label)), None)
     if q.ftype.lower() == "url":
         return _link_answer(q, label, key, answers)
@@ -1000,9 +1117,11 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
             return _bool_answer(q, _employment_value(q, label, answers, company), "profile: employers you listed", key)
         return _bool_answer(q, answers.get(key), f"profile: {key}", key)
     if key == "yoe":
-        if not has_yoe or kind in ("bool", "checkbox") or _SPECIFIC_EXP_RE.search(label) or _GERUND_EXP_RE.search(label) \
+        if not has_yoe or kind not in ("text", "select") or _SPECIFIC_EXP_RE.search(label) or _GERUND_EXP_RE.search(label) \
                 or _EMPLOYER_RE.search(label) or _domain_experience(label) or _QUESTION_FORM_RE.match(label) \
-                or _skills_named(label) or _to_float(yoe) is None:
+                or _skills_named(label) or _to_float(yoe) is None \
+                or not _WORK_YEARS_RE.search(label) or _NOT_WORK_YEARS_RE.search(label) \
+                or not _PLAIN_YOE_RE.fullmatch(re.sub(r"[\s?.!]+$", "", label)):
             return None
         raw = _fmt_num(yoe)
         if kind != "text":
@@ -1014,7 +1133,9 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
         return _languages_answer(q, label, answers)
     if kind in ("bool", "checkbox"):
         return None
-    if key in ("expected_ctc", "current_ctc"):
+    if key == "min_pay" and (_QUESTION_FORM_RE.match(label) or _yes_no(opts)):
+        return None              # "Is a minimum of 10 LPA acceptable?" asks for a yes or no, not your number
+    if key in ("expected_ctc", "current_ctc", "min_pay"):
         return _pay_answer(q, label, key, answers, posting_pay)
     if key in ("region", "city") and re.search(r"\bcity\b", label) and re.search(r"\b(state|province|region)\b", label):
         return _city_and_region(q, label, answers)
@@ -1028,12 +1149,20 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if key == "website" and (_ESSAY_RE.search(label) or re.search(r"what you|you built", label)):
         return None
     if key == "notice_days":
-        if kind in ("text", "textarea") and (_NOT_A_PERIOD_RE.search(label) or (re.search(r"\b(months?|weeks?)\b", label)
-                                                                               and not re.search(r"\bdays?\b", label))):
-            return None          # "last working day" is a date; a notice period in months or weeks is not the days given
+        days = notice_days(raw)
+        units = {u[0] for u in re.findall(r"\b(months?|weeks?)\b", label)}
+        if kind in ("text", "textarea") and units and not re.search(r"\bdays?\b", label) and not _NOT_A_PERIOD_RE.search(label):
+            per = 30 if units == {"m"} else 7 if units == {"w"} else 0
+            if not per or days is None or days % per:
+                return None      # only a whole number of months (30 days) or weeks (7 days) is written, never rounded
+            return _fill(q, _fmt_num(days / per), f"profile: notice period {_fmt_num(days)} days")
+        if kind in ("text", "textarea") and _NOT_A_PERIOD_RE.search(label):
+            return None          # "last working day" is a date
         s = str(raw).strip()
         if kind in ("text", "textarea") and _to_float(s) is not None:
             raw = _fmt_num(s) if re.search(r"\bin days\b|\(days\)|number of days", label) else f"{_fmt_num(s)} days"
+        elif kind not in ("text", "textarea") and _to_float(s) is None and days is not None:
+            raw = _fmt_num(days)     # "2 months" as typed picks the same option as 60
         return _choose(q, raw, "profile: notice period", unit="days", key=key)
     if key == "how_heard":
         if kind in ("select", "multiselect"):
@@ -1058,6 +1187,117 @@ def _resolve(q: Question, answers: Dict[str, Any], company: str = "", posting_pa
     if f is not None and key == "city" and kind == "text":
         f.context = location.target(answers) or {}
     return f
+
+
+# The owner's own texts in Facts about me answer only these whole wordings ("please" before, punctuation after, a length
+# limit at the end allowed); a company in the wording must be the asking company.
+_ABOUT_ME_RE = re.compile(r"(?:please )?(?:tell (?:us|me) (?:a bit |a little )?about yourself|describe yourself|"
+                          r"introduce yourself|about you|about yourself|a bit about yourself)")
+_PROJECTS_RE = re.compile(r"(?:please )?describe (?:a|one|your) (?:(?:recent|favourite|favorite|best|proudest|key|technical|side|"
+                          r"personal|significant|interesting|challenging) )?projects?(?: you are proud of| you (?:built|led|"
+                          r"worked on|delivered|shipped))?")
+_TEXT_LIMIT_RE = re.compile(r"\s*[,(]?\s*(?:in|within|under|using|in under|in no more than|in at most|max(?:imum)?|up to)\s+"
+                            r"(\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of|few)\s+"
+                            r"(words?|characters?|chars?|sentences?|lines?)\s*\)?$")
+_SMALL_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+_LEGAL_SUFFIX_RE = re.compile(r"(?:\s+(?:inc|incorporated|ltd|limited|llc|llp|plc|corp|corporation|co|company|gmbh|pvt|private|"
+                              r"labs|technologies|group))+$")
+_COMPANY_SUFFIX_RE = re.compile(r"\b(?:corp|corporation|inc|incorporated|ltd|limited|llc|llp|plc|gmbh|pvt|private limited|labs|"
+                                r"technologies|industries)\b", re.I)
+# Suffixes that are also plain words count only after a capitalised name ("Northwind Holdings", not "payment systems").
+_NAME_SUFFIX_RE = re.compile(r"\b[A-Z][\w&'-]*\s+(?:co|group|ag|sa|bv|systems|solutions|software|holdings|partners)\b\.?",
+                             re.I)
+
+
+def _company_key(name: Any) -> str:
+    s = re.sub(r"[^a-z0-9&]+", " ", str(name or "").lower()).strip()
+    return _LEGAL_SUFFIX_RE.sub("", s).strip()
+
+
+_WHY_MEMO: Dict[str, "re.Pattern[str]"] = {}
+
+
+def _why_re(company: str) -> "re.Pattern[str]":
+    hit = _WHY_MEMO.get(company)
+    if hit is not None:
+        return hit
+    names = {n for n in (re.sub(r"[\s?.!]+$", "", _norm_label(str(company or ""))), _company_key(company)) if n}
+    c = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) or r"(?!)"
+    rx = re.compile(r"(?:please )?(?:why are you interested in (?:this|the) (?:role|position|job|opportunity)|"
+                    r"why do you want to (?:work|join) (?:here|us|at (?:%s))|why (?:this|our) (?:role|company|position|job)|"
+                    r"why (?:%s))" % (c, c))
+    if len(_WHY_MEMO) > 500:
+        _WHY_MEMO.clear()
+    _WHY_MEMO[company] = rx
+    return rx
+
+
+def _fits(text: str, n: int, unit: str) -> bool:
+    if unit.startswith("word"):
+        return len(text.split()) <= n
+    if unit.startswith("char"):
+        return len(text) <= n
+    if unit.startswith("sentence"):
+        return len([x for x in re.split(r"(?<=[.!?])\s+", text.strip()) if x.strip()]) <= n
+    return sum(max(1, -(-len(x.strip()) // 100)) for x in text.splitlines() if x.strip()) <= n
+
+
+def _other_company(text: str, answers: Dict[str, Any], company: str) -> bool:
+    """The owner's text names a company that is not the asking one: one of the owner's employers (current, former), a company
+    of the job store (answers[STORE_COMPANIES] when a caller gives them, else answers.store_companies; a two-letter name
+    only as written), a name before Corp, Inc, Ltd, LLC, GmbH, Pvt, Labs, Technologies, Industries and the like in any case,
+    or a capitalised name before Co, Group, AG, SA, BV, Systems, Solutions, Software, Holdings or Partners; unless the
+    words before the suffix are the asking company's."""
+    from .answers import STORE_COMPANIES, store_companies
+    asking = _company_key(company)
+    low = " " + re.sub(r"[^a-z0-9&]+", " ", text.lower()) + " "
+    employers = [answers.get("current_company")] + re.split(r"[,;\n]", str(answers.get("former_employers") or "")) + \
+        list(answers.get(STORE_COMPANIES) or store_companies())
+    for e in employers:
+        k = _company_key(e)
+        if not k or k == asking:
+            continue
+        if len(k) >= 3 and " %s " % k in low:
+            return True
+        name = str(e or "").strip()
+        if len(k) < 3 and name and re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name), text):
+            return True
+    hits = [m.start() for m in _COMPANY_SUFFIX_RE.finditer(text)]
+    hits += [m.end() - len(m.group(0).split()[-1]) for m in _NAME_SUFFIX_RE.finditer(text) if m.group(0)[0].isupper()]
+    for at in hits:
+        before = re.sub(r"[^a-z0-9&]+", " ", text[:at].lower()).split()
+        if not asking or not any(" ".join(before[-n:]) == asking for n in range(1, 5)):
+            return True
+    return False
+
+
+def _own_text(q: Question, label: str, answers: Dict[str, Any], company: str) -> Tuple[bool, Optional[Fill]]:
+    """(decided, fill) for the owner's About me, Why I am looking and Projects texts: decided when the whole label is one of
+    their plain wordings (_ABOUT_ME_RE, _why_re, _PROJECTS_RE); filled only when the text exists (at most 2000 characters),
+    fits a length limit the label sets, names no company but the asking one, and the label passes every sensitive check of
+    ai.answer.sensitive."""
+    s = re.sub(r"[\s?.!]+$", "", label)
+    m = _TEXT_LIMIT_RE.search(s)
+    if m:
+        s = s[:m.start()].rstrip(" ,")
+    key = "about_me" if _ABOUT_ME_RE.fullmatch(s) else "why_looking" if _why_re(company).fullmatch(s) else \
+        "projects" if _PROJECTS_RE.fullmatch(s) else None
+    if key is None:
+        return False, None
+    text = str(answers.get(key) or "").strip()
+    if q.kind not in ("text", "textarea") or not text or len(text) > 2000 or _other_company(text, answers, company):
+        return True, None
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else _SMALL_NUMBERS.get(m.group(1))
+        if n is None or not _fits(text, n, m.group(2)):
+            return True, None
+    try:
+        from ..ai.answer import sensitive
+        if sensitive({"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}, company):
+            return True, None
+    except Exception:
+        return True, None
+    return True, _fill(q, text, f"profile: {key}")
 
 
 _LINK_KEYS = ("linkedin", "github", "website")
@@ -1836,7 +2076,10 @@ def _companies_named(label: str) -> List[str]:
 
 
 def _resume_employers(answers: Dict[str, Any]) -> Tuple[List[Tuple[str, bool]], bool]:
-    """([(employer, current)] from the resume, whether every role there has a clearly read employer)."""
+    """([(employer, current)] from the resume, whether every role there has a clearly read employer); ([], False) unless the
+    person turned on answers["resume_auto"]: the resume answers nothing by itself."""
+    if answers.get("resume_auto") is not True:
+        return [], False
     from . import resume_infer   # here, not at the top: resume_infer imports this module
     facts = resume_infer.facts_for_answers(answers)
     roles = list(getattr(facts, "roles", None) or [])
@@ -1939,6 +2182,8 @@ def _pay_outcome(q: Question, label: str, key: str, answers: Dict[str, Any], pos
     if _NOT_THE_PACKAGE_RE.search(label):
         return None, ""          # take-home or in-hand pay is not the yearly package
     parts = {p.lower() for p in _PAY_PART_RE.findall(label)}
+    if key == "min_pay" and parts:
+        return None, ""          # your minimum is the whole yearly pay, not one part of it
     if key == "current_ctc" and parts:
         if not parts <= {"fixed", "base"}:
             return None, ""      # a part of the pay (variable, bonus, equity) is not the whole package
@@ -1954,7 +2199,7 @@ def _pay_outcome(q: Question, label: str, key: str, answers: Dict[str, Any], pos
         if bare or len(codes) != 1:
             return None, PAY_CURRENCY
         cur = next(iter(codes))
-        if cur != home:
+        if cur != home and key != "min_pay":
             if key != "expected_ctc":
                 return None, PAY_CURRENCY
             raw = places.pay_lines(answers.get("expected_pay_other"))[0].get(cur)
@@ -1962,6 +2207,11 @@ def _pay_outcome(q: Question, label: str, key: str, answers: Dict[str, Any], pos
                 return None, PAY_CURRENCY
     elif _FOREIGN_PAY_RE.search(q.label):
         return None, PAY_CURRENCY
+    if key == "min_pay":         # one "CODE amount" line per currency: the line in the question's (or your country's) currency
+        lines = places.pay_lines(answers.get("min_pay"))[0]
+        raw = lines.get(cur) if cur else None
+        if raw is None:
+            return None, PAY_CURRENCY if lines else ""
     if raw is None or raw == "":
         return None, ""
     choice = q.kind in ("select", "multiselect")
@@ -2160,7 +2410,7 @@ def build_plan(job: Any, answers: Dict[str, Any], questions: Optional[List[Quest
             from . import resume_infer   # here, not at the top: resume_infer imports this module
             if not facts:
                 facts.append(resume_infer.facts_for_answers(answers))
-            f = resume_infer.resolve_from_resume(q, facts[0])
+            f = resume_infer.resolve_from_resume(q, facts[0]) if answers.get("resume_auto") is True else None
             if f is not None:
                 f.confidence = round(f.confidence * resume_infer.FILL_CONFIDENCE, 4)
         b = _opt.band(f.confidence) if f is not None and not f.skip else "high"
@@ -2220,7 +2470,7 @@ def missing_reason(question: Any, answers: Dict[str, Any], facts: Any = None, po
         return "skill-specific experience"
     if key in ("authorized_to_work", "needs_sponsorship") and re.search(r"sponsor", label) and re.search(r"authori|eligible", label):
         return "combined work-authorisation question"
-    if key in ("expected_ctc", "current_ctc"):
+    if key in ("expected_ctc", "current_ctc", "min_pay"):
         why = _pay_outcome(q, label, key, answers, posting_pay)[1]
         if why:
             return why

@@ -226,7 +226,7 @@ class EmployerTests(SeattleCase):
         resume = self.home / "resume.txt"
         resume.write_text("Test User\nSoftware Engineer\n\nExperience\nSoftware Engineer, Acme Corp    Jan 2021 - Present\n"
                           "Developer, Example Bank    Mar 2018 - Dec 2020\n", encoding="utf-8")
-        a = self.us(resume_path=str(resume), worked_here_before=None, current_company="")
+        a = self.us(resume_path=str(resume), worked_here_before=None, current_company="", resume_auto=True)
         self.assertEqual(opt(resolve(Q("Have you previously worked for Example Bank?"), a)), "Yes")
         self.assertEqual(opt(resolve(Q("Have you been employed by Initech before?"), a)), "No")
         self.assertEqual(opt(resolve(Q("Are you a current Acme Corp employee?"), a)), "Yes")

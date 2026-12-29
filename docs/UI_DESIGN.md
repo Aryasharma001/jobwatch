@@ -242,6 +242,39 @@ Settings (grouped sections), error and result pages. Each page has a proper `<h1
   the `.empty` state "No site yet." (view-model field `seen`, pairs built by `routes.settings.seen_vm`, which shows the empty
   state when the engine cannot be read). No new CSS or JS. "Copy diagnostics" (`#diagnostics`, group This computer) links to
   `GET /diagnostics`, `diagnostics.bundle` as text/plain, no-store.
+* **Clear checks** (`jobwatch/sitting.py`, `views/needs.checks_section`, `section#needs-checks` right under the Needs you page
+  head, `routes/needs.checks_post`): POST `/needs-you/checks/start` (fields `apply_again`, `next`), `.../skip`,
+  `.../stop`. With no
+  sitting on, the section's lede, then "Clear checks (N)" (`form.needs__checks-start`; N = `sitting.human_jobs` "open": jobs
+  jobwatch can fill, best fit first, not parked on a signed-in site, not being answered by the AI model; question jobs too,
+  opened attended with the questions left for the person) and, when some had a Submit click, `.again__warn` plus the
+  `apply_again` box (`#checks-again`); a line names the LinkedIn or signed-in-site jobs a question still holds (their flows stop
+  at it); "Last Clear checks: ..." after one ended. With one on: "Open now in
+  jobwatch's window: <job>", how many follow, how to finish it, Skip and Stop (`post_form`), the outcome of the job that ended
+  last and the tally. After Stop: "Stopped: nothing more opens" while the open form stays open. The dashboard's Needs you strip
+  (`.needs-strip__go`, now a `div` with flex) adds "Clear checks (N)" (POST start, next `/needs-you#needs-checks`) or "Clear
+  checks is on". State is the store setting `clear_checks` (a page reload shows it; a restart ends it); one daemon thread looks
+  every 1.5 s whether the open job's run ended (`APPLY.live_ids()`) before it opens the next, through `APPLY.submit(...,
+  auto_submit=False, origin=applyqueue.PERSON)` (attended, as Reopen and apply; LinkedIn and signed-in sites through their own
+  lanes). A run that
+  ended FILLED or without a result (Skip: `APPLY.cancel`) goes back to NEEDS_HUMAN with the note it had.
+* **Greenhouse code step**: a job whose last row is `runner.GH_CODE_NOTE` ("Greenhouse emailed you a security code ...") is in
+  the "Emailed or security code" category and in Clear checks without Apply again anyway; the sitting presses its first Submit
+  (see AUTOFILL.md). The loud alert of a held unattended window is `notify` "Needs you now: <company>" naming the job. Settings,
+  Pacing, adds "When you are awake" (`awake_from`, `awake_to`, the HOUR_CHOICES selects, saved by POST /settings/pacing).
+* **AI answers on Needs you** (`routes/needs._ai_jobs`, `sitting.ai_pending`): the jobs `ai.answer.pending_ids(store)` names
+  (kept from the AI pass; empty unless a key is usable and Auto mode is on; without that function the page alone falls back
+  to `ai.answer.may_answer` per open stored question) are left out of the list, the counts and the category chips
+  and named in one collapsed `details.needs__ai` ("N jobs are being answered by your AI model", `ul.needs__ai-list`, at most
+  30); a grouped question the AI answers for every job asking it leaves "Questions blocking N jobs". Once the AI came back
+  "not in your profile" the job is listed again. AI answers off: the page is as before. The nav badge (`App.counts`), the
+  dashboard's Needs you strip, stat and queue tally and the page's Queues tally subtract the same `pending_ids`, so they agree;
+  the per-second status path never runs the fallback.
+* **Facts about me** (Profile `fieldset#facts`, index "Facts about me", `_profile_fields.facts_fields` and `FACT_GROUPS`): the
+  work authorisation, pay, age and employer answers, the consent box, then notice, start date, relocation, on-site and ways of
+  working (marked as also given to the AI model as background when AI answers are on), and the demographics line. Same
+  `ans_<key>` fields and POST `/profile`; `answers_fields(facts_apart=True)` leaves them out of `#answers`, so each field is in
+  the form once. A notice period typed "8 weeks", "2 months" or "immediate" is saved in days (`resolver.notice_days`).
 * **Submit already clicked** (`views/_again.py`): when `engine.submit_clicked`, the job page replaces Assisted apply with
   `form.again` (`.again__warn`, an "Apply again anyway" box `apply_again`), and a Needs you card shows the warning, the box next
   to its button and no "Open the form". Without the box the routes start nothing and the job stays in Needs you; with it the id

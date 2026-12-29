@@ -1,14 +1,15 @@
 """Resume suggestions in the UI: answers jobwatch read from the resume but will not use until the user says so (Settings).
 
 Only the engine's short preview of each value and an evidence snippet of at most 80 characters are shown, never the resume
-text or a full value. Every box starts unticked. Form: POST /settings/resume/accept with one `keys` value per ticked item.
+text or a full value. Every box starts unticked. Form: POST /settings/resume/accept with one `keys` value per ticked item;
+POST /settings/resume/auto (field resume_auto) turns "Use answers from my resume without asking me" on or off.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Tuple
 
-from ..ui.components import button, csrf, empty, form_actions, link_button, notice, section, stamp
+from ..ui.components import button, check, csrf, empty, form_actions, hidden, link_button, notice, section, stamp
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 
@@ -17,9 +18,14 @@ HREF = "/settings#" + ANCHOR
 RESUME_PATH_HREF = "/profile#resume_path"
 HIGH = 0.85                       # the engine's own fill threshold, so "High" means what it uses without asking
 LOW = 0.5                         # under this the resume barely supports the value (a place found only in a job entry)
-AUTO_NOTE = ("High-confidence answers from your resume are used automatically for required questions; the ones below need "
-             "your OK first.")
-NEVER_NOTE = "Questions about work authorisation, visas, demographics and essays are never answered from your resume."
+AUTO_NOTE = ("Answers from your resume need your OK first: none is used until you accept it here, unless \"Use answers from "
+             "my resume without asking me\" is on; then high-confidence ones fill required questions by themselves.")
+NEVER_NOTE = ("Questions about work authorisation, visas, demographics and essays are never answered from your resume, with or "
+              "without your OK.")
+AUTO_ACTION = "/settings/resume/auto"
+AUTO_LABEL = "Use answers from my resume without asking me"
+AUTO_HINT = ("Off: answers from your resume are suggestions you confirm below. On: high-confidence ones fill required "
+             "questions by themselves, and a resume can be misread (for example a skill you only want to learn).")
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,7 @@ class ResumeVM:
     available: bool = False       # the engine offers resume suggestions in this install
     has_resume: bool = False
     items: Tuple[Suggestion, ...] = ()
+    auto: bool = False            # answers["resume_auto"]: resume answers fill required questions without asking
 
 
 def confidence_word(c: float) -> str:
@@ -65,6 +72,13 @@ def _list(ctx: Ctx, vm: ResumeVM, sid: str) -> Markup:
               method="post", action="/settings/resume/accept", class_="form settings__form")
 
 
+def _auto_form(ctx: Ctx, vm: ResumeVM) -> Markup:
+    return el("form", csrf(ctx), hidden("resume_auto_form", "1"),
+              check("resume_auto", AUTO_LABEL, checked=vm.auto, hint=AUTO_HINT),
+              form_actions(button("Save", "secondary", type_="submit")),
+              method="post", action=AUTO_ACTION, class_="form settings__form")
+
+
 def settings_section(ctx: Ctx, vm: ResumeVM, id: str = ANCHOR, level: int = 2, title: str = "Resume suggestions") -> Markup:
     if not vm.available:
         return section(title, notice(Markup("Resume suggestions are not available in this install."), "info"),
@@ -75,9 +89,8 @@ def settings_section(ctx: Ctx, vm: ResumeVM, id: str = ANCHOR, level: int = 2, t
                      link_button(RESUME_PATH_HREF, "Set your resume path", "primary", icon_name="profile"))
         return section(title, body, id=id, level=level)
     if not vm.items:
-        body = join([empty("Nothing to confirm.", "When jobwatch reads an answer from your resume that it is not sure of, it "
-                                                  "waits here for your OK."),
-                     el("p", AUTO_NOTE, class_="note")])
+        body = join([empty("Nothing to confirm.", "When jobwatch reads an answer from your resume, it waits here for your OK."),
+                     el("p", AUTO_NOTE, class_="note"), _auto_form(ctx, vm)])
         return section(title, body, id=id, level=level)
-    return section(title, _list(ctx, vm, id), el("p", NEVER_NOTE, class_="note"), id=id, level=level,
+    return section(title, _list(ctx, vm, id), el("p", NEVER_NOTE, class_="note"), _auto_form(ctx, vm), id=id, level=level,
                    lede=AUTO_NOTE)

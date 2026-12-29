@@ -1719,7 +1719,7 @@ def suggestion_for(question: Any, answers: Dict[str, Any], facts: Optional[Resum
         want = next((k for rx, k in _STD_RX if rx.search(label)), None)
     if want is None:
         return None
-    return next((s for s in suggest_answers(facts, answers, [q]) if s.key == want and s.needs_confirmation), None)
+    return next((s for s in suggest_answers(facts, answers, [q]) if s.key == want and _to_confirm(s, answers)), None)
 
 
 # ------------------------------------------------------------------------------------------------------------------- cache
@@ -1755,12 +1755,18 @@ def facts_for_answers(answers: Any) -> Optional[ResumeFacts]:
         return None
 
 
+def _to_confirm(s: Suggestion, answers: Dict[str, Any]) -> bool:
+    """Every suggestion waits for the person's OK unless they turned on answers["resume_auto"]; then only the weak ones do."""
+    return s.needs_confirmation or not (isinstance(answers, dict) and answers.get("resume_auto") is True)
+
+
 def pending_suggestions(answers: Dict[str, Any]) -> List[Suggestion]:
-    """Resume suggestions too weak to fill on their own: the ones a person should confirm."""
+    """Resume suggestions the person should confirm: all of them, or with answers["resume_auto"] on only the ones too weak to
+    fill on their own."""
     try:
         facts = facts_for_answers(answers)
         if facts is None:
             return []
-        return [s for s in suggest_answers(facts, answers) if s.needs_confirmation]
+        return [s for s in suggest_answers(facts, answers) if _to_confirm(s, answers)]
     except Exception:
         return []

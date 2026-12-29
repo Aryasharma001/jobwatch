@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
-from ... import counts, daily, engine, forecast, notify, sites
+from ... import counts, daily, engine, forecast, notify, sites, sitting
 from ...discovery import boards
 from ...ext import health as ext_health
 from .. import app as webapp
@@ -129,7 +129,8 @@ def queue_line(store: Any) -> view.QueueLine:
     pending, fetched = _shared.unusual_counts(store)
     code, line = _shared.queue_blocker(store)
     return view.QueueLine(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], lane_waiting=q["lane_queued"],
-                          lane_running=q["lane_running"], needs=q["needs"],
+                          lane_running=q["lane_running"],
+                          needs=max(0, q["needs"] - len(_safe(lambda: sitting.ai_pending(store), set()))),
                           desc_pending=pending, desc_fetched=fetched, auto_cap=q["auto_cap"], needs_cap=q["needs_cap"],
                           stalled=q["stalled"], status_line=line, status_code=code)
 
@@ -209,7 +210,8 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     labels = webapp.domain_taxonomy()[1]
     mine = {k: labels[k] for k in (getattr(profile, "domains", None) or []) if k in labels}
     found = sum(_int(by_tier.get(t)) for t in ("strong", "stretch", "other"))
-    needs_rows = sorted(sets.rows_for("NEEDS_HUMAN"), key=engine.apply_order_key)
+    ai = _safe(lambda: sitting.ai_pending(store), set())          # the AI model answers these: not counted as needing you
+    needs_rows = sorted((r for r in sets.rows_for("NEEDS_HUMAN") if _int(r.get("job_id")) not in ai), key=engine.apply_order_key)
     top = _safe(lambda: store.list_jobs(tiers=["strong", "stretch"], states=["new", "seen", "saved"], sort="score", limit=5), [])
     runner = runner_notice(store)
     states = sessions_routes.states(store)
@@ -227,7 +229,9 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     return view.DashboardVM(
         now=now,
         unseen_strong=_safe(lambda: int(store.count_jobs(tiers=["strong"], states=["new"])), 0),
-        needs_you=len(sets.needs_you_ids),
+        needs_you=len([i for i in sets.needs_you_ids if i not in ai]),
+        checks=_safe(lambda: len(sitting.human_jobs(store, app.applyable, ai=ai)["open"]), 0) if sets.needs_you_ids else 0,
+        checks_on=_safe(lambda: (sitting.state(store) or {}).get("current") is not None, False),
         needs=tuple(view.NeedItem(_int(r.get("job_id")), str(r.get("title") or ""), str(r.get("company") or ""),
                                   str(r.get("note") or "")) for r in needs_rows[:3]),
         new_strong_today=_int((stats.get("new_today_by_tier") or {}).get("strong")),

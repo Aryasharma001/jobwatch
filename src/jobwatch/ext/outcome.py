@@ -38,6 +38,11 @@ def _log_summary(store, st: State, jid: int, detail: Any) -> None:
         return
     obs.logged = True
     rows = obs.summary(detail if isinstance(detail, dict) else {})
+    try:
+        from ..ai import answer as ai_answer
+        rows = ai_answer.mark_rows(store, jid, rows)
+    except Exception:
+        pass
     _log(store, jid, "answer_summary", app_record.summary_text(rows), app_record.summary_data(rows))
 
 

@@ -85,7 +85,7 @@ class BuildPlanFromResumeTests(Base):
               Q("Do you have experience with Java?", "bool"), Q("Graduation year"), Q("University"), Q("Degree")]
         for name in ("resume.txt", "resume.docx"):
             with self.subTest(name):
-                plan = build_plan({}, self.answers(self.resume(name)), questions=qs)
+                plan = build_plan({}, self.answers(self.resume(name), resume_auto=True), questions=qs)
                 fills = {f.label: f for f in plan.fills}
                 self.assertEqual(plan.missing, [])
                 self.assertEqual(fills["Years of experience with Python"].value, "6")
@@ -171,7 +171,7 @@ class FactsCacheTests(Base):
             self.assertIsNone(ri.facts_for_answers(bad))
 
     def test_pending_suggestions_only_need_confirmation(self):
-        a = self.answers(self.resume())
+        a = self.answers(self.resume(), resume_auto=True)
         keys = {s.key for s in ri.pending_suggestions(a)}
         self.assertIn("rule:kafka", keys)
         self.assertNotIn("rule:python", keys)

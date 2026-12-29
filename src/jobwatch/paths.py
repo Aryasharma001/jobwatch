@@ -38,6 +38,11 @@ def answers_path() -> Path:
     return home() / "answers.json"
 
 
+def ai_path() -> Path:
+    """The owner's AI keys (jobwatch.ai.keys); stays in place on --new-profile."""
+    return home() / "ai.json"
+
+
 TRACKER_CSV_NAME = "applications.csv"
 
 

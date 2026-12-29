@@ -15,10 +15,10 @@ import time
 from importlib import import_module
 from typing import Iterable, Optional
 
-from .. import engine, notify
+from .. import engine, notify, sitting
 from ..apply import linkedin
 from ..db import ReadScope
-from ..apply.answers import answers_for_job
+from ..apply.answers import answers_for_job, note_store
 from ..ext import questions as asked_questions
 from .assets import Assets
 from .events import Hub
@@ -48,6 +48,7 @@ def norm_question(q) -> dict:
 class App:
     def __init__(self, store, scheduler=None):
         self.store, self.scheduler = store, scheduler
+        note_store(store)
         self.token = secrets.token_urlsafe(24)
         self.network = None            # (ok, message) from net.preflight
         self.plan_cache: dict = {}
@@ -98,6 +99,7 @@ class App:
         try:
             sets = engine.queue_sets(self.store)
             needs, queued, running = len(sets.needs_you_ids), len(sets.queued_ids), sets.auto_running + sets.assist_running
+            needs -= len(set(sets.needs_you_ids) & sitting.ai_pending(self.store))     # the AI model answers those
         except Exception:
             needs = queued = running = 0
         try:

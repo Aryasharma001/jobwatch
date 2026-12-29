@@ -65,6 +65,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import awake as _awake
 from . import diagnostics
 from . import guards as _guards
 from . import notify as _notify
@@ -77,6 +78,14 @@ from .ext import reasons as _reasons
 from .models import FINAL_APP_STATUSES
 
 UNATTENDED, ASSIST = "unattended", "assist"
+PERSON = "person"            # origin of a run the person started on one job (its card, its page): attended
+SITTING = "sitting"          # origin of a Clear checks run (jobwatch.sitting): attended like PERSON
+FOLLOW_UP = "code-follow-up"  # the one visible run started for a headless run's Greenhouse code step (awake hours): as SITTING
+PERSONAL = (PERSON, SITTING, FOLLOW_UP)
+FOLLOW_UP_KEY = "gh_follow_ups"   # settings: {job id: awake.period} of the visible follow-ups started, one per job and period
+# A form open for the person that ended with no clear outcome: they may have sent it unseen, so only they decide what is next.
+OPENED_NOTE = ("Opened for you and closed without a confirmation. If you sent it, press Mark applied; otherwise press "
+               "Reopen.")
 IDLE_EXIT_S = 5.0
 MAX_WORKERS = 10             # most unattended applications at the same time (setting apply_workers)
 DEFAULT_WORKERS = 10
@@ -438,6 +447,8 @@ class ApplyWorker:
         return [t for t in ts if t is not None and t.is_alive() and t is not threading.current_thread()]
 
     def _done_locked(self, job_id: int, origin: str) -> None:
+        if origin == FOLLOW_UP:
+            _release_gh_slot()          # the follow-up held the one code-step window from its start (_gh_follow_up)
         self._queued_ids.discard(job_id)
         self._assist_ids.discard(job_id)
         self._vendor.pop(job_id, None)
@@ -452,6 +463,41 @@ class ApplyWorker:
             self._do(store, job_id, auto_submit, rules, unattended=unattended, slot=slot, stop=stop, origin=origin)
         except Exception as e:  # never die
             _record_error(store, job_id, e)
+
+    def _gh_follow_up(self, store, job: dict) -> bool:
+        """A headless unattended run ended at Greenhouse's code step (nothing sent): in the awake hours (awake.now), in Auto mode,
+        inside the applying hours and never in practice mode, start ONE visible run of the job (origin FOLLOW_UP: filled, its
+        first Submit pressed when nothing is missing, then the code-step hold for the person). It takes the one code-step slot
+        (runner._GH_HOLD) now and _done_locked frees it when that run ends, so no other held window opens meanwhile; at most
+        once per job and awake period (FOLLOW_UP_KEY). Otherwise the job waits for Clear checks. -> whether it was started."""
+        eng = _engine()
+        jid = int(job["id"])
+        try:
+            profile = eng.load_profile() if eng.profile_exists() else None
+            if profile is None or eng.auto_mode(profile) != "auto" or not _awake.now(store) or not eng.apply_window_open(store) \
+                    or eng.practice_on(store) or _linkedin_lane().claims(store, job) or _session_lanes().claims(store, job):
+                return False
+            period = _awake.period(store)
+            done = store.get_setting(FOLLOW_UP_KEY, {})
+            done = dict(done) if isinstance(done, dict) else {}
+            if done.get(str(jid)) == period:
+                return False
+        except Exception:
+            return False
+        from .apply import runner as _runner
+        if not _runner._GH_HOLD.acquire(blocking=False):
+            return False                # another code-step window is open: this job waits for Clear checks
+        started = False
+        try:
+            done.pop(str(jid), None)
+            done[str(jid)] = period
+            store.set_setting(FOLLOW_UP_KEY, dict(list(done.items())[-200:]))
+            started = self.submit(store, jid, auto_submit=False, origin=FOLLOW_UP)
+        except Exception:
+            started = False
+        if not started:
+            _release_gh_slot()
+        return started
 
     def _gap(self, store, last_end: float, slot: dict) -> None:
         """Random gap in [apply_gap_min, apply_gap_max] seconds since this thread's previous automatic application."""
@@ -798,6 +844,8 @@ class ApplyWorker:
                         self._cond.notify_all()
                     if opened:
                         _warn(store, opened)
+                    if slot.get("gh_follow_up"):
+                        self._gh_follow_up(store, store.get_job(job_id) or {"id": job_id})
                     paced = _paced(store, job_id)
                     if paced:
                         last_end = time.time()
@@ -839,6 +887,8 @@ class ApplyWorker:
                     with self._lock:
                         slot["slept"] = True
                 wall, mono = now_wall, now_mono
+                with self._lock:
+                    end = max(end, float(slot.get("hold_until") or 0.0))     # a code step held open for the person
                 if now_mono >= end:
                     break
                 t.join(min(CANCEL_POLL_S, end - now_mono))
@@ -923,6 +973,14 @@ class ApplyWorker:
             if kind == "opened" and not _rejected(store, job_id):
                 url = _record.safe_url(data.get("url"))
                 _event(store, job_id, "opened", f"opened {url}" if url else "opened the application page", {"url": url})
+            elif kind == "waiting":         # the runner keeps a code step open for the person: the watchdog waits for it
+                with self._lock:
+                    slot["hold_until"] = self.mono_clock() + float((data or {}).get("seconds") or 0) + 60.0
+                if unattended or origin == FOLLOW_UP:
+                    _notify.notify(f"Needs you now: {job.get('company', '')}",
+                                   f"Greenhouse emailed you a code for {job.get('title', '')}: type it in the open window and "
+                                   "press Submit application.", True, "Type the emailed code now.", link=f"/job/{job_id}",
+                                   job_id=job_id, kind="needs")
             elif kind == "submitting":      # the daily cap read again and the marker written under the lanes' one lock
                 lane = _linkedin_lane()
                 why = lane.refuse_submit(store, job_id, False)
@@ -963,13 +1021,17 @@ class ApplyWorker:
             _reasons.run_attempt(store, job, "ERROR", "could not read the form")
             on_event("error", f"could not read the form for {label}: {type(e).__name__}")
             return
+        plan, answers = _ai_first(store, api, job, plan, answers)
         if _rejected(store, job_id):
             return
         verdict, why = eng._preflight(api, job, plan)
         if verdict:
             store.set_verdict(job_id, verdict, why)
         missing = list(getattr(plan, "missing", None) or [])
-        if missing:
+        # a run the person started in the visible window opens with questions left for them (runner.run_apply attended)
+        attended = bool(missing) and not unattended and not auto_submit and origin in PERSONAL and eng._accepts(api.run_apply,
+                                                                                                                  "attended")
+        if missing and not attended:
             cats = ", ".join(sorted(eng._plan_categories(plan, missing)))
             labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
             _log_answers(store, job_id, lambda: _planned_rows(plan))
@@ -980,7 +1042,7 @@ class ApplyWorker:
                            link="/needs-you", job_id=job_id, kind="needs")
             return
         note = ""
-        practice = promoted = probe = False
+        practice = promoted = probe = headless_run = False
         if unattended:
             pacing = eng._pacing(store)
             strict = bool(pacing.get("strict_captcha", 0))
@@ -993,11 +1055,18 @@ class ApplyWorker:
             set_detail("filling the form in a background browser" if unattended else "filling the form in your browser")
             kw = {"auto_submit": auto_submit and not practice, "on_event": on_event, "headless": False}
             if unattended:
-                kw["headless"] = bool(pacing.get("apply_headless", 1))
+                kw["headless"] = headless_run = bool(pacing.get("apply_headless", 1))
                 if eng._accepts(api.run_apply, "unattended"):
                     kw["unattended"] = True
                 if eng._accepts(api.run_apply, "strict_captcha"):
                     kw["strict_captcha"] = strict
+            if eng._accepts(api.run_apply, "code_wait"):
+                if origin in (SITTING, FOLLOW_UP) and not missing and not unattended and not eng.practice_on(store) \
+                        and _gh_code_job(store, job_id):
+                    # Clear checks presses Greenhouse's first Submit; you type the code
+                    kw["auto_submit"] = kw["code_wait"] = True
+                elif unattended and kw["auto_submit"] and not kw["headless"] and _awake.now(store):
+                    kw["code_wait"] = True       # awake hours: Greenhouse's code step stays open for you (one window at a time)
             if stopped():
                 return
             if eng._accepts(api.run_apply, "should_stop"):
@@ -1030,10 +1099,15 @@ class ApplyWorker:
                 kw["pre_submit"] = pre_submit
             if eng._accepts(api.run_apply, "on_record"):
                 kw["on_record"] = on_record
+            if attended:
+                kw["attended"] = True
             source = str(job.get("source") or "")
             promoted = bool(unattended and kw["auto_submit"] and verdict == "auto" and _learned.promoted_on(source))
             probe = promoted and _learned.probing(source)
             status, note = api.run_apply(job, answers, **kw)
+            if (attended and status == "FILLED") or (origin in PERSONAL and status == "NEEDS_HUMAN"
+                                                     and str(note or "").startswith("unfilled: ")):
+                status, note = "NEEDS_HUMAN", OPENED_NOTE     # the window waited for the person and nothing was seen
             if held:
                 return              # pre_submit stopped the run before the Submit click and recorded why
             if refused and "submitting" not in proof:      # back to waiting: nothing was pressed and this run is no attempt
@@ -1063,6 +1137,9 @@ class ApplyWorker:
             _log_answers(store, job_id, lambda: proof["answers"])
         elif status in ("FILLED", "SUBMITTED", "UNCONFIRMED"):
             _log_answers(store, job_id, lambda: _record.fill_rows(getattr(plan, "fills", None) or [], None, filled_default=True))
+        if status == "NEEDS_HUMAN" and "submitting" in proof and _gh_not_sent(note):
+            from .sessionlane import NOTHING_SENT_NOTE      # Greenhouse took nothing: the marker before it is no press
+            store.set_application(job_id, "ERROR", NOTHING_SENT_NOTE)
         store.set_application(job_id, status, note or "")
         if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
             _log_confirmation(store, job_id, proof["confirmation"])
@@ -1074,6 +1151,9 @@ class ApplyWorker:
                            link=f"/job/{job_id}", job_id=job_id, kind="apply")
             return
         _notify_outcome(job, job_id, status, note)
+        if unattended and headless_run and status == "NEEDS_HUMAN" and _gh_code_note(note):
+            with self._lock:
+                slot["gh_follow_up"] = True     # the worker starts the visible follow-up once this job has left the lane
 
 
 def unattended_block(plan, verdict: str, why: str, strict_captcha: bool) -> str:
@@ -1140,6 +1220,35 @@ def _block(store, job_id: int, job: dict, v: "_guards.Verdict") -> tuple:
     return status or "SKIPPED", v.reason
 
 
+def _gh_not_sent(note: str) -> bool:
+    """The run ended at Greenhouse's code step or reCAPTCHA rejection (runner.gh_step): Greenhouse accepted nothing."""
+    from .apply import runner as _runner
+    return note in (_runner.GH_CODE_NOTE, _runner.GH_CAPTCHA_NOTE)
+
+
+def _gh_code_note(note: str) -> bool:
+    from .apply import runner as _runner
+    return note == _runner.GH_CODE_NOTE
+
+
+def _release_gh_slot() -> None:
+    from .apply import runner as _runner
+    try:
+        _runner._GH_HOLD.release()
+    except RuntimeError:
+        pass
+
+
+def _gh_code_job(store, job_id: int) -> bool:
+    """The job's last row before this run was queued is Greenhouse's code step (runner.GH_CODE_NOTE)."""
+    from .apply import runner as _runner
+    try:
+        before = next((h for h in store.application_history(int(job_id), 20) if h.get("status") != "QUEUED"), None)
+    except Exception:
+        return False
+    return bool(before) and before.get("status") == "NEEDS_HUMAN" and before.get("note") == _runner.GH_CODE_NOTE
+
+
 def _rejected(store, job_id: int) -> bool:
     """True when the user marked the job not interested (the store refuses every row but a final one for it)."""
     try:
@@ -1175,9 +1284,41 @@ def _log_answers(store, job_id: int, make: Callable[[], List[dict]]) -> None:
     try:
         rows = make()
         if rows:
+            rows = _ai_rows(store, job_id, rows)
             _event(store, job_id, "answer_summary", _record.summary_text(rows), _record.summary_data(rows))
     except Exception:
         pass
+
+
+def _ai_rows(store, job_id: int, rows: List[dict]) -> List[dict]:
+    """The rows with the answers the owner's AI model gave marked as its own (ai.answer.mark_rows)."""
+    try:
+        from .ai import answer as _ai
+        return _ai.mark_rows(store, job_id, rows)
+    except Exception:
+        return rows
+
+
+def _ai_first(store, api, job: dict, plan, answers: dict):
+    """Required questions the plan misses that the owner's AI model may answer are asked first (ai.answer.answer_missing: at
+    most one request), their answers added to this run's and the form planned again from the questions already read.
+    -> (plan, answers), unchanged when nothing was answered. Never raises."""
+    try:
+        if not getattr(plan, "missing", None):
+            return plan, answers
+        from .ai import answer as _ai
+        rules = _ai.answer_missing(store, job, list(plan.missing))
+        if not rules:
+            return plan, answers
+        more = dict(answers, rules=list(rules) + list(answers.get("rules") or []))
+        if getattr(plan, "questions", None) and _engine()._accepts(api.build_plan, "questions"):
+            again = api.build_plan(job, more, questions=list(plan.questions))
+            again.captcha = getattr(plan, "captcha", "")
+        else:
+            again = api.build_plan(job, more)
+        return again, more
+    except Exception:
+        return plan, answers
 
 
 def _learn(store, job: dict, status: str, note: str, proof: dict, promoted: bool, probe: bool) -> None:
@@ -1381,4 +1522,4 @@ def _cap_reason(store) -> str:
 APPLY = ApplyWorker()
 
 __all__: List[str] = ["APPLY", "AUTO_QUEUE_CAP", "ApplyWorker", "ASSIST", "JOB_TIMEOUT_S", "MAX_WORKERS", "NEEDS_QUEUE_CAP",
-                      "UNATTENDED", "unattended_block"]
+                      "FOLLOW_UP", "OPENED_NOTE", "PERSON", "PERSONAL", "SITTING", "UNATTENDED", "unattended_block"]

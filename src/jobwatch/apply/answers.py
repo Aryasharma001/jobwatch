@@ -24,6 +24,10 @@ MAX_JOB_ANSWER_JOBS = 1000
 MAX_JOB_RULES = 40
 _LOCK = threading.RLock()
 LOCK = _LOCK   # held around every load_answers -> save_answers sequence, here and in callers that edit the bank themselves
+AI = "ai"      # a rule's marker when the owner's AI model gave the answer: {provider, model, quote, at, profile_fp, question}
+STORE_COMPANIES = "_store_companies"   # a caller's own list of company names for the resolver; never saved or sent
+COMPANIES_TTL_S = 300.0
+_COMPANIES: Dict[str, Any] = {"store": None, "at": 0.0, "names": frozenset()}
 
 
 def label_regex(label: str) -> str:
@@ -120,7 +124,8 @@ _STRING_KEYS = ("first_name", "last_name", "email", "phone", "linkedin", "github
                 "city", "country", "current_company", "current_title", "notice_days", "current_ctc", "expected_ctc",
                 "how_heard", "university", "graduation_year", "degree",
                 "region", "postal_code", "work_authorised_in", "needs_sponsorship_in", "work_status", "available_from",
-                "expected_pay_other", "min_pay", "field_of_study", "graduation_month", "languages", "former_employers")
+                "expected_pay_other", "min_pay", "field_of_study", "graduation_month", "languages", "former_employers",
+                "projects", "about_me", "why_looking")
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult")
 
 
@@ -131,6 +136,7 @@ def default_answers() -> Dict[str, Any]:
         a[k] = None
     a["preferred_work_mode"] = []   # any of "remote", "hybrid", "onsite"; empty = not answered
     a["consent"] = False   # only ever ticks privacy/consent/"information is accurate" boxes when the user turned this on
+    a["resume_auto"] = False   # resume answers fill required questions by themselves only when the user turned this on
     a["rules"] = []
     a["pending_rules"] = []   # answers learned from the user's own typing in a form, waiting for the user's approval
     a["place_choices"] = []   # location suggestions chosen per site and typed query: {host, query, option, learned?}
@@ -175,7 +181,7 @@ def save_answers(a: Dict[str, Any]) -> None:
     (PermissionError on Windows); when it still fails the old file stays as it was, the temporary file is removed and the error
     is raised."""
     p = paths.answers_path()
-    data = json.dumps(a, indent=2, ensure_ascii=False)
+    data = json.dumps({k: v for k, v in a.items() if k != STORE_COMPANIES}, indent=2, ensure_ascii=False)
     _clean_stale_temps(p)
     fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
     try:
@@ -200,7 +206,7 @@ def save_answers(a: Dict[str, Any]) -> None:
 
 
 def add_rule(match_regex: str, answer: Any, kind_hint: Optional[str] = None, options: Optional[List[str]] = None,
-             exact: bool = False) -> bool:
+             exact: bool = False, ai: Optional[Dict[str, Any]] = None, load: Any = None, save: Any = None) -> bool:
     """Remember an answer for any question whose (lowercased) label matches `match_regex`.
 
     answer may be a string, bool, list (multi-select) or SKIP. kind_hint (text|textarea|select|multiselect|bool|checkbox|file)
@@ -208,7 +214,8 @@ def add_rule(match_regex: str, answer: Any, kind_hint: Optional[str] = None, opt
     choices. A rule with the same regex, hint and options is replaced, not duplicated, and so is a rule learned from typing for
     the same question whatever its options. exact: `match_regex` is `label_regex(label)` of the question the person answered; the
     rule is marked `exact` and answers only that whole label. A generic follow-up ("If yes, please explain") is never saved.
-    Returns whether the rule was saved.
+    ai: the answer came from the owner's AI model; kept as the rule's AI marker (ai.answer). load / save: the answers store to
+    use. Returns whether the rule was saved.
     """
     re.compile(match_regex, re.I)   # raises re.error for a bad pattern before anything is saved
     rule: Dict[str, Any] = {"match": match_regex, "answer": answer}
@@ -221,6 +228,8 @@ def add_rule(match_regex: str, answer: Any, kind_hint: Optional[str] = None, opt
         if follow_up(re.sub(r"\\(.)", r"\1", match_regex)):
             return False
         rule["exact"] = True
+    if ai:
+        rule[AI] = dict(ai)
     same = plain_label(re.sub(r"\\(.)", r"\1", match_regex))
 
     def replaced(r: Any) -> bool:
@@ -231,10 +240,10 @@ def add_rule(match_regex: str, answer: Any, kind_hint: Optional[str] = None, opt
         return bool(r.get("learned")) and (not kind_hint or not r.get("kind") or r.get("kind") == kind_hint) \
             and (r.get("match") == match_regex or (exact and plain_label(rule_label(r)) == same))
     with _LOCK:
-        a = load_answers()
-        a["rules"] = [r for r in a["rules"] if not replaced(r)]
+        a = (load or load_answers)() or {}
+        a["rules"] = [r for r in a.get("rules") or [] if not replaced(r)]
         a["rules"].append(rule)
-        save_answers(a)
+        (save or save_answers)(a)
     return True
 
 
@@ -443,9 +452,69 @@ def chosen_variant(answers: Any, job: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _stale_ai(rule: Any, fp: str) -> bool:
+    return isinstance(rule, dict) and AI in rule and not (fp and isinstance(rule[AI], dict) and rule[AI].get("profile_fp") == fp)
+
+
+def _has_ai(rules: Any) -> bool:
+    return isinstance(rules, list) and any(isinstance(r, dict) and AI in r for r in rules)
+
+
+def _current_fp(answers: Any) -> str:
+    try:
+        from ..ai.answer import profile_fingerprint
+        return profile_fingerprint(answers)
+    except Exception:
+        return ""
+
+
+def fresh_ai(rules: Any, answers: Any, fp: Optional[str] = None) -> Any:
+    """`rules` without the AI answers (rule[AI]) made for another profile fingerprint than the current one (`fp`, else
+    ai.answer.profile_fingerprint of `answers`); without every AI answer when that cannot be read. The same list when it
+    holds no AI answer. Never raises."""
+    if not _has_ai(rules):
+        return rules
+    fp = _current_fp(answers) if fp is None else fp
+    return [r for r in rules if not _stale_ai(r, fp)]
+
+
+def without_stale_ai(answers: Any) -> Dict[str, Any]:
+    """A copy of `answers` with fresh_ai applied to its rules and to every job's own answers."""
+    a = dict(answers) if isinstance(answers, dict) else {}
+    saved = a.get(JOB_ANSWERS) if isinstance(a.get(JOB_ANSWERS), dict) else {}
+    if not _has_ai(a.get("rules")) and not any(_has_ai(v) for v in saved.values()):
+        return a
+    fp = _current_fp(a)
+    a["rules"] = fresh_ai(list(a.get("rules") or []), a, fp)
+    if saved:
+        a[JOB_ANSWERS] = {k: fresh_ai(v, a, fp) for k, v in saved.items()}
+    return a
+
+
+def note_store(store: Any) -> None:
+    """The job store whose company names the resolver reads (store_companies), read again after COMPANIES_TTL_S."""
+    _COMPANIES.update(store=store, at=0.0, names=frozenset())
+
+
+def store_companies() -> frozenset:
+    """The noted job store's company names as written (at most COMPANIES_TTL_S old; a failed read is tried again on the next
+    call); empty without one. Kept in memory only. Never raises."""
+    store = _COMPANIES.get("store")
+    if store is None:
+        return frozenset()
+    if time.time() - float(_COMPANIES.get("at") or 0.0) > COMPANIES_TTL_S:
+        try:
+            names = frozenset(re.sub(r"\s+", " ", str(n)).strip() for n in store.company_names() if str(n).strip())
+        except Exception:
+            return frozenset()
+        _COMPANIES.update(at=time.time(), names=names)
+    return _COMPANIES["names"]
+
+
 def answers_for_job(answers: Any, job: Any) -> Dict[str, Any]:
     """A shallow copy of `answers` for applying to one job: the rules saved for this job alone (job_rules) come first and the
-    other jobs' are left out (no JOB_ANSWERS key); with resume variants saved, `resume_path` becomes the chosen variant's file
+    other jobs' are left out (no JOB_ANSWERS key), AI answers made for another profile than the current one left out
+    (fresh_ai); with resume variants saved, `resume_path` becomes the chosen variant's file
     and VARIANT_KEY names it (DEFAULT_RESUME when no variant fits or its file cannot be sent right now, and `resume_path` stays
     as it was). Never raises."""
     a = dict(answers) if isinstance(answers, dict) else {}
@@ -454,6 +523,9 @@ def answers_for_job(answers: Any, job: Any) -> Dict[str, Any]:
         a.pop(JOB_ANSWERS, None)
         if own:
             a["rules"] = own + list(a.get("rules") or [])
+        kept = fresh_ai(a.get("rules"), a)
+        if kept is not a.get("rules"):
+            a["rules"] = kept
         if not saved_variants(a):
             return a
         a[VARIANT_KEY] = DEFAULT_RESUME

@@ -152,7 +152,8 @@ def log_exception(where: str, exc: BaseException) -> None:
 
 # ------------------------------------------------------------------------------------------------------------- bundle
 def _private_values() -> List[str]:
-    """The person's own values from the answers bank (name, e-mail, phone, links, resume paths) to blank out of the bundle."""
+    """The person's own values from the answers bank (name, e-mail, phone, links, resume paths) and the saved AI keys and
+    account ids, to blank out of the bundle and the log file."""
     out: List[str] = []
     try:
         from .apply import answers as _answers
@@ -170,6 +171,11 @@ def _private_values() -> List[str]:
         full = " ".join(str(a.get(k) or "").strip() for k in ("first_name", "last_name")).strip()
         if " " in full:
             out.append(full)
+    except Exception:
+        pass
+    try:
+        from .ai import keys as _ai_keys
+        out += _ai_keys.secrets()          # the AI keys, should one ever reach a message
     except Exception:
         pass
     return out

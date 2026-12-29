@@ -15,8 +15,11 @@ This document is binding for every module below. Change it first when the design
 
 * The owner signs in. jobwatch never types a password, never reads cookies, tokens or credentials, never stores a password,
   never creates an account and never reads a mailbox. Sign-in, one-time codes and CAPTCHAs on the sign-in page are the owner's.
-* A CAPTCHA, security check, one-time code, "unusual activity" or rate-limit page stops that site at once: the job is
-  NEEDS_HUMAN, the site pauses for `PAUSE_S` (6 h) and says so. Nothing is solved or bypassed. No stealth: no user-agent or
+* A CAPTCHA, security check, "unusual activity" or rate-limit page, and a one-time code the site asks for before jobwatch
+  pressed anything in the run, stops that site at once: the job is NEEDS_HUMAN, the site pauses for `PAUSE_S` (6 h) and says
+  so; a CAPTCHA or Turnstile box that shows beside a verification step pauses it too. A code or verification step inside the
+  job's own application (Site flows, Verification steps) is that job's step: NEEDS_HUMAN, no pause. Nothing is solved or
+  bypassed. No stealth: no user-agent or
   webdriver changes, no simulated human input, no fingerprint tricks.
 * jobwatch's anonymous HTTP client keeps refusing these sites (`net.py` and `sources._common.OFF_LIMITS` stay as they are): the
   only way jobwatch touches them is the owner's signed-in browser window, after the owner accepted that site's notification.
@@ -26,7 +29,9 @@ This document is binding for every module below. Change it first when the design
   Submit; on LinkedIn no Easy Apply step; on Workday not even "Apply Manually"); in Auto mode the marker is written before
   every press of a form control, LinkedIn's Easy Apply steps included. A button that sends a code, a verification link or a
   one-time password is never pressed in any mode, nor is any button of a box that asks only for a phone, an e-mail or a code
-  and speaks of sending a code or confirming the number, whatever that button says. A form left to the owner stays open in
+  and speaks of sending a code or a verification link or of verifying or confirming the number or e-mail (also beside words
+  about updates or alerts), whatever that button says. Real sites' verification wordings were never seen: a box that names
+  none of these is filled and pressed as an ordinary step. A form left to the owner stays open in
   the site's window for 15 minutes; jobwatch presses nothing there. Applying hours, the global daily cap, the per-site daily
   cap, the company cooldown and duplicate checks apply.
 * The terms of LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound and Cutshort restrict automation; the notification and the
@@ -212,13 +217,20 @@ read; then Auto leaves the last step to the owner: FILLED `UNREAD_NOTE`), then:
   marker, with `pause=True` when a check showed.
 * Results: generic's sign-in page note becomes `signed_out=True`; CAPTCHA, code and unusual-activity notes `pause=True`; a code
   or verification control in the job's form, or a verification step (`generic.VERIFY_NOTE`, `generic.is_verify_note`), is that
-  job's own step: no pause, no sign-out.
+  job's own step: no sign-out, and no pause unless a CAPTCHA or Turnstile box shows beside it (`sessionlane.visible_check`;
+  one_click and apply_page read a CAPTCHA, security or unusual-activity check before the verification step, so the site
+  pauses).
 * **Verification steps.** A box (the form area or a dialog) whose visible fields are at most three phone, email or code fields
   (a country or dialling code beside them) and whose words speak of a code, an OTP, a one-time password, an SMS or text
-  message, or of verifying or confirming the number or email, is the owner's step whatever its button says ("Continue",
-  "Next"): VERIFY_NOTE naming that button, nothing typed (not even the number) and nothing pressed, in every mode. Sign-in words
-  (sign in, log in, account, password, user name, magic link) leave the box to the sign-in rules; job alert and newsletter boxes
-  and boxes with a postal or other ordinary code field are no verification step. Before jobwatch pressed anything in the run a
+  message, a verification or confirmation link, or of verifying or confirming the number or email (or whose heading is
+  "Confirm your email"), is the owner's step whatever its button says ("Continue", "Next"): VERIFY_NOTE naming that button,
+  nothing typed (not even the number) and nothing pressed, in every mode. Sign-in words (sign in, log in, account, password,
+  user name, magic link) leave the box to the sign-in rules; boxes headed as a job alert, newsletter or talent pool box and
+  boxes with a postal or other ordinary code field are no verification step. A box whose text also speaks of updates, alerts,
+  a newsletter, a talent pool or interest is one only with the strong words (`generic._VERIFY_STRONG_RE`: a code, a one-time password, a verification link, or
+  verifying or confirming the number or email; a bare "SMS" or "text message" is not enough there), and only then may it also
+  hold consent checkboxes. In the safe direction some ordinary contact steps read as verification steps too ("Please confirm
+  your phone number so the recruiter can reach you"): the job goes to Needs you with nothing typed. Before jobwatch pressed anything in the run a
   box with a code field only is the site's own code check (`generic.CODE_NOTE`, the site pauses), as before.
 * `sign_in_hint(site)`: for a `host:` site that is no Workday or iCIMS tenant, whose sign-in need is unknown,
   `HOST_OPENS_NOTE` ("jobwatch opens <host> in its own window; sign in there if it asks you to"); "" for the boards and the
@@ -601,6 +613,41 @@ Each has a test in tests/apply/test_r6_apply.py (fixtures `r6_*.html`) or tests/
   an UNCONFIRMED, NEEDS_HUMAN or ERROR end after a press, a hung run with a marker too, hands LinkedIn over (FILLED
   `siteflows.HANDOVER_NOTE`; the "First automatic application on LinkedIn: check Last night" and `sessionlane.HANDOVER_EVENT`
   events) until LinkedIn applying is turned on again (`apply.linkedin.save_settings` from off to on, `sessions.accept`); a
-  later marker refused decides no probe and says why (`sessionlane.PRESSED_UNSENT_NOTE`).
+  later marker refused decides no probe and says why (`sessionlane.PRESSED_UNSENT_NOTE`). LinkedIn's own note says so
+  (`linkedinlane.HANDOVER_NOTE`, round 7).
 * **N-10, LinkedIn signed out.** While LinkedIn's window is signed out (`sessions.is_signed_out`) the LinkedIn lane holds every
   job (`linkedinlane.SIGNED_OUT_REASON`); its sign-in window still opens, and a sign-in releases them.
+
+## Decisions made while fixing confirmation review 6 (generic.py, sessionlane.py, runner.py, linkedinlane.py, the job page; 2026-12-29)
+
+Each has a test in tests/apply/test_r7_apply.py (fixtures `r7_*.html`), tests/web/test_r7_lane.py or (P2-6)
+tests/web/test_r6_linkedin.py.
+
+* **P1-1, a verification box that speaks of updates.** The job-alert words (alerts, newsletter, updates, talent pool,
+  subscribe, interest) in a box's text no longer veto a verification step that names a code, a one-time password, a
+  verification link, or verifying or confirming the number or email (`generic._VERIFY_STRONG_RE`). A bare "SMS" or "text
+  message" still needs a box without those words, and a box whose heading has them ("Get job alerts") stays no
+  verification step.
+* **P1-2, a CAPTCHA beside a verification step.** one_click reads the CAPTCHA, security and unusual-activity checks
+  (`generic._blocked`, not its code wording) before the verification step, as apply_page does; the lane reads a visible
+  CAPTCHA or Turnstile box (`sessionlane.visible_check`) after a verification note too, so the site pauses. The page's code
+  wording beside a verification step still never pauses it (LinkedIn's challenge words include "verification code").
+* **P2-1, e-mail confirmation links.** "Confirm your email" as a heading, "a link to confirm (verify) your email", "a
+  confirmation (verification) link" and "we will send you a link" make a verification step: the button that would send the
+  e-mail is never pressed.
+* **P2-4, consent checkboxes.** A verification box with the strong words may also hold checkboxes (an SMS consent box): it is
+  the job's own step, not a sign-in box, so the site is no longer marked signed out for it.
+* **P2-2, telemetry words.** `runner._telemetry` reads telemetry words from the request's host and as whole words of its path,
+  never from the query (`/__api/application?src=tracking` is a form request now). A step's request to another registrable
+  site that is no vendor jobwatch fills is still not seen, so after it the run can read as "nothing sent" (a known limit; the
+  site still got one Submit only, from the later run).
+* **P2-5, the owner's window shows another job.** `wait_for_owner(this_job=...)`: once the window showed a page that names
+  another job of the site (`siteflows.same_job` is False), a confirmation there is not this job's: FILLED with
+  `sessionlane.OWNER_ELSEWHERE_NOTE`, no "submitted by you", no probe reset.
+* **P2-6, LinkedIn's hand-over note.** `linkedinlane.HANDOVER_NOTE` says only turning LinkedIn applying off and on again resets
+  it (the owner's own Submit there does not), and the note of how the window's wait ended follows it.
+* **P2-7, the job page's timeline.** A "Submit was clicked" marker row that a newer row of the job followed shows as "Press
+  noted" with `job_detail.PAST_MARKER_NOTE` and no hint; the newest row says how the run ended.
+* Left as they are: P2-3 (some contact steps read as verification steps: safe direction, nothing typed), F-4 (a POST while the
+  form opens), and the P3 notes of review 6 (a one-click marker's "a step, not Submit" wording after an error, the Ready
+  notification for a one-click Review page, the test guard not covering WebSockets or DNS).

@@ -122,12 +122,16 @@ def jobs_page(app: Any, req: Req) -> Resp:
 
 
 def timeline(store: Any, job: Mapping[str, Any]) -> Tuple[detail_view.TimelineEntry, ...]:
-    """Every application row of the job, newest first (Store.application_history); falls back to the latest status that
-    get_job() reports when the history cannot be read."""
+    """Every application row of the job, newest first (Store.application_history); a Submit marker row a newer row followed
+    is a past marker (TimelineEntry.past_marker). Falls back to the latest status that get_job() reports when the history
+    cannot be read."""
+    from ...applyqueue import SUBMIT_CLICKED_NOTE
     try:
         rows = store.application_history(int(job["id"]))
-        return tuple(detail_view.TimelineEntry(str(r.get("time") or ""), str(r.get("status") or ""), str(r.get("note") or ""))
-                     for r in rows)
+        return tuple(detail_view.TimelineEntry(str(r.get("time") or ""), str(r.get("status") or ""), str(r.get("note") or ""),
+                                               past_marker=i > 0 and r.get("status") == "UNCONFIRMED"
+                                               and r.get("note") == SUBMIT_CLICKED_NOTE)
+                     for i, r in enumerate(rows))
     except Exception:
         if job.get("app_status"):
             return (detail_view.TimelineEntry(str(job.get("app_time") or ""), str(job["app_status"]), str(job.get("app_note") or "")),)

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 6, P1-2: a reCAPTCHA anchor frame inside a phone verification box after Apply) --></head>
+<body>
+<main id="job"><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply">Apply</button></main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <h2>Verify your phone number</h2>
+  <p>We will text you a code to confirm your number before you apply.</p>
+  <form id="phone-form">
+    <label for="mobile">Mobile number *</label><input id="mobile" name="mobile" type="tel" required>
+    <iframe title="reCAPTCHA" src="/recaptcha/api2/anchor?k=test" style="width:304px;height:78px;border:1px solid #ccc"></iframe>
+    <textarea name="g-recaptcha-response" style="display:none"></textarea>
+    <button type="submit" id="go">Continue</button>
+  </form>
+</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  document.getElementById("phone-form").addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/sms", {method: "POST", body: "mobile=" + encodeURIComponent(document.getElementById("mobile").value)}); });
+</script>
+</body></html>

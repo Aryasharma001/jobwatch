@@ -108,16 +108,24 @@ _VERIFY_RE = re.compile(
     r"\b(?:verify|confirm|validate)\s+(?:your\s+|my\s+|the\s+|this\s+)?(?:mobile\s+|phone\s+|cell\s+)?"
     r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|e-?mail|number)\s+verification\b|"
     r"^\s*(?:verify|resend|re-send|text me|call me|validate)\s*[!.]?\s*$", re.I)
-# What a verification step says (the words of a box that asks only for a phone, an email or a code; _verify_shape).
-_VERIFY_STEP_RE = re.compile(
-    r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin)|sms|text message)\b|"
+# What a verification step says (the words of a box that asks only for a phone, an email or a code; _verify_shape). The
+# strong words name a code, a verification link or verifying the number or email; they hold even where the box also speaks of
+# updates, alerts or interest (_NOT_LOGIN_RE), which a job alert or newsletter box says but never with a code. A bare "SMS" or
+# "text message" counts only without those words.
+_VERIFY_STRONG_RE = re.compile(
+    r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin))\b|"
     r"\b(?:verification|security|confirmation|one[- ]time|\d+[- ]?digit)\s+code\b|"
     r"\b(?:send|sends|sent|text|texts|texted|email|emails|emailed|receive|get|enter|type)\s+(?:you\s+|me\s+)?"
     r"(?:(?:a|an|the|your|this|new)\s+)?(?:\d+[- ]?digit\s+)?codes?\b|\bcodes?\b[^.]{0,20}?\b(?:sent|send|texted|emailed)\b|"
     r"\b(?:verify|verifying|verification of)\s+(?:your\s+|my\s+|the\s+|this\s+)?(?:mobile\s+|phone\s+|cell\s+)?"
     r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|cell|number|e-?mail)\s+(?:number\s+|address\s+)?verification\b|"
-    r"\bconfirm(?:ed|ing)?\s+(?:your\s+|my\s+|the\s+|this\s+|a\s+)?(?:mobile\s+|phone\s+|cell\s+)?(?:number|phone|mobile)\b",
+    r"\bconfirm(?:ed|ing)?\s+(?:your\s+|my\s+|the\s+|this\s+|a\s+)?(?:mobile\s+|phone\s+|cell\s+)?(?:number|phone|mobile)\b|"
+    r"\b(?:verification|confirmation)\s+link\b|\blink\s+to\s+(?:confirm|verify|validate)\b|"
+    r"\b(?:send|sends|sent|email|emails|emailed)\s+(?:you\s+|me\s+)?(?:a|an|the)\s+(?:confirmation\s+|verification\s+)?link\b",
     re.I)
+_VERIFY_STEP_RE = re.compile(r"\b(?:sms|text message)\b|" + _VERIFY_STRONG_RE.pattern, re.I)
+# A heading that asks to confirm the email address (the box then sends a link or a code to it).
+_CONFIRM_MAIL_HEAD_RE = re.compile(r"^\s*(?:please\s+)?confirm\s+(?:your\s+)?e-?mail(?:\s+address)?\s*[!.]?\s*$", re.I)
 # A "code" that is no one-time code: postal, dialling, promotion and similar codes, a code of conduct.
 _BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
                              r"discount|voucher|invite|invitation|access|source|tracking|reference|employee|tax|currency|"
@@ -517,14 +525,17 @@ def _login_dialog(page) -> bool:
 def _verify_shape(heads: List[str], text: str, buttons: List[str], fields: List[Tuple[str, str]], any_code: bool = True) -> bool:
     """The words and fields of one box -> the owner's verification step: at most three fields, each a phone, an email or a
     code field (a country or dialling code beside them), and words about a code, an OTP, a one-time password, an SMS or text
-    message, or verifying or confirming the number or email (_VERIFY_STEP_RE). Never a box with sign-in words (the sign-in
-    rules decide those), a job alert or newsletter box, or one with a postal or other ordinary code field. Without
+    message, a verification link, or verifying or confirming the number or email (_VERIFY_STEP_RE), or a heading asking to
+    confirm the email. Never a box with sign-in words (the sign-in rules decide those), a box headed as a job alert or
+    newsletter box, or one with a postal or other ordinary code field. A box whose text also speaks of updates, alerts or
+    interest counts only with the strong words (_VERIFY_STRONG_RE), and only those may hold consent checkboxes too. Without
     `any_code` a code field alone is not enough: the box must ask for the phone or email the code goes to."""
     words = _BENIGN_CODE_RE.sub(" ", " ".join(list(heads) + [text] + list(buttons)))
-    if not fields or len(fields) > 3 or any(_NOT_LOGIN_RE.search(h) for h in heads) or _NOT_LOGIN_RE.search(text) \
-            or _SIGNIN_WORDS_RE.search(words):
+    strong = bool(_VERIFY_STRONG_RE.search(words)) or any(_CONFIRM_MAIL_HEAD_RE.match(h) for h in heads)
+    if not fields or len(fields) > 4 or any(_NOT_LOGIN_RE.search(h) for h in heads) \
+            or (_NOT_LOGIN_RE.search(text) and not strong) or _SIGNIN_WORDS_RE.search(words):
         return False
-    contact = code = 0
+    contact = code = boxes = 0
     for kind, w in fields:
         if kind == "text" and _CONTACT_FIELD_RE.search(w):
             contact += 1
@@ -532,11 +543,15 @@ def _verify_shape(heads: List[str], text: str, buttons: List[str], fields: List[
             continue
         elif kind == "text" and not _BENIGN_CODE_RE.search(w) and _CODE_FIELD_RE.search(w):
             code += 1
+        elif kind == "checkbox" and strong:
+            boxes += 1
         else:
             return False
     if not contact and not (code and any_code):
         return False
-    return bool(_VERIFY_STEP_RE.search(words))
+    if len(fields) - boxes > 3:
+        return False
+    return strong or bool(_VERIFY_STEP_RE.search(words))
 
 
 def _verify_word(heads: List[str], buttons: List[str]) -> str:
@@ -1181,14 +1196,16 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
             if text is None:
                 break
             form = None
+            blocked = _blocked(here, text)
+            if blocked and blocked[1] != CODE_NOTE:     # a CAPTCHA or security check first, as in apply_page: the site pauses
+                return _after_press(blocked, bool(watch.posts))
             word = "" if watch.left else _verify_dialog(here)
             if not word and not watch.left:
                 form = scan(here)
                 word = _verify_box(here, form)
-            if word:        # the press showed a step that sends a code: the owner's, before any check or sign-in rule
+            if word:        # the press showed a step that sends a code: the owner's, before the code wording or sign-in rules
                 on_event("warn", f"pressing Apply showed a step that sends a code ('{word}'): left for you, nothing was typed")
                 return unsent(("NEEDS_HUMAN", VERIFY_NOTE.format(button=word)), "form")
-            blocked = _blocked(here, text)
             if blocked:
                 return _after_press(blocked, bool(watch.posts))
             if watch.left:

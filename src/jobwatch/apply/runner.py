@@ -1097,7 +1097,22 @@ def _listen(page, fn, on: bool) -> None:
 
 
 # Background traffic a page sends on its own (analytics, error reports, CAPTCHA reloads, logging); never a form submission.
-_TELEMETRY_RE = re.compile(r"(?<![a-z])(analytics|collect|beacon|sentry|segment|hotjar|recaptcha|gtag|stats|track|logging)", re.I)
+# Read from the host (a word starting a label or after a hyphen: api.segment.io, www.google-analytics.com) and from the path as
+# a whole word (/g/collect, /v1/track, /tracking, /trackEvent); never from the query or fragment, so ?src=tracking on a form's
+# own address does not hide it.
+_TELEMETRY_WORDS = r"analytics|collect|beacon|sentry|segment|hotjar|recaptcha|gtag|stats|track|logging"
+_TELEMETRY_RE = re.compile(r"(?<![a-z])(%s)" % _TELEMETRY_WORDS, re.I)
+_TELEMETRY_PATH_RE = re.compile(r"(?:^|[/._-])(?:%s)(?:s|er|ers|ing|ings|ed|or|ors)?(?=$|[/._-]|(?-i:[A-Z0-9]))"
+                                % _TELEMETRY_WORDS, re.I)
+
+
+def _telemetry(url: str) -> bool:
+    """Is `url` background traffic (_TELEMETRY_WORDS in its host, or as a whole word of its path)?"""
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return bool(_TELEMETRY_RE.search(parts.hostname or "") or _TELEMETRY_PATH_RE.search(parts.path or ""))
 
 
 def _form_post(request, page_url: str) -> bool:
@@ -1106,7 +1121,7 @@ def _form_post(request, page_url: str) -> bool:
     from .. import sites
     url = str(getattr(request, "url", "") or "")
     if str(getattr(request, "method", "") or "").upper() not in ("POST", "PUT", "PATCH") \
-            or str(getattr(request, "resource_type", "") or "") not in ("document", "xhr", "fetch") or _TELEMETRY_RE.search(url):
+            or str(getattr(request, "resource_type", "") or "") not in ("document", "xhr", "fetch") or _telemetry(url):
         return False
     h, t = _hostname(page_url), _hostname(url)
     return bool(t) and ((bool(h) and _registrable(h) == _registrable(t))

@@ -131,7 +131,8 @@ and never reads a mailbox.
 9. **The first automatic application is a test** (the probe of docs/SESSIONS.md, key "linkedin"). The lane runs one job at a
    time, so it runs alone. When it ends UNCONFIRMED, NEEDS_HUMAN or ERROR after a press (a question on a later step whose Next
    sent a request included), LinkedIn is handed over: its jobs are filled for you and left to you ("ready for you: jobwatch's
-   first application on LinkedIn could not be confirmed ...") until you turn LinkedIn applying on again; Last night says so.
+   first application on LinkedIn by itself could not be confirmed ...") until you turn LinkedIn applying off and on again
+   (your own Submit there does not reset it, unlike on the other signed-in sites); Last night says so.
    A press that sent nothing (`"nothing_sent"`) decides nothing.
 10. **Pacing.** A random 60-180 s gap only after a real Submit click; the LinkedIn daily cap (every LinkedIn job with a
    filled, submitted or maybe submitted row this cap day counts once, whatever its latest row says now; the cap day starts with

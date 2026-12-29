@@ -152,6 +152,8 @@ OWNER_TIMEOUT_NOTE = (". jobwatch kept its {label} window open for you for {minu
 OWNER_STOPPED_NOTE = (". Applying stopped (or this job was cancelled) while jobwatch's {label} window waited for you, so jobwatch "
                       "closed it: " + _FINISH)
 OWNER_LOST_NOTE = ". jobwatch could not read its {label} window any more while it waited for you and closed it: " + _FINISH
+OWNER_ELSEWHERE_NOTE = (". While jobwatch's {label} window waited for you it went to another {label} job, so a confirmation "
+                        "there is not this job's and jobwatch closed the window: " + _FINISH)
 STEP_STOPPED_NOTE = (_record.PRESSED_TEXT + " on {label} (a step, not Submit), then the run stopped before the result was "
                      "seen: check the job on {label} and your e-mail before applying again")
 PROBE_AGAIN_EVENT = ("You applied to a {label} job yourself in jobwatch's window: {label}'s next automatic application is a test "
@@ -520,7 +522,8 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, site: str, address: str
             got = _browse(page, job, answers, site, label, address, auto_submit, practice, flow, on_event, record, watch,
                           check_job, store)
             if got.status == "FILLED" and not practice:
-                got = wait_for_owner(page, got, label=label, on_event=on_event, on_record=record, should_stop=should_stop)
+                got = wait_for_owner(page, got, label=label, on_event=on_event, on_record=record, should_stop=should_stop,
+                                     this_job=lambda url: _same_job(url, job, address, site))
             return got
     except NoBrowser as e:
         on_event("warn", str(e))
@@ -549,19 +552,30 @@ def _landed(page, job, address: str, site: str) -> Optional[Result]:
     return None
 
 
+def _same_job(url: str, job, address: str, site: str) -> bool:
+    """Is the page at `url` this job's, or one whose job jobwatch cannot read (siteflows.same_job is not False)?"""
+    try:
+        from .apply import siteflows
+        return siteflows.same_job(url, address, site, siteflows.own_keys(job, address, site)) is not False
+    except Exception:
+        return True
+
+
 def _owner_note(note: str, tail: str) -> str:
     return (note or "").rstrip(". ") + tail
 
 
 def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, str], None],
                    on_record: Optional[Callable[[str, Any], None]] = None, should_stop: Optional[Callable[[], bool]] = None,
-                   seconds: Optional[float] = None) -> Result:
+                   seconds: Optional[float] = None, this_job: Optional[Callable[[str], bool]] = None) -> Result:
     """A fill left to the owner (Review mode, a site handed over after its probe, any other FILLED outside practice): the
     window stays open up to `seconds` (OWNER_WAIT_S; the "waiting" record tells the lane, which holds the site's next job) for
     the owner to check the form and press Submit there. jobwatch presses nothing and types nothing meanwhile. The owner's
     own Submit counts by the person-completed rule (runner.wait_for_outcome with an armed watch: a form request seen, then
     the site's confirmation): SUBMITTED BY_YOU_NOTE with the "confirmation" record. Else FILLED, its note saying the window
-    was closed by the owner, by the time limit or by a stop. A page whose text cannot be read now leaves `got` as it is."""
+    was closed by the owner, by the time limit or by a stop. `this_job(url)` (when given) tells this job's pages from another
+    job's: once the window showed another job of the site, a confirmation is not this job's (FILLED, OWNER_ELSEWHERE_NOTE). A
+    page whose text cannot be read now leaves `got` as it is."""
     seconds = OWNER_WAIT_S if seconds is None else float(seconds)
     before = _runner._body(page)
     if before is None or seconds <= 0 or not _runner._emit(on_record, "waiting", {"seconds": seconds}):
@@ -570,6 +584,20 @@ def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, st
     watch = _runner._Watch(lambda _url: True, "")
     watch.attach(page)
     watch.arm(start)
+    elsewhere: List[str] = []
+
+    def nav(frame) -> None:                 # the window showed another job of the site (the owner went there)
+        try:
+            url = str(frame.url or "")
+            if this_job is not None and frame.parent_frame is None and url and not this_job(url):
+                elsewhere.append(url)
+        except Exception:
+            pass
+
+    try:
+        page.on("framenavigated", nav)
+    except Exception:
+        pass
     try:
         on_event("alert", OWNER_READY_EVENT.format(label=label))
         outcome = _runner.wait_for_outcome(page, seconds, on_event, start, "", bool(_runner.SUCCESS_RE.search(before)),
@@ -580,6 +608,14 @@ def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, st
         return got._replace(note=_owner_note(got.note, OWNER_LOST_NOTE.format(label=label)))
     finally:
         _runner._listen(page, watch._request, False)
+        try:
+            page.remove_listener("framenavigated", nav)
+        except Exception:
+            pass
+    if outcome == "success" and this_job is not None and (elsewhere or not this_job(str(getattr(page, "url", "") or ""))):
+        on_event("warn", f"jobwatch's {label} window went to another {label} job while it waited: that confirmation is not "
+                         "this job's")
+        return got._replace(note=_owner_note(got.note, OWNER_ELSEWHERE_NOTE.format(label=label)))
     if outcome == "success":
         _runner._confirmed(page, on_record, start, by_you=True, posted=bool(watch.posts))
         on_event("info", f"you submitted the {label} application in jobwatch's window and {label} confirmed it")
@@ -650,10 +686,13 @@ def _browse(page, job, answers, site, label, address, auto_submit, practice, flo
         return got
     if not watch.here():        # the flow went to another host (Result.external, a moved page): its page is not this site's
         return got
-    if _is_verify_note(got.note):   # the flow read a code or verification box as this job's own step: no site pause, no sign-out
-        return got
     try:
-        st, _text = read_state(page, site, titles)
+        if _is_verify_note(got.note):
+            # the flow read a code or verification box as this job's own step: never a sign-out, and its code wording is no
+            # security check; only a CAPTCHA or Turnstile box showing beside it pauses the site
+            st = "challenge" if visible_check(page) else ""
+        else:
+            st, _text = read_state(page, site, titles)
     except Exception:
         st = ""
     if st == "challenge":

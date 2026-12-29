@@ -225,7 +225,8 @@ README, OVERNIGHT, SESSIONS and this file.
 
 Fixed in this round, as the code reads at the end of it. Applier and site flows: a box that asks only for a phone, an e-mail or
 a code and speaks of sending a code or confirming the number is the owner's verification step in every mode, whatever its
-button says: nothing is typed or pressed there, and it neither signs the site out nor pauses it; a step pressed with no form
+button says: nothing is typed or pressed there, and it neither signs the site out nor pauses it (round 7: unless a CAPTCHA
+shows beside it); a step pressed with no form
 request since the run's first marker, followed by a question or a code step, sent nothing (no daily-limit place, no probe);
 LinkedIn Easy Apply fills the first step and presses nothing in Review mode, writes the marker before every step in Auto mode,
 has its probe like every other signed-in site (a handed-over LinkedIn is filled for you until LinkedIn applying is turned on
@@ -243,7 +244,34 @@ pressed a control that could send this application", and a run that stops after 
 clicked"; Tonight names the ready jobs of a paused or signed-out site, so its
 numbers add up; LinkedIn's Settings row shows its hand-over; the README, OVERNIGHT, SESSIONS and this file match.
 
-Also in this round: the lane trusts the flow's verdict for a verification step, so a code heading after it no longer pauses the whole site, and Workday tenants on myworkdaysite.com park with the tenant sign-in note. Test isolation: during one test run of this round, three LinkedIn sign-in tests reached the real signed-in check, which opens LinkedIn's home page, so a headless browser probably sent one plain GET to linkedin.com (nothing typed, pressed or signed in; earlier full runs may have done the same since iteration 5). Those tests now use fakes, and the suite cannot reach the network any more: Python sockets connect to loopback addresses only and every browser jobwatch opens aborts other hosts while JOBWATCH_OFFLINE=1 (set by the test package; the live tests, JOBWATCH_LIVE=1, are the one exception). Status at the end of the round (2026-12-29): the full suites pass on both interpreters with that guard (4,449 tests each) and the Node tests 358 of 358.
+Also in this round: the lane trusts the flow's verdict for a verification step, so a code heading after it no longer pauses the whole site (round 7 keeps that and pauses only for a CAPTCHA or Turnstile box beside it), and Workday tenants on myworkdaysite.com park with the tenant sign-in note. Test isolation: during one test run of this round, three LinkedIn sign-in tests reached the real signed-in check, which opens LinkedIn's home page, so a headless browser probably sent one plain GET to linkedin.com (nothing typed, pressed or signed in; earlier full runs may have done the same since iteration 5). Those tests now use fakes, and the suite's Python sockets connect to loopback addresses only and every browser jobwatch opens aborts other hosts while JOBWATCH_OFFLINE=1 (WebSockets and DNS lookups are outside that guard; no test opens either to another host) (set by the test package; the live tests, JOBWATCH_LIVE=1, are the one exception). Status at the end of the round (2026-12-29): the full suites pass on both interpreters with that guard (4,449 tests each) and the Node tests 358 of 358.
+
+### Iteration 7 (2026-12-29): sixth review (confirmation) and its fixes
+
+The confirmation review of the iteration 6 round (commit d1f867e) re-ran review 5's harness on a copy of the code against local
+fixtures in the isolated headless browser. It confirmed F-2, F-3, F-6, F-7, F-9, F-10 and every F-11 residual fixed, and found
+two P1: a phone-confirmation box that also said "updates" (or alerts, interest, subscribe) was pressed in Auto mode, because the
+job-alert words vetoed the verification rule (P1-1, F-1 again); and, a regression of round 6, a CAPTCHA inside a verification
+dialog after Apply no longer paused the site, because the verification step was read first and the lane skipped its page check
+(P1-2). P2: an e-mail confirmation-link box was pressed (P2-1); a step filed at an address whose query said "tracking", or at
+another registrable site, read as "nothing sent" (P2-2); some ordinary contact steps read as verification steps (P2-3); a
+verification box with a consent checkbox or "interest" in it signed the site out (P2-4); the owner-wait window counted a Submit
+on another job as this job's (P2-5); LinkedIn's hand-over note promised a reset LinkedIn never does and hid that its window
+closed (P2-6); the job page's timeline still said "Submit was clicked" for every marker row (P2-7).
+
+Fixed in this round: job-alert words in a box's text no longer veto a verification step that names a code, a verification link
+or verifying or confirming the number or email (a box headed as a job alert box still is none); one_click reads a CAPTCHA,
+security or unusual-activity check before the verification step and the lane reads a visible CAPTCHA or Turnstile box after a
+verification note, so the site pauses; "Confirm your email" boxes and confirmation links are verification steps; such a box may
+hold consent checkboxes, so it is no sign-in box; telemetry words are read from a request's host and path, never its query;
+once the owner's window shows another job of the site a confirmation there is not this job's; LinkedIn's hand-over note says
+only turning LinkedIn applying off and on again resets it and keeps how the window's wait ended; a marker row a newer row
+followed shows as "Press noted" on the job page. Each has a test that fails without its fix (mutation-checked); the browser
+cases run in the isolated headless browser against local fixtures only. Left as known limits (docs/SESSIONS.md): P2-3 (safe
+direction: nothing typed, the job goes to Needs you), a step's request to another registrable site that is no vendor jobwatch
+fills (P2-2's second shape), F-4, and review 6's P3 notes. Status at the end of the round (2026-12-29): the full suites pass on
+both interpreters (4,465 tests each; one Playwright run had a page-screenshot timeout while the Mac went into idle sleep, and the
+test and then the whole suite passed again with sleep held off) and the Node tests 358 of 358.
 
 ## 6. Open items by criterion
 

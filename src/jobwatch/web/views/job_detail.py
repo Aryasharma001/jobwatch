@@ -56,6 +56,14 @@ class TimelineEntry:
     time: str         # ISO timestamp as stored
     status: str
     note: str = ""
+    past_marker: bool = False   # a "Submit was clicked" marker row a newer row of the job followed (routes.jobs.timeline)
+
+
+# A marker row (written right before jobwatch pressed a control that could send the application) once a newer row followed it:
+# that newer row says how the run ended, so the marker's own "stopped before the result was seen" no longer holds.
+PAST_MARKER_LABEL = "Press noted"
+PAST_MARKER_NOTE = ("jobwatch noted this right before it pressed a control that could send the application; the newer row above "
+                    "says how that run ended")
 
 
 @dataclass(frozen=True)
@@ -206,9 +214,12 @@ def _timeline(j: JobRow, t: Tuple[TimelineEntry, ...], filled_shown: bool = Fals
         return section("Application", el("p", not_started(j, level), class_="note"), id="jd-app")
     rows = []
     for e in t:
-        hint = status_hint(e.status, e.note, j.applyable and j.state != "dismissed", filled_shown and e is t[0])
+        hint = "" if e.past_marker else status_hint(e.status, e.note, j.applyable and j.state != "dismissed",
+                                                    filled_shown and e is t[0])
+        mark, note = (stamp(PAST_MARKER_LABEL, "muted"), PAST_MARKER_NOTE) if e.past_marker else (status_stamp(e.status, e.note),
+                                                                                                   e.note)
         rows.append(el("li", el("time", _when(e.time), datetime=e.time[:19], class_="timeline__when"),
-                       el("div", status_stamp(e.status, e.note), el("p", e.note, class_="timeline__note") if e.note else None,
+                       el("div", mark, el("p", note, class_="timeline__note") if note else None,
                           el("p", hint, class_="timeline__hint") if hint else None, class_="timeline__body"),
                        class_="timeline__item"))
     return section("Application", el("ol", rows, class_="timeline", aria_label="Application history, newest first"), id="jd-app")

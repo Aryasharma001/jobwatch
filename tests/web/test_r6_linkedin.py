@@ -140,7 +140,11 @@ class LaneProbe(LaneBase):
         self.assertIn(sessionlane.HANDOVER_EVENT.format(label="LinkedIn"), self.messages())
         second = self.job_of("https://www.linkedin.com/jobs/view/2234567890/")
         self.wait()
-        self.assertEqual(self.app(second), ("FILLED", siteflows.HANDOVER_NOTE.format(label="LinkedIn")))
+        status, note = self.app(second)
+        # LinkedIn's own hand-over note (only turning LinkedIn applying off and on again resets it), then how the wait ended
+        self.assertEqual(status, "FILLED")
+        self.assertTrue(note.startswith(linkedinlane.HANDOVER_NOTE + ". "), note)
+        self.assertNotIn("apply to one there yourself", note)
         site = self.sites_run[1]
         self.assertEqual((site.clicks, site.submitted), ([EASY], False))      # filled and handed over: nothing pressed
 

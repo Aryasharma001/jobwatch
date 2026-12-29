@@ -10,8 +10,9 @@ and waits for the person to finish it and press Submit in that window.
 
 The probe (apply/siteflows.py, key "linkedin"), as on every signed-in site: LinkedIn's first automatic application is a test
 (the lane runs one job at a time, so nothing else runs meanwhile); when it ends UNCONFIRMED, NEEDS_HUMAN or ERROR after a
-press, LinkedIn is handed over: its jobs are filled for you (siteflows.HANDOVER_NOTE) until LinkedIn applying is turned on again
-(apply.linkedin.save_settings resets it). A press whose "nothing_sent" record followed is none (sessionlane.NOTHING_SENT_NOTE).
+press, LinkedIn is handed over: its jobs are filled for you (HANDOVER_NOTE) until LinkedIn applying is turned off and on
+again (apply.linkedin.save_settings resets it; unlike the other signed-in sites, your own Submit there does not). A press
+whose "nothing_sent" record followed is none (sessionlane.NOTHING_SENT_NOTE).
 
 Pacing: a random GAP_S gap only after an application that was really submitted, a LinkedIn-only daily cap
 (`linkedin_max_per_day`) on top of the global daily cap, never headless. While a cap, the pause or a sign-out
@@ -60,6 +61,11 @@ SIGNIN_REASON = "jobwatch's LinkedIn window is open for you to sign in"
 SIGNED_OUT_REASON = ("jobwatch's LinkedIn window is not signed in: LinkedIn jobs wait until you sign in there (Settings, LinkedIn, "
                      "Sign in to LinkedIn)")
 QUEUED_NOTE = "waiting for jobwatch's LinkedIn window"
+# LinkedIn's hand-over after an unconfirmed first automatic application (siteflows.HANDOVER_NOTE elsewhere): only turning
+# LinkedIn applying off and on again resets it (apply.linkedin.save_settings), never the owner's own Submit there.
+HANDOVER_NOTE = ("ready for you: jobwatch's first application on LinkedIn by itself could not be confirmed, so on LinkedIn it "
+                 "fills the first step and leaves the rest to you until you turn LinkedIn applying off and on again (Settings, "
+                 "LinkedIn)")
 PRACTICE_REASON = "practice mode is on: LinkedIn jobs of Auto mode wait until it is off (LinkedIn applications have no practice run)"
 TIMEOUT_NOTE = "stopped: the LinkedIn job took longer than %d s (Settings, apply time limit); jobwatch tries it again later"
 GRACE_S = 30.0          # after the time limit, how long a stopped job may take to end before it counts as hung
@@ -707,7 +713,7 @@ class LinkedInLane:
         hold = ""               # LinkedIn's first automatic application was not confirmed: filled, the rest is yours
         flows = _flows()
         if submit and not flows.may_submit(store, LANE_KEY):
-            submit, hold = False, flows.HANDOVER_NOTE.format(label=self.label)
+            submit, hold = False, HANDOVER_NOTE
             on_event("info", hold)
         elif submit and flows.probe_due(store, LANE_KEY):
             on_event("info", f"jobwatch's first application on {self.label} by itself: it checks how this one ends before it "
@@ -791,8 +797,8 @@ class LinkedInLane:
             return False
         if status not in FINAL_APP_STATUSES and aq._rejected(store, job_id):
             return False
-        if hold and status == "FILLED":
-            note = hold
+        if hold and status == "FILLED":     # the hand-over first, then how the window's wait for you ended
+            note = hold + (". " + note[:1].upper() + note[1:] if note else "")
         if submit:
             self._probe(store, status, clicked and not cut)
         if "answers" in proof:

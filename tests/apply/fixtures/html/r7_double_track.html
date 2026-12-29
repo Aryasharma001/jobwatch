@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 6, P2-2: Next files the step at an address whose query says 'tracking') --></head>
+<body>
+<main id="job"><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply">Apply</button></main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <p>Step 1 of 2: your contact details.</p>
+  <form id="application-form">
+    <label for="email">Email *</label><input id="email" name="email" type="email" required>
+    <label for="phone">Phone *</label><input id="phone" name="phone" type="tel" required>
+    <button type="button" id="next">Next</button>
+  </form>
+</div>
+<div id="result" hidden>Thank you for applying!</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  const form = document.getElementById("application-form");
+  document.getElementById("next").addEventListener("click", () => {
+    // the site files the application here; the follow-up question is an optional-looking survey marked required
+    fetch("/__api/application?src=tracking", {method: "POST", body: new FormData(form)}).then(() => {
+      form.innerHTML = '<label for="why">Why do you want to work at Acme Corp? *</label><textarea id="why" name="why" required></textarea>' +
+        '<button type="submit" id="go">Submit application</button>'; }); });
+  form.addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/apply", {method: "POST", body: new FormData(form)}).then(() => {
+      document.getElementById("dialog").hidden = true; document.getElementById("result").hidden = false; }); });
+</script>
+</body></html>

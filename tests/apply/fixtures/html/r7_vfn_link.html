@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 6, P2-1: Continue e-mails a confirmation link) --></head>
+<body>
+<main id="job"><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply">Apply</button></main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <h2>Confirm your email</h2>
+  <p>We will send you a link to confirm your email address before you apply.</p>
+  <form id="email-form">
+    <label for="em">Email *</label><input id="em" name="email" type="email" required>
+    <button type="submit" id="go">Continue</button>
+  </form>
+</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  document.getElementById("email-form").addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/email-link", {method: "POST", body: "email=" + encodeURIComponent(document.getElementById("em").value)}); });
+</script>
+</body></html>

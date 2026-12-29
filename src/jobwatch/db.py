@@ -170,6 +170,53 @@ RETIRED_SETTINGS = ("brave_api_key", "adzuna_app_id", "adzuna_app_key", "discove
                     "discovery_watch_at")
 
 
+class _Locked:
+    """The store's connection, or one of its cursors, behind the store's lock: every call that reaches SQLite holds it. The
+    SQLite library may be built for one thread per connection at a time (THREADSAFE=2, as on macOS): a call from a second
+    thread while another is inside SQLite can crash the whole process, so nothing that reads the connection, not even a test
+    or a cursor read after its query's lock was released, can skip the lock. The lock is reentrant (the store's own methods
+    already hold it)."""
+    __slots__ = ("_obj", "_lock")
+
+    def __init__(self, obj: Any, lock: Any):
+        object.__setattr__(self, "_obj", obj)
+        object.__setattr__(self, "_lock", lock)
+
+    def __getattr__(self, name: str) -> Any:
+        # a bound method keeps its cursor alive: it is looked up and dropped behind the lock at each call, so the cursor is
+        # freed only by __del__ below, never by a method object freed elsewhere
+        with self._lock:
+            value = getattr(self._obj, name)
+            if not callable(value):
+                return value
+            del value
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            with self._lock:
+                out = getattr(self._obj, name)(*args, **kwargs)
+                return _Locked(out, self._lock) if isinstance(out, sqlite3.Cursor) else out
+        return call
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        with self._lock:
+            setattr(self._obj, name, value)
+
+    def __iter__(self) -> "_Locked":
+        return self
+
+    def __next__(self) -> Any:
+        with self._lock:
+            return next(self._obj)
+
+    def __del__(self) -> None:
+        # a cursor resets its statement when it is freed: that, too, happens behind the lock
+        try:
+            with self._lock:
+                object.__setattr__(self, "_obj", None)
+        except Exception:
+            pass
+
+
 class Store:
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path else paths.db_path()
@@ -179,7 +226,8 @@ class Store:
         self._csv_state = threading.Lock()
         self._csv_due: Dict[str, Any] = {"dirty": False, "timer": None, "last": float("-inf"), "closed": False}
         self.desc_retry: Dict[str, float] = {}   # in memory only (engine._desc_retry_later): job key -> time it may be asked again
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None)
+        self._conn = _Locked(sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None),
+                             self._lock)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             try:

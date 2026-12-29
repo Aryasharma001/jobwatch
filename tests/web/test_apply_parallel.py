@@ -373,7 +373,8 @@ class ExtraPlacesAreForAnsweredJobs(QueueBase):
         self.auto(normal)
         engine.requeue_answered(self.store, [(parked, [])])
         time.sleep(0.3)
-        self.assertEqual(self.rec.order(), running, "two same-vendor jobs run: the answered one waits, the normal one waits too")
+        self.assertEqual(sorted(self.rec.order()), sorted(running),           # two workers: either may start first
+                         "two same-vendor jobs run: the answered one waits, the normal one waits too")
         self.gate.set()
         self.assertTrue(engine.APPLY.wait_idle(10))
         self.assertEqual(self.rec.max_active, 2)

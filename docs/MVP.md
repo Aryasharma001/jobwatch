@@ -298,9 +298,17 @@ applicant-tracking step as sent. Also: the posting-gone queue test no longer dep
 first. Left as known limits: an ordinary contact step with Next that says "please confirm your phone number" or speaks of text
 messages (P2-3, safe direction), a step's request to another registrable site (P2-2's second shape), a newsletter slide-in
 beside a one-click Apply (UNCONFIRMED, not applied again), and the review's P3 notes. Status at the end of the round
-(2026-12-29): the full suites pass on both interpreters (4,486 tests each) and the Node tests 358 of 358. One plain-
-interpreter run of this round ended with the interpreter itself crashing (SIGSEGV, around the not-interested route tests)
-and the rerun passed; that crash is followed up below.
+(2026-12-29): the full suites pass on both interpreters (4,488 tests each; one Playwright run failed a pool test that
+expected one of two parallel workers to start first, which now compares the pair and passed 10 of 10 reruns) and the Node
+tests 358 of 358. One plain-interpreter run of this
+round ended with the interpreter itself crashing (SIGSEGV) in a test that read the database connection directly while the
+apply pool was still using it: this Mac's SQLite is built for one thread per connection at a time (THREADSAFE=2), and a
+second thread inside SQLite at the same moment crashes the process. A three-second race reproduces it (crash or hang
+within a second on the old code). The store now hands out its connection and every cursor behind its own lock
+(`db._Locked`: each call, and the freeing of a cursor, holds it), so no caller can skip the lock; in the app all reads
+already held it, except that a cursor freed after its query's lock was released reset its statement unlocked, which the
+wrapper closes too. tests/core/test_db_threads.py runs the race in a child process and fails (not crashes) without the
+wrapper. Which SQLite build the owner's Windows Python has was not checked here.
 
 ## 6. Open items by criterion
 

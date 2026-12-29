@@ -4,7 +4,7 @@ from __future__ import annotations
 from jobwatch import applyqueue, engine
 from jobwatch.apply.forms import PostingGone
 
-from tests.web.test_applyqueue import QueueBase
+from tests.web.test_applyqueue import QueueBase, wait_for
 
 LATER = "9999-12-31T23:59:59"
 
@@ -52,7 +52,9 @@ class PostingGoneQueueTests(QueueBase):
         a, b = self.strong(1, "Acme Corp"), self.strong(2, "Globex")
         self.apply.build_plan = plan
         self.auto(a)
+        self.assertTrue(wait_for(lambda: a in calls))      # the gone posting first, so b is the next job
         self.auto(b)
         engine.APPLY.wait_idle(10)
         self.assertEqual((self.status_of(a), self.status_of(b)), ("SKIPPED", "SUBMITTED"))
+        self.assertEqual(calls, [a, b])
         self.assertEqual(self.slept, [])

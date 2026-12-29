@@ -12,6 +12,7 @@ import re
 import sqlite3
 import threading
 import time
+import types
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -187,8 +188,10 @@ class _Locked:
         # freed only by __del__ below, never by a method object freed elsewhere
         with self._lock:
             value = getattr(self._obj, name)
-            if not callable(value):
-                return value
+            if isinstance(value, (sqlite3.Connection, sqlite3.Cursor)):
+                return _Locked(value, self._lock)               # cursor.connection
+            if not isinstance(value, (types.BuiltinMethodType, types.MethodType)):
+                return value                                    # row_factory, text_factory, lastrowid, rowcount ...
             del value
 
         def call(*args: Any, **kwargs: Any) -> Any:
@@ -203,6 +206,15 @@ class _Locked:
 
     def __iter__(self) -> "_Locked":
         return self
+
+    def __enter__(self) -> "_Locked":
+        with self._lock:
+            self._obj.__enter__()
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        with self._lock:
+            return self._obj.__exit__(*exc)
 
     def __next__(self) -> Any:
         with self._lock:

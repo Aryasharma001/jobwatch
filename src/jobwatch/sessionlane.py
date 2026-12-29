@@ -523,7 +523,8 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, site: str, address: str
                           check_job, store)
             if got.status == "FILLED" and not practice:
                 got = wait_for_owner(page, got, label=label, on_event=on_event, on_record=record, should_stop=should_stop,
-                                     this_job=lambda url: _same_job(url, job, address, site))
+                                     this_job=lambda url: _same_job(url, job, address, site),
+                                     titles=_runner._titles_of(job))
             return got
     except NoBrowser as e:
         on_event("warn", str(e))
@@ -568,7 +569,8 @@ def _owner_note(note: str, tail: str) -> str:
 
 def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, str], None],
                    on_record: Optional[Callable[[str, Any], None]] = None, should_stop: Optional[Callable[[], bool]] = None,
-                   seconds: Optional[float] = None, this_job: Optional[Callable[[str], bool]] = None) -> Result:
+                   seconds: Optional[float] = None, this_job: Optional[Callable[[str], bool]] = None,
+                   titles: Tuple[str, ...] = ()) -> Result:
     """A fill left to the owner (Review mode, a site handed over after its probe, any other FILLED outside practice): the
     window stays open up to `seconds` (OWNER_WAIT_S; the "waiting" record tells the lane, which holds the site's next job) for
     the owner to check the form and press Submit there. jobwatch presses nothing and types nothing meanwhile. The owner's
@@ -602,7 +604,7 @@ def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, st
     try:
         on_event("alert", OWNER_READY_EVENT.format(label=label))
         outcome = _runner.wait_for_outcome(page, seconds, on_event, start, "", bool(_runner.SUCCESS_RE.search(before)),
-                                           should_stop=should_stop, watch=watch)
+                                           should_stop=should_stop, start_text=before or "", watch=watch, titles=titles)
     except _runner._Stopped:
         return got._replace(note=_owner_note(got.note, OWNER_STOPPED_NOTE.format(label=label)))
     except Exception:

@@ -112,8 +112,9 @@ and never reads a mailbox.
    question nobody can answer: nothing is submitted, the
    dialog is closed and LinkedIn's Discard is confirmed, the job is NEEDS_HUMAN `missing: <label>; <label> [<categories>]` and
    the questions are recorded (kind and options) for Needs you, so answering them sends the job again: when no form request
-   went out since the first marker the run says so (`"nothing_sent"`) and the job counts as never pressed; after one it counts as
-   possibly sent and its note says a step was sent. A step that does not
+   (nor a request to a telemetry-looking LinkedIn address whose path names the application) went out since the first marker
+   the run says so (`"nothing_sent"`) and the job counts as never pressed; after one it counts as possibly sent and its note
+   says a step was sent. A step that does not
    move on, an unknown dialog or no recognisable button: NEEDS_HUMAN, discarded. Every exit with an application started
    closes what shows and confirms Discard, except a security check (nothing more is touched there) and Review mode's wait for
    the person (below).

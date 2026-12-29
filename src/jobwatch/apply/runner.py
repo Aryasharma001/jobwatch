@@ -72,21 +72,31 @@ SUCCESS_RE = re.compile(r"thank you for (applying|your application|submitting)|a
 CONFIRM_URL_RE = {"lever": re.compile(r"lever\.co/[^?#]+/thanks/?(?:[?#]|$)", re.I),
                   "greenhouse": re.compile(r"/confirmation\b", re.I)}
 GENERIC_CONFIRM_URL_RE = re.compile(r"/confirmation\b|/thank[-_]?you\b|/submitted/?(?:[?#]|$)|/thanks/?(?:[?#]|$)|/success/?(?:[?#]|$)", re.I)
-# A code step's own words, read anywhere on the page ("Enter the code", "the code we sent", "we emailed you a security code").
+# A "code" that is no one-time code (postal, dialling, promotion and similar codes, a code of conduct): taken out of a page's text
+# before the code words are read (also generic._BENIGN_CODE_RE).
+BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
+                            r"discount|voucher|invite|invitation|access|source|tracking|reference|employee|tax|currency|"
+                            r"language|dress)[\s-]*codes?\b|\bpincodes?\b|\bcodes? of conduct\b", re.I)
+_CODE_KIND = r"(?:(?:\d+[- ]?(?:digit|character)|six[- ]digit|one[- ]time|security|verification|confirmation|sms|new)\s+){0,3}"
+# A code step's own words, read where a site shows a check (_check_text) once BENIGN_CODE_RE is out ("Enter the code", "Enter
+# the 6-digit verification code", "the code we sent", "a code was sent to your email", "we emailed you a security code").
 CODE_RE = re.compile(
-    r"\benter\s+(?:the|your|a|this)\s+(?:[\w-]+\s+){0,3}?code\b(?!\s+(?:review|reviews|freeze|base|quality))|"
-    r"\bcode\s+(?:(?:we|that we|was|has been|that was|is being)\s+)?(?:just\s+)?(?:sent|e-?mailed|texted)\s+(?:to|you)\b|"
-    r"\bcode\s+(?:we|that we|was|has been|that was)\s+(?:just\s+)?(?:sent|e-?mailed|texted)\b|"
-    r"\b(?:sent|e-?mailed|texted)\s+(?:you\s+|to\s+you\s+)?(?:a|an|the|your)\s+(?:new\s+)?"
-    r"(?:\d+[- ]?(?:digit|character)\s+|one[- ]time\s+)?"
-    r"(?:security\s+|verification\s+|confirmation\s+)?code\b", re.I)
+    r"\benter\s+(?:the|your|a|this)\s+" + _CODE_KIND + r"code\b(?!\s+(?:review|reviews|freeze|base|quality))|"
+    r"\bcode\s+(?:(?:we|that we|was|has been|that was|is being)\s+)?(?:just\s+)?(?:sent|e-?mailed|texted)\s+"
+    r"(?:you\b|to\s+you\b|to\s+(?:your|the)\s+(?:e-?mail|phone|mobile|number|inbox|device|address)\b)|"
+    r"\bcode\s+(?:we|that we)\s+(?:just\s+)?(?:sent|e-?mailed|texted)\b|"
+    r"\bcode\s+(?:was|has been)\s+(?:just\s+)?(?:sent|e-?mailed|texted)(?=\s*(?:[.!,;:]|$))|"
+    r"\b(?:sent|e-?mailed|texted)\s+(?:you\s+|to\s+you\s+)?(?:a|an|the|your)\s+" + _CODE_KIND + r"code\b"
+    r"(?!\s+(?:review|reviews|freeze|base|quality|to\s+production))", re.I)
 # The bare name of a code step ("Security code", "Verification code"): read only where a site shows a check (_check_text), never
 # from a posting's description ("security code reviews", "OTP and verification code delivery").
 CODE_NAME_RE = re.compile(r"\b(?:security|verification) code\b(?!\s+(?:review|scan|analy|audit|quality|deliver|generat|practice|"
                           r"standard|path|base|signing|smell))", re.I)
-# A page at most this long that does not show the job's title is only a check: all of its text counts (_check_text).
+# A page at most this long that does not show the job's title is only a check: all of its text counts (_check_text). With the
+# job's title known, any page that does not show it counts whole.
 CHECK_PAGE_MAX = 1500
 _CHECK_PART_MAX = 300
+_CHECK_ALERT_MAX = 1000             # an alert, status or live region: a notice, read up to this long
 CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the captcha|i.m not a robot|are you a robot|"
                           r"checking if the site connection is secure", re.I)
 ALREADY_RE = re.compile(r"you.ve already (applied|submitted)|already applied (to|for) this", re.I)
@@ -734,15 +744,16 @@ def _body(page) -> Optional[str]:
 _CHECK_TEXT_JS = """() => {
   const out = [];
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const add = (t) => { t = String(t || "").replace(/\\s+/g, " ").trim(); if (t) out.push(t); };
-  add(document.title);
-  const sel = 'h1, h2, [role="alert"], [role="alertdialog"], [role="status"], [aria-live="polite"], [aria-live="assertive"], ' +
-              '[role="dialog"], dialog[open], [aria-modal="true"], [role="dialog"] h3, dialog[open] h3';
-  for (const el of document.querySelectorAll(sel)) if (shown(el)) add(el.innerText);
+  const add = (t, kind) => { t = String(t || "").replace(/\\s+/g, " ").trim(); if (t) out.push([kind, t]); };
+  add(document.title, "part");
+  const alerts = '[role="alert"], [role="alertdialog"], [role="status"], [aria-live="polite"], [aria-live="assertive"]';
+  for (const el of document.querySelectorAll(alerts)) if (shown(el)) add(el.innerText, "alert");
+  const sel = 'h1, h2, [role="dialog"], dialog[open], [aria-modal="true"], [role="dialog"] h3, dialog[open] h3';
+  for (const el of document.querySelectorAll(sel)) if (shown(el)) add(el.innerText, "part");
   for (const el of document.querySelectorAll("input, textarea, select")) {
     if (el.type === "hidden" || !shown(el)) continue;
-    add(el.getAttribute("aria-label")); add(el.getAttribute("placeholder"));
-    for (const l of el.labels || []) add(l.innerText);
+    add(el.getAttribute("aria-label"), "part"); add(el.getAttribute("placeholder"), "part");
+    for (const l of el.labels || []) add(l.innerText, "part");
   }
   return out.slice(0, 300);
 }"""
@@ -754,28 +765,40 @@ def _titles_of(job: Any) -> Tuple[str, ...]:
 
 
 def _check_text(page, text: str, titles: Tuple[str, ...] = ()) -> str:
-    """Where a site shows a security or code check: the page title, its h1 and h2 headings, alert, status and live regions,
-    dialogs and the labels of the fields showing (short parts only, none holding the job's title), and all of `text` when it is
-    at most CHECK_PAGE_MAX long and does not show the job's title (a page that is only the check). Never a posting's
-    description."""
+    """Where a site shows a security or code check: the page title, its h1 and h2 headings, dialogs and the labels of the
+    fields showing (parts up to _CHECK_PART_MAX), alert, status and live regions (up to _CHECK_ALERT_MAX), none holding the
+    job's title; and all of `text` when the page does not show the job's title (with no `titles`: when it is at most
+    CHECK_PAGE_MAX long): a page that is only the check, whatever chrome is around it. Never a posting's description."""
     own = [n for n in (_norm(t) for t in titles) if len(n) >= 3]
     parts: List[str] = []
-    if len(text or "") <= CHECK_PAGE_MAX and not any(n in _norm(text) for n in own):
+    shows_title = any(n in _norm(text) for n in own)
+    if (own and not shows_title) or (not own and len(text or "") <= CHECK_PAGE_MAX):
         parts.append(text or "")
     try:
         got = page.evaluate(_CHECK_TEXT_JS)
     except Exception:
         got = None
-    for p in got if isinstance(got, list) else []:
+    for item in got if isinstance(got, list) else []:
+        kind, p = (item[0], item[1]) if isinstance(item, (list, tuple)) and len(item) == 2 else ("part", item)
         p = re.sub(r"\s+", " ", p if isinstance(p, str) else "").strip()
-        if p and len(p) <= _CHECK_PART_MAX and not any(n in _norm(p) for n in own):
+        limit = _CHECK_ALERT_MAX if kind == "alert" else _CHECK_PART_MAX
+        if p and len(p) <= limit and not any(n in _norm(p) for n in own):
             parts.append(p)
     return "\n".join(parts)
 
 
-def _gate(page, text: str, titles: Tuple[str, ...] = ()) -> Optional[str]:
-    """'challenge' | 'code' | None for what is blocking on the page right now. A code step's own words (CODE_RE) count anywhere
-    on the page; the bare name of one (CODE_NAME_RE) only where a site shows a check (_check_text, `titles` the job's)."""
+def _new_lines(text: str, before: str) -> str:
+    """The lines of `text` that were not in `before` (what a press brought to the page)."""
+    old = {line.strip() for line in (before or "").splitlines() if line.strip()}
+    return "\n".join(line for line in (text or "").splitlines() if line.strip() and line.strip() not in old)
+
+
+def _gate(page, text: str, titles: Tuple[str, ...] = (), before: str = "") -> Optional[str]:
+    """'challenge' | 'code' | None for what is blocking on the page right now. CAPTCHA wording and frames count anywhere on the
+    page; a code step's words (CODE_RE, CODE_NAME_RE, ordinary codes taken out) where a site shows a check (_check_text,
+    `titles` the job's: the whole page when it does not show the job, else its headings, alerts, dialogs and field labels)
+    and, after a press (`before`: the page's text before it), in any line the press brought. Never in a posting's own
+    description."""
     if CHALLENGE_RE.search(text):
         return "challenge"
     for js in (_CAPTCHA_JS, _TURNSTILE_JS):
@@ -784,8 +807,14 @@ def _gate(page, text: str, titles: Tuple[str, ...] = ()) -> Optional[str]:
                 return "challenge"
         except Exception:
             pass
-    if CODE_RE.search(text) or (CODE_NAME_RE.search(text) and CODE_NAME_RE.search(_check_text(page, text, titles))):
-        return "code"
+    plain = BENIGN_CODE_RE.sub(" ", text or "")
+    if CODE_RE.search(plain) or CODE_NAME_RE.search(plain):
+        new = BENIGN_CODE_RE.sub(" ", _new_lines(text, before)) if before else ""
+        if CODE_RE.search(new) or CODE_NAME_RE.search(new):
+            return "code"
+        where = BENIGN_CODE_RE.sub(" ", _check_text(page, text, titles))
+        if CODE_RE.search(where) or CODE_NAME_RE.search(where):
+            return "code"
     return None
 
 
@@ -860,7 +889,7 @@ def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None],
             if note:
                 on_event("info", f"the application went through: {note}")
             return "success"
-        g = _gate(page, text, titles)
+        g = _gate(page, text, titles, start_text)
         if g and seen is not None:
             seen["check"] = seen.get("check") or g
         if g and stop_on_gate:
@@ -1165,6 +1194,19 @@ _TELEMETRY_PATH_RE = re.compile(r"(?:^|[/._-])(?:%s)(?:s|er|ers|ing|ings|ed|or|o
                                 % _TELEMETRY_WORDS, re.I)
 
 
+# A telemetry-looking address whose path names the application itself (/applicant-tracking/application, /trackApplication,
+# /candidate/track): it may be a form step, not analytics (_Watch.maybe). /g/collect or /api/analytics/collect are not.
+_APPLICATION_PATH_RE = re.compile(r"appl(?:y|ies|ied|ication|icant)|candidate|submi(?:t|ssion)|resume|(?<![a-z])jobs?(?![a-z])",
+                                  re.I)
+
+
+def _path_of(url: str) -> str:
+    try:
+        return urlsplit(url).path or ""
+    except ValueError:
+        return ""
+
+
 def _telemetry(url: str) -> bool:
     """Is `url` background traffic (_TELEMETRY_WORDS in its host, or as a whole word of its path)?"""
     try:
@@ -1201,8 +1243,8 @@ class _Watch:
     """One run's watch on the page it fills (attach: the page it switched to). A main-frame navigation to an address `ok` refuses
     sets `left` at once; once armed (a person completes the form), every request that may be the form going out (_submission)
     is kept with the navigation count and the time it was seen, so a confirmation can be told to have come after it. A request
-    of that kind to a telemetry-looking address of the same site is kept apart (`maybe`): it never confirms anything, but
-    with it the press may have sent something (sent())."""
+    of that kind to a telemetry-looking address of the same site whose path names the application (_APPLICATION_PATH_RE) is
+    kept apart (`maybe`): it never confirms anything, but with it the press may have sent something (sent())."""
 
     def __init__(self, ok: Callable[[str], bool], source: str):
         self.ok, self.source = ok, source
@@ -1235,7 +1277,8 @@ class _Watch:
         try:
             if self.form_url and _submission(request, self.form_url, self.source):
                 self.posts.append((self.navs, time.monotonic()))
-            elif self.form_url and _submission(request, self.form_url, self.source, telemetry=True):
+            elif self.form_url and _APPLICATION_PATH_RE.search(_path_of(str(getattr(request, "url", "") or ""))) and \
+                    _submission(request, self.form_url, self.source, telemetry=True):
                 self.maybe.append((self.navs, time.monotonic()))
         except Exception:
             pass
@@ -2033,7 +2076,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     on_event("warn", "an emailed security code step showed after Submit: left for you")
                     return "NEEDS_HUMAN", ("missing: an emailed security code step showed after Submit; open the posting and "
                                            "finish the application yourself [code]")
-                if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "", _titles_of(job))):
+                if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "", _titles_of(job), before)):
                     return "NEEDS_HUMAN", f"submit not confirmed: the form (or a code / CAPTCHA step) is still showing; check the browser/screenshot: {shot}"
                 on_event("alert", "Submitted, but no confirmation page was detected. Check your email and the screenshot.")
                 return "UNCONFIRMED", f"submitted but no confirmation page was detected; screenshot: {shot}"

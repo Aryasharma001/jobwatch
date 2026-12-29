@@ -103,8 +103,9 @@ class CodeAndSecurityWords(FakeCase):
                                       TITLES), "code")
         for words in (" Enter the 8-character code sent to your email.", " We've sent a security code to t***@example.com.",
                       " Enter the verification code we sent you."):
-            with self.subTest(words=words):
-                self.assertEqual(runner._gate(_Notices(), self.DESCRIPTION + words, TITLES), "code")
+            with self.subTest(words=words):      # round 9: a line a press brought (the description was there before)
+                self.assertEqual(runner._gate(_Notices(), self.DESCRIPTION + "\n" + words, TITLES, before=self.DESCRIPTION),
+                                 "code")
         self.assertEqual(generic._blocked(_Notices(["Unusual activity detected"]), self.DESCRIPTION + " Unusual activity "
                                           "detected", TITLES), ("NEEDS_HUMAN", generic.SECURITY_NOTE))
         self.assertEqual(generic._blocked(_Notices(), "429 Too Many Requests. Try again later.", TITLES),
@@ -116,7 +117,9 @@ class CodeAndSecurityWords(FakeCase):
 
     def test_n3_the_notices_never_count_a_part_with_the_job_s_title(self):
         page = _Notices(["Security Code Analyst - Acme jobs"])
-        self.assertEqual(runner._check_text(page, "x" * 2000, ("Security Code Analyst",)), "")
+        # the job's own page (it shows the title): neither the page nor a notice holding the title counts (round 9: a page that
+        # does not show the job's title counts whole)
+        self.assertEqual(runner._check_text(page, "Security Code Analyst " + "x" * 2000, ("Security Code Analyst",)), "")
 
 
 class StepRequests(FakeCase):
@@ -135,7 +138,11 @@ class StepRequests(FakeCase):
         watch = runner._Watch(lambda addr: True, "")
         watch.current = types.SimpleNamespace(on=lambda *a: None)
         watch.arm("https://careers.acme.example/jobs/1")
-        watch._request(types.SimpleNamespace(method="POST", url="https://careers.acme.example/api/track", resource_type="fetch"))
+        watch._request(types.SimpleNamespace(method="POST", url="https://careers.acme.example/api/analytics/collect",
+                                             resource_type="fetch"))
+        self.assertEqual((watch.posts, watch.maybe, watch.sent()), ([], [], False))    # analytics of the site itself (N-E)
+        watch._request(types.SimpleNamespace(method="POST", url="https://careers.acme.example/api/applicant-tracking/application",
+                                             resource_type="fetch"))
         self.assertEqual((watch.posts, len(watch.maybe), watch.sent()), ([], 1, True))
         self.assertFalse(watch.after_request({}))
         watch._request(types.SimpleNamespace(method="POST", url="https://www.google-analytics.com/g/collect",

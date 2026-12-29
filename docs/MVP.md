@@ -310,6 +310,33 @@ already held it, except that a cursor freed after its query's lock was released 
 wrapper closes too. tests/core/test_db_threads.py runs the race in a child process and fails (not crashes) without the
 wrapper. Which SQLite build the owner's Windows Python has was not checked here.
 
+### Iteration 9 (2026-12-29): eighth review (confirmation) and its fixes
+
+The confirmation review of the iteration 8 round (commits 5d95bcd, eef1213 and ec75bdd) re-ran review 7's whole lane harness
+(147 tests) and its own new fixtures on copies of the code in the isolated headless browser against local pages only. It
+confirmed N1 to N5 fixed and the store's lock wrapper sound (no behaviour change, about a microsecond a call, no deadlock path,
+the race test dies with SIGSEGV without it), and found no P0 or P1. It found P2 regressions of round 8: the broader code
+wording read "Enter your ZIP code", "Enter the country code" and "code sent to production" as a code step, from the whole page,
+so such a description paused a signed-in site again and a submitted pool application read as "a security code step showed
+after Submit" (N-A); an "unusual activity" alert longer than 300 characters and a rate-limit page inside long site chrome were
+no longer read (N-B); on a site whose job addresses carry a company number and no job number, the owner's Submit on another
+job of that company counted as this job's (N-C, a regression of P2-5); and a click that the site logs to its own
+/api/analytics/collect kept a job from being applied to again after the owner answered (N-E). Plus doc lines and P3 notes.
+
+Fixed in this round (docs/SESSIONS.md, "Decisions made while fixing confirmation review 8"): ordinary codes are taken out
+before the code words are read, "enter ... code" takes only code words between, "a code sent" only to you or your e-mail or
+phone; the code words, like the security words, are read where a site shows a check and, after a press, in the lines that
+press brought, never in a description; alert regions are read up to 1,000 characters and a page that does not show the job's
+title counts whole; the pre-press check of a signed-in site uses the stored title only; a path number is a job id only when
+only the job's own pages follow it; a telemetry-looking address of the site is a possible step only when its path names the
+application. Also: the owner window's wait gets the job's titles and its starting text, the posting-gone test makes sure the
+gone posting runs first, and the store's wrapper supports `with conn:` and returns attributes as they are. Each has a test that
+fails without its fix (mutation-checked, 8 of 8). Review 7's and review 8's lane scenarios, rerun on a copy of this round's
+code in the isolated browser on local pages only, give the expected result in every case (50 scenarios): the description,
+ZIP and country-code jobs submit, the long alert and the rate-limit page pause the site, another job of the same company stays
+another job, and the analytics click leaves the job to be applied to again. Status at the end of the round (2026-12-29): the
+full suites pass on both interpreters (4,500 tests each) and the Node tests 358 of 358.
+
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by
@@ -325,7 +352,7 @@ wrapper. Which SQLite build the owner's Windows Python has was not checked here.
   corrected in iteration 5 (below). A form left to the owner holds its site's window for up to 15 minutes, so on a
   handed-over site a night of such forms goes one every 15 minutes or so; the job page says "waits for jobwatch's window"
   while its window waits for the owner.
-* M9: the review of the iteration 8 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
+* M9: the review of the iteration 9 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
   (a fake: Indian mobile numbers never start with 1) and the Atlassian company name in the Atlassian adapter's own tests
   (tests/sources/test_atlassian.py, which reads that employer's public postings); other tests use Acme Corp.
 

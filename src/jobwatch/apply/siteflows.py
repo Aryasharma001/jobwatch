@@ -407,26 +407,36 @@ def same_job(url: str, start: str, site: str, own: Set[str]) -> Optional[bool]:
     return _canon(key, mine) == "self"
 
 
+# What may follow a job's own number in its address: the job's own pages ("/jobs/90001/apply", "/jobs/90001/thanks").
+_JOB_PAGE_SEG_RE = re.compile(r"^(?:apply|application|applications|thanks|thank-?you|confirmation|confirm|submit|submitted|"
+                              r"success|done|complete|view|details)$", re.I)
+
+
 def _ids(key: str) -> Set[str]:
-    """The job ids an address key names: an "id:" key itself, else the last 5+ digit number of its path and the numbers of
-    its id parameters (?jobId=90001)."""
+    """The job ids an address key names: an "id:" key itself, else the numbers of its id parameters (?jobId=90001) and the
+    last 5+ digit number of its path when only the job's own pages follow it (_JOB_PAGE_SEG_RE: "/jobs/90001-x/apply"); a
+    number with other pages after it ("/company/55555/jobs/x") is a company's or a list's, no job id."""
     if key.startswith("id:"):
         return {key}
     if not key.startswith("path:"):
         return set()
     path, _, query = key[5:].partition("?")
+    out: Set[str] = set()
     n = _number(path)
-    out = {n[0]} if n else set()
+    if n and all(_JOB_PAGE_SEG_RE.match(seg) for seg in n[1]):
+        out.add(n[0])
     for pair in query.split("&"):
         out.update(_ID_RE.findall(pair.partition("=")[2]))
     return out
 
 
 def names_other_job(url: str, start: str, site: str, own: Set[str]) -> bool:
-    """Does the page at `url` name another job of the site: a job address (_job_key) that is not this job's, whose ids (_ids)
-    are none of this job's, or, naming no id, that is no confirmation address (runner.GENERIC_CONFIRM_URL_RE: /thank-you,
-    /confirmation, /submitted). So "/jobs/thank-you" and this job's form at "/jobs/apply?jobId=<its id>" name no other job,
-    and "/jobs/data-engineer-globex" does. Never while this job has no key of that kind."""
+    """Does the page at `url` name another job of the site: a job address (_job_key) that is not this job's (_canon) and
+    either names job ids (_ids) none of which is this job's, or, without ids to compare, is no confirmation address
+    (runner.GENERIC_CONFIRM_URL_RE: /thank-you, /confirmation, /submitted, /thanks, /success). So "/jobs/thank-you" and this
+    job's form at "/jobs/apply?jobId=<its id>" name no other job, and "/jobs/data-engineer-globex" or
+    "/company/55555/jobs/data-engineer" (a company number shared with this job) do. Never while this job has no key of
+    that kind."""
     key = _job_key(url, start, site)
     if not key or _canon(key, own) == "self":
         return False
@@ -438,7 +448,7 @@ def names_other_job(url: str, start: str, site: str, own: Set[str]) -> bool:
     mine: Set[str] = set()
     for o in same:
         mine |= _ids(o)
-    if theirs:
+    if theirs and mine:
         return not (theirs & mine)
     return not runner.GENERIC_CONFIRM_URL_RE.search(runner.urlsplit_path(url))
 
@@ -718,7 +728,8 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         hold = UNREAD_NOTE
     job.update({k: details[k] for k in ("title", "company", "location") if details[k]})
     runner._check_stop(should_stop)
-    blocked = generic._blocked(page, runner._body(page) or "", titles)
+    # the stored title only: a check page's own heading ("Oops!") read as the job's title would hide the page's words
+    blocked = generic._blocked(page, runner._body(page) or "", (known,) if known else ())
     if blocked:
         return _result(blocked[0], blocked[1], site)
     title = details["title"] or known

@@ -138,9 +138,7 @@ _VERIFY_STEP_RE = re.compile(r"\b(?:sms|text message)\b|" + _VERIFY_STRONG_RE.pa
 # A heading that asks to confirm the email address (the box then sends a link or a code to it): a soft word.
 _CONFIRM_MAIL_HEAD_RE = re.compile(r"^\s*(?:please\s+)?confirm\s+(?:your\s+)?e-?mail(?:\s+address)?\s*[!.]?\s*$", re.I)
 # A "code" that is no one-time code: postal, dialling, promotion and similar codes, a code of conduct.
-_BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
-                             r"discount|voucher|invite|invitation|access|source|tracking|reference|employee|tax|currency|"
-                             r"language|dress)[\s-]*codes?\b|\bpincodes?\b|\bcodes? of conduct\b", re.I)
+_BENIGN_CODE_RE = runner.BENIGN_CODE_RE
 # Words only a sign-in or create-account box says: such a box is the sign-in rules' (_login_shape), never a verification step.
 _SIGNIN_WORDS_RE = re.compile(r"\b(?:sign ?in|sign ?up|log ?in|login|register|registration|create (?:an |your |a )?account|"
                               r"passwords?|account|user ?name|welcome back|magic link)\b", re.I)
@@ -459,10 +457,11 @@ def _listen(page, event: str, fn, on: bool) -> None:
         pass
 
 
-def _blocked(page, text: str, titles: Tuple[str, ...] = ()) -> Optional[Tuple[str, str]]:
-    """A CAPTCHA, a code step or a security check on the page (runner._gate; the security words only where a site shows a
-    check, runner._check_text with the job's `titles`, never in a posting's description)."""
-    g = runner._gate(page, text, titles)
+def _blocked(page, text: str, titles: Tuple[str, ...] = (), before: str = "") -> Optional[Tuple[str, str]]:
+    """A CAPTCHA, a code step or a security check on the page (runner._gate, `before` the page's text before a press; the
+    security words only where a site shows a check, runner._check_text with the job's `titles`, never in a posting's
+    description)."""
+    g = runner._gate(page, text, titles, before)
     if g == "challenge":
         return "NEEDS_HUMAN", runner.CAPTCHA_PAGE_NOTE
     if g == "code":
@@ -855,12 +854,13 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             raise runner._Moved(finish("NEEDS_HUMAN", runner.MOVED_NOTE.format(host=where)))
 
     pressed_step: Optional[Tuple[Any, str]] = None
+    pressed_text = ""                   # the page's text right before the last step pressed (what that press brought is new)
     for step in range(1, max_steps + 1):
         runner._check_stop(should_stop)
         guard()
         runner._settle(page)
         text = runner._body(page) or ""
-        blocked = _blocked(page, text, runner._titles_of(job))
+        blocked = _blocked(page, text, runner._titles_of(job), pressed_text)
         if blocked and blocked[1] != CODE_NOTE:
             on_event("warn", f"the page shows a check only you may pass: left for you ({blocked[1]})")
             return finish(*blocked)
@@ -966,6 +966,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         if not state["sent"].form_url:
             state["sent"].arm(str(getattr(page, "url", "") or ""))
         state["stepped"] = True
+        pressed_text = text
         on_event("info", f"step {step}: pressing '{name}'")
         try:
             nxt.click(timeout=runner.ACTION_TIMEOUT_MS)
@@ -1033,7 +1034,7 @@ def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, shou
         shown = m.group(0) if m else "a form error"
         on_event("warn", f"the form shows an error after Submit ({shown}): left for you, not pressed again")
         return finish("NEEDS_HUMAN", f"submit not confirmed: the form shows an error after Submit ({shown}); check the site")
-    if outcome != "closed" and (_shows(btn) or runner._gate(page, runner._body(page) or "", titles)):
+    if outcome != "closed" and (_shows(btn) or runner._gate(page, runner._body(page) or "", titles, before)):
         return finish("NEEDS_HUMAN", "submit not confirmed: the form is still showing; check the site")
     on_event("alert", "Submitted, but no confirmation was seen. Check the site before applying again.")
     return finish("UNCONFIRMED", UNSEEN_NOTE)
@@ -1214,7 +1215,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
             if text is None:
                 break
             form = None
-            blocked = _blocked(here, text, runner._titles_of(job))
+            blocked = _blocked(here, text, runner._titles_of(job), before)
             if blocked and blocked[1] != CODE_NOTE:     # a CAPTCHA or security check first, as in apply_page: the site pauses
                 return _after_press(blocked, watch.sent())
             word = "" if watch.left else _verify_dialog(here)

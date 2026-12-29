@@ -249,7 +249,8 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
      "suppressed", "paused"}, "companies" (distinct companies among the ready jobs), "cap": {"limit", "left"} ("left" None in
      practice mode, which sends nothing), "throughput": {"workers", "parallel", "run_seconds", "measured", "gap_seconds",
      "ceiling"}, "expected", "binding" ("off" | "review" | "cap" | "hours" | "cooldown" | "ready"), "limit_text", "headline",
-     "sentences" (plain sentences, one per figure above)}, "signed_in" (_signed_in: the signed-in sites' lanes, whose
+     "sentences" (plain sentences, one per figure above; the first counts the signed-in sites' ready jobs with "ready" and
+     says how many of them are theirs)}, "signed_in" (_signed_in: the signed-in sites' lanes, whose
     "expected" is part of "expected" and of the jobs the share is taken of, and one sentence per site). Also: "retries" (jobs
     tried before that may run again: ERROR or
     NO_BROWSER with tries left; "ready" counts only jobs never tried, READY in counts.py, and eligible = ready + retries +
@@ -334,7 +335,10 @@ def tonight(store, profile=None, now=None) -> Dict[str, Any]:
                     "forms will stop on a question and need you is not measured yet.")
     alert, assist = found["alert"], found["assist"]
     needs = alert + assist
-    sentences = [f"{_plural(fresh, 'job')} {'is' if fresh == 1 else 'are'} ready to apply to"
+    lanes_ready = int(signed["ready"])
+    total = fresh + lanes_ready         # the signed-in sites' own sentences below count the same jobs "ready"
+    sentences = [f"{_plural(total, 'job')} {'is' if total == 1 else 'are'} ready to apply to"
+                 + (f" ({lanes_ready} of them on your signed-in sites)" if lanes_ready else "")
                  + (f", and {_plural(retries, 'job')} tried before may be tried again" if retries else "")
                  + (f" ({in_flight} already waiting or running)" if in_flight else "") + (" (and more not counted)" if found["more"]
                                                                                        else "") + "."]

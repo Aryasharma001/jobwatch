@@ -19,7 +19,8 @@ point could not be tried on a real Windows laptop yet, it says so.
 5. **Set applying hours.** For example 22:00 to 07:00. Outside them jobwatch only looks for jobs and alerts you. Applications you start
    yourself from a job page are never held back. A night that crosses midnight counts as one day for the daily limit.
 6. **Do one Practice run.** In Settings, Pacing, switch on "Practice run" (Auto mode only). jobwatch then reads, plans, opens and fills
-   every form but never clicks Submit, and marks the job as filled for practice, not sent. In the morning check that the fields it
+   every form but never clicks Submit, and marks the job as filled for practice, not sent. On a signed-in site it fills the
+   first page only and presses no form control at all, not even Next, so a multi-step form is not walked in practice. In the morning check that the fields it
    filled are right, then switch Practice off. Practice fills never count against your daily limit (in Auto or Review mode) or the
    company cooldown.
 7. **Answer what blocks the most jobs.** "Before tonight" lists the unanswered questions ranked by how many jobs each one would free.
@@ -39,9 +40,9 @@ point could not be tried on a real Windows laptop yet, it says so.
      roles in that window (at most 4 runs a day per site, 6 hours apart; "Search now" on the row starts one at once) and
      applies, one job at a time per site and on at most three sites at once besides LinkedIn, to the jobs that pass your
      location, level and role filters, in every fit tier. Submit is pressed only when every required question is answered.
-     Your daily limit counts these applications too. On Naukri, Indeed and any other site whose signed-in pages were never
-     seen, the first application by itself is a test: when the site does not confirm it, jobwatch from then on fills there
-     and leaves the last step to you. A security check stops that site at once and pauses it for 6 hours; nothing is solved.
+     Your daily limit counts these applications too. On every signed-in site the first application by itself is a test (no
+     signed-in page of any site was seen in testing): when the site does not confirm it, jobwatch from then on fills there
+     and leaves the last step to you. In Review mode it fills the first page only and presses nothing. A security check stops that site at once and pauses it for 6 hours; nothing is solved.
      A window found signed out holds that site's jobs and asks you to sign in again; once you signed in (or a pause ended),
      the jobs it had set aside for that go back in line by themselves.
    * **Being asked.** The first time Auto mode runs, jobwatch invites you once to each of the seven boards (a notification
@@ -85,7 +86,7 @@ point could not be tried on a real Windows laptop yet, it says so.
   could start, how long jobwatch was running in the window, what happened to the computer (sleep, restart, a site paused, a
   stall) and on the signed-in sites (searches, sign-ins, a window found signed out, security checks, a site that was offline or
   an application stopped before Submit: nothing was sent there and it is not counted as failed). The 08:00 summary alert counts the last 24 hours the same way.
-* **Needs you**: answer the top questions first; each answer frees every job that asked it.
+* **Needs you**: answer the top questions first; each answer frees every job that asked it. A job that waits because a site's window was signed out shows that site's Sign in button, and in Auto mode goes out by itself once you signed in; one that waits for a security check says when the site's pause ends.
 * **Applications**: every application with its record; mark replies and interviews so "What gets replies" can learn from them.
 * If something looks wrong: Settings, "Copy diagnostics" gives a text bundle with no answers, emails or phone numbers in it.
   The log file is `logs/jobwatch.log` inside your jobwatch data folder (`~/.jobwatch` unless you set `JOBWATCH_HOME`).

@@ -19,6 +19,7 @@ import functools
 import http.server
 import os
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -167,9 +168,9 @@ class AnotherJobsApply(FakeFlows):
 
 # -------------------------------------------------------------------------------------------- P0-3, P2-7: final and steps
 class FinalControls(FakeCase):
-    def apply(self, *, auto=True, practice=False, walk_practice=True):
+    def apply(self, *, auto=True, practice=False):
         return generic.apply_page(self.page, JOB, self.answers(), auto_submit=auto, practice=practice, on_event=self.on_event,
-                                  on_record=self.on_record, should_stop=None, walk_practice=walk_practice)
+                                  on_record=self.on_record, should_stop=None)
 
     def test_a_button_that_says_submit_is_the_final_control_in_every_mode(self):
         for text in WORDINGS:
@@ -195,17 +196,17 @@ class FinalControls(FakeCase):
         for t in ("Continue browsing jobs", "Next job", "Continue to search results"):
             self.assertTrue(generic._LEAVES_RE.search(t), t)
 
-    def test_practice_never_presses_a_save_step_nor_any_step_without_walk_practice(self):
-        for rename, walk in (("Save and continue", True), (None, False)):
-            self.records.clear()
-            self.fake("generic_wizard.html")
-            if rename:
-                self.page.by_id("next-1").children = [rename]
-            self.assertEqual(self.apply(auto=False, practice=True, walk_practice=walk), ("FILLED", engine.PRACTICE_NOTE))
-            self.assertEqual((self.page.clicks, self.page.submits), ([], 0))
-        self.fake("generic_wizard.html")
-        self.assertEqual(self.apply(auto=False, practice=True)[0], "FILLED")
-        self.assertEqual(self.page.clicks, ["next-1", "next-2"])            # harmless steps are still walked
+    def test_practice_and_review_never_press_any_step(self):
+        # D1 (2026-12-29): a plain "Continue" or "Next" may send the form, so practice and review press no step at all.
+        for rename in (None, "Save and continue", "Continue", "Next"):
+            for practice, note in ((True, engine.PRACTICE_NOTE), (False, generic.FIRST_PAGE_NOTE)):
+                with self.subTest(rename=rename, practice=practice):
+                    self.records.clear()
+                    self.fake("generic_wizard.html")
+                    if rename:
+                        self.page.by_id("next-1").children = [rename]
+                    self.assertEqual(self.apply(auto=False, practice=practice), ("FILLED", note))
+                    self.assertEqual((self.page.clicks, self.page.submits, "submitting" in self.kinds()), ([], 0, False))
 
     def test_a_step_button_is_never_one_that_says_submit_or_leaves(self):
         for text in WORDINGS + ("Continue browsing jobs", "Next job"):
@@ -226,7 +227,8 @@ class SignInBoxes(FakeFlows):
                 self.open(name, ACME + "/jobs/6001-backend-engineer")
                 self.assertEqual(self.go(), ("NEEDS_HUMAN", sessions.signed_out_note(SITE), "", False, True))
                 self.assertEqual([self.value(i) for i in fields], [""] * len(fields))
-                self.assertEqual((self.page.clicks, self.page.submits, self.kinds()), (["apply"], 0, ["submitting"]))
+                # no form request after the press: it sent nothing (2026-12-29, D7: a resumable signed-out park)
+                self.assertEqual((self.page.clicks, self.page.submits, self.kinds()), (["apply"], 0, ["submitting", "nothing_sent"]))
 
     def test_the_applier_itself_never_fills_a_sign_in_box(self):
         for name, box in (("signed_safe_otp_modal.html", "modal"), ("signed_safe_create_account.html", "signup")):
@@ -244,21 +246,44 @@ class SignInBoxes(FakeFlows):
         self.assertFalse(shape(["Apply to Acme Corp"], "First name Email", ["Submit application"],
                                [("text", "First name"), ("text", "Email")]))
         self.assertFalse(shape([], "Email", ["Submit application"], [("text", "Email")]))
-        self.assertTrue(shape([], "Email", ["Continue"], [("text", "Email")]))
+        # D5 (2026-12-29): Continue or Next alone is no sign-in word; an email and phone step is an application step
+        self.assertFalse(shape([], "Email", ["Continue"], [("text", "Email")]))
+        self.assertFalse(shape(["Backend Engineer"], "Step 1 of 2: your contact details Email Phone Next", ["Next"],
+                               [("text", "Email"), ("text", "Phone")]))
+        self.assertTrue(shape([], "Email or username Continue", ["Continue"], [("text", "Email or username")]))
+        self.assertTrue(shape([], "Email Phone Next", ["Sign in"], [("text", "Email"), ("text", "Phone")]))
         self.assertTrue(shape(["Welcome"], "We send you a one-time code", ["Send"], [("text", "Email")]))
         self.assertTrue(shape(["Create your account"], "", ["Continue"], [("text", "Name"), ("text", "Phone"), ("file", "Resume")]))
 
 
 # --------------------------------------------------------------------------------------- P1-3, P2-2: after a one-click press
+class _SendsAndOpens(SiteFake):
+    """The Apply press opens the questionnaire and sends a request, as the fixture's own script does."""
+
+    def _click(self, n):
+        if n.attrs.get("id") == "apply":
+            self.emit("request", types.SimpleNamespace(method="POST", url=self.url, resource_type="fetch"))
+        return super()._click(n)
+
+
 class AfterThePress(FakeFlows):
-    def test_a_press_that_opens_a_questionnaire_is_never_submitted_and_stays_unconfirmed(self):
-        self.open("signed_safe_modal_applied_q.html", ACME + "/jobs/8001-backend-engineer")
+    def test_a_press_that_opens_a_questionnaire_is_never_submitted_and_stays_unconfirmed_after_a_request(self):
+        self.page = _SendsAndOpens("signed_safe_modal_applied_q.html", self.clock, ACME + "/jobs/8001-backend-engineer")
         got = self.go()
         self.assertEqual(got.status, "UNCONFIRMED")
         self.assertTrue(got.note.startswith("Apply was pressed, so the site may have applied"), got.note)
         self.assertIn("Have you applied to Acme Corp before?", got.note)
         self.assertEqual((self.value("fn"), self.page.submits, self.page.clicks), ("", 0, ["apply"]))
-        self.assertNotIn("confirmation", self.kinds())
+        self.assertEqual(self.kinds(), ["submitting", "answers"])
+
+    def test_a_press_that_only_opened_the_form_keeps_the_question_for_you(self):
+        # D4 (2026-12-29): no form request after the press, so nothing was sent: the question goes to Needs you
+        self.open("signed_safe_modal_applied_q.html", ACME + "/jobs/8001-backend-engineer")
+        got = self.go()
+        self.assertEqual(got.status, "NEEDS_HUMAN")
+        self.assertTrue(got.note.startswith("missing: Have you applied to Acme Corp before?"), got.note)
+        self.assertEqual((self.value("fn"), self.page.submits, self.page.clicks), ("", 0, ["apply"]))
+        self.assertEqual(self.kinds(), ["submitting", "answers", "nothing_sent"])
 
     def test_applied_wording_inside_a_question_is_no_confirmation(self):
         page = GenericFake("signed_safe_modal_applied_q.html", self.clock)
@@ -348,10 +373,12 @@ class NoPasswordTyping(FakeCase):
 # ------------------------------------------------------------------------------------------------- P1-4: the probe
 class Probe(FakeFlows):
     def test_the_probe_states(self):
+        # D6 (2026-12-29): no site's signed-in apply flow was ever seen, so the four boards whose signed-out pages were seen
+        # ("verified" before) have their probe too.
         store = _Store()
-        self.assertEqual([siteflows.probe_state(store, k) for k in ("instahyre", "wellfound", "cutshort", "glassdoor")],
-                         ["verified"] * 4)
-        for key in ("naukri", "indeed", "linkedin", SITE, "host:acme.wd5.myworkdayjobs.com"):
+        for key in ("instahyre", "wellfound", "cutshort", "glassdoor", "naukri", "indeed", "linkedin", SITE,
+                    "host:acme.wd5.myworkdayjobs.com"):
+            self.assertEqual(siteflows.probe_state(store, key), "due", key)
             self.assertTrue(siteflows.probe_due(store, key), key)
         self.assertEqual(siteflows.probe_result(store, SITE, "NEEDS_HUMAN", pressed=False), "due")
         self.assertEqual(siteflows.probe_result(store, SITE, "SKIPPED"), "due")
@@ -363,8 +390,8 @@ class Probe(FakeFlows):
             self.assertFalse(siteflows.may_submit(store, "naukri"))
             siteflows.probe_reset(store, "naukri")
             self.assertTrue(siteflows.probe_due(store, "naukri"))
-        self.assertEqual(siteflows.probe_result(store, "instahyre", "UNCONFIRMED"), "verified")
-        self.assertTrue(siteflows.may_submit(store, "instahyre"))
+        self.assertEqual(siteflows.probe_result(store, "instahyre", "UNCONFIRMED"), "handover")
+        self.assertFalse(siteflows.may_submit(store, "instahyre"))
 
     def test_a_real_store_keeps_the_state(self):
         from jobwatch.db import Store
@@ -399,11 +426,19 @@ class Probe(FakeFlows):
         self.assertEqual(self.go(job=_job(ACME + "/openings")).note, siteflows.UNSURE_NOTE.format(label="acme.example"))
         self.assertEqual(self.page.clicks, [])
 
-    def test_a_verified_board_keeps_submitting(self):
+    def test_a_board_whose_pages_were_seen_hands_over_too_after_a_failed_probe(self):
+        # D6 (2026-12-29): "verified" (seen signed out) no longer exempts a board from its probe
+        url = "https://www.instahyre.com/job-100001-backend-developer/"
         store = _Store()
-        store.set_setting(siteflows.PROBE_PREFIX + "instahyre", {"state": "handover"})
-        self.open("siteflows_instahyre_applied_synthetic.html", "https://www.instahyre.com/job-100001-backend-developer/")
+        self.open("siteflows_instahyre_applied_synthetic.html", url)
         self.assertEqual(self.go("instahyre", store=store).status, "SUBMITTED")
+        self.assertTrue(any("first application on Instahyre" in m for _l, m in self.events), self.events)
+        store.set_setting(siteflows.PROBE_PREFIX + "instahyre", {"state": "handover"})
+        self.records.clear()
+        self.open("siteflows_instahyre_applied_synthetic.html", url)
+        self.assertEqual(self.go("instahyre", store=store), ("FILLED", siteflows.HANDOVER_NOTE.format(label="Instahyre"), "", False,
+                                                             False))
+        self.assertEqual((self.page.clicks, self.kinds()), ([], []))
 
     def test_an_unverified_board_presses_on_its_probe_and_hands_over_after_a_failed_one(self):
         url = "https://www.naukri.com/job-listings-backend-developer-initech-pune-123456789012"
@@ -617,7 +652,7 @@ class Browser(HomeTestCase):
                 got = self.flow(path)
                 self.assertEqual((got.status, got.signed_out), ("NEEDS_HUMAN", True))
                 self.assertEqual([self.page.input_value(f) for f in fields], [""] * len(fields))
-                self.assertEqual((_Pages.posts, self.kinds()), ([], ["submitting"]))
+                self.assertEqual((_Pages.posts, self.kinds()), ([], ["submitting", "nothing_sent"]))
 
     def test_p1_3_a_press_that_opens_a_questionnaire_is_never_submitted(self):
         got = self.flow("/jobs/8001-backend-engineer")

@@ -588,7 +588,8 @@ class FirstAutomaticApplication(Wiring):
 
 
 class QueueChip(Wiring):
-    """The Auto queue chip (engine.queue_status) counts the LinkedIn lane and the signed-in sites' lanes too."""
+    """The queue chip (engine.queue_status) shows the LinkedIn lane and the signed-in sites' lanes apart from the pool, whose
+    count is compared with its own AUTO_QUEUE_CAP (confirmation review 4, N-12)."""
 
     def test_running_and_waiting_jobs_of_the_lanes_count(self):
         self.on()
@@ -601,12 +602,13 @@ class QueueChip(Wiring):
         end = time.monotonic() + 5
         while not self.lanes.lane("naukri").status()["running"] and time.monotonic() < end:
             time.sleep(0.01)
-        auto = engine.queue_status(self.store)["auto"]
-        self.assertEqual((auto["running"], auto["queued"]), (1, 1))
+        q = engine.queue_status(self.store)
+        self.assertEqual(((q["lanes"]["running"], q["lanes"]["queued"]), (q["auto"]["running"], q["auto"]["queued"])),
+                         ((1, 1), (0, 0)))
         release.set()
         self.wait()
-        auto = engine.queue_status(self.store)["auto"]
-        self.assertEqual((auto["running"], auto["queued"]), (0, 0))
+        lanes = engine.queue_status(self.store)["lanes"]
+        self.assertEqual((lanes["running"], lanes["queued"]), (0, 0))
 
 
 class NightCap(Wiring):

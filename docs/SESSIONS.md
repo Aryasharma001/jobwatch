@@ -21,8 +21,10 @@ This document is binding for every module below. Change it first when the design
 * jobwatch's anonymous HTTP client keeps refusing these sites (`net.py` and `sources._common.OFF_LIMITS` stay as they are): the
   only way jobwatch touches them is the owner's signed-in browser window, after the owner accepted that site's notification.
 * Submit only when every required question is answered and filled; the Submit marker is written before the click; SUBMITTED
-  only on a recognised confirmation that followed a form request; otherwise UNCONFIRMED or NEEDS_HUMAN. Practice mode fills and
-  never submits. Applying hours, the global daily cap, the per-site daily cap, the company cooldown and duplicate checks apply.
+  only on a recognised confirmation that followed a form request; otherwise UNCONFIRMED or NEEDS_HUMAN. Practice mode and
+  Review mode fill the first page of a form only and press no form control at all (no Next, Continue, Save and continue or
+  Submit); in Auto mode the marker is written before the first press of any form control. A button that sends a code, a
+  verification link or a one-time password is never pressed in any mode. Applying hours, the global daily cap, the per-site daily cap, the company cooldown and duplicate checks apply.
 * The terms of LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound and Cutshort restrict automation; the notification and the
   Settings section say so in one plain sentence, and the owner carries that account risk by accepting.
 
@@ -66,7 +68,13 @@ asked once (`engine.session_alerts`): the first time it runs in Auto mode, each 
 asked about gets one invitation with no job waiting ("<Label>: sign in once and jobwatch searches it for your roles and applies to
 jobs that pass your filters. <terms_note>", `sessions.invite`; at most the first is an OS popup), and the tenants of one vendor
 that are not on (`sessions.TENANT_FAMILIES`: Workday, iCIMS, Taleo, SuccessFactors) share one notification per vendor
-(`sessions.alert_family`); each tenant keeps its own Settings row and card line.
+(`sessions.alert_family`); each tenant keeps its own Settings row and card line. For a `host:` site that is no tenant of
+a vendor whose account step is known, nobody knows whether it asks for a sign-in: its card line, its Settings row and its alert
+read "jobwatch applies to <N> jobs on <host> in its own window; sign in there if it asks you to." with the action "Let jobwatch
+apply there" (accept). A job parked because its site's window was signed out (or a tenant's account step) shows on Needs you
+with that site's own action instead of an apply button: Sign in (`/signin`), I'm signed in while its window is open, or Sign in
+and let jobwatch apply (`/accept`) when the site was turned off since, and says that in Auto mode the job goes out again by
+itself once signed in. A job parked for a security check says when the pause ends and offers no button.
 
 ## The lane (`src/jobwatch/sessionlane.py`)
 
@@ -130,18 +138,20 @@ that are not on (`sessions.TENANT_FAMILIES`: Workday, iCIMS, Taleo, SuccessFacto
 scan the visible form controls with labels, required marks and options (one JS pass, like the extension's scanner), plan with
 `resolver.build_plan(job, answers, questions=...)`, stop NEEDS_HUMAN with the missing questions when any required one is
 unanswered, fill with the runner's helpers (`find_control`, `fill_one`, upload rules), walk steps (Next / Continue / Review, at
-most `MAX_STEPS`, never a button that leaves the form), then Submit only with auto_submit, nothing missing, every field
-verified, and the vendor-host watch still on the same site; confirmation as in the runner (form request seen, success wording or
-the site's own "applied" marker). Practice: fill everything, never press the final control.
+most `MAX_STEPS`, never a button that leaves the form or sends a code or link), then Submit only with auto_submit, nothing
+missing, every field verified, and the vendor-host watch still on the same site; confirmation as in the runner (form request
+seen, success wording or the site's own "applied" marker). Practice and Review: fill the first page only and press no form
+control (no Next, no Continue, no Submit); Auto: the Submit marker is written before the first press of any form control.
 
 ## Site flows (`src/jobwatch/apply/siteflows.py`)
 
 `run(page, job, answers, *, site, auto_submit, practice, on_event, on_record, should_stop, check_job, expected_url="",
 store=None) -> Result` (the lane's fields; `expected_url` the address the lane opened, default the job's own address; `store`
 for the probe), never raises. First the page must still be the job's: on its site (`on_site`: the same site as `expected_url`,
-or an address of the site key itself) else NEEDS_HUMAN `runner.MOVED_NOTE` naming the host, and not another job of the site
-(`same_job`: the site's job id, or the job path, of the landed address against the job's own stored addresses) else
-NEEDS_HUMAN `OTHER_JOB_NOTE`; in both cases nothing is read, typed, chosen or pressed and `check_job` is never called. It reads
+or an address of the site key itself) else NEEDS_HUMAN `runner.MOVED_NOTE` naming the host (a posting of a vendor jobwatch
+fills, `vendor_url`: SKIPPED `LANDED_NOTE` with `external` set to it, so the lane hands it to the apply queue), and not another job of the
+site (`same_job`: the site's job id, or the job path, of the landed address against the job's own stored addresses) else
+NEEDS_HUMAN `OTHER_JOB_NOTE`; in all these cases nothing is read, typed, chosen or pressed and `check_job` is never called. It reads
 the posting (one JSON-LD JobPosting, else the one job heading outside the top bar and navigation; a heading there counts only
 when it holds the job's known title) and calls `check_job` with it before anything is pressed (not at all when no title can be
 read; then Auto leaves the last step to the owner: FILLED `UNREAD_NOTE`), then:
@@ -155,37 +165,47 @@ read; then Auto leaves the last step to the owner: FILLED `UNREAD_NOTE`), then:
   saying similar, all, bulk, save, share, refer, alert, follow, subscribe, sign in, log in, register (or generic's back,
   cancel, apply with ...). A site's own selector, where it matches, rules out word matches. Only provable copies count once:
   links to one address, Wellfound's buttons with one target address, and Cutshort's own selector (its recorded page shows two);
-  any other two controls are two. "Applied" on the job's own control (the site's selector, else any Applied control that
-  passed these rules): SKIPPED, never another card's Apply; a greyed-out Apply counts as a control that is never pressed.
-  Exactly one, else NEEDS_HUMAN; only "Sign in to apply": signed out.
-* **Unverified sites** (`unverified`: `UNVERIFIED` and every `host:` key). Auto presses a one-click control or sends a form
-  only when the one Apply control sits in the job's main area (inside `main` when the page has one) and `same_job` confirms
-  the address names this job; else FILLED `UNSURE_NOTE`. The site's first automatic application is its probe (`probe_due`):
-  when it ends UNCONFIRMED, NEEDS_HUMAN or ERROR after a press (`probe_result`), the site is handed over: jobwatch fills and
-  leaves the last step to the owner there (FILLED `HANDOVER_NOTE`) until `probe_reset` (the owner applied to one there, or
-  turned the site on again). Verified boards (Instahyre, Wellfound, Cutshort, Glassdoor) keep sending.
+  any other two controls are two. "Applied" on the job's own control or its own status (the site's selector, else an Applied
+  control that passed these rules and is no tab or menu entry, shows no count such as "Applied (3)", is no link to another
+  page, sits in no list item or article other than the job's own and, where the page has a main area, is inside it): SKIPPED,
+  never another card's Apply; a greyed-out Apply counts as a control that is never pressed. Exactly one, else NEEDS_HUMAN;
+  only "Sign in to apply": signed out.
+* **The probe, on every site.** No site's signed-in apply flow was ever seen, so every site's first automatic application is
+  its probe (`probe_state` "due" for the seven boards and every `host:` site until one is confirmed): when it ends UNCONFIRMED,
+  NEEDS_HUMAN or ERROR after a press that may have sent (`probe_result`), the site is handed over: jobwatch fills and leaves
+  the last step to the owner there (FILLED `HANDOVER_NOTE`) until `probe_reset` (the owner applied to one there, or turned the
+  site on again). On unverified sites (`unverified`: `UNVERIFIED` and every `host:` key) Auto also presses a one-click control
+  or sends a form only when the one Apply control sits in the job's main area (inside `main` when the page has one) and
+  `same_job` confirms the address names this job; else FILLED `UNSURE_NOTE`.
 * **What it does.** A link to another site: `external` (status SKIPPED), never opened. A same-site link that says it leads to
   the employer's site: opened by GET, `external` when it landed elsewhere. A same-site link the site is known to open its
   application with: GET, then the tenant steps and `generic.apply_page`. Anything else may apply when pressed: practice and
   review never press it (FILLED "ready: press Apply yourself"); Auto: `generic.one_click` (right before the press the control
   is identified again, `_still`: the page is still this job and the one Apply control has the same words, address and position,
   else NEEDS_HUMAN `CHANGED_NOTE` and nothing is pressed; then the marker and one press of that element; a form that opens goes
-  to apply_page, whose own marker comes before its Submit: the lane writes UNCONFIRMED again, which is the same row). A press
-  after which a sign-in box or only a password field shows and no form request went out: signed out, nothing sent; any other
-  NEEDS_HUMAN after the press stays UNCONFIRMED (`generic.PRESSED_THEN_NOTE`: the site may have applied), with `pause=True`
-  when a check showed.
-* Results: generic's sign-in page note becomes `signed_out=True`; CAPTCHA, code and unusual-activity notes `pause=True`.
+  to apply_page, whose own markers come before each of its presses). A press after which no form request went out and only a
+  form showed (apply_page then pressed nothing), a sign-in box or a password field (signed out), or a posting of a vendor
+  jobwatch fills (`external`) sent nothing: the `"nothing_sent"` record follows (`{"url", "why": "form" | "sign-in" |
+  "vendor"}`), which tells the lane the marker's press was none, and the result stays what the page showed (the form's
+  questions, signed out, external). Any other NEEDS_HUMAN after the press (a form request went out, or no form showed, so the
+  site may have applied by itself, or another site's page) stays UNCONFIRMED (`generic.PRESSED_THEN_NOTE`) or keeps the
+  marker, with `pause=True` when a check showed.
+* Results: generic's sign-in page note becomes `signed_out=True`; CAPTCHA, code and unusual-activity notes `pause=True`; a code
+  or verification control in the job's form (`generic.VERIFY_NOTE`, `generic.is_verify_note`) is that job's own step: no pause.
+* `sign_in_hint(site)`: for a `host:` site that is no Workday or iCIMS tenant, whose sign-in need is unknown,
+  `HOST_OPENS_NOTE` ("jobwatch opens <host> in its own window; sign in there if it asks you to"); "" for the boards and the
+  tenants.
 
 Per site (signed-out recon of 2026-12-28; no signed-in page of any site was seen, so every press, panel and form below is
 UNVERIFIED and the tests use hand-written `*_synthetic.html` pages for it):
 
 | Site | Rule | Seen (VERIFIED) | Not seen (UNVERIFIED) |
 |---|---|---|---|
-| Instahyre | `button#job_details_top`; one-click unknown | the control, "Apply now"; signed out it opens a sign-up box | what it does signed in |
-| Wellfound | `button[data-job-apply]` -> GET `<job address>?autoOpenApplication=true` (the button's own target), then apply_page | two copies of the control and their target | the application panel |
-| Cutshort | `button[label="Apply to this job"]` (two copies count once); one-click unknown | the controls, no address | what they do signed in |
-| Glassdoor | `button[data-test="easyApply"]`; "Sign in to apply" -> signed out; one-click unknown; the header control counts as the job's only when its h1 holds the job's title; the pane's header and a mobile bar showing both is two controls (left for you) | the control in the detail pane's own header (search page; the job page was blocked) | Easy Apply itself, whether the mobile bar shows on a desktop |
-| Workday tenants | `a[data-automation-id="adventureButton"]` -> GET `<posting>/apply`, then "Apply Manually", then the wizard (Save and Continue / Next / Review, Submit); practice stops at the first page ("Save and Continue" saves a draft); a sign-in or create-account page -> signed out ("sign in or create your account for this employer yourself"); `host:` key: the probe | the control and its /apply address | the start page, account, steps, confirmation |
+| Instahyre | `button#job_details_top`; one-click unknown; the probe | the control, "Apply now"; signed out it opens a sign-up box | what it does signed in |
+| Wellfound | `button[data-job-apply]` -> GET `<job address>?autoOpenApplication=true` (the button's own target), then apply_page; the probe | two copies of the control and their target | the application panel |
+| Cutshort | `button[label="Apply to this job"]` (two copies count once); one-click unknown; the probe | the controls, no address | what they do signed in |
+| Glassdoor | `button[data-test="easyApply"]`; "Sign in to apply" -> signed out; one-click unknown; the header control counts as the job's only when its h1 holds the job's title; the pane's header and a mobile bar showing both is two controls (left for you); the probe | the control in the detail pane's own header (search page; the job page was blocked) | Easy Apply itself, whether the mobile bar shows on a desktop |
+| Workday tenants | `a[data-automation-id="adventureButton"]` -> GET `<posting>/apply`, then "Apply Manually", then the wizard (Save and Continue / Next / Review, Submit); practice and review stop at the first page (a step may send or save a draft); a sign-in or create-account page -> signed out ("sign in or create your account for this employer yourself"); `host:` key: the probe | the control and its /apply address | the start page, account, steps, confirmation |
 | iCIMS tenants | the apply link (`?mode=apply` or `/apply`) by GET (a same-site form frame by GET too); a DNS or connection failure on an icims.com host -> ERROR "<host> is offline right now ... nothing was sent" (nothing pressed); a login page -> signed out | the apply address shape on an employer page; the tenant did not resolve | everything on the tenant |
 | LinkedIn, Naukri, Indeed | `UNVERIFIED`: the generic rules only, and the probe | nothing (bot walls) | everything |
 | other `host:` sites | the generic rules only, and the probe | | |
@@ -202,6 +222,13 @@ for this job, so neither is ever pressed.
   sites), "Asks you to sign in" for the known boards that are neither on nor dismissed; a `host:` site that is not on keeps its
   vendor's row (for most, Alert only) and shows as an Off row under Settings, Signed-in sites once jobs wait there. The
   deny-listed "Never touched" row keeps only the boards the owner dismissed.
+* Queue numbers: the Auto queue on Dashboard and Needs you is the unattended pool's own waiting and running jobs against its
+  limit of 50; the signed-in sites' lanes (LinkedIn's included) are a separate "Signed-in sites: N waiting, M running" figure
+  that has no limit in common with the pool.
+* Job page: an alert-only job says why (the vendor's own reason, for example that an Atlassian careers page sends applications
+  to an iCIMS site that requires an account, or that SmartRecruiters' apply pages sit behind a bot wall) and, when its apply
+  address is on a site that is not turned on, which site it belongs to; a job of a board that is on or asks for a sign-in says
+  what the site does with it instead of "jobwatch cannot fill this site".
 * UI: Settings section "Signed-in sites" (one row per site: state with what its window is doing now, the reason of a pause,
   the last search, applied today of the daily cap with its own Save, and the actions of the state: Turn on and Not this site;
   Turn on and Ask me again once dismissed; Sign in or I'm signed in, Search now and Turn off while on), the terms sentence once
@@ -359,14 +386,15 @@ tests/apply/test_generic_challenge.py.
   "Proceed to submit my application", "Next: submit application", "Save and submit") is the final control: only with Auto,
   nothing missing, the marker first, one press; practice and Review never press it. A step is never such a button, nor one
   that leaves the form for other jobs or pages ("Continue browsing jobs", "Next job"). Practice never presses a "Save and ..."
-  step (it saves a draft on the site), and on Workday tenants it stops at the first page.
+  step (it saves a draft on the site), and on Workday tenants it stops at the first page. Since review 4 (D1, D3 below):
+  practice and Review press no step at all, and the final control is an allow-list without code words.
 * **Sign-in boxes inside the applier.** Before every fill and before every press, the form area (its dialog, else the form and
   the headings right above it) is a sign-in box when a heading says Sign in, Log in, Sign up, Register, Create an account or
   password, Verify your email, Enter the code or Check your inbox, or when it asks only for an email, a username, a phone or a
   code and says sign in / one-time code / verify, or offers only Continue, Next, Sign in or Send code. After a one-click press
   every dialog that shows is read the same way (a username-only box is no application field, so the scan sees no form there).
   Signed out, nothing typed (not even the email), nothing pressed. Job alert, newsletter and talent community boxes never
-  count.
+  count. Since review 4 (D5 below): "offers only Continue or Next" no longer makes a sign-in box; sign-in words do.
 * **One-click confirmation.** After the press an application form that shows goes to apply_page first; only then the site's
   own confirmation counts: success wording anywhere on the page, "applied" only in a status or alert message, or the pressed
   button now saying Applied, after a form request. "Have you applied here before?" is no confirmation, and a same-site POST
@@ -376,7 +404,95 @@ tests/apply/test_generic_challenge.py.
   when the one Apply control is in the job's main area and the address names this job (Site flows). The state lives in the
   setting `siteprobe:<key>` (`{"state": "passed" | "handover" | "due", "status", "at"}`); `probe_state`, `probe_due`,
   `may_submit`, `probe_result(store, key, status, pressed=True)` and `probe_reset(store, key)` are the lane's hooks. A
-  `run(..., store=store)` in "handover" never presses or sends there.
+  `run(..., store=store)` in "handover" never presses or sends there. Since review 4 (D6 below) every site has its probe.
 * **No password typing.** `runner.fill_one` (the vendor runs share it) reads the control's type right before typing and again
   right after: a password or hidden field is never typed into, and a field the page turned into a password field while it was
   typed into is cleared; the field then counts as not filled.
+
+## Decisions made while fixing confirmation review 4 (generic.py, siteflows.py; 2026-12-29)
+
+The lead's decisions D1 to D8 as the applier and the site flows carry them out. Each has a test in tests/apply/test_r5_apply.py
+(fixtures `r5_*.html`), tests/apply/test_signed_safe_apply.py, tests/apply/test_generic_apply.py or tests/apply/test_siteflows.py.
+
+* **D1, no press in practice and review.** Practice and Review mode fill the page that shows and press nothing of the form: no
+  step (Next, Continue, Review, Save and continue) and no final control, because any of them may send it (a plain "Continue"
+  that posts the form, review 4 N-2). FILLED with the practice note, in Review "filled the first page; the next steps and
+  Submit are yours" (`generic.FIRST_PAGE_NOTE`, or `FILLED_NOTE` when the page's only control is its Submit). Workday's
+  practice rule is now every site's (`apply_page` has no `walk_practice` any more).
+* **D2, the marker before every press in Auto.** `on_record("submitting")` comes right before every press of a step as well as
+  before the final control; a refused marker presses nothing (`STEP_MARKER_NOTE`, `MARKER_NOTE`). After a step was pressed the
+  job counts as possibly sent: a stop or an error before a confirmation is UNCONFIRMED `STEP_STOPPED_NOTE`, a stop for a
+  question or another NEEDS_HUMAN ends NEEDS_HUMAN with `STEP_KEPT` ("a step of this application was already sent, so the
+  site may have kept your earlier steps") inside the note, before a "missing: ... [kinds]" note's kinds. The lane keeps its
+  marker rules (the UNCONFIRMED row of the first marker, never retried automatically).
+* **D3, codes and verification.** A visible button or link in the form area or its dialog whose words are about a code or a
+  verification (`generic._VERIFY_RE`: Send OTP, Send code, Get code, Resend, Verify phone, email or number, Request code, Text
+  me, Call me, verification or one-time code) is never pressed: in Auto mode the job ends NEEDS_HUMAN `VERIFY_NOTE` (`[code]`)
+  before any press of that page, with no marker and no site pause (`is_verify_note`; a site's own code check, `CODE_NOTE`,
+  still pauses). The final control is an allow-list (`generic._FINAL_RE`: Submit, Submit application, Send application,
+  Apply, Apply now, Apply for this job, Finish or Complete application, and Submit or Send application after Review,
+  Continue, Proceed, Next, Save or Confirm), or a name that starts with Submit, never one with a code word (`Send OTP`,
+  `Submit code`); a bare "Send" is no longer a final control here, nor "Continue to apply".
+* **D4, a one-click press that only opened a form.** No form request seen after the press and a form opened: apply_page fills it
+  with D1 and D2; when it then presses nothing (a question, a refused marker, a code step) the result is what it found (the
+  question stays NEEDS_HUMAN, so the job reaches Needs you) and `"nothing_sent"` follows, so the probe is not decided and the
+  job may run again. A form request while the form was filled counts as sent (PRESSED_THEN_NOTE). Only a press after which a
+  form request was seen, or after which no form showed (it may have applied by itself), keeps the UNCONFIRMED marker.
+* **D5, sign-in boxes need sign-in words.** A box of at most three email, username, phone or code fields is a sign-in box only
+  when a heading says so or its words (text, headings, buttons) say sign in, log in, password, account, verification code,
+  one-time code or OTP, or its field takes "Email or username"; Continue or Next alone no longer count. A step asking only for
+  email and phone with Next is an application step (`r5_contact_step.html`).
+* **D6, the probe everywhere.** `siteflows.probe_state` is never "verified": the four boards whose signed-out pages were seen
+  (Instahyre, Wellfound, Cutshort, Glassdoor) have their probe like the others, and a handed-over board fills only. The tests
+  that pinned "verified" now pin "due" and the handover (no signed-in apply flow was seen on any site).
+* **D7, the site flow's side of N-7, N-11 and N-13.** A sign-in box or password field after a pressed Apply with no form
+  request: signed out (`signed_out=True`, the resumable park), `"nothing_sent"`, the probe untouched. A job address, GET or
+  press that lands on a posting of a vendor jobwatch fills (`vendor_url`: https and `apply.linkedin.fillable_vendor`): SKIPPED
+  `LANDED_NOTE` (after a press `EXTERNAL_NOTE` and `"nothing_sent"`) with `external` set, so the lane hands it to the apply
+  queue. "Applied" is
+  read only on the job's own control or status (see The Apply control): a tab, a menu entry, a count, a link to another page
+  or another list entry never makes a job SKIPPED.
+* **D8, sign-in words for `host:` sites.** `siteflows.sign_in_hint` / `HOST_OPENS_NOTE` for the card and Settings lines of a
+  `host:` site whose sign-in need is unknown; the flow's own notes claim a sign-in only after a page showed one.
+
+## Decisions made while wrapping up review 5 (applyqueue.py, counts.py, engine.py, record.py, the Settings rows; 2026-12-29)
+
+Each has a test in tests/web/test_r5_wrap.py, tests/web/test_r5_lane.py or tests/web/test_sessions_fixes.py.
+
+* **2026-12-29, the job's own marker and the cap.** At a Submit marker `linkedinlane.cap_full(store, job_id)` counts every
+  other job's marker of this cap day and the apply queue's running jobs that have no marker yet (`pool_unmarked`); the job's
+  own earlier marker takes no second place (`counted_today`: a run that writes the marker more than once, Apply and then the
+  form's Submit, uses one place).
+* **2026-12-29, the applying hours at the first marker only.** For a job Auto mode queued, Auto mode and practice mode are read
+  again at every marker of the run; the applying hours only at its first (`submit_refusal(store, again)`): they say when an
+  application may start, so a run that pressed a control already is not stopped half way by them.
+* **2026-12-29, a press that sent nothing.** A Submit marker followed right away by `sessionlane.NOTHING_SENT_NOTE` (the flow's
+  `"nothing_sent"` record) takes no place of the daily cap (`counts.cap_count`, `counts.counted_job`, so `cap_full` charges
+  that job a new place at its next marker) nor of the site's own count (`sessions.today`); it is no Submit click
+  (`engine.submit_clicked` is `sessionlane.maybe_sent`, so a retry and `requeue_answered` after you answered its question may
+  send it again); and its job log line has its own kind, "not sent" with "nothing reached the site: ..." (`record.status_kind`
+  "not_sent"), never "failed".
+* **2026-12-29, pasted links of a board that is off.** A pasted link to a known board that is not on is stored (title
+  placeholder, nothing fetched) and waits there, counted by `sessions.pending`; once the board is on, `engine._kick_sessions`
+  queues it (`sessions.pasted_waiting`, every fit tier: you chose it) and the lane's `check_job` reads its page and checks
+  your filters before anything is filled.
+* **2026-12-29, a stuck row.** While a run or search the watchdog gave up on is still alive (`stuck` in
+  `sessionlane.status_rows`), the site's Settings row shows `sessions.STUCK_TEXT` as its state and offers Turn off only (no
+  Sign in, no Search now): no window of the site opens until that thread ends or jobwatch restarts.
+* **2026-12-29, the site's daily count.** The per-site count and cap (`sessions.today`; the Settings column "Filled or sent
+  today, per day", "N of M filled or sent today") count every form jobwatch filled or sent on the site this cap day
+  (FILLED, SUBMITTED, UNCONFIRMED, in every mode); practice fills never.
+* **2026-12-29, the apply queue's marker takes the lanes' cap lock (N-9).** The queue's own Submit marker (on_record
+  "submitting") goes through `linkedinlane.refuse_submit(store, job_id, False)`: the daily cap is read again under
+  `SUBMIT_LOCK` and the marker is written before the lock is released, as in the lanes, so a pick between a lane's two cap
+  reads can no longer take the cap's last place twice. A refusal raises `SubmitRefused` (`runner._emit` answers False: Submit
+  is not pressed) and the job goes back to waiting with no attempt spent (`linkedinlane.unsent`). Lock order: `SUBMIT_LOCK`
+  first, then the queue's own lock (`cap_full` reads `APPLY.status()`); the marker runs in the job's own thread, never while
+  the queue's lock is held.
+* **2026-12-29, an off host's Settings row.** A `host:` site whose sign-in need is unknown and that is not on reads "N jobs
+  wait on <host>. Turn it on and jobwatch applies to them in its own window; sign in there if it asks you to." in Settings
+  (it said jobwatch applies, while it was off); a host that is on keeps "jobwatch applies to N jobs on <host> in its own
+  window; sign in there if it asks you to.", and the card keeps that line next to its "Let jobwatch apply there".
+* **2026-12-29, the lane's watch.** A password field on a page of the job's own site trips the lane's watch (signed out);
+  another host's page never does (the moved and vendor rules handle it). A watch told no address and no site counts every
+  page as the job's site.

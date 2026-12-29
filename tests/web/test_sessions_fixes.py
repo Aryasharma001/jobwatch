@@ -69,8 +69,11 @@ class Noise(Wiring):
         self.assertEqual((rows["host:one.example"].state, rows["host:one.example"].waiting), ("off", 1))
         self.assertEqual((rows["host:two.example"].state, rows["host:two.example"].waiting), ("off", 2))
         self.assertEqual((rows["naukri"].state, rows["naukri"].waiting), ("asked", 1))
-        self.assertEqual(view.detail(rows["host:two.example"]), "2 jobs wait here.")
-        self.assertEqual(view.detail(rows["host:one.example"]), "1 job waits here.")
+        # an off host whose sign-in need nobody knows: its jobs wait until you turn it on (review 5: it said jobwatch applies)
+        self.assertEqual(view.detail(rows["host:two.example"]), "2 jobs wait on two.example. Turn it on and jobwatch applies to "
+                                                                "them in its own window; sign in there if it asks you to.")
+        self.assertEqual(view.detail(rows["host:one.example"]), "1 job waits on one.example. Turn it on and jobwatch applies to "
+                                                                "it in its own window; sign in there if it asks you to.")
         self.assertEqual(sessions.get(self.store, "host:one.example")["state"], "off")
         self.assertEqual(engine.session_alerts(self.store, force=True), [])
 

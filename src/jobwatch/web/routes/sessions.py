@@ -40,7 +40,8 @@ def site_state(r: Mapping[str, Any]) -> view.SiteState:
                           cap=_int(r.get("cap")), last_search=str(r.get("last_search_at") or "")[:16].replace("T", " "),
                           search=bool(r.get("search")), terms_note=str(r.get("terms_note") or ""),
                           signing_in=bool(r.get("signing_in")), running=_int(r.get("running")), queued=_int(r.get("queued")),
-                          hold=str(r.get("hold") or ""), waiting=_int(r.get("waiting")))
+                          hold=str(r.get("hold") or ""), waiting=_int(r.get("waiting")), stuck=bool(r.get("stuck")),
+                          state_text=str(r.get("state_text") or ""))
 
 
 def state_vm(store: Any) -> view.SessionsVM:
@@ -85,6 +86,15 @@ def job_site(store: Any, job: Mapping[str, Any]) -> Tuple[Optional[sites.SiteRow
     if row.level not in (sites.SIGNED_IN, sites.ASKS):
         return row, None
     return row, next((r for r in state_vm(store).rows if r.key == row.key), None)
+
+
+def apply_site(store: Any, job: Mapping[str, Any]) -> str:
+    """The name of the signed-in site the job's apply address is on while that site is not on ("" when it is on, or none)."""
+    try:
+        key = sessions.site_for_job(dict(job))
+        return sessions.label_of(key) if key and key != "linkedin" and sessions.get(store, key)["state"] != "on" else ""
+    except Exception:
+        return ""
 
 
 # ------------------------------------------------------------------------------------------------------- the actions

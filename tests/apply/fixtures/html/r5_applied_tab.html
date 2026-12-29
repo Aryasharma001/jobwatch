@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 4, N-13: "Applied" shows as a tab, a count, a link and another list entry; the job's own control says Apply) -->
+</head>
+<body>
+<main>
+  <h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <div role="tablist" aria-label="Your jobs"><button type="button" role="tab" id="tab-applied">Applied</button></div>
+  <p><button type="button" id="applied-count">Applied (3)</button> <a href="/me/applications" id="my-apps">Applied</a></p>
+  <ul><li><span>Data Engineer, Globex</span> <button type="button" id="other-status" disabled>Applied</button></li></ul>
+  <button type="button" id="quick-apply" data-one-click>Apply</button>
+  <div id="toast" role="status" hidden>Application sent</div>
+</main>
+<script>
+document.getElementById("quick-apply").addEventListener("click", () => {
+  fetch("/__api/quick-apply", {method: "POST", body: "job=9101"}).then(() => {
+    document.getElementById("quick-apply").textContent = "Applied"; document.getElementById("toast").hidden = false; });
+});
+</script></body>
+</html>

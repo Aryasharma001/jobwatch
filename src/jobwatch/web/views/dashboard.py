@@ -84,6 +84,8 @@ class CoverageRow:
 class QueueLine:
     auto_waiting: int = 0
     auto_running: int = 0
+    lane_waiting: int = 0             # the signed-in sites' lanes: they do not share the Auto queue's limit
+    lane_running: int = 0
     needs: int = 0
     desc_pending: int = 0             # jobs waiting for a description check (engine.unusual_status)
     desc_fetched: int = 0             # descriptions checked in the last sweep
@@ -265,6 +267,8 @@ def _applying(vm: DashboardVM) -> Markup:
                                      n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap)), "/applications?status=QUEUED"),
              Tally("Needs you", tpl("{n} of {c}", n=fig(q.needs, q.needs > 0), c=str(q.needs_cap)), "/needs-you",
                    signal=q.needs > 0)]
+    if q.lane_waiting or q.lane_running:
+        items.insert(1, Tally("Signed-in sites", tpl("{w} waiting, {r} running", w=fig(q.lane_waiting), r=fig(q.lane_running))))
     if q.stalled:
         items.append(Tally("Stalled", fig(q.stalled), "/applications?status=STALLED"))
     if q.desc_pending > 0:

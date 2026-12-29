@@ -87,7 +87,7 @@ class SectionView(unittest.TestCase):
                 self.assertEqual(actions_of(out), acts)
                 self.assertIn('id="sessions"', out)
                 self.assertIn('id="signed-in-sites"', out)
-                self.assertIn(">0 of 20 today<", out)
+                self.assertIn(">0 of 20 filled or sent today<", out)     # the site's cap counts forms filled or sent
                 self.assertEqual(out.count('name="next" value="/settings#sessions"'), len(acts))
                 self.assertEqual(out.count('name="csrf" value="tok"'), len(acts))
 

@@ -55,6 +55,8 @@ class SiteState:
     queued: int = 0
     hold: str = ""                     # why its waiting jobs do not start, the lane's sentence
     waiting: int = 0                   # jobs that wait there for you to turn it on or sign in (sessions.pending)
+    stuck: bool = False                # a run the watchdog gave up on is still alive: no window of the site opens
+    state_text: str = ""               # sessions.rows' state_text (sessions.STUCK_TEXT while stuck)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ def path(key: str, action: str) -> str:
 
 
 def state_word(r: SiteState) -> str:
+    if r.stuck and r.state_text:
+        return r.state_text
     if r.state == "dismissed":
         return "Dismissed"
     if r.state == "asked":
@@ -102,7 +106,9 @@ def detail(r: SiteState) -> str:
     if r.signing_in:
         return "jobwatch's %s window is open: sign in there, then press I'm signed in." % r.label
     parts = []
-    if r.state != "on" and r.waiting:
+    if r.waiting and unknown_need(r.key):
+        parts.append(host_line(r.label, r.waiting) if r.state == "on" else off_host_line(r.label, r.waiting))
+    elif r.state != "on" and r.waiting:
         parts.append("%d %s here." % (r.waiting, "job waits" if r.waiting == 1 else "jobs wait"))
     if r.running:
         parts.append("Applying to a job on %s now%s." % (r.label, "; %d more waiting" % r.queued if r.queued else ""))
@@ -123,7 +129,8 @@ def last_search(r: SiteState) -> str:
 
 def _state(r: SiteState) -> Markup:
     word = state_word(r)
-    variant = "stretch" if r.paused_until and r.state == "on" else STATE_VARIANT.get(word, "")
+    variant = "signal" if r.stuck and r.state_text else "stretch" if r.paused_until and r.state == "on" \
+        else STATE_VARIANT.get(word, "")
     line = detail(r)
     return el("div", stamp(word, variant), el("p", line, class_="sessions__detail") if line else None,
               el("p", last_search(r), class_="sessions__search"), class_="sessions__state")
@@ -136,22 +143,25 @@ def _name(label: str) -> Markup:
 
 
 def _cap(ctx: Ctx, r: SiteState, vm: SessionsVM) -> Markup:
-    """Applied today of the daily limit, then the limit as a small number field with its own Save."""
+    """The forms filled or sent there today of the daily limit, then the limit as a small number field with its own Save."""
     box = el("input", type="number", name="cap", value=str(r.cap), min=str(vm.cap_min), max=str(vm.cap_max), step="1",
              inputmode="numeric", required=True, class_="control sessions__cap-input")
     form = el("form", csrf(ctx), hidden("next", HREF),
               el("label", el("span", "Most %s applications per day" % r.label, class_="visually-hidden"), box),
               button("Save", "secondary", "sm", type_="submit"),
               method="post", action=path(r.key, "cap"), class_="sessions__cap", data_enhance=True)
-    return el("div", el("p", "%d of %d today" % (r.today, r.cap), class_="sessions__today"), form, class_="sessions__limit")
+    return el("div", el("p", "%d of %d filled or sent today" % (r.today, r.cap), class_="sessions__today"), form,
+              class_="sessions__limit")
 
 
 def actions(ctx: Ctx, r: SiteState, next_url: str = HREF) -> Tuple[Markup, ...]:
     """The forms a row offers in its state: off or asked -> Turn on, Not this site; dismissed -> Turn on, Ask me again; on ->
     I'm signed in while its window is open, else Sign in, then Search now on a site jobwatch can search (not while it is
-    signed out or paused), then Turn off."""
+    signed out or paused), then Turn off; a stuck site (its last window stopped answering) offers Turn off only."""
     def act(action: str, label: str, kind: str = "secondary") -> Markup:
         return post_form(ctx, path(r.key, action), label, next_url, kind=kind)
+    if r.state == "on" and r.stuck:
+        return (act("off", "Turn off", "ghost"),)
     if r.state == "on":
         first = (act("signed-in", "I'm signed in", "primary") if r.signing_in
                  else act("signin", "Sign in", "primary" if r.signed_in is False else "secondary"))
@@ -164,7 +174,7 @@ def actions(ctx: Ctx, r: SiteState, next_url: str = HREF) -> Tuple[Markup, ...]:
 
 
 def settings_section(ctx: Ctx, vm: SessionsVM) -> Markup:
-    cols = (Column("Site"), Column("State"), Column("Applied today, per day"), Column("Actions", hidden_label=True))
+    cols = (Column("Site"), Column("State"), Column("Filled or sent today, per day"), Column("Actions", hidden_label=True))
     rows = [Row((_name(r.label), _state(r), _cap(ctx, r, vm), el("div", list(actions(ctx, r)), class_="actions sessions__actions")),
                 attention=r.state == "asked" or (r.state == "on" and r.signed_in is False), muted=r.state == "dismissed")
             for r in vm.rows]
@@ -179,6 +189,22 @@ def waiting(vm: SessionsVM) -> bool:
     return any(r.state == "asked" or (r.state == "on" and (r.signed_in is False or r.signing_in)) for r in vm.rows)
 
 
+def unknown_need(key: str) -> bool:
+    """A `host:` site that is no tenant of a vendor whose account step is known: nobody knows yet whether it asks for a sign-in."""
+    return key.startswith("host:") and not core.family_of(key)
+
+
+def host_line(label: str, n: int) -> str:
+    return ("jobwatch applies to %d %s on %s in its own window; sign in there if it asks you to."
+            % (n, "job" if n == 1 else "jobs", label))
+
+
+def off_host_line(label: str, n: int) -> str:
+    """host_line for a `host:` site that is not on: its jobs wait until you turn it on."""
+    return ("%d %s on %s. Turn it on and jobwatch applies to %s in its own window; sign in there if it asks you to."
+            % (n, "job waits" if n == 1 else "jobs wait", label, "it" if n == 1 else "them"))
+
+
 def site_line(ctx: Ctx, p: Pending, next_url: str) -> Markup:
     """One site of the card. A site you turned on whose window was found signed out asks you to sign in again and offers no
     Not this site (that would skip its waiting jobs); you can still turn it off in Settings."""
@@ -188,6 +214,10 @@ def site_line(ctx: Ctx, p: Pending, next_url: str) -> Markup:
     if p.on:
         text = "jobwatch's %s window is signed out. %s Sign in there again and jobwatch applies to %s." % (p.label, waits, them)
         acts = [post_form(ctx, path(p.key, "signin"), "Sign in again", next_url)]
+    elif unknown_need(p.key):
+        text = host_line(p.label, n)
+        acts = [post_form(ctx, path(p.key, "accept"), "Let jobwatch apply there", next_url),
+                post_form(ctx, path(p.key, "dismiss"), "Not this site", next_url, kind="ghost")]
     else:
         text = "%s Sign in there once and jobwatch applies to %s." % (waits, them)
         acts = [post_form(ctx, path(p.key, "accept"), "Sign in and let jobwatch apply", next_url),

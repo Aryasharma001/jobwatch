@@ -9,7 +9,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
-from ... import engine, sites
+from ... import engine, sessionlane, sessions, sites
 from ...apply import answers as answers_mod
 from ...apply.answers import label_regex
 from ...apply.resolver import follow_up
@@ -68,14 +68,40 @@ def _auto_mode() -> str:
         return "off"
 
 
-def _item(app: Any, job: dict, questions: list, err: Any, ext: Any) -> view.NeedItem:
+def _park(app: Any, job: dict, rows: dict) -> Any:
+    """The job waits on its signed-in site, not on an answer: its note is the one the site's lane parks a job with when the
+    site's window was signed out (`signin`) or showed a security check (`pause`). `rows`: the sites' state rows by key, read
+    once for the page."""
+    try:
+        key = sessions.site_for_job(job)
+        if not key:
+            return None
+        signed_out, challenge = sessionlane.parked_notes(key)
+        note = str(job.get("app_note") or "")
+        kind = "signin" if note == signed_out else "pause" if note == challenge else ""
+        if not kind:
+            return None
+        if not rows:
+            rows.update({r.key: r for r in sessions_routes.state_vm(app.store).rows})
+        row = rows.get(key)
+        until = ""
+        if kind == "pause" and sessions.paused(app.store, key):
+            until = sessions_routes._clock(sessions.get(app.store, key)["paused_until"])
+        return view.Park(kind, key, sessions.label_of(key), row.state if row else sessions.get(app.store, key)["state"],
+                         bool(row and row.signing_in), until)
+    except Exception:
+        return None
+
+
+def _item(app: Any, job: dict, questions: list, err: Any, ext: Any, rows: Any = None) -> view.NeedItem:
     qs = tuple(view.Question(i, q["label"], q["kind"], tuple(q["options"]), bool(q["required"])) for i, q in enumerate(questions))
     return view.NeedItem(job_id=int(job["id"]), title=str(job.get("title") or ""), company=str(job.get("company") or ""),
                          location=str(job.get("location") or ""), tier=str(job.get("tier") or ""), score=job.get("score"),
                          note=str(job.get("app_note") or ""), reason=str(job.get("apply_reason") or ""),
                          verdict=str(job.get("apply_verdict") or ""), url=str(job.get("url") or job.get("apply_url") or ""), questions=qs, error=str(err or ""),
                          can_apply=app.applyable(job.get("source", "")), ext=ext, resend=_ext_job(job) and ext.paired,
-                         clicked=engine.submit_clicked(app.store, int(job["id"])))
+                         clicked=engine.submit_clicked(app.store, int(job["id"])),
+                         park=_park(app, job, rows if rows is not None else {}))
 
 
 def _learned(answers: Any) -> tuple:
@@ -153,15 +179,17 @@ def needs_page(app: Any, req: Req) -> Resp:
     jobs = [j for j in (app.store.get_job(i) for i in ids[(page - 1) * PER_PAGE:page * PER_PAGE]) if j]
     answers = app._answers()
     items: List[view.NeedItem] = []
+    rows: dict = {}
     paired, queued = bool(_shared.ext_status(app.store).get("paired")), _shared.ext_queued(app.store)
     if jobs:
         with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:
             for j, (qs, err) in zip(jobs, ex.map(lambda j: _questions(app, j, answers), jobs)):
-                items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued)))
+                items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued), rows))
     asked = _asked_groups(app, answers)
     q = _shared.queue_counts(app.store)
     code, line = _shared.queue_blocker(app.store)
-    queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
+    queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], lane_waiting=q["lane_queued"],
+                         lane_running=q["lane_running"], needs=q["needs"],
                          next_job_id=q["next_job_id"], auto_cap=q["auto_cap"], needs_cap=q["needs_cap"], stalled=q["stalled"])
     vm = view.NeedsVM(tuple(items), _auto_mode(), queues, _learned(answers), _why(app), page=page, pages=pages, total=len(ids),
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),

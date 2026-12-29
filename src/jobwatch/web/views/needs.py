@@ -69,6 +69,19 @@ class Question:
 
 
 @dataclass(frozen=True)
+class Park:
+    """A job that waits on one of the signed-in sites, not on an answer: its site's window was signed out (kind "signin") or
+    showed a security check and is paused (kind "pause"). key/label name the site; `state` is its sessions state (off | asked |
+    on | dismissed), `signing_in` that its sign-in window is open now, `until` the clock time its pause ends."""
+    kind: str
+    key: str
+    label: str
+    state: str = "on"
+    signing_in: bool = False
+    until: str = ""
+
+
+@dataclass(frozen=True)
 class NeedItem:
     job_id: int
     title: str
@@ -86,6 +99,7 @@ class NeedItem:
     resend: bool = False        # the extension ran this job: answering sends it back to the extension
     verdict: str = ""           # stored preflight verdict (auto | assist | alert): what jobwatch expected before the form opened
     clicked: bool = False       # engine.submit_clicked: applying again needs the Apply again anyway tick
+    park: Optional[Park] = None     # the job waits on its site's sign-in or pause, not on an answer
 
 
 @dataclass(frozen=True)
@@ -105,6 +119,8 @@ class AlertJob:
 class Queues:
     auto_waiting: int = 0
     auto_running: int = 0
+    lane_waiting: int = 0       # the signed-in sites' lanes: they do not share the Auto queue's limit
+    lane_running: int = 0
     needs: int = 0
     next_job_id: Optional[int] = None
     auto_cap: int = 50
@@ -257,13 +273,43 @@ def _question(it: NeedItem, q: Question) -> Markup:
               class_="need__q")
 
 
-def _form(ctx: Ctx, it: NeedItem, cat: str) -> Markup:
+NO_REOPEN = ("jobwatch cannot reopen this step. Press Open posting above and finish it on the site yourself, then open "
+             "{job} and press Mark applied.")
+
+
+def _parked(ctx: Ctx, it: NeedItem, p: Park, next_url: str) -> Markup:
+    """What moves a job that waits on its site: the site's own sign-in action, or the end of its pause."""
+    if p.kind == "pause":
+        if p.until:
+            text = ("Paused until %s. In Auto mode jobwatch applies to this job by itself once the pause ends." % p.until)
+        else:
+            text = "The pause is over. In Auto mode jobwatch applies to this job by itself at its next pass."
+        return el("div", el("p", text, class_="need__text"), class_="need__form")
+    if p.state != "on":
+        text = "Turn %s on and sign in there yourself. In Auto mode jobwatch then applies to this job by itself." % p.label
+        act = post_form(ctx, _sessions.path(p.key, "accept"), "Sign in and let jobwatch apply", next_url, kind="primary")
+    elif p.signing_in:
+        text = ("Sign in in the %s window that is open, then press I'm signed in. In Auto mode jobwatch then applies to this "
+                "job by itself." % p.label)
+        act = post_form(ctx, _sessions.path(p.key, "signed-in"), "I'm signed in", next_url, kind="primary")
+    else:
+        text = "Sign in to %s again. In Auto mode jobwatch then applies to this job by itself." % p.label
+        act = post_form(ctx, _sessions.path(p.key, "signin"), "Sign in", next_url, kind="primary")
+    return el("div", el("p", text, class_="need__text"), el("div", act, class_="need__submit"), class_="need__form")
+
+
+def _form(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Markup:
+    if it.park is not None and not it.clicked:
+        return _parked(ctx, it, it.park, next_url)
     if it.error:
         return notice(tpl("Could not read the form right now: {err}. Open the posting and apply by hand, or try again.",
                           err=it.error), "warn")
     if it.questions:
         body: List[Markup] = [_question(it, q) for q in it.questions]
         label = "Save answers and send to the extension" if it.resend else "Save answers and apply now"
+    elif cat in ("captcha", "code") and not it.can_apply:
+        return el("div", el("p", tpl(NO_REOPEN, job=el("a", "the job's page", href="/job/%d" % it.job_id)), class_="need__text"),
+                  class_="need__form")
     elif cat in ("captcha", "code"):
         body = [el("p", "This step needs you in the browser window. Press the button to reopen it, finish the step there, "
                         "then click Submit.", class_="need__text")]
@@ -292,7 +338,7 @@ def _item(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
     tools = el("div", review, external_link(it.url, "Open posting"), assist, send_control(ctx, it.job_id, it.ext, next_url),
                reject_menu(ctx, it.job_id, it.title, it.company, next_url),
                class_="actions need__tools")
-    return el("article", head, _why(it), _form(ctx, it, cat), tools, class_="need", id="need-%d" % it.job_id,
+    return el("article", head, _why(it), _form(ctx, it, cat, next_url), tools, class_="need", id="need-%d" % it.job_id,
               aria_label="%s at %s" % (it.title, it.company) if it.company else it.title)
 
 
@@ -316,7 +362,10 @@ def queues(ctx: Ctx, q: Queues) -> Markup:
     auto = tpl("{w} waiting, {r} running, {n} of {c}", w=fig(q.auto_waiting), r=fig(q.auto_running),
                n=fig(q.auto_waiting + q.auto_running), c=str(q.auto_cap))
     needs = tpl("{n} of {c}", n=fig(q.needs, q.needs > 0), c=str(q.needs_cap))
-    items = [Tally("Auto queue", auto), Tally("Needs you", needs, signal=q.needs > 0)]
+    items = [Tally("Auto queue", auto)]
+    if q.lane_waiting or q.lane_running:
+        items.append(Tally("Signed-in sites", tpl("{w} waiting, {r} running", w=fig(q.lane_waiting), r=fig(q.lane_running))))
+    items.append(Tally("Needs you", needs, signal=q.needs > 0))
     if q.stalled:
         items.append(Tally("Stalled", fig(q.stalled), "/applications?status=STALLED"))
     line = tally(items, "Apply queues", id="needs-queues")

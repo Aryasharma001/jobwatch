@@ -4,6 +4,7 @@ a button now saying Applied after a form request. A press that opens a form cont
 the real-browser runs need JOBWATCH_BROWSER=1."""
 from __future__ import annotations
 
+import types
 import unittest
 
 from jobwatch import engine
@@ -26,6 +27,15 @@ class TabFake(GenericFake):
             self.tabs.append(tab)
             self.emit("popup", tab)
             return
+        return super()._click(n)
+
+
+class _Sends(GenericFake):
+    """The press of #open-apply also sends a form request."""
+
+    def _click(self, n):
+        if n.attrs.get("id") == "open-apply":
+            self.emit("request", types.SimpleNamespace(method="POST", url=self.url, resource_type="fetch"))
         return super()._click(n)
 
 
@@ -115,12 +125,18 @@ class FakeOneClick(FakeCase):
         self.assertEqual(self.page.by_id("first_name").value, "Test")
         self.assertEqual(self.kinds(), ["submitting", "answers", "submitting", "confirmation"])
 
-    def test_a_form_without_the_job_is_left_for_you_and_the_press_stays_unconfirmed(self):
-        # Apply was pressed, so the site may have applied: the marker's UNCONFIRMED status stays (safety review 3, P2-2).
+    def test_a_form_without_the_job_is_left_for_you_and_a_press_that_sent_nothing_says_so(self):
+        # Only a form opened and no form request went out: nothing was sent (2026-12-29, D4); with a request the site may
+        # have applied, so the marker's UNCONFIRMED status stays (safety review 3, P2-2).
         self.fake("generic_one_click_form.html")
+        self.assertEqual(self.press(button='[id="open-apply"]', with_job=False), ("NEEDS_HUMAN", generic.FORM_OPENED_NOTE))
+        self.assertEqual((self.page.submits, self.page.by_id("first_name").value), (0, ""))
+        self.assertEqual(self.kinds(), ["submitting", "nothing_sent"])
+        self.records.clear()
+        self.page = _Sends("generic_one_click_form.html", self.clock)
         self.assertEqual(self.press(button='[id="open-apply"]', with_job=False),
                          ("UNCONFIRMED", generic.PRESSED_THEN_NOTE.format(what=generic.FORM_OPENED_NOTE[len("missing: "):])))
-        self.assertEqual((self.page.submits, self.page.by_id("first_name").value), (0, ""))
+        self.assertEqual(self.kinds(), ["submitting"])
 
 
 @unittest.skipUnless(ENABLED, "set JOBWATCH_BROWSER=1 and install playwright to run real-browser tests")

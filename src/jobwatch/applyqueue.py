@@ -16,7 +16,10 @@ UNATTENDED lane, the AUTO queue (Auto mode: origin "auto" or "answered" with aut
     Order: best fit score first, then the newest posting (first_seen when it is unknown) (engine.apply_order_key). A job queued
     while the lane is busy is placed by that order, so a new 98 starts before a waiting 87. At most AUTO_QUEUE_CAP jobs wait or run
     in this lane. The daily cap is checked when a worker is about to take a job: over it, the jobs stay QUEUED and start again
-    after midnight. Why waiting jobs do not start (daily cap, vendor limit) is status()["lanes"]["unattended"]["hold"]. heal()
+    after midnight. It is read again at the Submit marker (linkedinlane.refuse_submit, under the SUBMIT_LOCK every lane takes
+    for its marker, never while this queue's own lock is held): a job refused there presses nothing and goes back to waiting
+    with no attempt spent (linkedinlane.unsent). Why waiting jobs do not start (daily cap, vendor limit) is
+    status()["lanes"]["unattended"]["hold"]. heal()
     (the scheduler's minute tick) starts workers again when jobs wait and no thread is left to take them. At most VENDOR_LIMIT jobs of the same form vendor run at once; the worker looks LOOKAHEAD entries deep for one
     whose vendor has room.
     Applying hours (settings apply_hours_start, apply_hours_end, apply_days; engine.apply_window_open): outside them no unattended job
@@ -900,6 +903,7 @@ class ApplyWorker:
                 pass
 
         proof: Dict[str, object] = {}
+        refused: Dict[str, str] = {}
 
         def on_record(kind, data):
             if kind == "opened":
@@ -908,10 +912,15 @@ class ApplyWorker:
             if kind == "opened" and not _rejected(store, job_id):
                 url = _record.safe_url(data.get("url"))
                 _event(store, job_id, "opened", f"opened {url}" if url else "opened the application page", {"url": url})
+            elif kind == "submitting":      # the daily cap read again and the marker written under the lanes' one lock
+                lane = _linkedin_lane()
+                why = lane.refuse_submit(store, job_id, False)
+                if why:
+                    refused["why"] = why
+                    raise lane.SubmitRefused(lane.UNSENT_WHY.get(why, why))     # runner._emit: False, Submit is not pressed
+                proof[kind] = data
             else:
                 proof[kind] = data
-                if kind == "submitting":
-                    store.set_application(job_id, "UNCONFIRMED", SUBMIT_CLICKED_NOTE)
 
         api = eng.apply_api()
         verdict, why = eng._preflight(api, job)
@@ -1016,6 +1025,10 @@ class ApplyWorker:
             status, note = api.run_apply(job, answers, **kw)
             if held:
                 return              # pre_submit stopped the run before the Submit click and recorded why
+            if refused and "submitting" not in proof:      # back to waiting: nothing was pressed and this run is no attempt
+                if not _rejected(store, job_id):
+                    store.log_event("info", f"job {job_id}: {_linkedin_lane().unsent(store, job_id, refused['why'])}"[:300])
+                return
             if "submitting" in proof and status in ("ERROR", "NO_BROWSER"):
                 status, note = "UNCONFIRMED", SUBMIT_CLICKED_NOTE
             if status in PACED:

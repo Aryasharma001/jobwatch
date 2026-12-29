@@ -30,6 +30,7 @@ IC_SITE = "host:careers-acme.icims.com"
 _LAND_ROLES = {"banner", "contentinfo", "navigation", "search"}
 _SECT_TAGS, _SECT_ROLES = {"article", "aside", "main", "nav", "section"}, {"main", "article", "region"}
 _CONTROL_ROLES = {"button", "link"}
+_TAB_ROLES = {"tab", "tablist", "menu", "menubar", "menuitem"}
 
 
 class SiteFake(GenericFake):
@@ -148,7 +149,8 @@ class SiteFake(GenericFake):
                              "disabled": "disabled" in a or a.get("aria-disabled") == "true",
                              "item": nid(item) if item is not None else -1,
                              "go": a.get("data-apply-target") or a.get("onclick") or "",
-                             "main": any(m in el.ancestors() for m in mains)})
+                             "main": any(m in el.ancestors() for m in mains),
+                             "tab": any(x.attrs.get("role") in _TAB_ROLES for x in [el, *el.ancestors()])})
 
         for el in css:
             take(el, True)
@@ -307,7 +309,8 @@ class OneClick(Flows):
             self.open("siteflows_instahyre_signup_synthetic.html", "https://www.instahyre.com/job-100001-backend/")
             self.assertEqual(self.flow("instahyre", should_stop=stop),
                              ("NEEDS_HUMAN", sessions.signed_out_note("instahyre"), "", False, True))
-            self.assertEqual((self.page.clicks, self.kinds()), (["job_details_top"], ["submitting"]))
+            # no form request after the press: it sent nothing, so the park can resume (2026-12-29, D7)
+            self.assertEqual((self.page.clicks, self.kinds()), (["job_details_top"], ["submitting", "nothing_sent"]))
             self.assertEqual((self.value("su-email"), self.value("su-password")), ("", ""))
 
     def test_a_same_site_apply_link_is_pressed_after_the_marker_and_its_form_filled(self):
@@ -392,7 +395,8 @@ class Workday(Flows):
         self.assertEqual(self.page.goto_calls, [WD_JOB + "/apply", WD_JOB + "/apply/applyManually"])
         self.assertEqual(self.page.clicks, ["Apply Manually", "next-1", "next-2", "submit-app"])
         self.assertEqual(self.page.submits, 1)
-        self.assertEqual(self.kinds(), ["answers", "submitting", "confirmation"])
+        # the marker before each step's press too: "Save and Continue" may send (2026-12-29, D2)
+        self.assertEqual(self.kinds(), ["submitting", "submitting", "answers", "submitting", "confirmation"])
         self.assertEqual((self.value("legalName--firstName"), self.value("email")), ("Test", "test@example.com"))
 
     def test_practice_fills_the_first_page_and_never_presses_save_and_continue(self):

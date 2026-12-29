@@ -77,7 +77,8 @@ def shared_counts(stats: Optional[Mapping[str, Any]], coverage: Optional[Sequenc
 #
 # "applied" is a separate figure: the jobs with a row the daily cap counts (engine.cap_statuses: SUBMITTED and UNCONFIRMED in
 # Auto mode, also FILLED in Review mode, practice fills never) written in the period, even when a later row replaced it (a Submit
-# click followed by a watchdog ERROR still used the limit). It is the one number behind the cap, "Applied today" and the
+# click followed by a watchdog ERROR still used the limit), except a Submit marker the signed-in lane's NOTHING_SENT_NOTE row
+# followed right away (that press sent nothing). It is the one number behind the cap, "Applied today" and the
 # forecast's "left". "Today" is the CAP DAY (cap_day): from the applying hours' start when they cross midnight
 # (engine.cap_day_start), else from local midnight.
 #
@@ -155,13 +156,60 @@ def cap_day(store, now: Any = None) -> datetime:
     return engine._local(now).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def _cleared(hist: Sequence[Mapping[str, Any]], i: int) -> bool:
+    """hist[i] (one job's rows, oldest first) is a Submit marker whose press sent nothing: the first row after its run of
+    markers is the signed-in lane's NOTHING_SENT_NOTE row (the rule of sessionlane.maybe_sent)."""
+    from .applyqueue import SUBMIT_CLICKED_NOTE
+    from .sessionlane import NOTHING_SENT_NOTE
+
+    def marker(h: Mapping[str, Any]) -> bool:
+        return h.get("status") == "UNCONFIRMED" and h.get("note") == SUBMIT_CLICKED_NOTE
+    if not marker(hist[i]):
+        return False
+    j = i + 1
+    while j < len(hist) and marker(hist[j]):
+        j += 1
+    return j < len(hist) and hist[j].get("status") == "ERROR" and hist[j].get("note") == NOTHING_SENT_NOTE
+
+
+def _counts(hist: Sequence[Mapping[str, Any]], statuses: Sequence[str], since: str, cleared: bool = True) -> bool:
+    """One job's rows (oldest first) hold one the cap counts from `since`: a status of `statuses`, never a practice fill and,
+    with `cleared`, never a marker whose press sent nothing (_cleared)."""
+    from . import engine
+    return any(h.get("status") in statuses and str(h.get("time") or "") >= since and not engine.is_practice(h)
+               and not (cleared and _cleared(hist, i)) for i, h in enumerate(hist))
+
+
+def counted_job(store, job_id: int, profile=None, now: Any = None) -> bool:
+    """The job counts in this cap day's "applied" (cap_count's rule for one job). Raises what the store raises."""
+    from . import engine
+    hist = list(reversed(store.application_history(int(job_id), 500)))
+    return _counts(hist, engine.cap_statuses(profile), _iso(cap_day(store, now)))
+
+
+def _nothing_sent_jobs(store, since: str) -> List[int]:
+    """The jobs with a NOTHING_SENT_NOTE row written at or after `since` (an index range on the row time)."""
+    from .sessionlane import NOTHING_SENT_NOTE
+    with store._lock:
+        rows = store._conn.execute("SELECT DISTINCT job_id FROM applications WHERE time >= ? AND status = 'ERROR' AND note = ?",
+                                   (since, NOTHING_SENT_NOTE)).fetchall()
+    return [int(r[0]) for r in rows]
+
+
 def cap_count(store, profile=None, now: Any = None) -> int:
     """This cap day's "applied" (see the table above): the one count behind the daily cap, "Applied today", the forecast and
-    diagnostics. Raises what the store raises (the cap check fails closed on that)."""
+    diagnostics. A job whose only counted rows are markers of presses that sent nothing (_cleared) takes no place. Raises what
+    the store raises (the cap check fails closed on that)."""
     from . import engine
     statuses = engine.cap_statuses(profile)
+    since = _iso(cap_day(store, now))
     kw = {"not_note_prefix": engine.PRACTICE_NOTE} if "FILLED" in statuses else {}
-    return int(store.applications_today(statuses, since=_iso(cap_day(store, now)), **kw))
+    n = int(store.applications_today(statuses, since=since, **kw))
+    for job_id in _nothing_sent_jobs(store, since):
+        hist = list(reversed(store.application_history(job_id, 500)))
+        if _counts(hist, statuses, since, cleared=False) and not _counts(hist, statuses, since):
+            n -= 1
+    return n
 
 
 def today_counts(store, now: Any = None, profile=None) -> Dict[str, Any]:

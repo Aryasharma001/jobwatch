@@ -78,9 +78,11 @@ class SubmitRefused(RuntimeError):
     """on_record("submitting") when Submit is not allowed: runner._emit answers False and the flow must not press."""
 
 
-def submit_refusal(store) -> str:
+def submit_refusal(store, again: bool = False) -> str:
     """Read again at the Submit marker of a job Auto mode queued: "mode" (Auto mode is off now), "practice" (practice mode is
-    on), "hours" (the applying hours are closed), "profile" (it cannot be read), "" when it may be submitted. Never raises."""
+    on), "hours" (the applying hours are closed), "profile" (it cannot be read), "" when it may be submitted. `again`: the
+    run wrote its marker before (a control of this application was pressed already), so the hours, which say when an
+    application may start, do not stop the rest of it. Never raises."""
     eng = _engine()
     try:
         profile = eng.load_profile(strict=True) if eng.profile_exists() else eng.Profile()
@@ -91,19 +93,29 @@ def submit_refusal(store) -> str:
             return "mode"
         if eng.practice_on(store):
             return "practice"
-        return "hours" if eng.apply_window_text(store) else ""
+        return "hours" if not again and eng.apply_window_text(store) else ""
     except Exception:
         return "hours"
 
 
 def pool_unmarked(store, exclude: Optional[int] = None) -> int:
-    """The apply queue's unattended jobs running now that have not reached their Submit marker: it counted them against the daily
-    cap when it took them and does not count them again, so the lanes count them on top of counts.cap_count (where every lane's
-    Submit marker is counted already). Raises what the store raises."""
+    """The jobs that hold a place of the daily cap before their Submit marker: the apply queue's unattended jobs running now (it
+    counted them when it took them) and the jobs waiting for the browser extension (engine._send_ext counted them when it
+    queued them). The lanes count them on top of counts.cap_count, where every Submit marker is counted already. Raises what
+    the store raises."""
     from .applyqueue import UNATTENDED
     eng = _engine()
     ids = {int(w["job_id"]) for w in eng.APPLY.status()["workers"] if w.get("lane") == UNATTENDED and w.get("job_id") is not None}
+    ids |= {int(i) for i in eng.ext_waiting_ids(store)}
     return sum(1 for i in ids - {exclude} if not eng.submit_clicked(store, i))
+
+
+def counted_today(store, job_id: int) -> bool:
+    """The job already counts in this cap day's applications (counts.cap_count counts a job once, whatever rows it has): its
+    next marker takes no new place (a marker whose press sent nothing takes none: counts.counted_job). Raises what the store
+    raises."""
+    from . import counts
+    return counts.counted_job(store, job_id)
 
 
 def global_cap_reason(store) -> str:
@@ -117,20 +129,29 @@ def global_cap_reason(store) -> str:
 
 
 def cap_full(store, job_id: Optional[int] = None) -> bool:
-    """The global daily cap leaves no room for one more Submit: this cap day's applications plus pool_unmarked. True when it
-    cannot be counted (fails closed). At a Submit marker: call with SUBMIT_LOCK held and write the marker before releasing it."""
+    """The global daily cap leaves no room for one more Submit of `job_id`: this cap day's applications plus pool_unmarked,
+    where `job_id` itself takes no new place when it counts already (counted_today: its own earlier marker, a run that
+    writes the marker more than once). True when it cannot be counted (fails closed). At a Submit marker: call with SUBMIT_LOCK
+    held and write the marker before releasing it."""
+    eng = _engine()
     try:
         running = pool_unmarked(store, job_id)
+        if not eng.daily_cap_reached(store, running):
+            return False
+        if job_id is None or not counted_today(store, job_id):
+            return True
+        profile = eng.load_profile(strict=True) if eng.profile_exists() else eng.Profile()
+        return eng.applied_today(store, profile) - 1 + running >= int(profile.max_apply_per_day)
     except Exception:
         return True
-    return _engine().daily_cap_reached(store, running)
 
 
-def refuse_submit(store, job_id: int, auto: bool) -> str:
+def refuse_submit(store, job_id: int, auto: bool, again: bool = False) -> str:
     """At the Submit marker of a run that may submit: why it must not ("mode", "practice", "hours", "profile" for a job Auto mode
     queued, "cap" for every job), "" when it may; then the UNCONFIRMED marker is written under SUBMIT_LOCK, so two lanes never
-    both take the cap's last place. Raises what the store raises when the marker cannot be written."""
-    why = submit_refusal(store) if auto else ""
+    both take the cap's last place. `again`: this run wrote its marker before (submit_refusal's `again`; the job's own place
+    is counted once, cap_full). Raises what the store raises when the marker cannot be written."""
+    why = submit_refusal(store, again) if auto else ""
     if why:
         return why
     with SUBMIT_LOCK:
@@ -349,7 +370,7 @@ class LinkedInLane:
             slot = dict(self._slot) if self._slot else None
             return {"running": 1 if slot else 0, "queued": max(0, len(self._ids) - (1 if slot else 0)), "worker": slot,
                     "hold": self._hold, "signing_in": self._signin is not None and self._signin.is_alive(),
-                    "searching": self._search is not None}
+                    "searching": self._search is not None, "stuck": self._stuck_locked()}
 
     def wait_idle(self, timeout: float = 60.0) -> bool:
         return self._idle.wait(timeout)
@@ -442,9 +463,15 @@ class LinkedInLane:
             self._idle.set()
 
     def _sign_in(self, store) -> None:
+        """The sign-in window, then (once it was closed) the check every signed-in site's window gets
+        (sessionlane.record_sign_in: signed in, still signed out or a security check is recorded; parked jobs resume)."""
         try:
-            ok, msg = self.signer(str(paths.linkedin_profile_dir()), should_stop=self._stop.is_set)
+            profile = str(paths.linkedin_profile_dir())
+            ok, msg = self.signer(profile, should_stop=self._stop.is_set)
             store.log_event("info" if ok else "warn", f"LinkedIn sign-in window: {msg}"[:300])
+            if ok and not self._stop.is_set():
+                from . import sessionlane
+                sessionlane.record_sign_in(store, _li.SOURCE, profile)
         except Exception as e:
             try:
                 store.log_event("warn", f"LinkedIn sign-in window failed: {type(e).__name__}")
@@ -632,7 +659,7 @@ class LinkedInLane:
                 deadline["at"] = max(deadline["at"], time.monotonic() + _li.HUMAN_WAIT_S + WAIT_MARGIN_S)
                 return
             if kind == "submitting" and submit:     # the cap, and for Auto mode's job its mode and hours, read again
-                why = refuse_submit(store, job_id, auto)
+                why = refuse_submit(store, job_id, auto, again="submitting" in proof)
                 if why:
                     refused["why"] = why
                     raise SubmitRefused(UNSENT_WHY.get(why, why))
@@ -745,7 +772,8 @@ class LinkedInLane:
             run["abandoned"] = True
             clicked = "submitting" in proof
         try:
-            store.log_event("warn", f"LinkedIn job {job_id}: the window stopped answering; LinkedIn jobs wait until it closes")
+            store.log_event("warn", f"LinkedIn job {job_id}: the window stopped answering; restart jobwatch to free jobwatch's "
+                                    "LinkedIn window (LinkedIn jobs wait until then)")
             if not clicked:     # a clicked job keeps its UNCONFIRMED row: it may have been sent
                 store.set_application(job_id, "ERROR", (TIMEOUT_NOTE % int(limit)) + "; the LinkedIn window stopped answering")
         except Exception:

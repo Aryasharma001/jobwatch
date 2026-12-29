@@ -289,7 +289,7 @@ class Browser(HomeTestCase):
         self.assertEqual(self.pressed(), ["/__pressed?b=next-1", "/__pressed?b=next-2"])
         self.assertEqual([p for p, _b in _Pages.posts], ["/__api/apply"])
         self.assertIn(b"Test", _Pages.posts[0][1])
-        self.assertEqual(self.kinds(), ["answers", "submitting", "confirmation"])
+        self.assertEqual(self.kinds(), ["submitting", "submitting", "answers", "submitting", "confirmation"])     # D2
 
     def test_workday_create_account_page_is_signed_out(self):
         _Pages.routes[WD_JOB + "/apply/applyManually"] = "siteflows_workday_signin_synthetic.html"

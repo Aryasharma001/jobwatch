@@ -130,8 +130,10 @@ def discovery_vm(store: Any, st: Optional[Dict[str, Any]] = None) -> _discovery.
 
 # ---------------------------------------------------------------------------------------------------- queues
 def queue_counts(store: Any) -> Dict[str, Any]:
-    """{"auto_queued", "auto_running", "auto_cap", "needs", "needs_cap", "stalled", "next_job_id"} from engine.queue_status (one
-    Needs you set for every page); zeros when it cannot be read."""
+    """{"auto_queued", "auto_running", "auto_cap", "lane_queued", "lane_running", "needs", "needs_cap", "stalled", "next_job_id"}
+    from engine.queue_status (one Needs you set for every page): the auto_* numbers are q["auto"], the unattended pool's own (its
+    50-job limit); the lane_* numbers are q["lanes"], LinkedIn's lane and the signed-in sites' lanes, which do not share that
+    limit (absent in an older status: 0); zeros when it cannot be read."""
     q: Dict[str, Any] = {}
     try:
         q = engine.queue_status(store)
@@ -140,7 +142,9 @@ def queue_counts(store: Any) -> Dict[str, Any]:
         q, auto, needs = {}, {}, {}
     nxt = needs.get("next_job_id")
     caps = q.get("caps") if isinstance(q.get("caps"), dict) else {}
+    lanes = q.get("lanes") if isinstance(q.get("lanes"), dict) else {}
     return {"auto_queued": _int(auto.get("queued")), "auto_running": _int(auto.get("running")),
+            "lane_queued": _int(lanes.get("queued")), "lane_running": _int(lanes.get("running")),
             "auto_cap": _int(caps.get("auto")) or AUTO_QUEUE_CAP, "needs": _int(needs.get("count")),
             "needs_cap": _int(caps.get("needs")) or NEEDS_QUEUE_CAP, "stalled": _int(q.get("stalled")),
             "next_job_id": nxt if isinstance(nxt, int) and not isinstance(nxt, bool) else None}

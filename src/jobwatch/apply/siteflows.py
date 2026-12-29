@@ -14,18 +14,22 @@ window to the application, which the generic applier (apply/generic.py) fills.
   bulk, save, share, refer, alert, follow, subscribe, sign in, log in or register (nor generic._NEVER_RE: back, cancel, apply
   with ...). Where a site's own selector (Flow.apply_css) matches, word matches do not count. Only provable copies count once:
   links to one address, Wellfound's buttons with one target, Cutshort's own selector (its recorded page shows two). Exactly
-  one, else NEEDS_HUMAN; "Applied" on the job's own control: SKIPPED (never another card's Apply); only "Sign in to apply":
-  signed out.
-* Unverified sites (UNVERIFIED and every `host:` key): Auto presses or submits only when the one Apply control sits in the
-  job's main area and the address names this job, and the site's first automatic submission is its probe (`probe_due`,
-  `probe_result`): when it ends unconfirmed or needing you after a press, jobwatch fills and leaves the last step to you there
-  until `probe_reset` (you applied to one there, or turned the site on again).
+  one, else NEEDS_HUMAN; "Applied" on the job's own control or its own status (never a tab, a menu, a count, a link to another
+  page or a list item elsewhere): SKIPPED (never another card's Apply); only "Sign in to apply": signed out.
+* The probe, on every site (no site's signed-in apply flow was ever seen): its first automatic submission is its probe
+  (`probe_due`, `probe_result`); when it ends unconfirmed or needing you after a press that may have sent, jobwatch fills and
+  leaves the last step to you there until `probe_reset` (you applied to one there, or turned the site on again). Unverified
+  sites (UNVERIFIED and every `host:` key) also press or submit only when the one Apply control sits in the job's main area
+  and the address names this job.
 * What the one control does: a link to another site -> Result.external (the lane routes it); a same-site link the site is known
   to open its application with (Flow.get_re; Wellfound's "target") -> a GET, never a submission, then the tenant's steps and
   generic.apply_page; anything else may apply by itself when pressed (one-click unknown): practice and review mode never press
   it ("ready: press Apply yourself"); Auto mode: generic.one_click (the "submitting" record first, one press, SUBMITTED only on
-  the site's own applied wording after a form request, a form that opens goes to apply_page, else UNCONFIRMED). A press that
-  only shows a password field, with no form request seen, is a sign-in wall: signed out, nothing was sent.
+  the site's own applied wording after a form request, a form that opens goes to apply_page, else UNCONFIRMED). A press after
+  which only a form, a sign-in box or a password field showed and no form request was seen sent nothing: the "nothing_sent"
+  record follows (a sign-in box: signed out); one that led to a posting on a vendor jobwatch fills: Result.external too.
+* Any page the job's address, a GET or a press landed on that is a posting of a vendor jobwatch fills (`vendor_url`):
+  Result.external with that address.
 * Workday tenants: the Apply link (<posting>/apply) by GET, then "Apply Manually" (a navigation choice; never "Autofill with
   Resume", which uploads the resume before jobwatch has read the form, never "Use My Last Application", which carries over
   answers the owner did not give for this job), then the wizard with generic's step words (Save and Continue, Next, Review)
@@ -60,6 +64,7 @@ NO_ADDRESS_NOTE = ("missing: the Apply button leads to the employer's own site w
 STAYED_NOTE = ("missing: the Apply link said it leads to the employer's site but stayed on {label}; open the posting and apply "
                "yourself [needs review]")
 EXTERNAL_NOTE = "the Apply button leads to {host}"
+LANDED_NOTE = "the job's page moved to {host}, whose forms jobwatch fills"
 APPLIED_NOTE = "{label} shows you already applied to this job"
 OFFLINE_NOTE = "{host} is offline right now (its address does not answer), so nothing was sent; jobwatch tries again later"
 TENANT_SIGNIN_NOTE = ("{host} asks you to sign in or to create your account for this employer. Sign in or create it yourself in "
@@ -76,6 +81,7 @@ UNSURE_NOTE = ("ready for you: on {label} jobwatch sends an application by itsel
                "for this job in its main part and its address names this job; check the page and finish it yourself")
 HANDOVER_NOTE = ("ready for you: jobwatch's first application on {label} could not be confirmed, so there it fills and leaves the "
                  "last step to you until you apply to one there yourself or turn {label} on again")
+HOST_OPENS_NOTE = "jobwatch opens {host} in its own window; sign in there if it asks you to"
 PROBE_PREFIX = "siteprobe:"
 
 
@@ -143,6 +149,7 @@ _ID_PARAM_RE = re.compile(r"^(?:id|jid|jobid|job_id|gh_jid|reqid|req_id|requisit
                           r"jobpostingid|jl|jk|currentjobid)$", re.I)
 _TARGET_RE = re.compile(r"""['"]((?:https?://|/)[^'"\s]+)['"]""")
 _SIGNED_OUT_RE = re.compile("^" + re.escape(generic.SIGNED_OUT_NOTE).replace(re.escape("{host}"), ".+") + "$")
+_COUNT_RE = re.compile(r"\d")
 _PAUSE_NOTES = (runner.CAPTCHA_PAGE_NOTE, generic.CODE_NOTE, generic.SECURITY_NOTE)
 
 # One pass over the page: its links, the job's heading, the places another job's card stops at, and every control that may be
@@ -161,6 +168,7 @@ _FACTS_JS = r"""(cfg) => {
     return s.visibility !== 'hidden' && s.display !== 'none' && !el.closest('[aria-hidden="true"], [inert]');
   };
   const LAND = 'nav, [role="banner"], [role="contentinfo"], [role="navigation"], [role="search"]';
+  const TABS = '[role="tab"], [role="tablist"], [role="menu"], [role="menubar"], [role="menuitem"]';
   const SECT = 'article, aside, main, nav, section, [role="main"], [role="article"], [role="region"]';
   for (const n of all('[data-jw-apply]')) n.removeAttribute('data-jw-apply');
   const links = all('a[href]').slice(0, cfg.max_links).map((a) => ({ href: String(a.href || ''), chain: chain(a) }));
@@ -195,7 +203,8 @@ _FACTS_JS = r"""(cfg) => {
                     target: el.getAttribute('target') || '', chrome: chrome(el), shown: shown(el),
                     disabled: Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true', item: item ? id(item) : -1,
                     go: el.getAttribute('data-apply-target') || el.getAttribute('onclick') || '',
-                    main: Boolean(el.closest('main, [role="main"]')) });
+                    main: Boolean(el.closest('main, [role="main"]')),
+                    tab: Boolean(el.closest(TABS)) });
   };
   for (const el of css) take(el, true);
   for (const el of all('button, a[href], [role="button"], [role="link"], input[type="submit"], input[type="button"]')) take(el, false);
@@ -246,6 +255,20 @@ def signed_out_note(site: str) -> str:
     if site.startswith("host:") and flow_for(site).key in ("workday", "icims"):
         return TENANT_SIGNIN_NOTE.format(host=sessions.label_of(site))
     return sessions.signed_out_note(site)
+
+
+def sign_in_hint(site: str) -> str:
+    """What to say about signing in to `site` before any of its pages said so: a `host:` site that is no Workday or iCIMS tenant
+    may need no sign-in at all (HOST_OPENS_NOTE); "" for the boards and the tenants, which do."""
+    s = str(site or "")
+    return HOST_OPENS_NOTE.format(host=sessions.label_of(s)) if s.startswith("host:") and flow_for(s) is GENERIC else ""
+
+
+def vendor_url(url: str) -> str:
+    """`url` when it is a posting of a vendor jobwatch fills (https, apply/linkedin.fillable_vendor), else "": the lane hands
+    such a job to the apply queue (Result.external) instead of leaving it to you."""
+    u = str(url or "")
+    return u if u and _li.fillable_vendor(u) else ""
 
 
 # ------------------------------------------------------------------------------------------------------- the posting
@@ -466,7 +489,7 @@ def pick(facts: Any, *, site: str, start: str, own: Set[str]) -> Choice:
         elif c.get("disabled") and classify(dict(c, disabled=False)) == "apply":
             found["disabled"].append(c)           # the job's own Apply, greyed out: never a reason to press another one
     mine = any(c.get("css") for k in ("apply", "applied", "disabled") for c in found[k])
-    applied = [c for c in found["applied"] if c.get("css") or not mine]
+    applied = [c for c in found["applied"] if c.get("css") or (not mine and _own_status(c, titles, bool(facts.get("has_main"))))]
     if applied:
         return Choice("applied")                  # the job's own control says Applied: never another card's Apply
     cands = found["apply"] + found["external"]
@@ -487,6 +510,15 @@ def pick(facts: Any, *, site: str, start: str, own: Set[str]) -> Choice:
     return Choice("one", one, 1, not facts.get("has_main") or bool(one.get("main")))
 
 
+def _own_status(c: Dict[str, Any], titles: Set[int], has_main: bool) -> bool:
+    """An "Applied" control (no site selector) that is this job's own status: no tab or menu entry, no count ("Applied (3)"
+    lists your applications), no link to another page, in no list item or article other than the job's own and, where the
+    page has a main area, inside it."""
+    item = int(c.get("item", -1))
+    return not (c.get("tab") or _COUNT_RE.search(_name(c)) or _link(c) or (item >= 0 and item not in titles)
+                or (has_main and not c.get("main")))
+
+
 def facts(page, flow: Flow = GENERIC, title: str = "") -> Dict[str, Any]:
     raw = page.evaluate(_FACTS_JS, {"css": list(flow.apply_css), "title_css": list(flow.title_css), "words": _PREFILTER,
                                     "max_links": MAX_LINKS, "max_controls": MAX_CONTROLS, "title": str(title or "")})
@@ -501,11 +533,9 @@ def unverified(site: str) -> bool:
 
 
 def probe_state(store, key: str) -> str:
-    """"verified" (a board whose pages were seen: Auto sends by itself), "due" (an unverified site whose next automatic
-    application is its probe), "passed" (its probe was confirmed), "handover" (its probe ended unconfirmed or needing you after
-    a press: jobwatch fills and leaves the last step to you there)."""
-    if not unverified(key):
-        return "verified"
+    """"due" (the site's next automatic application is its probe), "passed" (its probe was confirmed), "handover" (its probe
+    ended unconfirmed or needing you after a press: jobwatch fills and leaves the last step to you there). Every site, the
+    seven boards included: no site's signed-in apply flow was ever seen."""
     try:
         raw = store.get_setting(PROBE_PREFIX + str(key), {}) or {}
     except Exception:
@@ -525,7 +555,8 @@ def may_submit(store, key: str) -> bool:
 
 
 def probe_result(store, key: str, status: str, pressed: bool = True) -> str:
-    """The lane's report of an automatic run on `key` that pressed Apply or Submit (`pressed`): the site's probe decides once.
+    """The lane's report of an automatic run on `key` that pressed Apply, a step or Submit (`pressed`; a press the
+    "nothing_sent" record cleared is none): the site's probe decides once.
     SUBMITTED -> "passed"; UNCONFIRMED, NEEDS_HUMAN or ERROR after a press -> "handover". Returns the state now."""
     st = probe_state(store, key)
     if st != "due" or not pressed:
@@ -579,6 +610,8 @@ def run(page, job: Dict[str, Any], answers: Dict[str, Any], *, site: str = "", a
 def _result(status: str, note: str, site: str) -> Result:
     if status == "NEEDS_HUMAN" and _SIGNED_OUT_RE.match(note or ""):
         return Result(status, signed_out_note(site), signed_out=True)
+    if generic.is_verify_note(note):          # a code control in this job's form: this job's own step, no site pause
+        return Result(status, note)
     if status == "NEEDS_HUMAN" and (note in _PAUSE_NOTES or str(note).endswith(("[captcha]", "[code]"))):
         return Result(status, note, pause=True)
     return Result(status, note)
@@ -594,6 +627,12 @@ def on_site(url: str, expected: str, site: str) -> bool:
         return True
     key = sessions.site_key(url)
     return bool(key) and key == site
+
+
+def _to_vendor(url: str, on_event, note: str = LANDED_NOTE) -> Result:
+    host = runner._hostname(url) or "another site"
+    on_event("info", f"the job leads to {host}, whose forms jobwatch fills")
+    return Result("SKIPPED", note.format(host=host), external=url)
 
 
 def _moved(page, on_event, what: str = "nothing was filled or pressed") -> Result:
@@ -613,6 +652,8 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
     start = str(getattr(page, "url", "") or "")
     label = sessions.label_of(site) or runner._hostname(expected) or "the site"
     runner._check_stop(should_stop)
+    if vendor_url(start) and not on_site(start, expected, site):
+        return _to_vendor(start, on_event)
     if not on_site(start, expected, site):
         return _moved(page, on_event)
     own = own_keys(job, expected, site)
@@ -621,11 +662,10 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         on_event("warn", "the site showed a different job at this job's address: left for you, nothing was pressed")
         return Result("NEEDS_HUMAN", OTHER_JOB_NOTE)
     hold = ""                   # why Auto mode leaves the last step to you on this run
-    if submit and unverified(site):
-        if store is not None and not may_submit(store, site):
-            hold = HANDOVER_NOTE.format(label=label)
-        elif this is not True:
-            hold = UNSURE_NOTE.format(label=label)
+    if submit and store is not None and not may_submit(store, site):
+        hold = HANDOVER_NOTE.format(label=label)
+    elif submit and unverified(site) and this is not True:
+        hold = UNSURE_NOTE.format(label=label)
     known = "" if sessions.placeholder(job) else str(job.get("title") or "")
     details = read_details(page, flow, known)
     titles = tuple(t for t in (str(job.get("title") or ""), details["title"]) if t)
@@ -647,7 +687,7 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
     if hold and submit:
         submit = False
         on_event("info", hold)
-    elif submit and store is not None and unverified(site) and probe_due(store, site):
+    elif submit and store is not None and probe_due(store, site):
         on_event("info", f"jobwatch's first application on {label} by itself: it checks how this one ends before it sends "
                          "another there")
     got = _apply_choice(page, job, answers, flow, choice, titles, label, expected, own, title, submit=submit, practice=practice,
@@ -751,12 +791,12 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
     """After the GET that opened the application: the tenant's own steps, then generic.apply_page. The page must still be on
     the job's site before anything is chosen or typed."""
     runner._check_stop(should_stop)
-    if not on_site(str(getattr(page, "url", "") or ""), expected, site):
-        return _moved(page, on_event)
+    here = str(getattr(page, "url", "") or "")
+    if not on_site(here, expected, site):
+        return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
     blocked = generic._blocked(page, runner._body(page) or "")
     if blocked:
         return _result(blocked[0], blocked[1], site)
-    here = str(getattr(page, "url", "") or "")
     if flow.key == "icims":
         framed = runner._form_frame_url(page)
         if framed and generic.same_site(framed, expected):
@@ -766,8 +806,9 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
                 if offline(e, framed):
                     return Result("ERROR", OFFLINE_NOTE.format(host=runner._hostname(framed)))
                 raise
-            if not on_site(str(getattr(page, "url", "") or ""), expected, site):
-                return _moved(page, on_event)
+            here = str(getattr(page, "url", "") or "")
+            if not on_site(here, expected, site):
+                return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
     choice = _manual(page) if flow.key == "workday" and not _password(page) else None
     if choice is not None:
         runner._check_stop(should_stop)
@@ -780,13 +821,12 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
         generic._settled(page)
         here = str(getattr(page, "url", "") or "")
         if not on_site(here, expected, site):
-            return _moved(page, on_event)
+            return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
     if _sign_in_page(page, titles):
         on_event("warn", f"{runner._hostname(here) or 'the site'} shows a sign-in or create-account page: left for you")
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
     status, note = generic.apply_page(page, job, answers, auto_submit=submit, practice=practice, on_event=on_event,
-                                      on_record=on_record, should_stop=should_stop, expected_url=expected,
-                                      walk_practice=flow.key != "workday")
+                                      on_record=on_record, should_stop=should_stop, expected_url=expected)
     return _result(status, note, site)
 
 
@@ -828,20 +868,28 @@ def _press(page, c: Dict[str, Any], job, answers, *, submit, practice, on_event,
     sent.current = page
     if submit:
         sent.arm(str(getattr(page, "url", "") or ""))
+    seen: Dict[str, str] = {}
     try:
         status, note = generic.one_click(page, loc, auto_submit=submit, practice=practice, on_record=on_record, on_event=on_event,
                                          should_stop=should_stop, job=job, answers=answers, expected_url=expected,
-                                         same=lambda: _still(page, flow, c, site=site, expected=expected, own=own, title=title))
+                                         same=lambda: _still(page, flow, c, site=site, expected=expected, own=own, title=title),
+                                         seen=seen)
     finally:
         runner._listen(page, sent._request, False)
+    there = vendor_url(seen.get("left", "")) if status == "NEEDS_HUMAN" and not sent.posts else ""
+    if there:
+        runner._emit(on_record, "nothing_sent", {"url": there, "why": "vendor"})
+        return _to_vendor(there, on_event, EXTERNAL_NOTE)
     if submit and status == "UNCONFIRMED" and not sent.posts and _password(page):
         on_event("warn", "pressing Apply showed a sign-in box and nothing was sent: left for you")
+        runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "sign-in"})
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
-    if status == "UNCONFIRMED" and any(p in note for p in _PAUSE_NOTES + ("[captcha]", "[code]")):
+    if status == "UNCONFIRMED" and not generic.is_verify_note(note) and \
+            any(p in note for p in _PAUSE_NOTES + ("[captcha]", "[code]")):
         return Result(status, note, pause=True)
     return _result(status, note, site)
 
 
 __all__ = ["FLOWS", "GENERIC", "OFFLINE_NOTE", "Result", "UNVERIFIED", "classify", "details_of", "facts", "flow_for", "may_submit",
            "offline", "on_site", "own_keys", "pick", "probe_due", "probe_reset", "probe_result", "probe_state", "read_details",
-           "run", "same_job", "signed_out_note", "unverified"]
+           "run", "same_job", "sign_in_hint", "signed_out_note", "unverified", "vendor_url"]

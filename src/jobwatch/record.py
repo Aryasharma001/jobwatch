@@ -18,13 +18,15 @@ from urllib.parse import urlsplit
 
 VIAS = ("server", "extension", "you")
 KINDS = ("queued", "started", "opened", "filled", "answer_summary", "needs_you", "blocked", "submitted", "confirmation",
-         "unconfirmed", "failed", "skipped", "not_interested", "restored", "released", "outcome")
+         "unconfirmed", "not_sent", "failed", "skipped", "not_interested", "restored", "released", "outcome")
 MAX_VALUE = 120
 MAX_LABEL = 160
 MAX_TEXT = 500
 MAX_CONFIRMATION = 300
 MAX_ROWS = 80
 NO_CONFIRMATION = "no confirmation seen"
+NOTHING_SENT = "nothing was sent: "        # sessionlane.NOTHING_SENT_NOTE: the press after a Submit marker sent nothing
+NOT_SENT_TEXT = "nothing reached the site"
 _STATUS_KIND = {"QUEUED": "queued", "NEEDS_HUMAN": "needs_you", "FILLED": "filled", "SUBMITTED": "submitted",
                 "UNCONFIRMED": "unconfirmed", "ERROR": "failed", "NO_BROWSER": "failed", "SKIPPED": "skipped",
                 "NOT_INTERESTED": "not_interested"}
@@ -55,9 +57,12 @@ def clean(text: Any, limit: int = MAX_TEXT) -> str:
 
 
 def status_kind(status: str, note: str = "") -> str:
-    """The event kind of one application status: an ERROR that says it never started is a release, not a failure."""
+    """The event kind of one application status: an ERROR that says it never started is a release, one that says a press sent
+    nothing is "not_sent"; neither is a failure."""
     if status == "ERROR" and str(note or "").startswith("not started"):
         return "released"
+    if status == "ERROR" and str(note or "").startswith(NOTHING_SENT):
+        return "not_sent"
     return _STATUS_KIND.get(status, "failed")
 
 
@@ -65,6 +70,8 @@ def status_text(status: str, note: str = "") -> str:
     note = clean(note)
     if status == "UNCONFIRMED":
         return NO_CONFIRMATION + (f": {note}" if note else "")
+    if status == "ERROR" and note.startswith(NOTHING_SENT):
+        return f"{NOT_SENT_TEXT}: {note[len(NOTHING_SENT):]}"
     return note or status.replace("_", " ").lower()
 
 

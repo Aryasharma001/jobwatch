@@ -128,7 +128,8 @@ def queue_line(store: Any) -> view.QueueLine:
     q = _shared.queue_counts(store)
     pending, fetched = _shared.unusual_counts(store)
     code, line = _shared.queue_blocker(store)
-    return view.QueueLine(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], needs=q["needs"],
+    return view.QueueLine(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], lane_waiting=q["lane_queued"],
+                          lane_running=q["lane_running"], needs=q["needs"],
                           desc_pending=pending, desc_fetched=fetched, auto_cap=q["auto_cap"], needs_cap=q["needs_cap"],
                           stalled=q["stalled"], status_line=line, status_code=code)
 

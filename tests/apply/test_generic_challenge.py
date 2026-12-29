@@ -63,9 +63,10 @@ class FakeChallenge(FakeCase):
 
     def test_a_box_after_a_step(self):
         status, note = self.run_page("generic_wizard.html", lambda: "next-1" in self.page.clicks)
-        self.assertEqual((status, note), ("NEEDS_HUMAN", runner.CAPTCHA_PAGE_NOTE))
+        self.assertEqual((status, note), ("NEEDS_HUMAN", generic._kept(runner.CAPTCHA_PAGE_NOTE)))
+        self.assertTrue(note.endswith("[captcha]"), note)                  # the site flow still pauses the site
         self.assertEqual((self.page.clicks, self.page.submits), (["next-1"], 0))
-        self.assertNotIn("submitting", self.kinds())
+        self.assertEqual(self.kinds(), ["submitting", "answers"])         # the step's marker, never Submit's
 
     def test_a_box_that_shows_while_filling_stops_before_the_final_press(self):
         status, note = self.run_page("generic_one_page.html", lambda: bool(self.named("phone").value))
@@ -142,9 +143,9 @@ class BrowserChallenge(_Local):
         page = self.open("generic_wizard.html")
         page.evaluate("(box) => document.getElementById('next-1').addEventListener('click', () => eval('(' + box + ')')(false))",
                       BOX_JS)
-        self.assertEqual(self.apply(page, "generic_wizard.html"), ("NEEDS_HUMAN", runner.CAPTCHA_PAGE_NOTE))
+        self.assertEqual(self.apply(page, "generic_wizard.html"), ("NEEDS_HUMAN", generic._kept(runner.CAPTCHA_PAGE_NOTE)))
         self.assertEqual((self.settle_hits(), _Site.posts), (["/__pressed?b=next-1"], []))
-        self.assertNotIn("submitting", self.kinds())
+        self.assertEqual(self.kinds(), ["submitting", "answers"])         # the step's marker (D2), never Submit's
 
     def test_one_click_is_never_pressed_under_a_box(self):
         page = self.open("generic_one_click.html")

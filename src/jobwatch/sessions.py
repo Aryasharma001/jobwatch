@@ -68,6 +68,7 @@ STATE_TEXT = {"off": "Off: jobwatch only alerts you about jobs there",
               "dismissed": "Not this site: jobwatch only alerts you about jobs there"}
 SIGNED_OUT_TEXT = "On, but jobwatch's window is signed out: sign in there again"
 HANDOVER_TEXT = "Fills, you submit (the first automatic try was not confirmed)"     # siteflows.probe_state "handover"
+STUCK_TEXT = "jobwatch's {label} window stopped answering; restart jobwatch to free it"    # sessionlane.status_rows
 
 
 class Site(NamedTuple):
@@ -363,8 +364,8 @@ def _stop_site(store, key: str) -> None:
 
 
 def accept(store, key: str) -> Dict[str, Any]:
-    """The owner chose "Sign in and let jobwatch apply": the site is on (LinkedIn: LinkedIn applying is switched on), and an
-    unverified site's next automatic application is its probe again (siteflows.probe_reset)."""
+    """The owner chose "Sign in and let jobwatch apply": the site is on (LinkedIn: LinkedIn applying is switched on), and the
+    site's next automatic application is its probe again (siteflows.probe_reset; every site is "due" until one is confirmed)."""
     if key == _li.SOURCE:
         _li.save_settings(store, linkedin_apply="1")
     d = _update(store, key, state="on")
@@ -542,10 +543,16 @@ def wide(profile):
 
 
 # -------------------------------------------------------------------------------------------------- applications today
+FILLED_OR_SENT = ("FILLED", "SUBMITTED", "UNCONFIRMED")
+
+
 def _today_counts(store, only: Optional[str] = None) -> Dict[str, int]:
-    """{site: jobs with a row today that the daily cap counts}: counts.cap_count's statuses, cap day and practice rule, per site."""
-    from . import counts, engine
-    statuses = engine.cap_statuses()
+    """{site: jobs with a row today that the site's daily cap counts}: every form jobwatch filled or sent there (FILLED,
+    SUBMITTED, UNCONFIRMED; in Auto mode too, so a site that fills for you, such as one handed over by its probe, fills at
+    most its cap a day), on counts.cap_count's cap day, practice rule (practice fills never count) and press rule (a Submit
+    marker whose press sent nothing never counts)."""
+    from . import counts
+    statuses = FILLED_OR_SENT
     since = counts._iso(counts.cap_day(store))
     out: Dict[str, int] = {}
     for r in store.latest_applications():
@@ -554,15 +561,15 @@ def _today_counts(store, only: Optional[str] = None) -> Dict[str, int]:
         key = site_for_job(r)
         if not key or (only is not None and key != only):
             continue
-        hist = store.application_history(int(r["job_id"]), 500)
-        if any(h.get("status") in statuses and str(h.get("time") or "") >= since and not engine.is_practice(h) for h in hist):
+        if counts._counts(list(reversed(store.application_history(int(r["job_id"]), 500))), statuses, since):
             out[key] = out.get(key, 0) + 1
     return out
 
 
 def today(store, key: str) -> int:
-    """The site's applications this cap day, counted like counts.cap_count (LinkedIn: linkedinlane.linkedin_today). 0 when it
-    cannot be counted (the global daily cap still holds then: it fails closed)."""
+    """The forms jobwatch filled or sent on the site this cap day (_today_counts; LinkedIn: linkedinlane.linkedin_today, its
+    applications counted like counts.cap_count). 0 when it cannot be counted (the global daily cap still holds then: it fails
+    closed)."""
     try:
         if key == _li.SOURCE:
             from . import linkedinlane
@@ -631,15 +638,19 @@ def pending(store, asked: bool = False, every: bool = False) -> List[Dict[str, A
     return sorted(out, key=lambda p: (p["key"] not in SITES, -p["jobs"], p["label"].lower()))
 
 
-def pasted_waiting(store, limit: int = PENDING_SCAN) -> List[Dict[str, Any]]:
+def pasted_waiting(store, limit: int = PENDING_SCAN, keys=None, retries: bool = False) -> List[Dict[str, Any]]:
     """Jobs stored from a pasted link to a known board (not LinkedIn, whose links carry a title) whose page was never read
-    (placeholder) and that were never tried: they wait for that board like any other job, although their title is no fit yet."""
+    (placeholder) and that were never tried: they wait for that board like any other job, although their title is no fit yet.
+    `keys`: only those boards; `retries`: also the ones whose run ended ERROR or NO_BROWSER before their page was read (the
+    caller applies the retry rules)."""
     out: List[Dict[str, Any]] = []
+    again = ("ERROR", "NO_BROWSER") if retries else ()
     for key in SITES:
-        if key == _li.SOURCE:
+        if key == _li.SOURCE or (keys is not None and key not in keys):
             continue
         for r in store.list_jobs(tiers=["excluded"], source=key, limit=limit):
-            if not r.get("app_status") and r.get("state") not in ("dismissed", "applied_manually") and placeholder(r):
+            if (not r.get("app_status") or r.get("app_status") in again) \
+                    and r.get("state") not in ("dismissed", "applied_manually") and placeholder(r):
                 out.append(r)
     return out
 
@@ -782,7 +793,7 @@ def note_signed_out(store, key: str, waiting: int = 1) -> None:
 
 # ------------------------------------------------------------------------------------------------------- the rows
 def _probe_state(store, key: str) -> str:
-    """siteflows.probe_state: "verified", "due", "passed" or "handover" ("" when it cannot be read)."""
+    """siteflows.probe_state: "due", "passed" or "handover" ("" when it cannot be read)."""
     if key == _li.SOURCE:
         return ""
     try:

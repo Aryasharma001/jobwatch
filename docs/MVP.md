@@ -165,6 +165,43 @@ what already happened to the job; Limits names each signed-in site's daily limit
 Needs you sentences and README, OVERNIGHT (signed-in sites in the checklist), SOURCES, LINKEDIN and SESSIONS match the code.
 Status at the end of this round (2026-12-29): the full suites pass on both interpreters (4,275 tests each; the one failure was an older test that did not expect the new Signed-in sites line in Limits, updated), the Node tests 358 of 358, and the third safety review's own reproduction scripts no longer reproduce any of its five P0: a page that moves to another host or to another job is not filled, a submit-worded step is never pressed in practice or Review and is a final control in Auto, another job's Apply is not pressed, and a sign-in box is never typed into. Real signed-in pages of every site stay unseen (see section 6).
 
+### Iteration 5 (2026-12-29): fourth review (confirmation) and its fixes
+
+The confirmation review of the iteration 4 fix round (commit 047f0f8) re-ran the third safety review's scripts and the third
+product review's checks against local fixtures only. Safety: both redirect P0s, the other-job Apply P0 and the frozen search page
+were fixed; three were partly fixed or new. A "Send OTP" or "Send code" button inside an application form was pressed as the
+final Submit in Auto mode, which made the site send a one-time code to the owner's phone (P0, a regression of the fix round's
+"send" wording rule); a final button that says only "Continue" or "Next" and sends the form was pressed in practice and Review
+mode and left no Submit marker in Auto; a one-click press that only opened a form (or a question) was recorded as sent but
+not confirmed and the question was lost; at the daily limit's last place the second marker counted its own job; an application
+step that asks only for e-mail and phone was read as a sign-in box and signed the whole site out; a board link pasted while the
+board was off was promised and never applied. Product: M6 partial (the park's "All questions are answered now / Apply now",
+"reopen and click Submit" for a job that cannot be reopened, the host card line, the queue chip mixing the lanes into the pool's
+limit, the reason on an alert-only job's page, MVP.md section 6 and the SOURCES.md Atlassian row).
+
+Fixed in this round, as the code reads at the end of it. Applier and site flows: a button that sends a code, a verification link
+or a one-time password is never pressed, and "send" or "apply" alone no longer marks a final button; in practice and Review
+mode jobwatch fills the first page of a form only and never presses any form control (no Next, Continue, Save and continue or
+Submit); in Auto mode the Submit marker is written before the first press of any form control, so a press that sends is
+recorded and counted; a press that opened a form or a question keeps the job in Needs you with the question instead of
+counting it as sent, and does not count as a probe; a run's second marker no longer counts its own job at the daily limit;
+a step that asks for e-mail and phone is no sign-in box, and a site is marked signed out only from page-level signs; the first
+automatic application on every signed-in site is a probe (the four boards that were taken as known from signed-out pages
+included); a job pasted while its board was off is queued when the board is turned on. Lanes: a window that stopped answering
+shows the row state "window stopped answering; restart jobwatch to free it". UI and docs: a job parked because its site's
+window was signed out (or a tenant account step) shows that site's own sign-in action (Sign in, I'm signed in while its window is
+open, or Sign in and let jobwatch apply when the site was turned off since) and says that Auto mode resumes it once signed in;
+a job parked for a security check says when the pause ends and offers no button, and a security-check or code step on a job
+jobwatch cannot reopen names Open posting and Mark applied instead of "reopen and click Submit"; the card, the notification
+and the row of a `host:` site whose sign-in need is unknown say "jobwatch applies to N jobs on <host> in its own window; sign in
+there if it asks you to" (Workday and iCIMS employers keep their account-step wording); the Auto queue chip counts the unattended
+pool against its own limit of 50 and the signed-in sites' lanes are a separate figure; a job page of an alert-only site says why
+it is alert only (Atlassian, SmartRecruiters and the other vendors) and, when its apply address is on an iCIMS site, which site
+it belongs to; a job of a board that is on or asks to be signed in to no longer reads "jobwatch cannot fill this site"; the
+README, OVERNIGHT, SESSIONS, SOURCES (Atlassian row) and this file match.
+
+Also in this round: the apply pool's own Submit marker takes the same cap lock as the lanes, so the pool and a lane can no longer both use the day's last place; a press that sent nothing uses no daily-limit place, does not count as Submit already clicked (the job can be applied to after the owner answers its question) and reads as "not sent" in the job's log; a host that is not on reads "N jobs wait on <host>. Turn it on and jobwatch applies to them in its own window"; and a sign-in box that shows on the job's own site still trips the lane's watch. Status at the end of the round (2026-12-29): the full suites pass on both interpreters (4,368 tests each) and the Node tests 358 of 358; every finding of the fourth review was reproduced first and has a test that fails without its fix (mutation-checked).
+
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by
@@ -174,11 +211,11 @@ Status at the end of this round (2026-12-29): the full suites pass on both inter
   the owner completes one and opts in (Workable, Breezy). No signed-in page of any signed-in site was seen: every press, panel and
   form there is UNVERIFIED (docs/SESSIONS.md), and the LinkedIn, Naukri and Indeed searches are UNVERIFIED; the owner's first
   night on each site is its test.
-* M6: the Auto queue chip counts the unattended lane only, not the signed-in sites' lanes (`engine.queue_status`); the LinkedIn
-  row of Settings, Where jobwatch applies, still says jobwatch opens only the links you add and never reads LinkedIn search
-  results, and its account-wall row calls Workday and iCIMS alert only (`sites.py`); the LinkedIn and Workday or iCIMS parking
-  notes still say "then press Try again", a button that does not exist (`apply/linkedin.py`, `apply/siteflows.py`).
-* M9: the review of the iteration 4 fixes has not been run.
+* M6: Settings, Where jobwatch applies, still has a Workday vendor row that says jobwatch opens no form on this site beside a
+  Workday employer that is turned on under Applies in your signed-in session (`sites.py`); a site's offline hold shows on its
+  row only while a job is queued there; Needs you, the job pages, the card, the lanes' queue numbers and the parking notes were
+  corrected in iteration 5 (below).
+* M9: the review of the iteration 5 fixes has not been run.
 
 ## 7. Not doing, on purpose
 

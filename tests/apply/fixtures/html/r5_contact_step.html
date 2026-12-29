@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Backend Engineer - Acme</title>
+<!-- SYNTHETIC (confirmation review 4, N-5: the first step asks only for email and phone, then Next; step 2 exists only once Next rendered it) -->
+</head>
+<body><main><h1>Backend Engineer</h1><p id="intro">Acme Corp, Bengaluru, India. Step 1 of 2: your contact details.</p>
+<form id="application-form">
+  <section id="step-1" data-step>
+    <label for="email">Email *</label><input id="email" name="email" type="email" required>
+    <label for="phone">Phone *</label><input id="phone" name="phone" type="tel" required>
+    <button type="button" id="next-1">Next</button>
+  </section>
+</form>
+<template id="step-2-tpl"><section id="step-2" data-step>
+    <label for="first_name">First name *</label><input id="first_name" name="first_name" required>
+    <label for="last_name">Last name *</label><input id="last_name" name="last_name" required>
+    <button type="submit" id="submit-app">Submit application</button>
+</section></template>
+<div id="result" hidden>Thank you for applying!</div></main>
+<script>
+const form = document.getElementById("application-form");
+document.getElementById("next-1").addEventListener("click", () => {
+  document.getElementById("step-1").remove(); form.appendChild(document.getElementById("step-2-tpl").content.cloneNode(true)); });
+form.addEventListener("submit", (e) => { e.preventDefault();
+  fetch("/__api/apply", {method: "POST", body: new FormData(form)}).then(() => {
+    form.hidden = true; document.getElementById("result").hidden = false; }); });
+</script></body>
+</html>

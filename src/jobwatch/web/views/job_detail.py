@@ -99,6 +99,7 @@ class JobDetail:
     clicked: bool = False                             # engine.submit_clicked: Assisted apply needs the Apply again anyway tick
     site: Optional[sites.SiteRow] = None              # sites.for_job with the owner's signed-in sites; None reads it here
     session: Optional[_sessions.SiteState] = None     # that site's row of Settings, Signed-in sites, when it is one
+    apply_site: str = ""                              # name of the site the job's apply address is on, when it is a signed-in site
 
 
 def _when(iso: str) -> str:
@@ -147,7 +148,18 @@ def _site(ctx: Ctx, vm: JobDetail, row: sites.SiteRow) -> Markup:
     line = el("p", "How jobwatch handles this site: ", level_stamp(row.level), " ", el("a", "See all sites", href="/settings#sites"),
               class_="job-detail__site")
     bucket = _counts.bucket_of({"status": j.app_status, "note": j.app_note}) if j.app_status else ""
-    return join([line, _sessions.job_line(ctx, row, vm.session, j.id, bucket)])
+    return join([line, _alert_why(row, vm.apply_site), _sessions.job_line(ctx, row, vm.session, j.id, bucket)])
+
+
+def _alert_why(row: sites.SiteRow, apply_site: str) -> Markup:
+    """Why an alert-only job is alert only, and which signed-in site it belongs to when its apply address is on one."""
+    if row.level != sites.ALERT:
+        return Markup("")
+    why = row.notes.replace(sites.ALERT_NOTES, "").strip()
+    belongs = ("This job's application is on %s. Turn %s on under Settings, Signed-in sites and jobwatch applies there for you."
+               % (apply_site, apply_site)) if apply_site else ""
+    text = " ".join(x for x in (why, belongs) if x)
+    return el("p", text, class_="job-detail__site") if text else Markup("")
 
 
 def _extension(ctx: Ctx, j: JobRow, st: ExtState) -> Markup:
@@ -174,17 +186,24 @@ def _why(j: JobRow) -> Markup:
     return section("Why this fit", gauge, reasons, facts, how, id="jd-why")
 
 
-def not_started(j: JobRow) -> str:
-    """What to do on a job with no application yet, naming only the buttons this page shows (see _actions)."""
+def not_started(j: JobRow, level: str = "") -> str:
+    """What to do on a job with no application yet, naming only the buttons this page shows (see _actions). `level`: the job's
+    sites.for_job level, which says what a signed-in site does with the job itself."""
+    if level == sites.SIGNED_IN and j.state != "dismissed":
+        return ("Not started. In Auto mode jobwatch applies to this job by itself in its own window when it passes your filters; "
+                "or press Open posting, apply there, then press Mark applied, and it is tracked here.")
+    if level == sites.ASKS and j.state != "dismissed":
+        return ("Not started. Sign in to the site above and jobwatch applies in its own window in Auto mode; or press Open "
+                "posting, apply there, then press Mark applied, and it is tracked here.")
     if j.applyable and j.state != "dismissed":
         return "Not started. Press Assisted apply, or press Mark applied after applying on the posting, and it is tracked here."
     return ("Not started. jobwatch cannot fill this site: press Open posting, apply there, then press Mark applied, and it is "
             "tracked here.")
 
 
-def _timeline(j: JobRow, t: Tuple[TimelineEntry, ...], filled_shown: bool = False) -> Markup:
+def _timeline(j: JobRow, t: Tuple[TimelineEntry, ...], filled_shown: bool = False, level: str = "") -> Markup:
     if not t:
-        return section("Application", el("p", not_started(j), class_="note"), id="jd-app")
+        return section("Application", el("p", not_started(j, level), class_="note"), id="jd-app")
     rows = []
     for e in t:
         hint = status_hint(e.status, e.note, j.applyable and j.state != "dismissed", filled_shown and e is t[0])
@@ -300,7 +319,7 @@ def article(ctx: Ctx, vm: JobDetail) -> Markup:
     again = (_again.job_form(ctx, j.id, "/job/%d" % j.id) if vm.clicked and j.applyable and j.state != "dismissed" else
              el("div", _again.warning(), class_="again") if vm.clicked else None)
     return el("article", _head(j, vm.now), _actions(ctx, j, vm.clicked), again, _site(ctx, vm, row), _extension(ctx, j, vm.ext), _why(j),
-              _timeline(j, vm.timeline, bool(vm.sent)),
+              _timeline(j, vm.timeline, bool(vm.sent), row.level),
               _outcome(ctx, j, vm.outcome), _record(vm),
               _description(vm.description),
               _related(j, vm.related), id="job-detail", class_="job-detail", aria_labelledby="job-detail-title")

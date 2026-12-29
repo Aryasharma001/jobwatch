@@ -77,16 +77,21 @@ class FakeApply(FakeCase):
         self.assertEqual(self.value("resume"), ["resume.pdf"])
         self.assertEqual([n.attrs["value"] for n in self.page.root.find(lambda x: x.attrs.get("name") == "sponsor") if n.checked],
                          ["n"])
-        self.assertEqual(self.kinds(), ["answers", "submitting", "confirmation"])
+        # every press may send: the marker comes before each step's press as well as before Submit (2026-12-29, D2)
+        self.assertEqual(self.kinds(), ["submitting", "submitting", "answers", "submitting", "confirmation"])
+        self.assertEqual([c for k, _s, c in self.records if k == "submitting"], [[], ["next-1"], ["next-1", "next-2"]])
 
-    def test_the_wizard_in_practice_walks_the_steps_but_never_submits(self):
+    def test_the_wizard_in_practice_and_review_fills_the_first_page_and_presses_nothing(self):
+        # a step may send the form, so practice and review press no step either (2026-12-29, D1)
         status, note = self.run_page("generic_wizard.html", practice=True)
-        self.assertEqual((status, note, self.page.submits), ("FILLED", engine.PRACTICE_NOTE, 0))
-        self.assertEqual(self.page.clicks, ["next-1", "next-2"])
+        self.assertEqual((status, note, self.page.submits, self.page.clicks), ("FILLED", engine.PRACTICE_NOTE, 0, []))
+        status, note = self.run_page("generic_wizard.html", auto=False)
+        self.assertEqual((status, note, self.page.submits, self.page.clicks), ("FILLED", generic.FIRST_PAGE_NOTE, 0, []))
+        self.assertNotIn("submitting", self.kinds())
 
     def test_more_steps_than_allowed(self):
         status, note = self.run_page("generic_wizard.html", max_steps=2)
-        self.assertEqual((status, note), ("NEEDS_HUMAN", generic.TOO_MANY_STEPS_NOTE.format(n=2)))
+        self.assertEqual((status, note), ("NEEDS_HUMAN", generic._kept(generic.TOO_MANY_STEPS_NOTE.format(n=2))))
         self.assertEqual(self.page.submits, 0)
 
     def test_a_step_that_does_not_move_on(self):
@@ -94,7 +99,8 @@ class FakeApply(FakeCase):
         self.page.by_id("next-1").attrs.pop("data-next")      # Next does nothing
         status, note = generic.apply_page(self.page, JOB, self.answers(), auto_submit=True, practice=False, on_event=self.on_event,
                                           on_record=self.on_record, should_stop=None)
-        self.assertEqual((status, note), ("NEEDS_HUMAN", generic.STUCK_NOTE.format(button="Next", error="")))
+        self.assertEqual((status, note), ("NEEDS_HUMAN", generic._kept(generic.STUCK_NOTE.format(button="Next", error=""))))
+        self.assertIn(generic.STEP_KEPT, note)
         self.assertEqual(self.page.clicks.count("next-1"), 1)
 
     def test_a_password_field_is_a_sign_in_page_and_nothing_is_typed(self):
@@ -184,7 +190,7 @@ class FakeApply(FakeCase):
         self.page.by_id("submit-app").children = ["Apply"]
         status, note = generic.apply_page(self.page, JOB, self.answers(), auto_submit=True, practice=False,
                                           on_event=self.on_event, on_record=self.on_record, should_stop=None)
-        self.assertEqual((status, note), ("NEEDS_HUMAN", generic.NO_CONTROL_NOTE))
+        self.assertEqual((status, note), ("NEEDS_HUMAN", generic._kept(generic.NO_CONTROL_NOTE)))
         self.assertEqual((self.page.clicks, self.page.submits), (["next-1", "next-2"], 0))
 
     def test_an_answer_the_page_cannot_confirm_is_never_submitted_but_is_fine_in_practice(self):
@@ -263,11 +269,13 @@ class BrowserApply(Site):
         self.assertIn(b"resume.pdf", self.posted("/__api/apply")[0])
 
     def test_the_wizard_in_practice(self):
+        # practice presses no step: a step may send the form (2026-12-29, D1)
         status, note = self.run_on("generic_wizard.html", practice=True)
         self.assertEqual((status, note), ("FILLED", engine.PRACTICE_NOTE))
-        self.assertEqual(self.settle_hits(), ["/__pressed?b=next-1", "/__pressed?b=next-2"])
+        self.assertEqual(self.settle_hits(), [])
         self.assertEqual(_Site.posts, [])
-        self.assertTrue(self.page.is_visible("#submit-app"))
+        self.assertEqual(self.page.input_value("#first_name"), "Test")
+        self.assertTrue(self.page.is_visible("#next-1"))
 
     def test_a_post_and_a_success_panel_and_never_apply_to_similar(self):
         status, _note = self.run_on("generic_post_panel.html")

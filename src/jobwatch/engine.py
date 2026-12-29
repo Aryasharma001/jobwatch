@@ -2227,6 +2227,9 @@ def _session_rows(store, profile: Profile, keys) -> List[dict]:
     # anyway, and the lane's check_job reads its page and checks it against the owner's filters before anything is filled.
     rows += [r for r in store.unusual_pending(CANDIDATE_WINDOW) if sess.site_for_job(r) in keys
              and r.get("state") != "applied_manually" and not too_old(r, profile, clock()) and due(r)]
+    # A link you pasted while its board was off (sessions.pasted_waiting): yours, so every fit tier; its title is no fit yet,
+    # and the lane reads its page and checks your filters there (check_job) before anything is filled.
+    rows += [r for r in sess.pasted_waiting(store, CANDIDATE_WINDOW, keys=keys, retries=True) if due(r)]
     if store.get_setting(PRACTICE_ROWS_KEY, False) and not practice_on(store):
         for r in store.latest_applications():
             if not is_practice(r) or r.get("state") in ("dismissed", "applied_manually") or sess.site_for_job(r) not in keys:
@@ -2242,16 +2245,18 @@ def session_candidates(store, profile: Profile, keys, pacer: "_Pacer"):
     """(site, row) for each job Auto mode's candidate selection would queue on the signed-in sites `keys`, in its order: no
     exclude word, never after a Submit press, not of a company you are not interested in or in its cooldown, not the same
     opening applied to elsewhere (a job whose Apply button led here is no duplicate of it), by `pacer`; the caller takes
-    (pacer.take) the rows it queues, so the next row sees them. Room and caps are the caller's."""
+    (pacer.take) the rows it queues, so the next row sees them; a pasted link whose page was never read (sessions.placeholder)
+    has no name yet, so it is nobody's duplicate (the lane checks that once its page is read). Room and caps are the caller's."""
     from . import sessionlane
     sess = sessions_mod()
     for row in _session_rows(store, profile, keys):
         key = sess.site_for_job(row)
         if key not in keys or (key == "linkedin" and row.get("source") != "linkedin"):
             continue
-        if excluded_word(profile, row.get("title")) or (row.get("app_status") and submit_clicked(store, row["id"])):
+        if excluded_word(profile, row.get("title")) or (row.get("app_status") and sessionlane.maybe_sent(store, row["id"])):
             continue
-        twins = {t for t in pacer.seen.get(_identity(row), set()) - {row["id"]} if not sessionlane._sent_here(store, t, row["id"])}
+        twins = set() if sess.placeholder(row) else \
+            {t for t in pacer.seen.get(_identity(row), set()) - {row["id"]} if not sessionlane._sent_here(store, t, row["id"])}
         if pacer.company_why_not(row) or twins:
             continue
         yield key, row
@@ -2443,11 +2448,13 @@ def submit_clicked(store, job_id: int) -> bool:
     """True when the job's history holds a row written at or after a Submit click (SUBMITTED, or UNCONFIRMED such as the mark
     written right before the click), even when a later row (NEEDS_HUMAN after the click, an ERROR from the watchdog) replaced it.
     Such a job is never queued again by a retry or from Needs you unless you choose to apply again (requeue_answered
-    apply_again). On a read error True, so it is not run again."""
+    apply_again). A Submit marker the signed-in lane's NOTHING_SENT_NOTE row followed right away is no click (that press sent
+    nothing: sessionlane.maybe_sent). On a read error True, so it is not run again."""
     try:
-        return any(r.get("status") in CLICKED_STATUSES for r in store.application_history(int(job_id), 1000))
+        from .sessionlane import maybe_sent
     except Exception:
         return True
+    return maybe_sent(store, job_id)
 
 
 PLAYWRIGHT_MISSING = "Playwright is not installed"
@@ -2700,22 +2707,22 @@ def refill_queue(store, lane: str) -> dict:
 
 
 def queue_status(store) -> dict:
-    """{"auto": {"queued", "running", "waiting_refill"}, "needs": {"count", "next_job_id"}, "caps": {"auto", "needs"}, "stalled",
-    "filled"}:
-    what Auto mode has waiting or running in this process (the unattended lane, LinkedIn's lane and every signed-in site's
-    lane; waiting_refill: the unattended lane's), the jobs waiting for a person (queuesets.queue_sets: the one
+    """{"auto": {"queued", "running", "waiting_refill"}, "lanes": {"queued", "running"}, "needs": {"count", "next_job_id"}, "caps":
+    {"auto", "needs"}, "stalled", "filled"}:
+    what waits or runs in the unattended lane (the pool, whose AUTO_QUEUE_CAP is caps["auto"]) and, apart, in LinkedIn's lane
+    and every signed-in site's lane (which do not share that cap), the jobs waiting for a person (queuesets.queue_sets: the one
     Needs you set every page agrees on, best fit first; next_job_id is what a "next" button would open in the assist lane, None
     when there is none), the QUEUED rows nothing works on, and the forms filled and waiting for your Submit click. Never raises."""
     lanes = APPLY.status()["lanes"]
     st = lanes[UNATTENDED]
-    own = [v for k, v in lanes.items() if k == UNATTENDED or k == "linkedin" or str(k).startswith("session:")]
+    own = [v for k, v in lanes.items() if k == "linkedin" or str(k).startswith("session:")]
     try:
         sets = queue_sets(store)
         needs, stalled, filled = list(sets.needs_you_ids), len(sets.stalled_ids), len(sets.filled_ids)
     except Exception:
         needs, stalled, filled = [], 0, 0
-    return {"auto": {"queued": sum(int(v.get("queued") or 0) for v in own), "running": sum(int(v.get("running") or 0) for v in own),
-                     "waiting_refill": bool(st["refilling"])},
+    return {"auto": {"queued": int(st["queued"]), "running": int(st["running"]), "waiting_refill": bool(st["refilling"])},
+            "lanes": {"queued": sum(int(v.get("queued") or 0) for v in own), "running": sum(int(v.get("running") or 0) for v in own)},
             "needs": {"count": len(needs), "next_job_id": needs[0] if needs else None},
             "caps": {"auto": AUTO_QUEUE_CAP, "needs": NEEDS_QUEUE_CAP}, "stalled": stalled, "filled": filled}
 

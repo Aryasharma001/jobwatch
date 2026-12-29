@@ -1,6 +1,6 @@
-"""Settings: GET/POST /settings, GET /diagnostics (text to copy), POST /settings/followup, POST /settings/pacing,
-POST /settings/discovery, POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing, POST /settings/linkedin,
-POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
+"""Settings: GET/POST /settings, GET /diagnostics (text to copy), POST /settings/followup (the daily summary),
+POST /settings/pacing, POST /settings/discovery, POST /settings/resume/accept, POST /settings/extension/pair|revoke|routing,
+POST /settings/linkedin, POST /settings/linkedin/sign-in, POST /settings/<action>. HTTP in, HTTP out.
 
 The extension pairing code is shown on the next settings page only (it is single use and lives 10 minutes); the bearer token
 never reaches this module.
@@ -13,8 +13,8 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ... import (applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, outcomes, paths, sessionlane,
-                sessions, sites)
+from ... import (applyqueue, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, paths, sessionlane, sessions,
+                sites)
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
@@ -88,8 +88,7 @@ def settings_get(app: Any, req: Req) -> Resp:
                                                            sessions=sessions_routes.states(app.store)),
                                    sites_now=sites.right_now(engine.auto_mode(profile), engine.browser_missing(),
                                                              engine.ext_health(app.store)),
-                                   linkedin=linkedin_vm(app.store), followup_days=outcomes.followup_days(app.store),
-                                   daily_summary=daily.enabled(app.store),
+                                   linkedin=linkedin_vm(app.store), daily_summary=daily.enabled(app.store),
                                    limits=limits_vm(app.store, profile, pacing), seen=seen_vm(app.store),
                                    sessions=sessions_routes.state_vm(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
@@ -107,22 +106,12 @@ def save_settings(app: Any, req: Req) -> Resp:
     return redirect("/settings")
 
 
-def save_followup(app: Any, req: Req) -> Resp:
-    """followup_days (0-90, 0 = off) and daily_summary (1 or 0). Blank days keeps the value; anything else not allowed is
-    refused with a plain sentence."""
-    back = redirect("/settings#followup")
-    raw = req.f("followup_days").strip()
-    try:
-        days = outcomes.parse_followup_days(raw) if raw else outcomes.followup_days(app.store)
-    except ValueError as e:
-        app.flash("Not saved: %s." % e, "warn")
-        return back
-    if raw:
-        app.store.set_setting(outcomes.FOLLOWUP_KEY, days)
-    app.store.set_setting(daily.SETTING, req.f("daily_summary", "1") != "0")
-    app.flash("Saved. " + ("Applications with no reply are shown after %d days." % days if days else "The no-reply count is off."),
-              "ok")
-    return back
+def save_daily_summary(app: Any, req: Req) -> Resp:
+    """daily_summary (1 or 0, anything but 0 is on)."""
+    on = req.f("daily_summary", "1") != "0"
+    app.store.set_setting(daily.SETTING, on)
+    app.flash("Saved. The daily summary is %s." % ("on" if on else "off"), "ok")
+    return redirect("/settings#followup")
 
 
 def save_pacing(app: Any, req: Req) -> Resp:
@@ -340,7 +329,7 @@ ROUTES = [
     ("GET", "/settings", settings_get),
     ("GET", "/diagnostics", diagnostics_text),
     ("POST", "/settings", save_settings),
-    ("POST", "/settings/followup", save_followup),
+    ("POST", "/settings/followup", save_daily_summary),
     ("POST", "/settings/pacing", save_pacing),
     ("POST", "/settings/discovery", save_discovery),
     ("POST", "/settings/resume/accept", accept_resume),

@@ -6,6 +6,7 @@ Privacy: answers and personal details are never logged; the resume path is only 
 """
 from __future__ import annotations
 
+import copy
 import os
 import re
 import secrets
@@ -16,6 +17,7 @@ from typing import Iterable, Optional
 
 from .. import engine, notify
 from ..apply import linkedin
+from ..db import ReadScope
 from ..apply.answers import answers_for_job
 from ..ext import questions as asked_questions
 from .assets import Assets
@@ -54,7 +56,7 @@ class App:
         self._flash_lock = threading.Lock()
         self.started = time.time()
         self.assets = Assets()
-        self.events = Hub(self.status, notify.alerts_since, notify.latest_id)
+        self.events = Hub(self.live_status, notify.alerts_since, notify.latest_id)
         self.router = Router()
         from . import routes as _area_routes
         _area_routes.register(self)     # every page and form, one module per area
@@ -86,7 +88,7 @@ class App:
 
     def stats(self) -> dict:
         try:
-            return self.store.stats() or {}
+            return self.store.memo("stats", self.store.stats, copy.deepcopy) or {}
         except Exception:
             return {}
 
@@ -202,6 +204,11 @@ class App:
                 "network": {"ok": self.network[0], "message": self.network[1]} if self.network else None,
                 "sessions": sessions}
 
+    def live_status(self) -> dict:
+        """status() for the live-events poll: its reads are shared like a page's (ReadScope)."""
+        with ReadScope():
+            return self.status()
+
     def os_alerts_on(self) -> bool:
         try:
             return bool(self.store.get_setting("os_alerts", True))
@@ -225,7 +232,8 @@ class App:
             self.router.add(method, pattern, (lambda f: lambda req, *g: f(self, req, *g))(fn))
 
     def handle(self, req: Req) -> Resp:
-        return self.router.dispatch(req) or self.not_found()
+        with ReadScope():       # a page reads the queue snapshot once, however many parts of it use it
+            return self.router.dispatch(req) or self.not_found()
 
     def api_check_path(self, req: Req) -> Resp:
         path = clean_path(req.f("path"))
@@ -281,7 +289,7 @@ class App:
         return json_resp({"alerts": notify.alerts_since(after), "latest": notify.latest_id()})
 
     def static(self, req: Req, name: str) -> Resp:
-        r = self.assets.serve(name, req.headers)
+        r = self.assets.serve(name, req.headers, req.q("v"))
         return self.not_found() if r.status == 404 else r
 
     def api_events(self, req: Req) -> Resp:

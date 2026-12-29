@@ -1,9 +1,9 @@
-"""The last 24 hours in numbers (the dashboard panel) and the two quiet local notifications a day may bring: the daily summary
-(setting `daily_summary`, default on) and the applications that newly passed `followup_days` with no reply (outcomes.py).
+"""The last 24 hours in numbers (the dashboard panel) and the daily summary (setting `daily_summary`, default on): one quiet local
+notification a day.
 
-Each is decided once per local day, at the first scheduler step on or after DAY_START_HOUR, and the day is remembered in settings
-(DAY_KEY, NUDGE_DAY_KEY) so a restart never repeats it. Both are soft alerts with no speech, through notify (which honours
-JOBWATCH_NO_OS_NOTIFY and the os_alerts setting). Time comes from engine.clock, so tests use a fake clock. `tick` never raises.
+It is decided once per local day, at the first scheduler step on or after DAY_START_HOUR, and the day is remembered in settings
+(DAY_KEY) so a restart never repeats it. It is a soft alert with no speech, through notify (which honours JOBWATCH_NO_OS_NOTIFY
+and the os_alerts setting). Time comes from engine.clock, so tests use a fake clock. `tick` never raises.
 """
 from __future__ import annotations
 
@@ -12,13 +12,10 @@ from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import counts, notify, outcomes, record
+from . import counts, notify, record
 
 SETTING = "daily_summary"
 DAY_KEY = "daily_summary_day"
-NUDGE_DAY_KEY = "followup_notified_day"
-NUDGE_CUTOFF_KEY = "followup_cutoff"
-FIRST_RUN_DAYS = 7
 DAY_START_HOUR = 8
 WINDOW_S = 24 * 3600
 TOP_REASONS = 3
@@ -111,34 +108,10 @@ def summary_tick(store: Any, now: Optional[float] = None) -> bool:
     return True
 
 
-def nudge_tick(store: Any, now: Optional[float] = None) -> bool:
-    """Once per local day while `followup_days` is on: the applications that passed the threshold with no reply since the cutoff
-    used last time (NUDGE_CUTOFF_KEY, which never moves back), and at most FIRST_RUN_DAYS days of them. True when it was sent
-    (only when that count is not 0); the cutoff advances on a quiet day too."""
-    t = _clock() if now is None else float(now)
-    days = outcomes.followup_days(store)
-    if days <= 0:
-        return False
-    day = _today_if_due(store, NUDGE_DAY_KEY, t)
-    if not day:
-        return False
-    store.set_setting(NUDGE_DAY_KEY, day)
-    cut = outcomes.cutoff(days, t)
-    prev = str(store.get_setting(NUDGE_CUTOFF_KEY) or "")
-    after = max(prev, outcomes.cutoff(days + FIRST_RUN_DAYS, t))
-    store.set_setting(NUDGE_CUTOFF_KEY, max(prev, cut))
-    n = int(store.count_no_reply(cut, after)) if after < cut else 0
-    if not n:
-        return False
-    notify.notify("jobwatch: " + outcomes.NO_REPLY_LABEL.lower(), outcomes.nudge_message(n, days), loud=False, speak="",
-                  link="/applications?outcome=" + outcomes.NO_REPLY, kind="followup")
-    return True
-
-
 def tick(store: Any) -> List[Tuple[str, bool]]:
-    """Both daily checks, each on its own; an error in one is logged and never raised."""
+    """The daily check; an error is logged and never raised."""
     out: List[Tuple[str, bool]] = []
-    for name, fn in (("summary", summary_tick), ("followup", nudge_tick)):
+    for name, fn in (("summary", summary_tick),):
         try:
             out.append((name, bool(fn(store))))
         except Exception as e:

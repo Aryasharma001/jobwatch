@@ -137,7 +137,8 @@ class SingleJobFormAppliesLikeTheGroupedOne(QuestionQueueBase):
         self.assertTrue(kw["auto_submit"], "answered in Auto mode: submitted when every answer is known, no window waits for you")
         self.assertEqual(kw["origin"], "auto")
         self.assertTrue(kw.get("priority"))
-        self.assertTrue(kw["extra_rules"])
+        self.assertNotIn("extra_rules", kw, "the answer is saved for this job, not carried for one run")
+        self.assertEqual([r["answer"] for r in self.apply.answers["job_answers"][str(jid)]], ["Yes"])
 
     def test_a_job_that_needs_a_person_anyway_still_opens_the_visible_browser(self):
         jid = self.park(1, "Acme Corp", [("Are you willing to work night shifts?", "select", ["Yes", "No"])], ext=False)

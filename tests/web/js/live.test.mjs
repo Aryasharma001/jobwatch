@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mmss, deriveView, countsView, titleWithCount, createFeed, hhmm, jobsSignature, shouldRefreshTop, createTopRefresher } from "../../../src/jobwatch/web/static/js/modules/live.js";
+import { mmss, deriveView, countsView, titleWithCount, createFeed, hhmm, jobsSignature, shouldRefreshTop, createTopRefresher,
+  pickFeed, LIVE_NAME } from "../../../src/jobwatch/web/static/js/modules/live.js";
 import { FakeTimers, FakeES } from "./support.mjs";
 
 test("mmss formats minutes, hours and clamps", () => {
@@ -496,4 +497,382 @@ test("top refresher: cancel stops timers and discards an in-flight result", asyn
   await b.timers.flush();
   assert.equal(b.log.applied.length, 0);
   assert.equal(b.timers.pending(), 0);
+});
+
+/* ---------------------------------------------------------------- one stream for every tab */
+
+// The browser's Web Locks for one origin: one holder per name, waiters in request order, a waiting request can be aborted.
+class FakeLocks {
+  constructor() { this.held = new Map(); this.queues = new Map(); this.requests = 0; }
+  request(name, opts, cb) {
+    if (typeof opts === "function") { cb = opts; opts = {}; }
+    this.requests += 1;
+    return new Promise((resolve, reject) => {
+      const entry = { name, cb, resolve, reject };
+      const queue = this.queues.get(name) ?? this.queues.set(name, []).get(name);
+      if (opts.steal) {                                      // the holder loses the lock at once, the stealer goes first
+        const robbed = this.held.get(name);
+        if (robbed) { robbed.stolen = true; this.held.delete(name); robbed.reject(new DOMException("stolen", "AbortError")); }
+        queue.unshift(entry);
+        this.next(name);
+        return;
+      }
+      opts.signal?.addEventListener("abort", () => {
+        const at = queue.indexOf(entry);
+        if (at >= 0) { queue.splice(at, 1); reject(new DOMException("aborted", "AbortError")); }
+      });
+      queue.push(entry);
+      this.next(name);
+    });
+  }
+  next(name) {
+    const queue = this.queues.get(name) ?? [];
+    if (this.held.get(name) || !queue.length) return;
+    const entry = queue.shift();
+    this.held.set(name, entry);
+    queueMicrotask(async () => {
+      let value, error = null;
+      try { value = await entry.cb({ name, mode: "exclusive" }); } catch (e) { error = e; }
+      if (entry.stolen) return;                            // its request was already rejected; the lock is someone else's
+      this.held.delete(name);
+      if (error) entry.reject(error); else entry.resolve(value);
+      this.next(name);
+    });
+  }
+}
+
+// BroadcastChannel: a copy of each message to every other open channel of the same name, never to the sender.
+class FakeChannel {
+  static buses = new Map();
+  static reset() { FakeChannel.buses = new Map(); }
+  constructor(name) {
+    this.name = name;
+    this.closed = false;
+    this.onmessage = null;
+    (FakeChannel.buses.get(name) ?? FakeChannel.buses.set(name, new Set()).get(name)).add(this);
+  }
+  postMessage(data) {
+    if (this.closed) throw new DOMException("closed", "InvalidStateError");
+    const copy = structuredClone(data);
+    for (const other of FakeChannel.buses.get(this.name)) {
+      if (other !== this) queueMicrotask(() => { if (!other.closed) other.onmessage?.({ data: copy }); });
+    }
+  }
+  close() { this.closed = true; FakeChannel.buses.get(this.name)?.delete(this); }
+}
+
+function tabsRig(n, over = {}) {
+  FakeES.reset();
+  FakeChannel.reset();
+  const timers = new FakeTimers();
+  const locks = over.locks ?? new FakeLocks();
+  const tabs = [];
+  for (let i = 0; i < n; i++) {
+    const tab = { hidden: Boolean(over.hidden?.[i]) };
+    const log = { status: [], alerts: [], reach: [], fetched: [], modes: [] };
+    const fetchJson = async (url) => {
+      log.fetched.push(url);
+      if (over.failFetch) throw new Error("down");
+      return url.startsWith("/api/alerts") ? { alerts: over.alerts ?? [] } : { server_time: 1, from: i };
+    };
+    const feed = pickFeed({
+      locks: over.noLocks ? undefined : locks, BroadcastChannelCtor: over.noChannel ? undefined : FakeChannel,
+      EventSourceCtor: FakeES,
+      fetchJson, timers, lastAlert: over.lastAlert?.[i] ?? 0, rejoinMs: 10000,
+      onStatus: (j) => log.status.push(j), onAlert: (a) => log.alerts.push(a.id), onReachable: (b) => log.reach.push(b),
+      onMode: (m) => log.modes.push(m), isHidden: () => tab.hidden,
+    });
+    tabs.push(Object.assign(tab, { feed, log }));
+  }
+  const open = () => FakeES.instances.filter((es) => !es.closed);
+  const holders = () => tabs.filter((t) => ["sse", "polling"].includes(t.feed.mode()));
+  return {
+    tabs, timers, locks, open, holders,
+    startAll: async () => { for (const t of tabs) t.feed.start(); await timers.flush(); },
+  };
+}
+
+test("shared: one tab among four opens the stream and every tab gets each status and each alert once", async () => {
+  const { tabs, timers, open, holders, startAll } = tabsRig(4);
+  await startAll();
+  assert.equal(LIVE_NAME, "jobwatch-live");
+  assert.equal(open().length, 1, "one connection for all four tabs");
+  assert.equal(open()[0].url, "/api/events?since=0");
+  assert.equal(holders().length, 1);
+  assert.deepEqual(tabs.map((t) => t.feed.mode()).filter((m) => m === "follower").length, 3);
+  for (const t of tabs) {
+    assert.deepEqual(t.log.fetched, ["/api/status", "/api/alerts?after=0"], "the one-shot start fetches, as before");
+  }
+  const es = open()[0];
+  es.emit("status", { server_time: 5 });
+  es.emit("alert", { id: 3, title: "a", loud: true });
+  es.emit("alert", { id: 3, title: "a", loud: true });
+  es.emit("alert", { id: 2, title: "older" });
+  es.emit("alert", { id: 4, title: "b" });
+  await timers.flush();
+  for (const t of tabs) {
+    assert.deepEqual(t.log.status.at(-1), { server_time: 5 });
+    assert.deepEqual(t.log.alerts, [3, 4], "each alert once per tab, never an older one");
+  }
+  for (const t of tabs) t.feed.stop();
+});
+
+test("shared: when the holder's page goes, another tab opens the stream from the last alert id it saw", async () => {
+  const { tabs, timers, open, holders, startAll } = tabsRig(3, { lastAlert: [0, 0, 0] });
+  await startAll();
+  const first = holders()[0];
+  open()[0].emit("alert", { id: 7, title: "a" });
+  await timers.flush();
+  first.feed.stop();                                   // pagehide
+  assert.equal(open().length, 0, "the holder's stream closes with its page");
+  await timers.flush();
+  assert.equal(open().length, 1);
+  assert.equal(open()[0].url, "/api/events?since=7", "resumes after the last alert every tab has");
+  const second = holders()[0];
+  assert.notEqual(second, first);
+  open()[0].emit("alert", { id: 7, title: "a" });   // a replay from the server is not shown again
+  open()[0].emit("alert", { id: 8, title: "c" });
+  open()[0].emit("status", { server_time: 9 });
+  await timers.flush();
+  for (const t of tabs.filter((x) => x !== first)) {
+    assert.deepEqual(t.log.alerts, [7, 8]);
+    assert.deepEqual(t.log.status.at(-1), { server_time: 9 });
+  }
+  assert.deepEqual(first.log.alerts, [7], "nothing reaches a page that is gone");
+  assert.equal(first.feed.mode(), "stopped");
+  for (const t of tabs) t.feed.stop();
+  assert.equal(open().length, 0);
+});
+
+test("shared: a tab whose page knew a newer alert resumes from that one", async () => {
+  const { tabs, timers, open } = tabsRig(2, { lastAlert: [0, 12] });
+  tabs[0].feed.start();
+  await timers.flush();
+  tabs[1].feed.start();
+  await timers.flush();
+  tabs[0].feed.stop();
+  await timers.flush();
+  assert.equal(open()[0].url, "/api/events?since=12");
+  tabs[1].feed.stop();
+});
+
+test("shared: leave() closes the holder's stream before its own navigation and asks again only if the page stayed", async () => {
+  const { tabs, timers, open, holders, startAll } = tabsRig(2);
+  await startAll();
+  const first = holders()[0];
+  const other = tabs.find((t) => t !== first);
+  const es = open()[0];
+  first.feed.leave();
+  assert.equal(es.closed, true, "closed at once, before the click's request goes out");
+  await timers.flush();
+  assert.equal(other.feed.mode(), "sse", "the other tab took the stream over");
+  assert.equal(first.feed.mode(), "follower");
+  open()[0].emit("status", { server_time: 3 });
+  await timers.flush();
+  assert.deepEqual(first.log.status.at(-1), { server_time: 3 }, "the leaving page still shows updates");
+  await timers.advance(10000);                         // the navigation was a download: the page stayed
+  assert.equal(open().length, 1, "it waits in line again and opens nothing");
+  other.feed.stop();
+  await timers.flush();
+  assert.equal(first.feed.mode(), "sse");
+  assert.equal(open().length, 1);
+  first.feed.stop();
+});
+
+test("shared: a single tab that leaves opens its stream again from where it was", async () => {
+  const { tabs, timers, open, startAll } = tabsRig(1);
+  await startAll();
+  open()[0].emit("alert", { id: 5, title: "a" });
+  tabs[0].feed.leave();
+  await timers.flush();
+  assert.equal(open().length, 0, "no stream while the next page loads");
+  await timers.advance(9999);
+  assert.equal(open().length, 0);
+  await timers.advance(1);
+  assert.equal(open().length, 1);
+  assert.equal(open()[0].url, "/api/events?since=5");
+  tabs[0].feed.stop();
+  assert.equal(timers.pending(), 0);
+});
+
+test("shared: the holder's polling fallback and its probe serve every tab", async () => {
+  const { tabs, timers, open, holders, startAll } = tabsRig(3);
+  await startAll();
+  const holder = holders()[0];
+  const index = tabs.indexOf(holder);
+  for (let i = 0; i < 3; i++) open()[0].emit("error");
+  assert.equal(holder.feed.mode(), "polling");
+  for (const t of tabs) t.log.fetched.length = 0;
+  await timers.advance(5000);
+  for (const t of tabs) {
+    if (t === holder) assert.ok(t.log.fetched.includes("/api/status"));
+    else assert.deepEqual(t.log.fetched, [], "followers fetch nothing themselves");
+    assert.deepEqual(t.log.status.at(-1), { server_time: 1, from: index }, "the holder's poll reaches every tab");
+  }
+  await timers.advance(55000);
+  assert.equal(open().length, 1, "the probe opened");
+  open()[0].emit("status", { server_time: 2 });
+  await timers.flush();
+  assert.equal(holder.feed.mode(), "sse");
+  for (const t of tabs) assert.deepEqual(t.log.status.at(-1), { server_time: 2 });
+  for (const t of tabs) t.feed.stop();
+  assert.equal(timers.pending(), 0, "stop clears every timer");
+});
+
+test("shared: reachability is relayed", async () => {
+  const { tabs, timers, open, holders, startAll } = tabsRig(2, { failFetch: true });
+  await startAll();
+  const holder = holders()[0];
+  const other = tabs.find((t) => t !== holder);
+  for (let i = 0; i < 3; i++) open()[0].emit("error");
+  await timers.advance(5000);
+  assert.equal(other.log.reach.at(-1), false);
+  for (const t of tabs) t.feed.stop();
+});
+
+test("without navigator.locks or BroadcastChannel every tab has its own stream, exactly as before", async () => {
+  for (const over of [{ noLocks: true }, { noChannel: true }]) {
+    const { tabs, timers, open, startAll } = tabsRig(3, over);
+    await startAll();
+    assert.equal(open().length, 3);
+    assert.ok(open().every((es) => es.url === "/api/events"));
+    for (const t of tabs) {
+      assert.equal(t.feed.mode(), "sse");
+      assert.deepEqual(t.log.fetched, ["/api/status", "/api/alerts?after=0"]);
+      assert.equal(t.feed.leave, undefined, "leaveLive does nothing to such a tab");
+    }
+    for (const t of tabs) t.feed.stop();
+    assert.equal(timers.pending(), 0);
+  }
+});
+
+test("shared: a lock request that fails gives the tab its own stream; a stopped tab withdraws its waiting request", async () => {
+  const broken = { request() { throw new DOMException("no", "SecurityError"); } };
+  const a = tabsRig(1, { locks: broken });
+  await a.startAll();
+  assert.equal(a.open().length, 1);
+  assert.equal(a.open()[0].url, "/api/events");
+  a.tabs[0].feed.leave();
+  assert.equal(a.open().length, 1, "its own stream stays, as before");
+  a.tabs[0].feed.stop();
+
+  const rejecting = { request: () => Promise.reject(new DOMException("no", "SecurityError")) };
+  const b = tabsRig(1, { locks: rejecting });
+  await b.startAll();
+  assert.equal(b.tabs[0].feed.mode(), "sse");
+  b.tabs[0].feed.stop();
+
+  const c = tabsRig(2);
+  await c.startAll();
+  const waiting = c.tabs.find((t) => t.feed.mode() === "follower");
+  const holder = c.holders()[0];
+  waiting.feed.stop();
+  holder.feed.stop();
+  await c.timers.flush();
+  assert.equal(c.open().length, 0, "nobody is left to open it");
+  assert.equal(c.locks.held.size, 0);
+});
+
+async function pollingHolder(rig) {
+  const holder = rig.holders()[0];
+  for (let i = 0; i < 3; i++) rig.open()[0].emit("error");
+  assert.equal(holder.feed.mode(), "polling");
+  await rig.timers.flush();
+  return holder;
+}
+
+test("shared: a visible tab takes over from a hidden holder that polls; no alert twice, never two holders", async () => {
+  const rig = tabsRig(3, { hidden: [false, false, false] });
+  await rig.startAll();
+  rig.open()[0].emit("alert", { id: 4, title: "a" });
+  await rig.timers.flush();
+  const holder = rig.holders()[0];
+  holder.hidden = true;
+  holder.feed.visibilityChanged();
+  await rig.timers.flush();
+  assert.equal(rig.holders()[0], holder, "a hidden holder on a live stream keeps it");
+  await pollingHolder(rig);
+  const now = rig.holders();
+  assert.equal(now.length, 1, "exactly one holder after the takeover");
+  assert.notEqual(now[0], holder, "a visible tab holds it now");
+  assert.equal(now[0].hidden, false);
+  assert.equal(holder.feed.mode(), "follower", "the old holder waits in line again");
+  assert.equal(rig.open().length, 1);
+  assert.equal(rig.open()[0].url, "/api/events?since=4");
+  const fetched = holder.log.fetched.length;
+  await rig.timers.advance(30000);
+  assert.equal(holder.log.fetched.length, fetched, "the old holder stopped polling");
+  rig.open()[0].emit("alert", { id: 4, title: "a" });
+  rig.open()[0].emit("alert", { id: 5, title: "b" });
+  rig.open()[0].emit("status", { server_time: 6 });
+  await rig.timers.flush();
+  for (const t of rig.tabs) {
+    assert.deepEqual(t.log.alerts, [4, 5]);
+    assert.deepEqual(t.log.status.at(-1), { server_time: 6 });
+  }
+  now[0].feed.stop();
+  await rig.timers.flush();
+  assert.equal(rig.holders().length, 1, "the lock passes on as before");
+  for (const t of rig.tabs) t.feed.stop();
+  assert.equal(rig.timers.pending(), 0);
+});
+
+test("shared: a hidden holder on a live stream keeps it, and so does a polling holder while every tab is hidden", async () => {
+  const sse = tabsRig(2, { hidden: [true, false] });
+  await sse.startAll();
+  const first = sse.holders()[0];
+  first.hidden = true;
+  first.feed.visibilityChanged();
+  for (const t of sse.tabs) t.feed.visibilityChanged();
+  await sse.timers.advance(60000);
+  assert.deepEqual(sse.holders(), [first]);
+  assert.equal(first.feed.mode(), "sse");
+  for (const t of sse.tabs) t.feed.stop();
+
+  const rig = tabsRig(3, { hidden: [true, true, true] });
+  await rig.startAll();
+  const holder = await pollingHolder(rig);
+  for (const t of rig.tabs) t.feed.visibilityChanged();
+  await rig.timers.advance(5000);
+  assert.deepEqual(rig.holders(), [holder], "one holder remains, nobody steals");
+  const other = rig.tabs.find((t) => t !== holder);
+  const polled = { server_time: 1, from: rig.tabs.indexOf(holder) };
+  assert.deepEqual(other.log.status.at(-1), polled, "its polls still reach the others");
+  other.hidden = false;                                  // the person comes back to another tab
+  other.feed.visibilityChanged();
+  await rig.timers.flush();
+  assert.deepEqual(rig.holders(), [other]);
+  for (const t of rig.tabs) t.feed.stop();
+  assert.equal(rig.timers.pending(), 0);
+});
+
+test("shared: a tab opened after the holder went hidden and polling learns of it and takes over", async () => {
+  const rig = tabsRig(2, { hidden: [true, false] });
+  rig.tabs[0].feed.start();
+  await rig.timers.flush();
+  await pollingHolder(rig);
+  rig.tabs[1].feed.start();
+  await rig.timers.flush();
+  assert.deepEqual(rig.holders(), [rig.tabs[1]]);
+  assert.equal(rig.tabs[0].feed.mode(), "follower");
+  for (const t of rig.tabs) t.feed.stop();
+});
+
+test("shared: a steal the browser refuses puts the tab back in line instead of opening its own stream", async () => {
+  const locks = new FakeLocks();
+  const plain = locks.request.bind(locks);
+  const refused = () => Promise.reject(new DOMException("no", "NotSupportedError"));
+  locks.request = (name, opts, cb) => (opts?.steal ? refused() : plain(name, opts, cb));
+  const rig = tabsRig(2, { locks, hidden: [true, false] });
+  await rig.startAll();
+  const holder = await pollingHolder(rig);
+  await rig.timers.flush();
+  assert.deepEqual(rig.holders(), [holder]);
+  const other = rig.tabs.find((t) => t !== holder);
+  assert.equal(other.feed.mode(), "follower");
+  holder.feed.stop();
+  await rig.timers.flush();
+  assert.deepEqual(rig.holders(), [other], "it still gets the lock when the holder goes");
+  assert.equal(rig.open().length, 1);
+  other.feed.stop();
 });

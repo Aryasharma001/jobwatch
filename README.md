@@ -33,8 +33,23 @@ If certificate errors continue, `python run.py --insecure` turns off certificate
 | `python run.py --once` | One check, print a summary (add `--market` for a full sweep) |
 | `python run.py --setup-cli` | Answer the setup questions in the terminal |
 | `python run.py --port N --no-browser` | Change the port or skip opening the browser |
+| `python run.py --new-profile` | Start over with a new profile (add `--yes` to skip the question) |
 
 Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
+
+## Start over with a new profile
+
+Close jobwatch first, then run `python run.py --new-profile` (Windows: `py run.py --new-profile`). After you answer `y`, your
+profile, your saved answers, the job list, the settings and the logs move to a new folder `old-profiles/<date-time>` in your
+data folder. Nothing is deleted. jobwatch then starts with the first-run questions, and the first scan starts once you answer
+them.
+
+These stay: your sign-ins in jobwatch's own site windows (turn each site on again under Settings, Signed-in sites), the
+screenshots, and every job jobwatch sent or may have sent, or that you marked as applied, so it never applies to one of them
+twice. Pair the browser extension again if you use it.
+
+To undo, stop jobwatch, delete `jobwatch.db`, `jobwatch.db-wal` and `jobwatch.db-shm` in your data folder, then move everything
+from the `old-profiles/<date-time>` folder back into the data folder.
 
 ## How applying works
 

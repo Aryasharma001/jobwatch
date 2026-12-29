@@ -1,0 +1,35 @@
+/* Page progress: the thin bar at the top while the next page loads (created by progress.js). */
+@layer components {
+  .page-progress {
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline: 0;
+    z-index: 110;
+    block-size: 3px;
+    overflow: hidden;
+    pointer-events: none;
+    visibility: hidden;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      inline-size: 40%;
+      background: var(--signal);
+      transform: translateX(-100%);
+    }
+
+    &.is-on { visibility: visible; }
+    &.is-on::before { animation: page-progress var(--dur-pulse) var(--ease) infinite; }
+  }
+
+  @keyframes page-progress {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .page-progress.is-on::before { animation: none; inline-size: 100%; transform: none; }
+  }
+}

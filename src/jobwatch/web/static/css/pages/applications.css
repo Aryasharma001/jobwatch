@@ -11,24 +11,13 @@
 
   .apps__hint { display: block; color: var(--ink-3); }
 
-  /* Company | Role (location, note) | Status | Outcome | Lane | Fit | When | Actions: fits 1280px without sideways scrolling */
+  /* Company | Role (location, note) | Status | Lane | Fit | When | Actions: fits 1280px without sideways scrolling */
   .apps .ledger td:nth-child(1) { min-inline-size: 7rem; }
   .apps .ledger td:nth-child(2) { min-inline-size: 12rem; }
   .apps .ledger td:nth-child(3) { min-inline-size: 7rem; }
-  .apps .ledger td:nth-child(4) { min-inline-size: 5.5rem; }
-  .apps .ledger td:nth-child(5) { min-inline-size: 6rem; }
-  .apps .ledger td:nth-child(7) { min-inline-size: 5.5rem; }
-  .apps .ledger td:nth-child(8) { min-inline-size: 6rem; }
-
-  .apps__outcomes {
-    margin-block: 0 var(--s-2);
-    color: var(--ink-2);
-    font-family: var(--font-mono);
-    font-size: var(--t-xs);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .apps__insights { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
+  .apps .ledger td:nth-child(4) { min-inline-size: 6rem; }
+  .apps .ledger td:nth-child(6) { min-inline-size: 5.5rem; }
+  .apps .ledger td:nth-child(7) { min-inline-size: 6rem; }
 
   /* inside the scrolling table the reasons open in the cell, not over the neighbouring rows */
   .apps .reject__panel { position: static; margin-block-start: var(--s-1); }
@@ -69,7 +58,7 @@
 
     .apps .ledger td > * { grid-column: 2; }
 
-    .apps .ledger td:nth-child(8) { align-items: center; }
+    .apps .ledger td:nth-child(7) { align-items: center; }
 
     .apps .ledger td:empty { display: none; }
 
@@ -84,11 +73,10 @@
     .apps .ledger td:nth-child(1)::before { content: "Company"; }
     .apps .ledger td:nth-child(2)::before { content: "Role"; }
     .apps .ledger td:nth-child(3)::before { content: "Status"; }
-    .apps .ledger td:nth-child(4)::before { content: "Outcome"; }
-    .apps .ledger td:nth-child(5)::before { content: "Lane"; }
-    .apps .ledger td:nth-child(6)::before { content: "Fit"; }
-    .apps .ledger td:nth-child(7)::before { content: "When"; }
-    .apps .ledger td:nth-child(8)::before { content: "Actions"; }
+    .apps .ledger td:nth-child(4)::before { content: "Lane"; }
+    .apps .ledger td:nth-child(5)::before { content: "Fit"; }
+    .apps .ledger td:nth-child(6)::before { content: "When"; }
+    .apps .ledger td:nth-child(7)::before { content: "Actions"; }
 
     .apps .ledger td.num { white-space: normal; }
   }

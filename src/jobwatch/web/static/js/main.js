@@ -7,8 +7,9 @@
 import { initEnhance } from "./modules/enhance.js";
 import { initForms, stopForms } from "./modules/forms.js";
 import { initKeys } from "./modules/keys.js";
-import { initLive, refreshLive, stopLive } from "./modules/live.js";
+import { initLive, leaveLive, refreshLive, stopLive } from "./modules/live.js";
 import { initPalette, togglePalette } from "./modules/palette.js";
+import { initProgress } from "./modules/progress.js";
 import { $, lightDismiss, openDialog } from "./modules/dom.js";
 import { cycleTheme, initTheme, syncThemeToggle } from "./modules/theme.js";
 import { initSound, setSoundEnabled, soundEnabled, syncSoundButton } from "./modules/sound.js";
@@ -25,6 +26,7 @@ function init() {
   initTheme();
   initSound();
   initEnhance();
+  initProgress({ onLeave: leaveLive });
   initForms();
   initKeys({ onPalette: togglePalette });
   initPalette(builtins());

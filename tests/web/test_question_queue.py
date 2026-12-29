@@ -161,20 +161,24 @@ class Answering(QuestionQueueBase):
         self.assertEqual([j for j, _kw in self.sent], [a])
         self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
 
-    def test_an_answer_not_remembered_goes_with_those_jobs_only(self):
+    def own(self, jid):
+        return self.apply.load_answers().get("job_answers", {}).get(str(jid), [])
+
+    def test_an_answer_not_remembered_is_kept_for_those_jobs_only(self):
         jid = self.park(1, "Acme Corp", [SPONSOR], ext=False)
         key = self.group_of(SPONSOR[0]).key
         self.answer({"a_" + key: ["No"]})
         self.assertEqual(self.apply.rules_added, [])
-        self.assertEqual(self.sent, [(jid, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [
-            {"match": re.escape(SPONSOR[0].lower()), "answer": "No", "kind": "select", "exact": True}]})])
+        self.assertEqual(self.sent, [(jid, {"auto_submit": True, "origin": "auto", "priority": True})])
+        self.assertEqual(self.own(jid),
+                         [{"match": re.escape(SPONSOR[0].lower()), "answer": "No", "kind": "select", "exact": True}])
 
     def test_a_consent_is_never_remembered_even_when_asked_to(self):
-        self.park(1, "Acme Corp", [CONSENT], ext=False)
+        jid = self.park(1, "Acme Corp", [CONSENT], ext=False)
         key = self.group_of(CONSENT[0]).key
         self.answer({"a_" + key: ["yes"], "rem_" + key: ["1"]})
         self.assertEqual(self.apply.rules_added, [])
-        self.assertEqual(self.sent[0][1]["extra_rules"][0]["answer"], True)
+        self.assertIs(self.own(jid)[0]["answer"], True)
 
     def test_an_answer_that_is_not_one_of_the_choices_is_refused(self):
         jid = self.park(1, "Acme Corp", [NIGHT])
@@ -189,9 +193,9 @@ class Answering(QuestionQueueBase):
         with mock.patch.object(self.apply, "add_rule", side_effect=OSError("disk full")):
             msg, kind = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(kind, "warn")
-        self.assertIn("Could not save: " + NIGHT[0], msg)
+        self.assertIn("Could not remember for later jobs, so kept for the jobs listed only: " + NIGHT[0], msg)
         self.assertEqual(self.sent[0][0], jid)
-        self.assertEqual(self.sent[0][1]["extra_rules"][0]["answer"], "Yes")
+        self.assertEqual(self.own(jid)[0]["answer"], "Yes")
 
     def test_a_job_marked_not_interested_meanwhile_is_not_sent(self):
         jid = self.park(1, "Acme Corp", [NIGHT])
@@ -302,19 +306,31 @@ class Answering(QuestionQueueBase):
         self.assertEqual(self.status_of(jid), "QUEUED")
         self.assertEqual(self.sent, [])
 
-    def test_an_answer_not_remembered_cannot_go_to_the_extension_so_without_a_browser_the_job_stays(self):
+    def test_an_answer_kept_for_the_job_is_a_saved_answer_so_the_extension_takes_the_job_back(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [SPONSOR])
         with mock.patch.object(engine, "browser_missing", return_value=True):
             msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
-        self.assertEqual((queue.list(self.store), self.status_of(jid)), ([], "NEEDS_HUMAN"))
-        self.assertIn("only uses remembered answers", msg)
-        self.assertEqual(kind, "warn")
+        self.assertEqual((queue.list(self.store), self.status_of(jid)), ([jid], "QUEUED"))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(kind, "ok", msg)
 
-    def test_an_answer_not_remembered_goes_to_jobwatchs_own_browser_unattended_when_the_extension_would_take_the_job(self):
+    def test_an_answer_that_could_not_be_kept_cannot_go_to_the_extension_so_without_a_browser_the_job_stays(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [SPONSOR])
-        msg, _k = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        with mock.patch.object(engine, "browser_missing", return_value=True), \
+                mock.patch("jobwatch.apply.answers.keep_job_rules", side_effect=OSError("disk full")):
+            msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        self.assertEqual((queue.list(self.store), self.status_of(jid)), ([], "NEEDS_HUMAN"))
+        self.assertIn("only uses saved answers", msg)
+        self.assertIn("Could not save the answers for 1 job(s)", msg)
+        self.assertEqual(kind, "warn")
+
+    def test_an_answer_that_could_not_be_kept_goes_to_jobwatchs_own_browser_unattended_when_the_extension_would_take_it(self):
+        pair_store(self.store, seen_ago=5)
+        jid = self.park(1, "Acme Corp", [SPONSOR])
+        with mock.patch("jobwatch.apply.answers.keep_job_rules", side_effect=OSError("disk full")):
+            msg, _k = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
         self.assertEqual(queue.list(self.store), [])
         self.assertEqual([(j, kw["auto_submit"], kw["origin"], kw["priority"], bool(kw["extra_rules"])) for j, kw in self.sent],
                          [(jid, True, "auto", True, True)])
@@ -343,7 +359,8 @@ class SkippingAJob(QuestionQueueBase):
         night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
         msg, kind = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
         self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())], "no rule for the skipped group")
-        self.assertEqual(self.sent, [(a, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.sent, [(a, {"auto_submit": True, "origin": "auto", "priority": True})])
+        self.assertEqual(self.apply.answers["job_answers"], {str(a): [self.night_rule()]}, "kept for the job not skipped only")
         self.assertEqual(self.status_of(b), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [b])])
         self.assertIn("Not remembered for later jobs because you skipped a job for it: " + NIGHT[0], msg)
@@ -357,7 +374,8 @@ class SkippingAJob(QuestionQueueBase):
         night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
         msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(a)], "a_" + travel: ["No"], "rem_" + travel: ["1"]})
         self.assertEqual([r[0] for r in self.apply.rules_added], [re.escape(TRAVEL[0].lower())])
-        self.assertEqual(self.sent, [(b, {"auto_submit": True, "origin": "auto", "priority": True, "extra_rules": [self.night_rule()]})])
+        self.assertEqual(self.sent, [(b, {"auto_submit": True, "origin": "auto", "priority": True})])
+        self.assertEqual(self.apply.answers["job_answers"], {str(b): [self.night_rule()]})
         self.assertEqual(self.status_of(a), "NEEDS_HUMAN")
         self.assertEqual([(g.labels, g.job_ids) for g in self.groups()], [([NIGHT[0]], [a])])
         self.assertIn("because you skipped a job", msg)

@@ -297,7 +297,7 @@ class QuestionsAgree(WebBase):
             self.store.set_application(jid, "NEEDS_HUMAN", "missing: Notice period [question]")
         self.apply.missing = [Q("Notice period", "text"), Q("Expected start date", "text")]
         before = main_of(self.get("/before-tonight")[2])          # first: no form plan was read yet
-        listed = sorted(set(re.findall(r'href="/needs-you#asked-q-([\w-]+)"', before)))
+        listed = sorted(set(re.findall(r'href="/needs-you\?ask=[\w-]+#asked-q-([\w-]+)"', before)))
         needs = main_of(self.get("/needs-you")[2])
         shown = sorted(set(re.findall(r'id="asked-q-([\w-]+)"', needs)))
         self.assertEqual(len(shown), 2)

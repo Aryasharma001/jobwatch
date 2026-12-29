@@ -2497,7 +2497,8 @@ def _released(store, profile: Profile, mode: str) -> List[dict]:
 
 
 def question_groups(store, answers: Optional[dict] = None, cached: Optional[dict] = None) -> list:
-    """The open questions of the jobs a question holds in Needs you, grouped (ext.questions.groups). Never raises."""
+    """The open questions of the jobs a question holds in Needs you, grouped (ext.questions.groups; each job with the answers
+    saved for it alone). Never raises."""
     try:
         from .ext import questions as _asked
         if answers is None:
@@ -2533,12 +2534,22 @@ def _skip_if_blocked(store, row: dict, profile: Profile) -> bool:
     return True
 
 
+def _mark_answered_waiting(store, jid: int) -> None:
+    """NEEDS_HUMAN with ANSWERED_NOTE, unless that already is the job's latest row: a pass that again finds no room writes
+    nothing (no new tracker row or log line every minute)."""
+    row = store.get_job(int(jid)) or {}
+    if row.get("app_status") != "NEEDS_HUMAN" or row.get("app_note") != ANSWERED_NOTE:
+        store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
+
+
 def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> dict:
     """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
     takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
     re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
-    that needs them and goes to the extension stays. With no room (or the extension's daily cap used up) a job waits in Needs
-    you with ANSWERED_NOTE and the next queueing pass sends it. In Auto mode a job it applies to by itself never waits for
+    that needs them and goes to the extension stays (answers saved for the job alone, answers.JOB_ANSWERS, are saved answers:
+    every lane and the extension's plan get them through answers_for_job). With no room (or the extension's daily cap used up)
+    a job waits in Needs you with ANSWERED_NOTE and the next queueing pass sends it. In Auto mode a job it applies to by itself
+    never waits for
     room: it goes out at once, ahead of the waiting jobs and next to the running ones (applyqueue RESUME_EXTRA places, no pause
     between applications). In Auto mode, with a browser for jobwatch, a job on a board it applies on that auto mode would not
     pick by itself (outside the profile's scope, or waiting for its description check: auto_fit_block, or posted before the
@@ -2596,7 +2607,7 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                     if extra or li:         # the LinkedIn lane has no hours of its own; this run's answers are not remembered
                         out["kept"].append(jid)
                     else:
-                        store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
+                        _mark_answered_waiting(store, int(jid))
                         out["waiting"].append(jid)
                     continue
                 if li:
@@ -2621,7 +2632,7 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                         or int(jid) in APPLY.live_ids() or store.get_job(int(jid)).get("app_status") != "NEEDS_HUMAN":
                     out["kept"].append(jid)
                 else:
-                    store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
+                    _mark_answered_waiting(store, int(jid))
                     out["waiting"].append(jid)
             except Exception:
                 out["kept"].append(jid)
@@ -2633,7 +2644,7 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
 
 UNPARK_SEEN_KEY = "unpark_seen"
 UNPARK_HOLD_KEY = "unpark_hold"
-UNPARK_SEEN_MAX = 500
+UNPARK_SEEN_MAX = 3000      # well above ext.questions.MAX_JOBS: a pass over every waiting job never forgets part of itself
 
 
 def hold_unparking(store, job_ids, on: bool = True) -> None:
@@ -2651,9 +2662,10 @@ def hold_unparking(store, job_ids, on: bool = True) -> None:
 
 def unpark_answered(store) -> List[int]:
     """Auto mode: jobs parked in Needs you for questions the saved answers answer now (an answer remembered for another job, an
-    edited answers bank, an accepted resume suggestion) go out again by themselves, as requeue_answered sends them. Each job is
-    tried once per state of the answers bank, so a job that parks again for a question the bank cannot really answer is not sent
-    round and round. -> the job ids sent. Never raises."""
+    edited answers bank, an accepted resume suggestion, with the answers saved for that job alone) go out again by themselves, as
+    requeue_answered sends them. Each job is tried once per state of the answers bank and its own answers
+    (questions.job_fingerprint), so a job that parks again for a question the bank cannot really answer is not sent round and
+    round. -> the job ids sent. Never raises."""
     try:
         profile = load_profile() if profile_exists() else Profile()
         if auto_mode(profile) != "auto":
@@ -2670,7 +2682,9 @@ def unpark_answered(store) -> List[int]:
         ready = []
         for job in _asked.waiting_jobs(store, queue_sets(store)):
             jid = int(job["id"])
-            if jid in held or seen.get(str(jid)) == fp or not _asked.asked(store, job) or _asked.open_questions(store, job, answers, None, fp):
+            jfp = _asked.job_fingerprint(answers, job, fp)
+            if (jid in held or seen.get(str(jid)) == jfp or not _asked.asked(store, job)
+                    or _asked.open_questions(store, job, answers, None, fp)):
                 continue
             if too_old(job, profile, clock()):                      # the LinkedIn lane would skip it at submit time
                 continue
@@ -2681,7 +2695,7 @@ def unpark_answered(store) -> List[int]:
                                                or excluded_word(profile, job.get("title")) or job.get("source") not in applyable):
                 continue
             seen.pop(str(jid), None)
-            seen[str(jid)] = fp
+            seen[str(jid)] = jfp
             ready.append((jid, []))
         if not ready:
             return []

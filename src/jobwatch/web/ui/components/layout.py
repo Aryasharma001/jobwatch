@@ -5,9 +5,10 @@ page_head() renders the page's only <h1>; use it with document(..., heading=Fals
 from __future__ import annotations
 
 import re
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from ..html import Markup, classes, el, join
+from .buttons import link_button
 
 
 def page_head(title: str, eyebrow: str = "", lede: object = "", actions: Sequence[Markup] = ()) -> Markup:
@@ -44,6 +45,16 @@ def page_index(items: Sequence[tuple], label: str = "On this page") -> Markup:
     links = [el("li", el("a", text, href="#" + str(anchor), class_="index__link")) for anchor, text in items]
     return el("nav", el("p", label, class_="index__title"), el("ol", links, class_="index__list"), class_="index",
               data_spy=True, aria_label=label)
+
+
+def pager(page: int, pages: int, url: Callable[[int], str]) -> Markup:
+    """nav.pager: Previous page, "page N of M", Next page; nothing when there is one page. `url(n)` is the address of page n."""
+    if pages <= 1:
+        return Markup("")
+    prev = link_button(url(page - 1), "Previous page", "ghost", "sm") if page > 1 else None
+    nxt = link_button(url(page + 1), "Next page", size="sm", icon_name="chevron-right") if page < pages else None
+    return el("nav", prev, el("span", "page %d of %d" % (min(page, pages), pages), class_="pager__where"), nxt,
+              class_="pager", aria_label="Pages")
 
 
 def prose(*paragraphs: object) -> Markup:

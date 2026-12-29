@@ -74,8 +74,7 @@ class Store:
     def application_events(self, job_id) -> list[dict]                                 # oldest first: id, time, via, kind, text, data
     def list_applications(self, status=None) -> list[dict]; def applications_today(self) -> int
     def export_tracker_csv(self, path: Path | None = None) -> Path
-        # columns: time, company, title, location, url, fit, status, note, last_event (text of the job's newest log event),
-        # outcome, outcome_date (what the person recorded after applying; added last so older readers keep working)
+        # columns: time, company, title, location, url, fit, status, note, last_event (text of the job's newest log event)
     # settings + events
     def get_setting(self, key, default=None); def set_setting(self, key, value)    # JSON-serialisable values
     def log_event(self, level: str, message: str); def recent_events(self, n=100) -> list[dict]
@@ -86,7 +85,7 @@ description, tier, score, level, families(list), required_yoe, reasons(list), st
 SQLite with WAL, thread-safe (one connection per call or a lock): the web server and scheduler share it.
 
 ### Overnight: tracker CSV, retention, diagnostics, disk hygiene, alerts, report
-- Tracker CSV: status writes (set_application, reject/restore/outcome, reset_stale_queued) call `_export_quietly`: written at once
+- Tracker CSV: status writes (set_application, reject/restore, reset_stale_queued) call `_export_quietly`: written at once
   when nothing was written in the last `TRACKER_DELAY_S` (5 s), else once by a timer thread when that time is up.
   `flush_tracker() -> bool` writes a pending change now (call it at shutdown); `close()` flushes, then waits for a running export.
   Atomic as before; a locked file stays pending for the next change or flush; a deleted home folder is never created again.
@@ -249,7 +248,18 @@ def run_market_sweep(store, profile, *, on_event=...) -> CycleResult            
 # scheduler.py : background thread running watch cycles every profile.interval_minutes (+/-30s jitter) and market sweeps on their
 #                own interval; exposes status (state: idle|checking|waiting, next_run_at, last_result) for a live countdown in the UI.
 # cli.py : `python run.py` (repo-root launcher that puts src/ on sys.path; also `python -m jobwatch`) -> starts the stdlib server on 127.0.0.1:8765 and opens the browser; flags --port, --no-browser,
-#          --insecure, --once (one cycle, print summary), --test-alert, --setup-cli (minimal terminal onboarding).
+#          --insecure, --once (one cycle, print summary), --test-alert, --setup-cli (minimal terminal onboarding),
+#          --new-profile [--yes] (fresh.start_over, then the usual start).
+# fresh.py : start_over(home, *, yes=False, ask=None, say=print) -> None (started over; cli then starts as usual) | 0 (not
+#            "y"/"yes": nothing changed) | 1 (failed: everything moved back). cli.main calls it while it holds the instance lock
+#            (another jobwatch on the folder: "Close it first to start over with a new profile.", exit 1). Every entry of home
+#            except old-profiles/, jobwatch.lock, browser/, linkedin-browser/, site-browsers/ and screenshots/ is renamed
+#            (os.replace, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>[-N]/. A new jobwatch.db (Store()) then
+#            gets, by ATTACH of the moved file (only read), every job with an application row SUBMITTED, UNCONFIRMED or FILLED
+#            or state applied_manually, with its applications, apply_attempts and application_events rows, ids unchanged,
+#            columns both sides have; each table's AUTOINCREMENT counter starts past the old database's highest id. No settings,
+#            companies or events. An OSError while moving or an sqlite3 error while copying removes the new database files and
+#            moves everything back.
 ```
 Web UI (stdlib `http.server.ThreadingHTTPServer` + HTML built in Python with `html.escape` everywhere + small vanilla JS in
 web/static; no build step, no CDN, works offline): pages
@@ -725,7 +735,8 @@ APPLY.request_refill(store)
   not dismissed / applied by hand (jobs waiting on a resume suggestion or handed to the extension stay in), best fit first. Queued =
   latest row QUEUED and live in this process. Stalled = latest row QUEUED but not live (listed as "Stalled", never counted as Queued).
   The nav badge, `/api/status` `counts` (`needs_you`, `queued`, `running`), the Applications chips AND list (same snapshot: a chip's
-  number is the list's length), the Needs you page, the dashboard strip, Queues and funnel, `engine.queue_status`, `apply_stats` and
+  number is the length of its whole list, over every page), the Needs you page, the dashboard strip, Queues and funnel,
+  `engine.queue_status`, `apply_stats` and
   `journey` all read it. A NEEDS_HUMAN row of a dismissed or hand-applied job is shown nowhere in the tracker.
 * **Order.** Best fit score first, then the newest posting (first_seen when unknown), then id, in SQL (`apply_candidates`,
   `score DESC, sort_date DESC, id DESC`) and in `engine.apply_order_key`. The per-company cooldown goes to the best-scoring role of a
@@ -1192,7 +1203,8 @@ you" rows of the latest `answer_summary` event since the last `opened` (`ext.rea
 `kind` and at most 60 `options` of 120 characters to its row), then any other label in the note's "Needs your answer: a; b."
 (kind unknown, so its rule has no kind), minus what the answers bank answers now; the same answer-and-remember form. Saving
 re-queues the job to the extension when it is paired (`ext.queue.add`; button "Save answers and send to the extension"); answers
-not marked remember are named in the flash, as the extension only uses saved answers. Without a pairing, or for a job the
+not marked remember are kept for the job (`job_answers`, below), so its plan gets them too; only an answer that could not be
+saved is named in the flash (the extension only uses saved answers). Without a pairing, or for a job the
 server ran, the server lane runs as before. A rule that could not be saved is named in the flash.
 
 Remembered places: `answers.json` `place_choices` = `[{host, query, option, learned?}]` (at most 200; `remember_place(host, query,
@@ -1205,23 +1217,35 @@ with "Questions blocking N jobs" (`views/needs.asked_section`, id `needs-asked`)
 stored, never a fetched page: the "needs you" rows of its latest `answer_summary` since the last `opened` / `started` (the server
 runner's planned stop keeps `kind` and at most 60 `options` too, `applyqueue._planned_rows`), the fresh plan-cache questions of the
 jobs on the page, then the labels of its note ("missing: a; b [...]" or the extension's "Needs your answer: a; b."; a cut label that
-starts a known one is dropped), minus what the resolver answers now (results remembered per answers fingerprint). Grouping key: the
+starts a known one is dropped), minus what the resolver answers now with the answers saved for that job alone first (results
+remembered per answers fingerprint, which leaves `job_answers` out, plus a hash of the job's own rules,
+`questions.job_fingerprint`,
+so saving one job's answers resolves only that job's questions again). Grouping key: the
 resolver's `_reuse_class` "plain" / "essay" -> (class, control family, `concept_tokens`, `option_key`); everything else -> ("exact",
 family, `plain_label`, `option_key`) and the group is `sensitive`; `learn_block` "consent or declaration" (judged as a text
 question) marks it `consent`. A file, a question naming the employer and an essay about "this role" / "our company" stay on their
 job's own form, and so does a generic follow-up whose meaning comes from the question before it (`resolver.follow_up`: "If yes,
 please explain", "If other, please specify", "Please provide details", "Other (please specify)", "Additional information",
 "Anything else?", "Comments"): it is never grouped, learned or remembered (the per-job form shows no remember box for it and
-ignores one), and its answer goes with that job's next run only. Sorted by jobs unblocked, then wording. Each entry: the question as the form had it, "Blocks N jobs: <companies>",
-"remember this answer for later jobs" (checked unless sensitive; absent for a consent), and "skip this job" per job. Fields `g`
-(group key: 12 hex of a sha1), `a_<key>`, `rem_<key>`, `skip_<key>` (job ids). The POST recomputes the groups (unknown keys
+ignores one), and its answer is kept for that job only. Sorted by jobs unblocked, then wording, 20 to a page (`qpage`,
+`routes/needs.ASKED_PER_PAGE`, the page's own pager under the form; the heading "Questions blocking N jobs" and "M questions"
+count
+every page). Each entry: the question as the form had it, "Blocks N jobs: <companies>",
+"remember this answer for later jobs" (checked unless sensitive; absent for a consent), "skip this job" per job, and a Save
+answers
+button; every button submits the whole form, so any subset typed is saved. Fields `g`
+(group key: 12 hex of a sha1), `a_<key>`, `rem_<key>`, `skip_<key>` (job ids), `next` (this page: the POST redirects there at
+`#needs-asked`, and the page shows its flash at the top of that section, `routes/needs.ASKED_FLASH`). The POST recomputes the
+groups (unknown keys
 ignored); an answer that is not one of the choices is refused and named. Remembered: `add_rule(label_regex(first wording), answer,
 kind, exact=True)`, then one more rule for each other wording the resolver does not answer with it, but only when no job is
 skipped for that question: with a skip the answer is not remembered (the flash says "Not remembered for later jobs because you
-skipped a job for it") and goes to the other jobs as extra rules, and the flash names each skipped job and says the
+skipped a job for it") and is kept for the other jobs, and the flash names each skipped job and says the
 not-remembered answers of that form were not applied to it either; a failed save is named in the flash ("Could
-not save: ...") and the answer is kept for those jobs' next run instead. Not remembered (or a consent): `{match, answer, kind, exact: true}`
-extra rules for the jobs not skipped. Then `app.plan_cache` is cleared and every job of the answered groups, except a job
+not remember for later jobs, so kept for the jobs listed only: ...") and the answer is kept for those jobs instead. Not remembered
+(or a consent): `{match, answer, kind, exact: true}` kept for each job not skipped for any question of this POST (`job_answers`,
+below); only when that save fails do they go as extra rules with the next run. Then `app.plan_cache` is cleared and every job of
+the answered groups, except a job
 skipped for any question of this POST (it stays in Needs you, named in the flash), whose stored questions
 are all answered now goes to `engine.requeue_answered(store, [(job id, extra rules)])` under the queueing lock: kept when it is no
 longer NEEDS_HUMAN, not interested or applied by hand, applying is off, an assist verdict in Auto mode, or it needs extra rules and
@@ -1238,6 +1262,19 @@ this run only goes there with origin "auto" when the queueing lock is busy or th
 `POST /needs-you/<id>` in Auto mode never opens the visible window for a job requeue_answered queued or set waiting; only a "kept"
 job (a person is needed, a duplicate, ...) goes to the assist lane. Jobs still missing something stay in Needs you with what is left. jobwatch never ticks a
 consent on its own: a consent answer comes only from this explicit answer, for the jobs listed.
+
+Answers for one job: `answers.json` `job_answers` = `{"<job id>": [rule, ...]}` (`answers.JOB_ANSWERS`; `keep_job_rules(by_job,
+keep, load, save)` under `answers.LOCK`: a rule replaces the job's earlier one for the same `match`; `keep` =
+`ext.questions.kept_job_ids(queue_sets)`, the jobs waiting in Needs you, queued, stalled, filled or failed, and every other job's
+answers are dropped; at most `MAX_JOB_RULES` 40 rules per job and `MAX_JOB_ANSWER_JOBS` 1000 jobs, the job saved longest ago
+dropped
+first; an older file without the key loads as none). `answers.job_rules(answers, job)` (none for a dismissed or hand-applied job);
+`answers_for_job` puts them before the remembered rules and leaves the key out, so every lane, the extension's plan and
+`App._plan_for` use them; `ext.questions.open_questions` and `engine.unpark_answered` (once per `job_fingerprint`) count them for
+that job only. Profile never lists them. The per-job form also has "Save answers" (`save_only=1`, `views/needs.SAVE_ONLY`): it
+saves and opens nothing; in Auto mode, when that answered the job's last question (its stored questions and its fresh plan), the
+job goes to `requeue_answered` like a grouped one; then `unpark_answered`. "Save answers and apply now" works as before and also
+keeps its answers not marked remember for the job.
 
 Profile, Remembered answers: each rule as its question in words (`rule_label`, the pattern for a hand-written one), its
 answer, where it was learned, and Forget: `POST /answers/rules/<i>/delete` with `match` (the pattern shown; nothing is removed
@@ -1358,7 +1395,7 @@ Store.add_application_event(job_id, via, kind, text="", data=None)   # ValueErro
 Store.application_events(job_id) -> [{id, time, via, kind, text, data}]       # oldest first
 via  in server | extension | you
 kind in queued started opened filled answer_summary needs_you blocked submitted confirmation unconfirmed failed skipped
-        not_interested restored released outcome                                (record.KINDS)
+        not_interested restored released outcome    (record.KINDS; outcome is only in logs written before 2026-12-29)
 ```
 Written automatically: `set_application` adds one event per row it writes (queued, needs_you, filled, submitted, unconfirmed, failed,
 skipped, not_interested; an ERROR note starting "not started" is `released`), unless its dismissed-job guard ignores the row (then
@@ -1429,90 +1466,37 @@ sent yourself, or one jobwatch queued, is submitted as before when every check p
 own FILLED, SUBMITTED or UNCONFIRMED row of today) reach `engine.daily_cap`: reason "today's application limit is reached: check the
 form and click Submit yourself". Review mode never submits, as before.
 
-## Outcomes, follow-ups and the daily summary (outcomes.py, daily.py; schema v8)
-What happened after applying is only ever what the person records: jobwatch never reads a mailbox and never contacts anyone.
-None of this changes what is applied to or when.
+## Daily summary and the Applications pages (daily.py, views/applications.py; schema v8)
+jobwatch cannot know whether an employer replied, so it shows nothing about it: the recorded outcomes (Interview, Offer, Rejected,
+Withdrawn), the count of applications with nothing recorded, its notification and the insights card built on them were removed on
+2026-12-29 at the owner's request (docs/MVP.md). The jobs columns outcome, outcome_at and outcome_note stay in the schema (added
+on open, `_ADDED_COLUMNS`) so older databases keep opening; nothing writes, counts or exports them, and the tracker CSV has no
+outcome columns.
 ```python
-# db.py: jobs columns outcome, outcome_at (local ISO), outcome_note (<= 200 characters), added on open (_ADDED_COLUMNS)
-Store.set_outcome(job_id, outcome, note="") -> bool
-    # outcome in outcomes.OUTCOMES (interview, offer, rejected, withdrawn), "" clears. Only for a job applied to: latest row
-    # SUBMITTED or UNCONFIRMED, or state applied_manually; False (nothing written) otherwise, ValueError for an unknown job or
-    # outcome. Logs an application event (via you, kind outcome, "what happened: <Label>" / "what happened: cleared").
-Store.count_no_reply(before, after="") -> int   # latest row SUBMITTED/UNCONFIRMED at or before `before` (and after `after`),
-                                               # no outcome, not dismissed
 Store.latest_since(since) -> [{job_id, status, note, state}]     # jobs whose latest row was written at or after `since`
-Store.applied_for_insights(limit=20000) -> [{job_id, status, time, state, tier, score, source, outcome, variant}]
-    # read only; the jobs whose latest row is SUBMITTED or UNCONFIRMED, newest first, driven from `applications` (the jobs table is
-    # reached by primary key, never scanned: the same cost at 150000 jobs). `variant` is the resume variant named by the newest
-    # answer_summary log entry whose row has source "resume" and basis "resume file (<label>)" ("default resume" when none fit),
-    # "" when none was recorded (no variants saved, an extension run before variants, a log trimmed past that entry).
-# latest_applications rows also carry outcome, outcome_at, no_description (1: no description stored) and hard_mismatch (1: tier other
-# with a hard first reason)
-# outcomes.py (pure): followup_days(store) (setting followup_days, default 10, 0 = off, at most 90), cutoff(days, now),
-#   parse_followup_days(raw) (ValueError for anything but a whole number 0..90, also inf / nan), is_no_reply(row, cut),
-#   matches(row, key, cut), counts(rows, cut), summary_line(counts, followup_on), nudge_message(n, days)
-# outcomes.insights(rows, now, followup_days) -> {wait_days, applied, recorded, dimensions: [{key, title, groups}]}   (pure; "What
-#   gets replies"; no mailbox, no guessing, nothing ranked or advised). Rows are tracker rows (Store.applied_for_insights or
-#   latest_applications) with status, time, outcome, state, tier, score, source and optionally variant.
-#   Rows: only APPLIED_STATUSES; a job marked not interested (state dismissed) with no outcome is left out, as it is no "No reply yet".
-#   Waiting time: followup_days, or FOLLOWUP_DEFAULT (10) when the follow-up is off (0) or unreadable; `cutoff` as for No reply yet.
-#   Cohort rule: an application sent after the cutoff (less than the waiting time ago) is too_new WHATEVER is recorded on it, so
-#   a reply recorded early cannot lift the rate over the applications that have had their time; too_new_replied counts those of
-#   them with interview/offer/rejected. Of the rest (sent at or before the cutoff): outcome interview/offer/rejected = replied
-#   (interview/offer also positive); withdrawn = the person's own act, not a reply and not counted; no outcome = no_reply_yet.
-#   An unknown outcome text is no outcome.
-#   Group {key, label, applied, too_new, too_new_replied, replied, positive, withdrawn, no_reply_yet, counted = replied +
-#   no_reply_yet (= applied - too_new - withdrawn), reply_rate = replied / counted, positive_rate = positive / counted}: whole
-#   percents rounded half up, None when counted < MIN_GROUP (10) ("too few to say"; also when counted is 0). `recorded` counts
-#   every application with an outcome of any age, withdrawn too; `applied` is every application the rows hold (dismissed with
-#   nothing recorded left out). Groups with no application are omitted; their order is fixed
-#   (never by rate): tier strong, stretch, other, then "Not scored" (key "unscored") for any other tier, "excluded" included
-#   (such a job still counts in the source and volume dimensions); fit score band 90+, 80-89, 70-79, Below 70, then
-#   "Not scored" (key "unscored") for a missing or non-numeric score; source by number of applications then name, blank last
-#   ("Unknown source"); resume variant likewise ("Not recorded" last), a dimension that exists only when some row has one;
-#   volume: "All applications" first, then the ISO weeks (Monday to Sunday, from the sent time) that held 1-9, 10-24 or 25 or more
-#   applications, each application counted under the bucket of its own week (`weeks`: how many weeks). The week `now` falls in is
-#   not over, so it and later weeks are left out of the buckets (not of "All"); an unreadable time is in no bucket.
-#   Tier and score are the job's now (a profile change re-scores every stored job), not at sending time: the two tables are titled
-#   "Fit (as scored now)" and "Fit score (as scored now)" with one caveat line under them. The Resume table has a caveat line too:
-#   the application log keeps only the newest entries, so "Not recorded" leans toward older applications.
-#   MIN_APPLIED (20): below it the page shows a sentence instead of tables. A job applied to by hand through Mark applied has no
-#   application row, so no sent time: it is not in the tracker rows and is not counted.
+# latest_applications rows also carry outcome, outcome_at (unused), no_description (1: no description stored) and hard_mismatch
+# (1: tier other with a hard first reason)
 # daily.py
 def last_24h(store, now=None) -> dict
     # jobs whose latest row was written in the 24 h before now, by where they stand: submitted, needs_you (NEEDS_HUMAN or
     # FILLED, not dismissed or applied by hand), skipped, errors (ERROR, NO_BROWSER, UNCONFIRMED), queued; skip_reasons
     # [(plain words, n)] (top 3, daily.plain_reason); total
 def summary_tick(store, now=None) -> bool   # setting daily_summary (default on); one soft alert, no speech
-def nudge_tick(store, now=None) -> bool
-    # while followup_days > 0: one soft alert naming only the applications that NEWLY passed the threshold, i.e. whose latest
-    # row lies after the cutoff used last time (setting followup_cutoff, never moved back, so raising the days repeats nothing)
-    # and at most 7 days of crossings (FIRST_RUN_DAYS: the first run, or a long pause, never names the whole history). The
-    # cutoff advances on a quiet day too; nothing newly passed means no alert. "No reply yet" chips, panel and summary line
-    # still count every such application.
-def tick(store) -> list                     # both, each in its own try; never raises
+def tick(store) -> list                     # [("summary", sent)]; never raises (an error is logged as "daily summary: <type>")
 ```
-Each is decided once per local day at the first check on or after 08:00 (`engine.clock()`), and the day is kept in settings
-(`daily_summary_day`, `followup_notified_day`, with `followup_cutoff`) so a restart does not repeat it; a quiet day is decided too. `Scheduler._heal` calls
-`daily.tick` after `reroute_ext_jobs` and `apply_tick`. Alerts go through `notify.notify(loud=False, speak="")`, so
-`JOBWATCH_NO_OS_NOTIFY` and the os_alerts setting apply.
-Web: `POST /job/<id>/outcome` (outcome = interview | offer | rejected | withdrawn | clear, next; refused with a flash for a job
-not applied to); job detail section "After applying" (`#jd-outcome`): one submit button per choice and no text field, so Enter
-can never pick an outcome (the outcome_note column stays, set only through Store.set_outcome); Applications Outcome column, outcome
-chips (`?outcome=<key>` or `noreply`, the last only while the follow-up is on) beside the status chips and the summary line
-(`.apps__outcomes`); dashboard "Last 24 hours" (`#dash-day`) and "No reply yet" (`#dash-followup`, link
-`/applications?outcome=noreply`); Settings "Follow-ups and daily summary" (`#followup`, `POST /settings/followup`: a bad followup_days saves nothing, blank keeps it).
-Applications card "What gets replies" (`#apps-insights`, below the list, on every status and outcome filter of the page; absent
-when nothing was applied to): "N of M applications have an outcome recorded." and the caveat "Only outcomes you record are
-counted. Replies you did not record show as no reply." first. With fewer than MIN_APPLIED applications, or none with an outcome,
-an empty state says how to record one instead of tables. Otherwise one table per dimension (Fit (as scored now), Fit score (as
-scored now), Source, Resume only when a variant is recorded, Applications sent per week; columns Group, Applied, Replied, Interview
-or offer, Reply rate shown as "44% (12 of 27)", replies out of the applications counted, or "too few to say") and notes: what a
-reply is and the waiting days used ("out of the applications sent at least N days ago that you did not withdraw"), how many
-applications sent less than N days ago are left out of the rates and how many of them already have a reply recorded, and that the
-numbers describe the person's own applications, not why groups differ. No links, no advice, no ranking words. Read on every page
-load: one `applied_for_insights` query (about 0.1 s for 1500 applied jobs with 17 kB log entries among 150000 jobs). Any exception
-in the query or the calculation leaves the card out (the rest of the page is unaffected).
+The summary is decided once per local day at the first check on or after 08:00 (`engine.clock()`), and the day is kept in settings
+(`daily_summary_day`) so a restart does not repeat it; a quiet day is decided too. Settings an older database may still hold
+(`followup_days`, `followup_notified_day`, `followup_cutoff`) are ignored. `Scheduler._heal` calls `daily.tick` after
+`reroute_ext_jobs` and `apply_tick`. Alerts go through `notify.notify(loud=False, speak="")`, so `JOBWATCH_NO_OS_NOTIFY` and the
+os_alerts setting apply.
+Web: dashboard "Last 24 hours" (`#dash-day`); Settings "Daily summary" (`#followup`, `POST /settings/followup` with daily_summary
+1 or 0; a followup_days field from an old form is ignored). `POST /job/<id>/outcome` is gone (404) and `?outcome=` on
+/applications is ignored (the list is shown).
+Applications (`GET /applications`): `view.PER_PAGE` (100) rows a page, newest activity first, `?page=N` together with `?status=`
+(`view.list_url`; page 1 and no filter are left out of the address); the pager is the Jobs page's (`ui.components.pager`). The
+status chips count every row of the snapshot, not just the page. A page number past the end shows the last page; anything that is
+not a whole number of at least 1 is page 1. The row actions return to the same filter and page (next = `view.list_url(status,
+page)`). `GET /applications.csv` is still every application row.
 
 ## Overnight wiring, practice mode, forecast (engineWire)
 * **Wiring.** `cli._run`: `runner.maybe_housekeeping(store)` right after `recover_interrupted`; at shutdown, after `APPLY.stop()`,

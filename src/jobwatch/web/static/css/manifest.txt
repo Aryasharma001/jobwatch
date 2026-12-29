@@ -13,6 +13,7 @@ components/ledger.css
 components/figures.css
 components/tally.css
 components/feedback.css
+components/progress.css
 components/disclosure.css
 components/dialog.css
 components/field.css

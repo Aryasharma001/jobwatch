@@ -56,7 +56,8 @@ misbehave, and read an honest report in the morning.
   confirmation-only SUBMITTED (`applyqueue.py`, `apply/runner.py`).
 * Answers: layered resolver, reuse classes, work-authorisation table, pay and place logic, grouped Needs you questions
   (`apply/resolver.py`, `apply/workauth.py`, `web/routes/needs.py`).
-* Track: application record, outcomes, "What gets replies" panel, daily summary (`record.py`, `outcomes.py`, `daily.py`).
+* Track: application record and daily summary (`record.py`, `daily.py`); the recorded outcomes were removed on 2026-12-29
+  (iteration log).
 * Extension (Edge/Chrome MV3) and an opt-in LinkedIn lane.
 
 ## 5. Iteration log
@@ -358,6 +359,47 @@ code wordings more; a test for the wrapper's new behaviour. Each has a test that
 only, give the expected result in every case except the two documented limits that rounds 7 and 8 share (a description a
 press brings in; a pasted-link job whose own title names the check words). Status at the end of the round (2026-12-29):
 the full suites pass on both interpreters (4,508 tests each) and the Node tests 358 of 358.
+
+### 2026-12-29: what happened after applying is no longer shown (the owner's request)
+
+* The owner asked to remove the mark for applications with nothing recorded after some days, and the Interview and Rejected
+  fields and filters: jobwatch cannot know whether a company answered, so showing it misled. The whole feature went, Offer and
+  Withdrawn included (one record): the job page's After applying buttons and `POST /job/<id>/outcome` (now 404), the
+  Applications Outcome column, outcome chips, summary line and insights card, the dashboard block and its daily notification,
+  the Settings days field, `outcomes.py` and the two outcome columns of the tracker CSV. The database keeps its outcome columns
+  so older databases keep opening, but nothing reads or writes them. The daily summary stays (Settings, "Daily summary").
+* Applications shows 100 rows a page with the Jobs page's pager (it put every application on one page: about 5.9 MB of HTML at
+  3,000 applications). The status chips and the CSV download still cover every application.
+
+### Iteration 11 (2026-12-29): speed, Needs you answers kept per job, starting over
+
+The owner reported slow tab switches and filters and a Needs you link that looked broken, asked to save answers one question at
+a time without waiting for all of them, and asked for a command to start over with a new profile.
+
+* Speed (mock data: 12,244 jobs, 2,921 applications, this Mac): a page render reads the applications once (a read memo per
+  request and per live-status poll, refreshed by any write), the signed-in-sites card works out each job's site once, and
+  question grouping remembers its wording analysis. Needs you 301 to 94 ms, the dashboard 634 to 291 ms, Settings 317 to 215
+  ms, Jobs filters 61-80 to 48-59 ms, Applications 519 to 68 ms (paged); grouping 1,000 question-held jobs 848 to 89 ms.
+  Hashed static files are cached for good (about 14 revalidations per page change down to 2). A thin bar shows at once when a
+  page link or filter is used.
+* The real cause of "Needs you does not open": every jobwatch tab kept one of Chrome's 6 connections to the site busy for its
+  live updates, so with 6 tabs open no page could load. All tabs now share one live stream (Web Locks and BroadcastChannel,
+  each alert still shown once per tab; a visible tab takes it over from a hidden tab that fell back to polling). In the
+  isolated browser on the local preview: the 7th tab never loaded before (timed out after 12 s) and loads in about 50 ms now.
+* Needs you answers are kept per job: an answer not remembered for later jobs (work authorisation, sponsorship, pay and the
+  other sensitive ones by default) is stored for that job only (answers bank `job_answers`), used by every lane and the
+  extension, and never answers another job. Saving any subset sends every job it completes at once; the others keep what was
+  answered. Every grouped question has its own Save button, the list comes 20 questions a page and covers up to 1,000 waiting
+  jobs (200 before), links from other pages open the page holding the question, and the job card has a Save answers button.
+* `python run.py --new-profile` moves the profile, answers, job list, settings and logs into `old-profiles/<time>/` in the data
+  folder (nothing deleted) and starts with the first-run questions, keeping the sign-ins, the screenshots, the companies marked
+  not interested and every job that was or may have been sent (practice fills excepted) with its history and ids.
+* An independent review of the round found no P0 and one P1, fixed: the unpark memory (500 jobs) was smaller than the new
+  question cap and could re-check part of a pass every minute, writing a "waits for room" row each time; it holds 3,000 now and
+  a job already waiting for room is not written again. Its P2s are fixed too (a cache race and size, practice fills and the
+  not-interested companies on starting over, the hidden polling tab).
+* Status at the end of the round (2026-12-29): the full suites pass on both interpreters (4,494 tests each) and the Node tests
+  376 of 376. Windows timings and real signed-in pages were not measured here.
 
 ## 6. Open items by criterion
 

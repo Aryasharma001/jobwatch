@@ -4,20 +4,22 @@ waiting on a resume suggestion links to Settings, Resume suggestions. Below them
 cannot fill, each with a link to the posting (they are not counted in the queues).
 
 Pure functions: a NeedsVM in, Markup out. Hooks used: form[data-enhance] (answers update in place), [data-needs-count] comes
-from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>); the Next
-button is POST /needs-you/next. "Questions blocking N jobs" posts g, a_<key>, rem_<key>, skip_<key> to POST /needs-you/questions.
+from the shell. Field names are the legacy ones: n, label_i, kind_i, q_i, remember_i, skip_i (POST /needs-you/<id>; its Save
+answers button adds save_only=1); the Next button is POST /needs-you/next. "Questions blocking N jobs" shows its questions a
+page at a time (qpage) and posts g, a_<key>, rem_<key>, skip_<key>, next to POST /needs-you/questions from a Save answers button
+under every question or the one at the end.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..ui import shell
 from urllib.parse import urlencode
 
-from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, hidden,
-                             ledger, link_button, notice, page_head, post_form, reject_menu, section, tally, tier_stamp)
+from ..ui.components import (ChipLink, Column, Tally, button, check, chip_bar, csrf, empty, external_link, field, fig, flash,
+                             hidden, ledger, link_button, notice, page_head, post_form, reject_menu, section, tally, tier_stamp)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ... import sites as site_table
@@ -57,6 +59,8 @@ UNKNOWN_QUESTION = "unknown question"
 _MISSING = re.compile(r"^\s*missing:\s*(.*?)\s*(?:\[([^\]]*)\])?\s*$", re.I | re.S)
 RESUME_REASON = "confirm resume suggestion"
 _RESUME_KEY = re.compile(re.escape(RESUME_REASON) + r":\s*[\w:.+#-]+", re.I)
+SAVE_ONLY = "save_only"     # the per-job form's Save answers button: save, open nothing
+ASKED_ID = "needs-asked"
 
 
 @dataclass(frozen=True)
@@ -187,9 +191,14 @@ class NeedsVM:
     next_url: str = "/needs-you"
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
     sites_summary: str = ""     # sites_summary(): how many sites apply by themselves, in your session, hand off, ...
-    asked: Tuple[AskedGroup, ...] = ()      # the questions blocking jobs in Needs you, the one blocking most jobs first
+    asked: Tuple[AskedGroup, ...] = ()      # this questions page of the ones blocking jobs in Needs you, blocking most jobs first
     status_code: str = ""       # its engine.queue_blockers code
     sessions: Tuple[_sessions.Pending, ...] = ()   # sessions.pending: sites where jobs wait for you to sign in
+    asked_page: int = 1
+    asked_pages: int = 1
+    asked_total: int = 0        # questions blocking jobs, over every questions page
+    asked_jobs: int = 0         # jobs those questions block
+    asked_flash: str = ""       # the flash of a save on the questions form: shown at the top of that section instead
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -304,9 +313,11 @@ def _form(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
     if it.error:
         return notice(tpl("Could not read the form right now: {err}. Open the posting and apply by hand, or try again.",
                           err=it.error), "warn")
+    save = None
     if it.questions:
         body: List[Markup] = [_question(it, q) for q in it.questions]
         label = "Save answers and send to the extension" if it.resend else "Save answers and apply now"
+        save = button("Save answers", type_="submit", name=SAVE_ONLY, value="1")
     elif cat in ("captcha", "code") and not it.can_apply:
         return el("div", el("p", tpl(NO_REOPEN, job=el("a", "the job's page", href="/job/%d" % it.job_id)), class_="need__text"),
                   class_="need__form")
@@ -319,10 +330,10 @@ def _form(ctx: Ctx, it: NeedItem, cat: str, next_url: str = "/needs-you") -> Mar
         label = "Send to the extension again" if it.resend else "Apply now"
     if it.clicked:
         body.insert(0, _again.warning())
-        label = "Save answers" if it.questions else "Apply again"
+        label, save = ("Save answers" if it.questions else "Apply again"), None
     return el("form", csrf(ctx), hidden("n", len(it.questions)), body,
               el("div", _again.tick(it.job_id, "need") if it.clicked else None, button(label, kind="primary", type_="submit"),
-                 class_="need__submit"),
+                 save, class_="need__submit"),
               method="post", action="/needs-you/%d" % it.job_id, class_="need__form", data_enhance=True)
 
 
@@ -377,9 +388,11 @@ def queues(ctx: Ctx, q: Queues) -> Markup:
     return el("div", line, el("div", nxt, hint, class_="needs__next") if nxt else None, class_="needs__queues")
 
 
-ASKED_LEDE = ("Answer each question once: every job waiting on it goes back to applying, and the jobs that still miss something "
-              "stay below with what is left. Questions about work authorisation, sponsorship, pay, demographics, the law or "
-              "consent are remembered only when you tick remember, and only for the same wording.")
+ASKED_LEDE = ("Answer any of these and press Save answers under any question: everything you typed on this page is saved, every "
+              "job whose questions are all answered then goes back to applying, and the jobs that still miss something keep "
+              "what you answered for them. Questions about work authorisation, sponsorship, pay, demographics, the law or "
+              "consent are remembered for later jobs only when you tick remember, and only for the same wording; otherwise "
+              "the answer is kept for the jobs listed only.")
 
 
 def _asked_jobs(g: AskedGroup) -> Markup:
@@ -391,25 +404,39 @@ def _asked_jobs(g: AskedGroup) -> Markup:
 
 def _asked_item(g: AskedGroup) -> Markup:
     hint = ("Consent or declaration: used for the jobs listed here only, never remembered." if g.consent else
-            "Remembered only if you tick remember, and only for this exact wording." if g.sensitive else "")
+            "Remembered only if you tick remember, and only for this exact wording; otherwise kept for the jobs listed only."
+            if g.sensitive else "")
     remember = (None if g.consent else
                 check("rem_" + g.key, "remember this answer for later jobs", checked=not g.sensitive, id="asked-rem-" + g.key))
     skips = [check("skip_" + g.key, "skip this job: %s" % " · ".join(x for x in (j.title, j.company) if x), value=str(j.job_id),
                    id="asked-skip-%s-%d" % (g.key, j.job_id)) for j in g.jobs]
     return el("div", hidden("g", g.key), _answer_field("a_" + g.key, "asked-" + g.key, g.label, g.kind, g.options, hint),
-              _asked_jobs(g), el("div", remember, skips, class_="need__opts"), class_="need__q", id="asked-q-" + g.key)
+              _asked_jobs(g), el("div", remember, skips, class_="need__opts"),
+              el("div", button("Save answers", type_="submit", size="sm"), class_="need__submit"),
+              class_="need__q", id="asked-q-" + g.key)
 
 
-def asked_section(ctx: Ctx, groups: Sequence[AskedGroup]) -> Optional[Markup]:
-    """The questions blocking jobs in Needs you, one answer each (POST /needs-you/questions: g, a_<key>, rem_<key>, skip_<key>)."""
-    if not groups:
+def _plural(n: int, word: str) -> str:
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def asked_section(ctx: Ctx, vm: NeedsVM) -> Optional[Markup]:
+    """The questions blocking jobs in Needs you, one answer each, a page of them at a time (POST /needs-you/questions: g,
+    a_<key>, rem_<key>, skip_<key>, next = this page). The heading and count are over every page. `vm.asked_flash`: the
+    flash of the save that led here, shown at the top of the section."""
+    if not vm.asked:
         return None
-    jobs = len({j.job_id for g in groups for j in g.jobs})
-    form = el("form", csrf(ctx), [_asked_item(g) for g in groups],
+    jobs = vm.asked_jobs or len({j.job_id for g in vm.asked for j in g.jobs})
+    total = vm.asked_total or len(vm.asked)
+    form = el("form", csrf(ctx), hidden("next", needs_url(vm.category, vm.page, vm.asked_page)),
+              [_asked_item(g) for g in vm.asked],
               el("div", button("Save answers and apply again", kind="primary", type_="submit"), class_="need__submit"),
               method="post", action="/needs-you/questions", class_="need__form")
-    return section("Questions blocking %d job%s" % (jobs, "" if jobs == 1 else "s"), form, id="needs-asked", lede=ASKED_LEDE,
-                   actions=[el("span", "%d question%s" % (len(groups), "" if len(groups) == 1 else "s"), class_="needs__count")])
+    pager = _pages(vm.asked_page, vm.asked_pages, lambda p: needs_url(vm.category, vm.page, p) + "#" + ASKED_ID,
+                   "Question pages")
+    saved = flash(vm.asked_flash, ctx.flash_kind) if vm.asked_flash else None
+    return section("Questions blocking %s" % _plural(jobs, "job"), saved, form, pager, id=ASKED_ID, lede=ASKED_LEDE,
+                   actions=[el("span", _plural(total, "question"), class_="needs__count")])
 
 
 def _learned_row(ctx: Ctx, c: Learned) -> Markup:
@@ -470,8 +497,10 @@ def why_section(why: Why) -> Markup:
     return section("Why forms need you", el("div", parts, class_="needs__why"), id="needs-why", lede=lede)
 
 
-def needs_url(category: str = "", page: int = 1) -> str:
-    q = {k: v for k, v in (("category", category), ("page", page if page > 1 else "")) if v}
+def needs_url(category: str = "", page: int = 1, qpage: int = 1) -> str:
+    """qpage: the page of "Questions blocking N jobs"."""
+    q = {k: v for k, v in (("category", category), ("page", page if page > 1 else ""),
+                           ("qpage", qpage if qpage > 1 else "")) if v}
     return "/needs-you?" + urlencode(q) if q else "/needs-you"
 
 
@@ -485,14 +514,18 @@ def _filters(vm: NeedsVM) -> Optional[Markup]:
     return chip_bar(items, "Show one category")
 
 
-def _pager(vm: NeedsVM) -> Optional[Markup]:
-    if vm.pages <= 1:
+def _pages(page: int, pages: int, url: Any, label: str = "Pages") -> Optional[Markup]:
+    """Previous / "page N of M" / Next; url(n) is page n's address."""
+    if pages <= 1:
         return None
-    prev = link_button(needs_url(vm.category, vm.page - 1), "Previous page", "ghost", "sm") if vm.page > 1 else None
-    nxt = (link_button(needs_url(vm.category, vm.page + 1), "Next page", size="sm", icon_name="chevron-right")
-           if vm.page < vm.pages else None)
-    return el("nav", prev, el("span", "page %d of %d" % (vm.page, vm.pages), class_="pager__where"), nxt, class_="pager",
-              aria_label="Pages")
+    prev = link_button(url(page - 1), "Previous page", "ghost", "sm") if page > 1 else None
+    nxt = link_button(url(page + 1), "Next page", size="sm", icon_name="chevron-right") if page < pages else None
+    return el("nav", prev, el("span", "page %d of %d" % (page, pages), class_="pager__where"), nxt, class_="pager",
+              aria_label=label)
+
+
+def _pager(vm: NeedsVM) -> Optional[Markup]:
+    return _pages(vm.page, vm.pages, lambda p: needs_url(vm.category, p, vm.asked_page))
 
 
 def _alert_row(ctx: Ctx, a: AlertJob, next_url: str) -> Markup:
@@ -545,12 +578,16 @@ def status_card(vm: NeedsVM) -> Optional[Markup]:
 
 def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     mode = vm.mode if vm.mode in MODE_HINTS else "off"
+    moved = bool(vm.asked and vm.asked_flash and ctx.flash == vm.asked_flash)
+    vm = replace(vm, asked_flash=vm.asked_flash if moved else "")
+    asked = asked_section(ctx, vm)
+    ctx = replace(ctx, flash="", flash_undo=None) if moved else ctx
     learned = learned_section(ctx, vm.learned)
     yourself = alerts_section(ctx, vm)
     if not vm.items:
         body = join([page_head("Needs you", eyebrow="Queue"), status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url),
                      sites_line(vm), queues(ctx, vm.queues),
-                     asked_section(ctx, vm.asked), learned,
+                     asked, learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does.", link_button("/jobs", "Browse jobs")), yourself, why_section(vm.why),
                      el("p", MODE_HINTS[mode], class_="note needs__mode")])
         return shell.document(ctx, "Needs you", body, active="/needs-you", heading=False)
@@ -560,7 +597,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
                            status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm),
                            queues(ctx, vm.queues),
-                           asked_section(ctx, vm.asked), learned,
+                           asked, learned,
                            notice(el("span", PARALLEL_NOTE), "info") if mode == "auto" else None, _filters(vm)]
     for key, title, blurb in shown:
         rows = groups[key]

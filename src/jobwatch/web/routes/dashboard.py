@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
-from ... import counts, daily, engine, forecast, notify, outcomes, sites
+from ... import counts, daily, engine, forecast, notify, sites
 from ...discovery import boards
 from ...ext import health as ext_health
 from .. import app as webapp
@@ -144,10 +144,6 @@ def last_day(store: Any) -> view.DayView:
                         skip_reasons=tuple((str(w), _int(n)) for w, n in d["skip_reasons"]))
 
 
-def no_reply(store: Any, days: int) -> int:
-    return int(store.count_no_reply(outcomes.cutoff(days, engine.clock()))) if days else 0
-
-
 # engine.coverage keys that are a counts bucket: their label is the bucket's (counts.LABELS), as on every other page
 COVERAGE_BUCKETS = {"auto_submitted": "sent_confirmed", "by_you": "marked_by_you", "unconfirmed": "sent_unconfirmed",
                     "queued": "queued", "filled": "filled_waiting", "skipped": "skipped"}
@@ -217,7 +213,6 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
     top = _safe(lambda: store.list_jobs(tiers=["strong", "stretch"], states=["new", "seen", "saved"], sort="score", limit=5), [])
     runner = runner_notice(store)
     states = sessions_routes.states(store)
-    days = _safe(lambda: outcomes.followup_days(store), 0)
     apply = view.ApplyState(
         mode=_safe(lambda: engine.auto_mode(profile), "off"),
         applying_now=_int(ja.get("applying_now", ap.get("running"))), waiting=_int(ja.get("waiting", ap.get("queued"))),
@@ -253,7 +248,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         last_check=last_check(sched),
         portals=portal_links(profile),
         queues=queue_line(store), ext_health=_shared.ext_banner(store),
-        day=_safe(lambda: last_day(store), None), followup_days=days, no_reply=_safe(lambda: no_reply(store, days), 0),
+        day=_safe(lambda: last_day(store), None),
         coverage=_safe(lambda: coverage_rows(store, profile, did, plan["ready"] if plan else None), None),
         night=_safe(lambda: overnight.night(app), None), tonight=_safe(lambda: _tonight.tonight_vm(plan), None),
         practice=bool((st.get("practice") or {}).get("on")), sessions=sessions_routes.pending_vm(store))

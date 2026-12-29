@@ -466,8 +466,18 @@ Essays and self-ratings keep their own narrower rule (the same concept words onl
    itself (strong, at or above the minimum score, on a board it applies on); any other job goes out as the per-job form sends it
    (never submitted unattended: sent to the extension it is marked fill only, `ext_fill_only`, and its plan holds Submit), or
    stays in Needs you when the queue has no room. Skipping a job for a grouped question keeps that answer off the job: the
-   answer is then not remembered for later jobs, the other jobs get it for their next run only, and the skipped job stays
+   answer is then not remembered for later jobs, the other jobs keep it as their own answer, and the skipped job stays
    with none of that form's not-remembered answers (the flash names it). The same opening on two boards goes out once.
+6. Answers for one job (`answers.json` `job_answers` = `{"<job id>": [rule, ...]}`, saved by `answers.keep_job_rules` under
+   `answers.LOCK`): an answer saved on Needs you without remember (the default for work authorisation, sponsorship, pay,
+   demographics, legal and consent questions; a consent and a generic follow-up are never remembered) and "skip: leave blank"
+   are kept for that job alone until it is done. `answers.answers_for_job` puts the job's own rules before the remembered
+   ones and leaves every other job's out, so jobwatch's browser lanes, the LinkedIn and signed-in-site lanes and the
+   extension's plan all use them, also after a restart; `ext.questions.open_questions` counts them for that job only, so any
+   subset of answers can be saved and a job goes out as soon as its last question is answered. A job you are not interested
+   in or applied to yourself has none; each save drops the answers of every job that went out, was skipped, turned down or
+   applied to by hand (`ext.questions.kept_job_ids`), and at most 40 rules per job and 1000 jobs are kept (the job saved
+   longest ago goes first). They are never listed under Profile, Remembered answers.
 
 The answers bank (`answers.json`) is written through a temporary file of its own, flushed to disk, then replaced at once
 (retried briefly when another program holds the file open); every read-modify-write in jobwatch holds `answers.LOCK`. The

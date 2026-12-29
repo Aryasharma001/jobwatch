@@ -81,10 +81,9 @@ class Debounce(TrackerCase):
         self.assertGreaterEqual(self.exports[1] - self.exports[0], 0.15)   # the second write waited for the delay
         self.assertEqual(len(self.exports), 2)
 
-    def test_reject_restore_and_outcome_are_debounced_too(self):
+    def test_reject_and_restore_are_debounced_too(self):
         (jid,) = self.add(1)
         self.s.set_application(jid, "SUBMITTED", "sent")
-        self.s.set_outcome(jid, "interview", "")
         self.s.reject_job(jid)
         self.s.restore_job(jid)
         self.assertLessEqual(len(self.exports), 1)

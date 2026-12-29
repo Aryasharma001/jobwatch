@@ -414,7 +414,7 @@ def unblockers(store, limit: int = 20) -> List[Dict[str, Any]]:
         n = len(g.job_ids)
         out.append({"key": g.key, "label": g.label, "kind": g.kind, "options": list(g.options), "jobs": n,
                     "job_ids": list(g.job_ids), "category": _category(g.label, g.options), "sensitive": bool(g.sensitive),
-                    "href": f"{NEEDS_HREF}#asked-q-{g.key}",
+                    "href": f"{NEEDS_HREF}?ask={g.key}#asked-q-{g.key}",
                     "text": f"\"{g.label}\" holds {_plural(n, 'job')}: answer it once in Needs you and "
                             f"{'it goes' if n == 1 else 'they go'} out again."})
     return out

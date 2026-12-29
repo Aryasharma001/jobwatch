@@ -2,8 +2,9 @@
 
 A job's questions are what its last run stored, never a fetched page: the "needs you" rows of its latest answer summary since it
 was last opened (with the kind and choices when the run kept them), then the other labels its note names ("missing: a; b [...]"
-from jobwatch's browser, "Needs your answer: a; b." from the extension), minus what the answers bank answers now. Questions are
-grouped by the resolver's own reuse classes (apply.resolver._reuse_class): plain and essay questions by their concept words
+from jobwatch's browser, "Needs your answer: a; b." from the extension), minus what the answers bank answers now (with the
+answers saved for that job alone). Questions are grouped by the resolver's own reuse classes (apply.resolver._reuse_class):
+plain and essay questions by their concept words
 (answers.concept_tokens), everything the resolver answers only by its exact wording (demographics, legal, work authorisation,
 sponsorship, pay, consent, single checkboxes) by its plain wording, and always by the kind of control and the same choices.
 Questions that belong to one job (a file, a question naming the employer, an essay about "this role", a generic follow-up
@@ -23,7 +24,7 @@ from ..apply.forms import Question
 
 EXT_NOTE = "browser extension"
 MAX_PER_JOB = 40
-MAX_JOBS = 200
+MAX_JOBS = 1000
 QUESTION_CATEGORIES = ("question", "essay")
 _ASKED_RE = re.compile(r"Needs your answer: (.+?)(\.(?= Not submitted because)|\.\s*$|$)", re.S)
 _FAMILY = {"text": "text", "textarea": "text", "select": "choice", "bool": "choice", "checkbox": "choice", "radio": "choice",
@@ -114,18 +115,29 @@ def question(q: Dict[str, Any]) -> Question:
 
 
 _SEEN: Dict[tuple, bool] = {}
-_SEEN_MAX = 5000
+_SEEN_MAX = 50000       # MAX_JOBS jobs with up to MAX_PER_JOB questions each fit in one pass
 
 
 def fingerprint(answers: Dict[str, Any]) -> str:
-    return hashlib.sha1(json.dumps(answers or {}, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    """The answers bank's state without the answers saved for single jobs (job_fingerprint adds one job's)."""
+    bank = {k: v for k, v in answers.items() if k != answers_mod.JOB_ANSWERS} if isinstance(answers, dict) else {}
+    return hashlib.sha1(json.dumps(bank, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def job_fingerprint(answers: Dict[str, Any], job: Dict[str, Any], fp: str = "") -> str:
+    """fingerprint(answers) (`fp` when given) plus the rules saved for this job alone, so saving one job's answers changes
+    only that job's state."""
+    fp = fp or fingerprint(answers)
+    own = answers_mod.job_rules(answers, job)
+    return fp + "+" + hashlib.sha1(json.dumps(own, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16] if own else fp
 
 
 def answerable(q: Dict[str, Any], answers: Dict[str, Any], company: str, fp: str = "") -> bool:
     """The resolver answers this question now. Remembered per answers bank (`fp`, fingerprint), so a page that lists the same
     jobs again does not resolve every question again."""
     key = (fp or fingerprint(answers), q["label"], q.get("kind") or "", tuple(q.get("options") or ()), company)
-    if key not in _SEEN:
+    ok = _SEEN.get(key)
+    if ok is None:                  # read once into a local: another thread may clear the memo meanwhile
         try:
             ok = resolver.resolve(question(q), answers or {}, company) is not None
         except Exception:
@@ -133,13 +145,17 @@ def answerable(q: Dict[str, Any], answers: Dict[str, Any], company: str, fp: str
         if len(_SEEN) >= _SEEN_MAX:
             _SEEN.clear()
         _SEEN[key] = ok
-    return _SEEN[key]
+    return ok
 
 
 def open_questions(store: Any, job: Dict[str, Any], answers: Dict[str, Any],
                    cached: Optional[Sequence[Dict[str, Any]]] = None, fp: str = "") -> List[Dict[str, Any]]:
-    """The job's stored questions the answers bank does not answer now."""
-    company, fp = str(job.get("company") or ""), fp or fingerprint(answers)
+    """The job's stored questions the answers bank does not answer now, with the answers saved for this job alone first.
+    fp: fingerprint(answers), when the caller has it."""
+    company, fp = str(job.get("company") or ""), job_fingerprint(answers, job, fp)
+    own = answers_mod.job_rules(answers, job)
+    if own:
+        answers = dict(answers, rules=own + list(answers.get("rules") or []))
     return [q for q in asked(store, job, cached) if not answerable(q, answers, company, fp)]
 
 
@@ -161,8 +177,28 @@ def _employer_bound(label: str, kind: str, company: str) -> bool:
                 and (kind == "textarea" or (essay is not None and essay.search(label.lower()))))
 
 
+_SIGNATURES: Dict[tuple, Optional[Tuple[tuple, bool, bool]]] = {}
+_SIGNATURES_MAX = 20000
+_UNSET = object()
+
+
 def signature(q: Dict[str, Any], company: str) -> Optional[Tuple[tuple, bool, bool]]:
-    """(group key, sensitive, consent) of one question; None for a question that belongs to its job alone."""
+    """(group key, sensitive, consent) of one question; None for a question that belongs to its job alone. Remembered per
+    wording, kind, choices and company: it reads only those and the resolver's fixed patterns, and every page lists the same
+    questions again."""
+    label = q.get("label")
+    label = label if isinstance(label, str) else "" if label is None else str(label)
+    key = (label, str(q.get("kind") or ""), tuple(str(o) for o in q.get("options") or ()), str(company))
+    sig = _SIGNATURES.get(key, _UNSET)
+    if sig is _UNSET:               # read once into a local: another thread may clear the memo meanwhile
+        sig = _signature(q, company)
+        if len(_SIGNATURES) >= _SIGNATURES_MAX:
+            _SIGNATURES.clear()
+        _SIGNATURES[key] = sig
+    return sig
+
+
+def _signature(q: Dict[str, Any], company: str) -> Optional[Tuple[tuple, bool, bool]]:
     label, kind, options = q.get("label"), q.get("kind") or "", list(q.get("options") or [])
     label = label if isinstance(label, str) else "" if label is None else str(label)
     if not label.strip() or resolver.follow_up(label) or _employer_bound(label, kind, company):
@@ -218,3 +254,13 @@ def waiting_jobs(store: Any, sets: Any) -> List[Dict[str, Any]]:
         if len(out) >= MAX_JOBS:
             break
     return out
+
+
+_DONE_CHIPS = ("SUBMITTED", "UNCONFIRMED", "SKIPPED", "NOT_INTERESTED")
+
+
+def kept_job_ids(sets: Any) -> set:
+    """The jobs whose own saved answers are kept (answers.keep_job_rules): waiting in Needs you, queued, stalled, filled or
+    failed (a failed one may be tried again). A job that went out, was skipped, turned down or applied to by hand is done."""
+    return {int(r["job_id"]) for r in sets.rows
+            if r.get("chip") not in _DONE_CHIPS and r.get("state") not in ("dismissed", "applied_manually")}

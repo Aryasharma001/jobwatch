@@ -8,7 +8,7 @@ import threading
 import time
 import webbrowser
 
-from . import engine, instance, notify, paths, power
+from . import engine, fresh, instance, notify, paths, power
 from .models import FAMILIES
 
 DEFAULT_PORT = 8765
@@ -25,6 +25,10 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--market", action="store_true", help="with --once: also sweep the whole market (slower)")
     ap.add_argument("--test-alert", action="store_true", help="send a test alert (sound + popup) and exit")
     ap.add_argument("--setup-cli", action="store_true", help="answer the first-run questions in the terminal instead of the browser")
+    ap.add_argument("--new-profile", action="store_true",
+                    help="start over with a new profile: your profile, answers and job list move to a backup folder (your "
+                         "site sign-ins and the jobs you applied to are kept), then jobwatch starts with the first-run questions")
+    ap.add_argument("--yes", action="store_true", help="with --new-profile: do not ask first")
     return ap
 
 
@@ -98,8 +102,8 @@ def _already_running(args) -> int:
     else:
         print("jobwatch is already running (it is still starting). Open it in your browser in a moment.")
     print(f"Only one jobwatch can use {paths.home()} at a time.")
-    if args.once:
-        print("Close it first to run --once.")
+    if args.once or args.new_profile:
+        print("Close it first to start over with a new profile." if args.new_profile else "Close it first to run --once.")
         return 1
     if url and not args.no_browser:
         webbrowser.open(url)
@@ -107,7 +111,10 @@ def _already_running(args) -> int:
 
 
 def main(argv=None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.yes and not args.new_profile:
+        parser.error("--yes only goes with --new-profile")
     if args.setup_cli:
         setup_cli()
         return 0
@@ -121,6 +128,10 @@ def main(argv=None) -> int:
     if not lock.acquire():
         return _already_running(args)
     try:
+        if args.new_profile:
+            code = fresh.start_over(paths.home(), yes=args.yes)     # the lock stays held: nothing can open the data meanwhile
+            if code is not None:
+                return code
         return _run(args, lock)
     finally:
         lock.release()

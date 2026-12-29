@@ -9,7 +9,7 @@ from .fit import fit_meter, ticks_on
 from .forms import (Choice, check, choices, field, fieldset, form_actions, meter, options, path_check, progress_bar,
                     search_field)
 from .icons import ICON_NAMES, icon
-from .layout import meta_list, page_head, page_index, prose, section
+from .layout import meta_list, page_head, page_index, pager, prose, section
 from .ledger import Column, Row, ledger
 from .stamps import (PRACTICE_LABEL, STATE_LABELS, STATUS_LABELS, TIER_LABELS, VERDICT_LABELS, count_badge, fit_label, stamp,
                      state_stamp, status_label, status_stamp, tier_stamp, verdict_note, verdict_stamp)
@@ -27,7 +27,7 @@ __all__ = [
     "Choice", "check", "choices", "field", "fieldset", "form_actions", "meter", "options", "path_check", "progress_bar",
     "search_field",
     "ICON_NAMES", "icon",
-    "meta_list", "page_head", "page_index", "prose", "section",
+    "meta_list", "page_head", "page_index", "pager", "prose", "section",
     "Column", "Row", "ledger",
     "PRACTICE_LABEL", "STATE_LABELS", "STATUS_LABELS", "TIER_LABELS", "VERDICT_LABELS", "count_badge", "fit_label", "stamp",
     "state_stamp", "status_label", "status_stamp", "tier_stamp", "verdict_note", "verdict_stamp",

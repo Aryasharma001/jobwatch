@@ -93,7 +93,7 @@ point could not be tried on a real Windows laptop yet, it says so.
   stall) and on the signed-in sites (searches, sign-ins, a window found signed out, security checks, a site that was offline or
   an application stopped before Submit: nothing was sent there and it is not counted as failed). The 08:00 summary alert counts the last 24 hours the same way.
 * **Needs you**: answer the top questions first; each answer frees every job that asked it. A job that waits because a site's window was signed out shows that site's Sign in button, and in Auto mode goes out by itself once you signed in; one that waits for a security check says when the site's pause ends.
-* **Applications**: every application with its record; mark replies and interviews so "What gets replies" can learn from them.
+* **Applications**: every application with its record, 100 to a page; Download CSV has all of them.
 * If something looks wrong: Settings, "Copy diagnostics" gives a text bundle with no answers, emails or phone numbers in it.
   The log file is `logs/jobwatch.log` inside your jobwatch data folder (`~/.jobwatch` unless you set `JOBWATCH_HOME`).
 

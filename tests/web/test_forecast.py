@@ -288,7 +288,7 @@ class Unblockers(ForecastBase):
         self.assertEqual([(g["label"], g["jobs"]) for g in got], [(VISA, 3), (SHIFTS, 1), (CTC, 1)])
         self.assertEqual([g["category"] for g in got], ["work authorisation or legal", "question", "pay"])
         self.assertEqual(sorted(got[0]["job_ids"]), sorted([a, b, c]))
-        self.assertEqual(got[0]["href"], "/needs-you#asked-q-" + got[0]["key"])
+        self.assertEqual(got[0]["href"], "/needs-you?ask=%s#asked-q-%s" % (got[0]["key"], got[0]["key"]))
         self.assertEqual(got[0]["text"], f"\"{VISA}\" holds 3 jobs: answer it once in Needs you and they go out again.")
         self.assertEqual([g.key for g in engine.question_groups(self.store)], [g["key"] for g in got], "the Needs you grouping")
         self.assertEqual(len(forecast.unblockers(self.store, limit=1)), 1)

@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from jobwatch.web.assets import LAYER_LINE, Assets, accepts_gzip, valid_rel
+from jobwatch.web.assets import IMMUTABLE, LAYER_LINE, Assets, accepts_gzip, valid_rel
 
 from tests.web.helpers import WebBase
 from tests.web.netutil import fetch
@@ -160,6 +160,61 @@ class AssetsUnit(unittest.TestCase):
         self.assertEqual(self.a.url("nope.js"), "/static/nope.js", "unknown files get the plain url")
         self.assertEqual(self.a.url("../etc"), "/static/../etc")
 
+    def test_the_current_version_is_kept_for_a_year_anything_else_revalidates(self):
+        write(self.root, "css/manifest.txt", "a.css\n")
+        write(self.root, "css/a.css", "/*a*/")
+        write(self.root, "icons.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        for name in ("app.css", "icons.svg"):
+            v = self.a.url(name).split("v=")[1]
+            r = self.a.serve(name, {}, v)
+            self.assertEqual(r.headers["Cache-Control"], IMMUTABLE, name)
+            self.assertEqual(self.a.serve(name, {"If-None-Match": r.headers["ETag"]}, v).headers["Cache-Control"], IMMUTABLE)
+            for other in ("", "deadbeef", v.upper(), v + "0"):
+                self.assertEqual(self.a.serve(name, {}, other).headers["Cache-Control"], "no-cache", (name, other))
+        self.assertEqual(IMMUTABLE, "public, max-age=31536000, immutable")
+        old = self.a.url("icons.svg").split("v=")[1]
+        write(self.root, "icons.svg", "<svg xmlns='http://www.w3.org/2000/svg'><g/></svg>", mtime=time.time() + 10)
+        self.assertEqual(self.a.serve("icons.svg", {}, old).headers["Cache-Control"], "no-cache", "an old version is not kept")
+
+    def test_scripts_import_versioned_modules_and_a_change_anywhere_gives_new_urls(self):
+        write(self.root, "js/main.js", 'import { a } from "./modules/a.js";\nimport "./modules/side.js";\nexport { a };\n')
+        write(self.root, "js/modules/a.js", "import { b } from './b.js';\nexport const a = b;\n")
+        write(self.root, "js/modules/b.js", "export const b = 1;\n")
+        write(self.root, "js/modules/side.js", "export {};\n")
+        before = {n: self.a.url(n) for n in ("js/main.js", "js/modules/a.js", "js/modules/b.js", "js/modules/side.js")}
+        main = self.a.serve("js/main.js", {}).body.decode()
+        a = self.a.serve("js/modules/a.js", {}).body.decode()
+        self.assertIn('from "./modules/a.js?v=%s";' % before["js/modules/a.js"].split("v=")[1], main)
+        self.assertIn('import "./modules/side.js?v=%s";' % before["js/modules/side.js"].split("v=")[1], main)
+        self.assertIn("from './b.js?v=%s';" % before["js/modules/b.js"].split("v=")[1], a)
+        self.assertEqual(self.a.serve("js/modules/b.js", {}).body, b"export const b = 1;\n",
+                         "a file without imports is served as is")
+        write(self.root, "js/modules/b.js", "export const b = 2;\n", mtime=time.time() + 10)
+        after = {n: self.a.url(n) for n in before}
+        for n in ("js/main.js", "js/modules/a.js", "js/modules/b.js"):
+            self.assertNotEqual(after[n], before[n], "%s reaches the changed file" % n)
+        self.assertEqual(after["js/modules/side.js"], before["js/modules/side.js"],
+                         "a module that does not reach it keeps its url")
+        self.assertIn("b.js?v=%s'" % after["js/modules/b.js"].split("v=")[1], self.a.serve("js/modules/a.js", {}).body.decode())
+        v = after["js/modules/a.js"].split("v=")[1]
+        self.assertEqual(self.a.serve("js/modules/a.js", {}, v).headers["Cache-Control"], IMMUTABLE)
+
+    def test_import_cycles_end_and_unknown_or_outside_imports_are_left_alone(self):
+        write(self.root, "js/a.js",
+              'import { b } from "./b.js";\nimport "./missing.js";\nimport "../../outside.js";\nexport const a = 1;\n')
+        write(self.root, "js/b.js",
+              'import { a } from "./a.js";\nimport x from "https://cdn.example.com/x.js";\nexport const b = 2;\n')
+        a, b = self.a.serve("js/a.js", {}).body.decode(), self.a.serve("js/b.js", {}).body.decode()
+        self.assertRegex(a, r'from "\./b\.js\?v=[0-9a-f]{8}";')
+        self.assertIn('import "./missing.js";', a)
+        self.assertIn('import "../../outside.js";', a)
+        self.assertRegex(b, r'from "\./a\.js\?v=[0-9a-f]{8}";')
+        self.assertIn('"https://cdn.example.com/x.js"', b)
+        ua, ub = self.a.url("js/a.js"), self.a.url("js/b.js")
+        write(self.root, "js/b.js", 'import { a } from "./a.js";\nexport const b = 3;\n', mtime=time.time() + 10)
+        self.assertNotEqual(self.a.url("js/a.js"), ua)
+        self.assertNotEqual(self.a.url("js/b.js"), ub)
+
 
 class AssetsHttp(WebBase):
     def setUp(self):
@@ -222,6 +277,36 @@ class AssetsHttp(WebBase):
             self.assertTrue(body)
         for p in ("/static/style.css", "/static/app.js"):         # the legacy renderer's files are gone
             self.assertEqual(fetch(self.port, p)[0], 404, p)
+
+    def test_hashed_urls_are_immutable_over_http(self):
+        for name in ("app.css", "js/modules/m.js", "icons.svg"):
+            url = self.app.assets.url(name)
+            s, h, _ = fetch(self.port, url)
+            self.assertEqual((s, h["cache-control"]), (200, IMMUTABLE), url)
+            s, h, _ = fetch(self.port, url, {"If-None-Match": h["etag"]})
+            self.assertEqual((s, h["cache-control"]), (304, IMMUTABLE), url)
+            for other in (url.split("?")[0], url.split("?")[0] + "?v=00000000"):
+                self.assertEqual(fetch(self.port, other)[1]["cache-control"], "no-cache", other)
+
+    def test_real_scripts_import_the_versions_url_gives(self):
+        import re
+        from jobwatch.web.assets import Assets
+        self.app.assets = Assets()
+        seen, stack = set(), ["js/main.js"]
+        while stack:
+            name = stack.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            s, h, body = fetch(self.port, self.app.assets.url(name))
+            self.assertEqual((s, h["cache-control"]), (200, IMMUTABLE), name)
+            for spec, version in re.findall(r'(?:from|import)\s*"(\.\.?/[^"?]+\.js)\?v=([0-9a-f]{8})"', body.decode()):
+                target = os.path.normpath(os.path.join(os.path.dirname(name), spec)).replace(os.sep, "/")
+                self.assertEqual(self.app.assets.url(target), "/static/%s?v=%s" % (target, version), (name, spec))
+                stack.append(target)
+            self.assertNotRegex(body.decode(), r'(?:from|import)\s*"\.\.?/[^"?]+\.js"', "%s has an unversioned import" % name)
+        self.assertIn("js/modules/dom.js", seen)
+        self.assertIn("js/modules/progress.js", seen)
 
 
 if __name__ == "__main__":

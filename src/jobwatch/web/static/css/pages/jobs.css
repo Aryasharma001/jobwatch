@@ -275,10 +275,6 @@
   .record__sent { margin-block-start: var(--s-5); }
   .record__sub { margin-block-end: var(--s-2); font-size: var(--t-s); }
 
-  .outcome { gap: var(--s-3); max-width: var(--prose); margin-block-start: var(--s-3); }
-  .outcome__now { color: var(--ink-2); overflow-wrap: anywhere; }
-  .outcome__picks { border: 0; padding: 0; min-inline-size: 0; display: grid; gap: var(--s-2); }
-
   .job-detail__desc {
     max-width: var(--prose);
     color: var(--ink);

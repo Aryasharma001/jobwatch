@@ -7,11 +7,17 @@ no `..`, no absolute or backslash paths, no dotfiles, and symlinks may not lead 
 
 Cache validation is by (mtime, size) of every source file, so edits show up without restarting. One `Assets` instance owns its
 caches (the App creates one); nothing is module-level state.
+
+Versions: url() adds `?v=<8 hex>`, the hash of the content (of a script: of every script it reaches through its relative
+imports). A request whose `v` is the current version may be kept by the browser for a year (`immutable`); anything else is
+revalidated each time (`no-cache` + ETag). A script is served with `?v=` added to each relative import, so a module that changes
+gets a new address, and so does every script that imports it.
 """
 from __future__ import annotations
 
 import gzip
 import hashlib
+import posixpath
 import re
 import threading
 from pathlib import Path
@@ -29,17 +35,29 @@ _TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=ut
           ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8", ".map": "application/json"}
 _COMPRESSIBLE = (".css", ".js", ".mjs", ".svg", ".json", ".txt", ".html", ".map")
 _MAX_CACHE = 256
+_SCRIPTS = (".js", ".mjs")
+# a relative static import, re-export or dynamic import: from "./x.js", import "./x.js", import("../x.js")
+_IMPORT_RE = re.compile(rb"""(\b(?:from|import)\s*\(?\s*)(["'])(\.\.?/[^"'?#\s\\]+\.m?js)\2""")
+IMMUTABLE = "public, max-age=31536000, immutable"
 
 Sig = Tuple[Tuple[str, int, int], ...]
+Module = Tuple[Tuple[str, int, int], bytes, Tuple[str, ...], bytes]     # stat, bytes, imported static paths, sha256 of the bytes
 
 
 class _Entry:
-    __slots__ = ("sig", "data", "digest", "ctype", "gz")
+    __slots__ = ("sig", "data", "digest", "ctype", "gz", "version")
 
-    def __init__(self, sig: Sig, data: bytes, ctype: str):
+    def __init__(self, sig: Sig, data: bytes, ctype: str, version: str = ""):
         self.sig, self.data, self.ctype = sig, data, ctype
         self.digest = hashlib.sha256(data).hexdigest()
+        self.version = version or self.digest[:8]
         self.gz: Optional[bytes] = None
+
+
+def _import_target(rel: str, spec: str) -> str:
+    """The static path a relative import in `rel` names ("" when it leaves the static root)."""
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
+    return target if valid_rel(target) else ""
 
 
 def valid_rel(rel: str) -> bool:
@@ -76,6 +94,7 @@ class Assets:
         self.root = Path(root) if root else STATIC_DIR
         self._lock = threading.Lock()
         self._cache: Dict[str, _Entry] = {}
+        self._modules: Dict[str, Module] = {}
         self._manifest: Optional[Tuple[Tuple[int, int], List[str]]] = None
 
     # --------------------------------------------------------------------------------------------- locating files
@@ -123,8 +142,77 @@ class Assets:
                 sigs.append(self._stat(f))
         return files, tuple(sigs)
 
+    def _module(self, rel: str) -> Optional[Module]:
+        f = self._file(rel)
+        if f is None:
+            return None
+        st = self._stat(f)
+        with self._lock:
+            hit = self._modules.get(rel)
+        if hit is not None and hit[0] == st:
+            return hit
+        try:
+            raw = f.read_bytes()
+        except OSError:
+            return None
+        targets = tuple(
+            t for t in (_import_target(rel, m.group(3).decode("ascii", "replace")) for m in _IMPORT_RE.finditer(raw)) if t)
+        hit = (st, raw, targets, hashlib.sha256(raw).digest())
+        with self._lock:
+            if len(self._modules) >= _MAX_CACHE:
+                self._modules.clear()
+            self._modules[rel] = hit
+        return hit
+
+    def _graph(self, rel: str) -> Dict[str, Module]:
+        """Every script `rel` reaches through its relative imports, itself included."""
+        seen: Dict[str, Module] = {}
+        stack = [rel]
+        while stack:
+            r = stack.pop()
+            if r in seen or not r.endswith(_SCRIPTS):
+                continue
+            m = self._module(r)
+            if m is not None:
+                seen[r] = m
+                stack.extend(m[2])
+        return seen
+
+    @staticmethod
+    def _version(graph: Dict[str, Module]) -> str:
+        h = hashlib.sha256()
+        for r in sorted(graph):
+            h.update(r.encode("utf-8") + b"\0" + graph[r][3])
+        return h.hexdigest()[:8]
+
+    def _script(self, rel: str) -> Optional[_Entry]:
+        graph = self._graph(rel)
+        if rel not in graph:
+            return None
+        sig = tuple(graph[r][0] for r in sorted(graph))
+        with self._lock:
+            hit = self._cache.get(rel)
+        if hit is not None and hit.sig == sig:
+            return hit
+
+        def versioned(m: "re.Match[bytes]") -> bytes:
+            target = _import_target(rel, m.group(3).decode("ascii", "replace"))
+            if target not in graph:
+                return m.group(0)
+            v = self._version({r: graph[r] for r in self._graph(target)})
+            return m.group(1) + m.group(2) + m.group(3) + b"?v=" + v.encode("ascii") + m.group(2)
+
+        entry = _Entry(sig, _IMPORT_RE.sub(versioned, graph[rel][1]), _TYPES[".js"], self._version(graph))
+        with self._lock:
+            if len(self._cache) >= _MAX_CACHE:
+                self._cache.clear()
+            self._cache[rel] = entry
+        return entry
+
     # -------------------------------------------------------------------------------------------------- entries
     def _entry(self, rel: str) -> Optional[_Entry]:
+        if rel.endswith(_SCRIPTS):
+            return self._script(rel)
         if rel == BUNDLE_NAME:
             files, sig = self._manifest_files()
         else:
@@ -157,20 +245,23 @@ class Assets:
 
     # ------------------------------------------------------------------------------------------------ public API
     def url(self, name: str) -> str:
-        """`/static/<name>?v=<8 hex of the content hash>`; the plain URL when the file is unknown. This is ctx.asset."""
+        """`/static/<name>?v=<version>` (8 hex of the content hash, see the module docstring); the plain URL when the file is
+        unknown. This is ctx.asset."""
         name = str(name or "").lstrip("/")
         e = self._entry(name)
-        return f"/static/{name}" + (f"?v={e.digest[:8]}" if e else "")
+        return f"/static/{name}" + (f"?v={e.version}" if e else "")
 
-    def serve(self, rel: str, headers=None) -> Resp:
-        """The response for GET /static/<rel>: 404 / 304 / 200 (gzip when the client accepts it and the type compresses)."""
+    def serve(self, rel: str, headers=None, version: str = "") -> Resp:
+        """The response for GET /static/<rel>?v=<version>: 404 / 304 / 200 (gzip when the client accepts it and the type
+        compresses); kept for a year when `version` is the current one, revalidated otherwise."""
         e = self._entry(rel) if valid_rel(rel) else None
         if e is None:
             return Resp(404, "Not found", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
         get = (lambda k: (headers.get(k) if headers is not None else None) or "")
         gz = accepts_gzip(get("Accept-Encoding")) and ("." + rel.rsplit(".", 1)[-1].lower() in _COMPRESSIBLE or rel == BUNDLE_NAME)
         etag = '"%s%s"' % (e.digest[:16], "-gz" if gz else "")
-        out = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+        out = {"ETag": etag, "Cache-Control": IMMUTABLE if version and version == e.version else "no-cache",
+               "Vary": "Accept-Encoding"}
         if _etag_matches(get("If-None-Match"), etag):
             return Resp(304, b"", e.ctype, out)
         body = e.data

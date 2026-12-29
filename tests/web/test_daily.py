@@ -1,5 +1,5 @@
-"""The last 24 hours (daily.last_24h), the once-a-day summary and follow-up notifications with a fake clock, and their hook in
-the scheduler's minute tick."""
+"""The last 24 hours (daily.last_24h) and the once-a-day summary notification with a fake clock, and its hook in the scheduler's
+minute tick. The follow-up notification was removed on 2026-12-29: the tick sends the summary only."""
 from __future__ import annotations
 
 import threading
@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest import mock
 
-from jobwatch import daily, engine, notify, outcomes
+from jobwatch import daily, engine, notify
 from jobwatch.db import Store
 from jobwatch.scheduler import Scheduler
 
@@ -157,90 +157,22 @@ class Summary(DailyBase):
         self.assertEqual(seen, [(False, "")])
 
 
-class Followup(DailyBase):
-    def submitted(self, i: int, days: float, status: str = "SUBMITTED") -> int:
-        jid = self.add_job(i, "Backend Engineer %d" % i)
-        self.store.set_application(jid, status, "sent")
-        self.at(jid, MORNING - timedelta(days=days))
-        return jid
-
-    def cutoff_on(self, day: int) -> str:
-        return outcomes.cutoff(10, ts(MORNING + timedelta(days=day)))
-
-    def test_first_run_counts_only_the_last_7_days_of_crossings(self):
-        for i, days in ((1, 11), (2, 16.5), (3, 40), (4, 9)):
-            self.submitted(i, days)
-        self.submitted(5, 12, "UNCONFIRMED")
-        self.assertTrue(daily.nudge_tick(self.store))
-        (a,) = self.sent("followup")
-        self.assertFalse(a["loud"])
-        self.assertEqual(a["link"], "/applications?outcome=noreply")
-        self.assertEqual(a["message"], outcomes.nudge_message(3, 10))
-        self.assertIn("has not sent anything to anyone", a["message"])
-        self.assertEqual(self.store.count_no_reply(self.cutoff_on(0)), 4)
-        self.assertEqual(self.store.get_setting(daily.NUDGE_CUTOFF_KEY), self.cutoff_on(0))
-
-    def test_only_new_crossings_and_a_quiet_day_still_advances_the_cutoff(self):
-        self.submitted(1, 12)
-        self.assertTrue(daily.nudge_tick(self.store))
+class SummaryOnly(DailyBase):
+    def test_the_tick_sends_the_summary_and_never_a_no_reply_alert(self):
+        # an older database may still hold the follow-up settings, and old applications have nothing recorded
+        self.store.set_setting("followup_days", 10)
+        self.store.set_setting("followup_cutoff", "2026-12-01T08:00:00")
+        for i, days in ((1, 11), (2, 16.5), (3, 40)):
+            jid = self.add_job(i, "Backend Engineer %d" % i)
+            self.store.set_application(jid, "SUBMITTED", "sent")
+            self.at(jid, MORNING - timedelta(days=days))
+        self.job(4, "SUBMITTED", "sent")
+        self.assertEqual(daily.tick(self.store), [("summary", True)])
         self.now = ts(MORNING + timedelta(days=1))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.assertEqual(self.store.get_setting(daily.NUDGE_CUTOFF_KEY), self.cutoff_on(1))
-        self.submitted(2, 8.5)
-        self.submitted(3, 8.7, "UNCONFIRMED")
-        self.now = ts(MORNING + timedelta(days=1, hours=4))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.now = ts(MORNING + timedelta(days=2))
-        self.assertTrue(daily.nudge_tick(self.store))
-        self.assertEqual([a["message"] for a in self.sent("followup")],
-                         [outcomes.nudge_message(1, 10), outcomes.nudge_message(2, 10)])
-        self.now = ts(MORNING + timedelta(days=3))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.assertEqual(self.store.count_no_reply(self.cutoff_on(3)), 3)
-
-    def test_restart_does_not_repeat_and_an_outcome_is_not_counted(self):
-        self.submitted(1, 12)
-        self.assertTrue(daily.nudge_tick(self.store))
-        path = self.store.path
-        self.store.close()
-        self.store = Store(path)
-        self.assertFalse(daily.nudge_tick(self.store))
-        late = self.submitted(2, 9.5)
-        self.store.set_outcome(late, "rejected")
-        self.now = ts(MORNING + timedelta(days=1))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.store.close()
-        self.store = Store(path)
-        self.now = ts(MORNING + timedelta(days=2))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.assertEqual(len(self.sent("followup")), 1)
-
-    def test_raising_the_days_never_counts_a_job_twice(self):
-        self.store.set_setting(outcomes.FOLLOWUP_KEY, 4)
-        self.submitted(1, 5)
-        self.submitted(2, 8.5)
-        self.assertTrue(daily.nudge_tick(self.store))
-        self.store.set_setting(outcomes.FOLLOWUP_KEY, 10)
-        for day in (1, 2, 3):
-            self.now = ts(MORNING + timedelta(days=day))
-            self.assertFalse(daily.nudge_tick(self.store), day)
-        self.assertEqual([a["message"] for a in self.sent("followup")], [outcomes.nudge_message(2, 4)])
-
-    def test_zero_days_is_off(self):
-        self.submitted(1, 12)
-        self.store.set_setting(outcomes.FOLLOWUP_KEY, 0)
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.assertIsNone(self.store.get_setting(daily.NUDGE_DAY_KEY))
-        self.assertIsNone(self.store.get_setting(daily.NUDGE_CUTOFF_KEY))
-        self.assertEqual(self.sent("followup"), [])
-
-    def test_before_eight_waits(self):
-        self.submitted(1, 12)
-        self.now = ts(MORNING - timedelta(hours=1))
-        self.assertFalse(daily.nudge_tick(self.store))
-        self.assertIsNone(self.store.get_setting(daily.NUDGE_CUTOFF_KEY))
-        self.now = ts(MORNING + timedelta(minutes=5))
-        self.assertTrue(daily.nudge_tick(self.store))
+        self.assertEqual(daily.tick(self.store), [("summary", False)])
+        self.assertEqual([a["kind"] for a in notify.alerts_since(0)], ["summary"])
+        self.assertIsNone(self.store.get_setting("followup_notified_day"))
+        self.assertEqual(self.store.get_setting("followup_cutoff"), "2026-12-01T08:00:00")
 
 
 class NeverRaises(DailyBase):
@@ -254,15 +186,8 @@ class NeverRaises(DailyBase):
             def log_event(self, level, message):
                 self.logged.append(message)
         b = Broken()
-        self.assertEqual(daily.tick(b), [("summary", False), ("followup", False)])
-        self.assertEqual(b.logged, ["daily summary: RuntimeError", "daily followup: RuntimeError"])
-
-    def test_one_failing_check_does_not_stop_the_other(self):
-        jid = self.add_job(1, "Backend Engineer 1")
-        self.store.set_application(jid, "SUBMITTED", "sent")
-        self.at(jid, MORNING - timedelta(days=12))
-        with mock.patch.object(self.store, "latest_since", side_effect=RuntimeError("x")):
-            self.assertEqual(daily.tick(self.store), [("summary", False), ("followup", True)])
+        self.assertEqual(daily.tick(b), [("summary", False)])
+        self.assertEqual(b.logged, ["daily summary: RuntimeError"])
 
 
 class SchedulerHook(Base):

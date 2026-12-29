@@ -36,7 +36,7 @@ def unblockers(app: Any, limit: int = 20) -> list:
         n = len(g.job_ids)
         out.append({"key": g.key, "label": g.label, "kind": g.kind, "options": list(g.options), "jobs": n,
                     "job_ids": list(g.job_ids), "category": forecast._category(g.label, g.options),
-                    "sensitive": bool(g.sensitive), "href": "%s#asked-q-%s" % (forecast.NEEDS_HREF, g.key),
+                    "sensitive": bool(g.sensitive), "href": "%s?ask=%s#asked-q-%s" % (forecast.NEEDS_HREF, g.key, g.key),
                     "text": "\"%s\" holds %d %s: answer it once in Needs you and %s out again."
                             % (g.label, n, "job" if n == 1 else "jobs", "it goes" if n == 1 else "they go")})
     return out

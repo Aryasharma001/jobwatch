@@ -1,6 +1,6 @@
 """Dashboard (/): briefing, needs-you strip, four stats with a sparkline, top fits, recent alerts, live status, applying state,
-the last 24 hours, applications with no reply yet, the funnel, where your jobs went, where your applications stand, add leads and
-the job-board search buttons. Pure: view-model in, Markup out.
+the last 24 hours, the funnel, where your jobs went, where your applications stand, add leads and the job-board search buttons.
+Pure: view-model in, Markup out.
 
 Hooks used (kit only): stat(count_key="needs_you") -> [data-count]; alert_feed -> ul[data-alert-feed]; sweep(variant="panel") ->
 a second [data-live] block (live.js updates every block); the top-fits wire is ol[data-keynav]; forms are form[data-enhance].
@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, Optional, Tuple
 
-from ... import outcomes
 from ...discovery.boards import PRIVACY
 from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing, empty, external_link, fig, funnel, link_button,
                              notice, page_head, post_form, section, sparkline, stat, stats, sweep, tally, wire)
@@ -137,8 +136,6 @@ class DashboardVM:
     queues: QueueLine = QueueLine()
     ext_health: Optional[Mapping[str, Any]] = None     # engine.ext_health: the extension banner
     day: Optional[DayView] = None     # None: the numbers could not be read, the block is left out
-    followup_days: int = 0            # 0: the follow-up is off
-    no_reply: int = 0                 # applications sent followup_days or more ago with nothing recorded
     coverage: Optional[Tuple[CoverageRow, ...]] = None     # None: the numbers could not be read, the block is left out
     night: Optional[night_view.NightVM] = None        # report.last_night of the latest applying period; None leaves it out
     tonight: Optional[_tonight.Tonight] = None        # forecast.tonight; None leaves the card out
@@ -300,19 +297,6 @@ def _day(d: Optional[DayView]) -> Markup:
                    id="dash-day", lede=lede)
 
 
-def _followup(vm: DashboardVM) -> Markup:
-    if not vm.followup_days or not vm.no_reply:
-        return Markup("")
-    n = vm.no_reply
-    line = tpl("{n} {what} sent {d} or more days ago {has} no reply recorded. jobwatch has not sent anything to anyone.",
-               n=fig(n), what=_plural(n, "application", "applications"), d=str(vm.followup_days), has=_plural(n, "has", "have"))
-    return section("No reply yet", el("p", line, class_="dash-followup__text"),
-                   el("p", link_button("/applications?outcome=" + outcomes.NO_REPLY, "See them", size="sm",
-                                       icon_name="chevron-right"),
-                      el("span", " You can record a reply on each job's page.", class_="note")),
-                   id="dash-followup")
-
-
 def _did(did: Optional[Tuple[Tuple[str, int], ...]]) -> Markup:
     if did is None:
         return Markup("")
@@ -395,7 +379,7 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     grid = el("div",
               el("div", _top(ctx, vm), alerts, class_="dash-main"),
               el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), _day(vm.day),
-                 _followup(vm), pipeline, _coverage(vm.coverage), _did(vm.did), class_="dash-side"),
+                 pipeline, _coverage(vm.coverage), _did(vm.did), class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")
     night = (el("div", _night(vm.night), _tonight.card(vm.tonight, id="dash-tonight", ctx=ctx, next_url="/") if vm.tonight else None,

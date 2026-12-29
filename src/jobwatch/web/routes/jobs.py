@@ -1,6 +1,5 @@
-"""Jobs area: GET /jobs (filters, pagination), GET /job/<id> (detail), POST /job/<id>/<action>,
-POST /job/<id>/extension[/cancel] (the browser extension's queue) and POST /job/<id>/outcome (what happened after applying).
-HTTP in, HTTP out.
+"""Jobs area: GET /jobs (filters, pagination), GET /job/<id> (detail), POST /job/<id>/<action> and
+POST /job/<id>/extension[/cancel] (the browser extension's queue). HTTP in, HTTP out.
 
 Filter parsing, listing and the POST actions are copied from the legacy App handlers so query parameters, form fields, flashes and
 redirects behave exactly as before; only the rendering moved to views/jobs.py and views/job_detail.py.
@@ -12,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
-from ... import engine, outcomes
+from ... import engine
 from ...apply import linkedin
 from ...ext import queue as ext_queue
 from ...db import norm_company
@@ -182,39 +181,10 @@ def job_page(app: Any, req: Req, jid: str) -> Resp:
     vm = detail_view.JobDetail(job=row, now=time.time(), description=str(j.get("description") or "").strip(),
                                timeline=timeline(app.store, j), related=related(app.store, j, mine),
                                ext=_shared.ext_state(j, paired, _shared.ext_queued(app.store)), log=log, sent=sent,
-                               outcome=detail_view.OutcomeState(can_set=applied(j), key=str(j.get("outcome") or ""),
-                                                                when=str(j.get("outcome_at") or "")),
                                clicked=engine.submit_clicked(app.store, int(jid)), site=site, session=session,
                                apply_site=apply_site)
     ctx = app._ctx(req.path)
     return Resp(200, detail_view.render(ctx, vm), headers=NO_STORE)
-
-
-def applied(job: Mapping[str, Any]) -> bool:
-    """The job was applied to: latest application row SUBMITTED or UNCONFIRMED, or marked applied by hand."""
-    return job.get("state") == "applied_manually" or job.get("app_status") in outcomes.APPLIED_STATUSES
-
-
-def set_outcome(app: Any, req: Req, jid_s: str) -> Resp:
-    """POST /job/<id>/outcome: outcome (interview, offer, rejected, withdrawn, or clear). Refused with a plain message for a job
-    that was not applied to. Nothing is sent anywhere: it is a note for the person's own tracker."""
-    jid = int(jid_s)
-    nxt = safe_next(req.f("next", "/job/%d" % jid))
-    job = app.store.get_job(jid)
-    if not job:
-        return app.not_found()
-    key = req.f("outcome")
-    if key not in outcomes.OUTCOMES and key != "clear":
-        app.flash("Pick Interview, Offer, Rejected or Withdrawn.", "warn")
-        return redirect(nxt)
-    if not applied(job) or not app.store.set_outcome(jid, "" if key == "clear" else key):
-        app.flash(outcomes.NOT_APPLIED + " Mark it applied first if you applied on the posting.", "warn")
-        return redirect(nxt)
-    if key == "clear":
-        app.flash("Cleared what happened for this application.", "ok")
-    else:
-        app.flash("Recorded: %s. Only you see this; nothing was sent to anyone." % outcomes.LABELS[key], "ok")
-    return redirect(nxt)
 
 
 def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
@@ -352,7 +322,6 @@ ROUTES = [
     ("POST", re.compile(r"/job/(\d+)/extension/cancel"), cancel_extension),
     ("POST", re.compile(r"/job/(\d+)/not-interested"), not_interested),
     ("POST", re.compile(r"/job/(\d+)/not-interested/undo"), undo_not_interested),
-    ("POST", re.compile(r"/job/(\d+)/outcome"), set_outcome),
     ("GET", re.compile(r"/job/(\d+)"), job_page),
     ("POST", re.compile(r"/job/(\d+)/(" + "|".join(JOB_ACTIONS) + ")"), job_action),
 ]

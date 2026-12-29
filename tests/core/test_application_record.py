@@ -175,7 +175,7 @@ class Automatic(StoreCase):
         with open(out, newline="", encoding="utf-8-sig") as f:
             rows = list(csv.reader(f))
         self.assertEqual(rows[0][:8], ["time", "company", "title", "location", "url", "fit", "status", "note"])
-        self.assertEqual(rows[0][8:], ["last_event", "outcome", "outcome_date"])
+        self.assertEqual(rows[0][8:], ["last_event"])
         self.assertEqual([r[6] for r in rows[1:]], ["QUEUED", "SUBMITTED"])
         self.assertEqual([r[8] for r in rows[1:]], ["Thank you for applying"] * 2)
 

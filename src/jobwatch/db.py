@@ -19,7 +19,6 @@ from typing import Any, Dict, List, Optional, Set
 
 from . import dedupe as _dedupe
 from . import diagnostics as _diagnostics
-from . import outcomes as _outcomes
 from . import paths, posting_time, record
 from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
@@ -229,6 +228,29 @@ class _Locked:
             pass
 
 
+_SCOPE = threading.local()
+
+
+class ReadScope:
+    """`with ReadScope():` one page render, or one live-status computation, on this thread: inside it Store.memo reads once and
+    hands every caller its own copy. Other threads (apply workers, the scheduler) never see it; a nested scope joins the
+    outer one."""
+
+    def __enter__(self) -> "ReadScope":
+        self._outer = getattr(_SCOPE, "memo", None) is not None
+        if not self._outer:
+            _SCOPE.memo = {}
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if not self._outer:
+            _SCOPE.memo = None
+
+    @staticmethod
+    def active() -> bool:
+        return getattr(_SCOPE, "memo", None) is not None
+
+
 class Store:
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path else paths.db_path()
@@ -300,6 +322,19 @@ class Store:
 
     def _tx(self):
         return _Tx(self)
+
+    def memo(self, key: Any, read: Any, copy: Any) -> Any:
+        """Inside a ReadScope on this thread: `read()` once and `copy(value)` to every caller, read again after any write through
+        this store's connection (SQLite's total_changes counts every INSERT, UPDATE and DELETE of every path and thread).
+        Outside a scope: `read()`."""
+        memo = getattr(_SCOPE, "memo", None)
+        if memo is None:
+            return read()
+        changes = self._conn.total_changes
+        hit = memo.get((self, key))
+        if hit is None or hit[0] != changes:
+            hit = memo[(self, key)] = (changes, read())
+        return copy(hit[1])
 
     def _row(self, r: sqlite3.Row) -> Dict[str, Any]:
         d = dict(r)
@@ -962,7 +997,10 @@ class Store:
         status, note, time, state, company, title, location, url, apply_url, tier, score, needs_description, no_description (1: no
         description stored), hard_mismatch (1: an 'other' job whose first reason is a hard one, see _scope_where), source, posted,
         posted_ts, posted_conf, first_seen, apply_verdict, apply_reason, outcome, outcome_at}. The one query every queue count and
-        list is built from (jobwatch.queuesets)."""
+        list is built from (jobwatch.queuesets). Read once per ReadScope (memo)."""
+        return self.memo("latest_applications", self._read_latest_applications, lambda rows: [dict(r) for r in rows])
+
+    def _read_latest_applications(self) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT a.id AS app_id, a.job_id, j.id, a.status, a.note, a.time, j.state, j.company, j.title, j.tier, j.score, "
@@ -1136,37 +1174,6 @@ class Store:
             out.append(d)
         return out
 
-    def set_outcome(self, job_id: int, outcome: str, note: str = "") -> bool:
-        """Record what the person says happened after applying (one of outcomes.OUTCOMES, with today's time and a short note), or
-        clear it with "". Only for a job applied to: latest application row SUBMITTED or UNCONFIRMED, or applied by hand. False
-        (nothing written) for any other job; ValueError for an unknown job or outcome. Logged in the application log (via you)."""
-        outcome = str(outcome or "")
-        if outcome and outcome not in _outcomes.OUTCOMES:
-            raise ValueError(f"outcome must be one of {_outcomes.OUTCOMES} or empty, got {outcome!r}")
-        with self._tx() as db:
-            job = db.execute("SELECT state FROM jobs WHERE id=?", (int(job_id),)).fetchone()
-            if job is None:
-                raise ValueError(f"unknown job id {job_id}")
-            last = db.execute("SELECT status FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
-            if job["state"] != "applied_manually" and (last is None or last["status"] not in _outcomes.APPLIED_STATUSES):
-                return False
-            text = record.clean(note, _outcomes.NOTE_MAX) if outcome else ""
-            db.execute("UPDATE jobs SET outcome=?, outcome_at=?, outcome_note=? WHERE id=?",
-                       (outcome, _now() if outcome else "", text, int(job_id)))
-            self._add_event_locked(db, int(job_id), "you", "outcome",
-                                   "what happened: " + (_outcomes.LABELS[outcome] if outcome else "cleared"), {"outcome": outcome})
-        self._export_quietly()
-        return True
-
-    def count_no_reply(self, before: str, after: str = "") -> int:
-        """Jobs applied to (latest row SUBMITTED or UNCONFIRMED, written at or before the local ISO time `before`, and after `after`
-        when given) with no outcome recorded, not marked not interested: the follow-up count."""
-        with self._lock:
-            return self._conn.execute(
-                "SELECT COUNT(*) FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN ('SUBMITTED','UNCONFIRMED') "
-                "AND a.time <= ? AND a.time > ? AND j.outcome = '' AND j.state != 'dismissed' "
-                "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(before), str(after))).fetchone()[0]
-
     def latest_since(self, since: str) -> List[Dict[str, Any]]:
         """{job_id, status, note, state} of the jobs whose latest application row was written at or after the local ISO time
         `since` (an index range on the row time, so it stays cheap on a large tracker)."""
@@ -1175,34 +1182,6 @@ class Store:
                 "SELECT a.job_id, a.status, a.note, j.state FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.time >= ? "
                 "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)", (str(since),)).fetchall()
         return [dict(r) for r in rows]
-
-    def applied_for_insights(self, limit: int = 20000) -> List[Dict[str, Any]]:
-        """{job_id, status, time, state, tier, score, source, outcome, variant} of the jobs whose latest application row is SUBMITTED
-        or UNCONFIRMED, newest first, at most `limit`: what outcomes.insights reads. `variant` is the resume variant named by the
-        newest answer_summary event that has one ("default resume" when none fit), "" when none was recorded. It only reads the
-        applications table and those jobs' own log rows (index job_id, id), never the whole jobs table."""
-        prefix = "resume file ("
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT a.job_id, a.status, a.time, j.state, j.tier, j.score, j.source, j.outcome, (SELECT e.data FROM "
-                "application_events e WHERE e.job_id = a.job_id AND e.kind = 'answer_summary' AND e.data LIKE '%\"basis\":\"" + prefix +
-                "%' ORDER BY e.id DESC LIMIT 1) AS summary FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.status IN "
-                "('SUBMITTED','UNCONFIRMED') AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id) "
-                "ORDER BY a.id DESC LIMIT ?", (max(0, int(limit)),)).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["variant"] = ""
-            try:
-                for row in json.loads(d.pop("summary") or "{}").get("rows") or []:
-                    basis = str(row.get("basis") or "")
-                    if row.get("source") == "resume" and basis.startswith(prefix) and basis.endswith(")"):
-                        d["variant"] = basis[len(prefix):-1]
-                        break
-            except (ValueError, AttributeError, TypeError):
-                pass
-            out.append(d)
-        return out
 
     def applications_today(self, statuses=("FILLED", "SUBMITTED", "UNCONFIRMED"), since: Optional[str] = None,
                            not_note_prefix: str = "") -> int:
@@ -1245,7 +1224,7 @@ class Store:
 
     def export_tracker_csv(self, path: Optional[Path] = None, make_dir: bool = True) -> Path:
         """Write every application row (oldest first) as CSV: time, company, title, location, url, fit, status, note, last_event (the
-        text of the job's newest application-log entry), outcome and outcome_date (what the person recorded, and the day).
+        text of the job's newest application-log entry).
         Status writes do not call this directly any more: they mark the file for the debounced refresh (_export_quietly)."""
         out = Path(path) if path else self.path.parent / paths.TRACKER_CSV_NAME
         with self._csv_lock:    # one export at a time: the newest snapshot is always the one left on disk
@@ -1253,7 +1232,7 @@ class Store:
                 rows = self._conn.execute(
                     "SELECT a.time, j.company, j.title, j.location, COALESCE(NULLIF(j.apply_url,''), j.url) AS url, j.tier, "
                     "a.status, a.note, COALESCE((SELECT text FROM application_events e WHERE e.job_id = a.job_id "
-                    "ORDER BY e.id DESC LIMIT 1), '') AS last_event, j.outcome, substr(j.outcome_at, 1, 10) AS outcome_date "
+                    "ORDER BY e.id DESC LIMIT 1), '') AS last_event "
                     "FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").fetchall()
             if make_dir:
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -1261,8 +1240,7 @@ class Store:
             try:
                 with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.writer(f)
-                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note", "last_event", "outcome",
-                                "outcome_date"])
+                    w.writerow(["time", "company", "title", "location", "url", "fit", "status", "note", "last_event"])
                     for r in rows:
                         # neutralise spreadsheet formula injection from job titles/notes written by third parties
                         w.writerow([("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c

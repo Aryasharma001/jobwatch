@@ -1,5 +1,6 @@
 """Applications page (views/applications.py, routes/applications.py): the ledger on the preview scenarios, the status filter against the
-store, counts, the summary line, UNCONFIRMED wording, CSV, hostile data and the CSS coverage of every class the page emits."""
+store, counts, the summary line, UNCONFIRMED wording, CSV, pages of view.PER_PAGE rows, hostile data and the CSS coverage of every
+class the page emits."""
 from __future__ import annotations
 
 import re
@@ -7,12 +8,12 @@ import time
 import unittest
 
 from jobwatch import engine
-from jobwatch.models import APP_STATUSES
+from jobwatch.models import APP_STATUSES, Profile
 from jobwatch.web.ui.components import STATUS_LABELS
 from jobwatch.web.ui.context import Ctx
 from jobwatch.web.views import applications as view
 
-from tests.web.helpers import HOSTILE, WebBase
+from tests.web.helpers import HOSTILE, WebBase, mk_job
 from tests.web.test_preview import Preview
 from tests.web.ui.lint import assert_clean_page, assert_no_injection, hostile
 from tests.web.ui.test_css import bundle, strip_comments
@@ -138,9 +139,9 @@ class ApplicationsViewTest(unittest.TestCase):
                                  today=view.Today("since 22:00", 1, 10, {"sent_confirmed": 1}), submitted_week=3)
         out = str(view.render(self.ctx, vm))
         assert_clean_page(out)
-        for head in ("Company", "Role", "Status", "Outcome", "Lane", "Fit", "When", "Actions"):
+        for head in ("Company", "Role", "Status", "Lane", "Fit", "When", "Actions"):
             self.assertIn(">%s</th>" % head, out)
-        for gone in ("Note", "Posting"):                                 # folded into Role and Company: no sideways scroll
+        for gone in ("Note", "Posting", "Outcome"):     # Note and Posting are folded into Role and Company: no sideways scroll
             self.assertNotIn(">%s</th>" % gone, out)
         self.assertRegex(out, r'<td><a href="/job/5">Backend Engineer</a><span class="apps__loc">Remote</span>'
                               r'<span class="apps__note">auto-submitted</span></td>')
@@ -217,6 +218,85 @@ class ApplicationsRoutesTest(WebBase):
         self.assertIn("Backend Engineer", body)
         self.assertIn("attachment", h["Content-Disposition"])
         self.assertEqual(self.post("/applications")[0], 404)
+
+
+CHIP = re.compile(r'href="/applications(?:\?status=(\w+))?" class="chip chip--link"(?: aria-current="true")?><span>[^<]+</span>'
+                  r'<span class="chip__count">(\d+)</span>')
+
+
+def pager_of(html: str) -> str:
+    return html.split('<nav class="pager"', 1)[1].split("</nav>", 1)[0] if '<nav class="pager"' in html else ""
+
+
+class ApplicationsPagesTest(WebBase):
+    """view.PER_PAGE rows to a page, newest activity first; the chips count every row; the pager keeps the status filter."""
+
+    def many(self, n: int, status: str = "SUBMITTED", start: int = 1) -> list:
+        jobs = [mk_job(i, "Backend Engineer %d" % i) for i in range(start, start + n)]
+        ids = self.store.upsert_jobs(jobs, [self.match.score(j, Profile()) for j in jobs])
+        for jid in ids:
+            self.store.set_application(jid, status, "n")
+        return ids
+
+    def test_a_hundred_to_a_page_newest_first_and_the_chips_count_every_row(self):
+        self.assertEqual(view.PER_PAGE, 100)
+        newest = list(reversed(self.many(180) + self.many(50, "NEEDS_HUMAN", start=181)))
+        first = self.get("/applications")[2]
+        assert_clean_page(first)
+        assert_classes_styled(self, first)
+        self.assertEqual(table_job_ids(first), newest[:100])
+        chips = {k or "": int(n) for k, n in CHIP.findall(first)}
+        self.assertEqual((chips[""], chips["SUBMITTED"], chips["NEEDS_HUMAN"]), (230, 180, 50))
+        nav = pager_of(first)
+        self.assertIn("page 1 of 3", nav)
+        self.assertIn('href="/applications?page=2"', nav)
+        self.assertNotIn("Previous page", nav)
+        second = self.get("/applications?page=2")[2]
+        self.assertEqual(table_job_ids(second), newest[100:200])
+        self.assertEqual({k or "": int(n) for k, n in CHIP.findall(second)}, chips)
+        nav = pager_of(second)
+        self.assertIn('href="/applications"', nav)
+        self.assertIn('href="/applications?page=3"', nav)
+        last = self.get("/applications?page=3")[2]
+        self.assertEqual(table_job_ids(last), newest[200:])
+        self.assertNotIn("Next page", pager_of(last))
+        for past in ("4", "99", "100000000000"):
+            status, _, body = self.get("/applications?page=" + past)
+            self.assertEqual(status, 200, past)
+            self.assertEqual(table_job_ids(body), newest[200:], past)
+            self.assertIn("page 3 of 3", pager_of(body), past)
+        for odd in ("abc", "0", "-2", "", "1.5"):
+            self.assertEqual(table_job_ids(self.get("/applications?page=" + odd)[2]), newest[:100], odd)
+
+    def test_the_status_filter_is_kept_with_the_page_and_the_row_actions_return_to_it(self):
+        newest = list(reversed(self.many(150, "NEEDS_HUMAN")))
+        self.many(5, start=151)
+        first = self.get("/applications?status=NEEDS_HUMAN")[2]
+        self.assertEqual(table_job_ids(first), newest[:100])
+        self.assertIn('href="/applications?status=NEEDS_HUMAN&amp;page=2"', pager_of(first))
+        second = self.get("/applications?status=NEEDS_HUMAN&page=2")[2]
+        self.assertEqual(table_job_ids(second), newest[100:])
+        nav = pager_of(second)
+        self.assertIn('href="/applications?status=NEEDS_HUMAN"', nav)
+        self.assertNotIn("Next page", nav)
+        self.assertIn('name="next" value="/applications?status=NEEDS_HUMAN&amp;page=2"', second)
+        self.assertNotIn('name="next" value="/applications?status=NEEDS_HUMAN"', second)
+        self.assertIn('name="next" value="/applications?status=NEEDS_HUMAN"', first)
+
+    def test_one_page_has_no_pager_and_a_page_number_on_an_empty_list_is_no_error(self):
+        status, _, body = self.get("/applications?page=4")
+        self.assertEqual(status, 200)
+        self.assertIn("No applications yet.", body)
+        self.assertEqual(pager_of(body), "")
+        self.many(100)
+        self.assertEqual(pager_of(self.get("/applications")[2]), "")
+        self.many(1, start=101)
+        self.assertIn("page 1 of 2", pager_of(self.get("/applications")[2]))
+
+    def test_the_csv_stays_complete(self):
+        self.many(130)
+        rows = self.get("/applications.csv")[2].strip().splitlines()
+        self.assertEqual(len(rows), 1 + 130)
 
 
 if __name__ == "__main__":

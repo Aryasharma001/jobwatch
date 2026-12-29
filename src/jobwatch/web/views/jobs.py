@@ -17,7 +17,7 @@ from ... import posting_time
 from ... import sites
 from ...models import FAMILIES, LEVELS
 from ..ui.components import (ChipLink, WireJob, button, chip, chip_bar, csrf, empty, field as form_field, icon, link_button,
-                             notice, page_head, post_form, search_field, wire)
+                             notice, page_head, pager as page_nav, post_form, search_field, wire)
 from ..ui.components.stamps import VERDICT_LABELS
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
@@ -310,13 +310,7 @@ def _summary(vm: JobsPage) -> Markup:
 
 def pager(vm: JobsPage) -> Markup:
     pages = max(1, (vm.total + vm.per_page - 1) // vm.per_page)
-    if pages <= 1:
-        return Markup("")
-    prev = link_button(url_with(vm.filters, page=vm.page - 1), "Previous page", "ghost", "sm") if vm.page > 1 else None
-    nxt = link_button(url_with(vm.filters, page=vm.page + 1), "Next page", size="sm", icon_name="chevron-right") \
-        if vm.page < pages else None
-    return el("nav", prev, el("span", "page %d of %d" % (min(vm.page, pages), pages), class_="pager__where"), nxt,
-              class_="pager", aria_label="Pages")
+    return page_nav(vm.page, pages, lambda n: url_with(vm.filters, page=n))
 
 
 def _empty(vm: JobsPage) -> Markup:

@@ -120,8 +120,11 @@ def _field(job: Any, name: str) -> Any:
     return job.get(name) if isinstance(job, Mapping) else getattr(job, name, None)
 
 
+_BAD_CHARS_RE = re.compile(r"[\\\x00-\x1f\x7f]")
+
+
 def _bad_chars(s: str) -> bool:
-    return any(c == "\\" or ord(c) < 32 or ord(c) == 127 for c in s)
+    return _BAD_CHARS_RE.search(s) is not None
 
 
 def _host(url: Any) -> str:
@@ -151,9 +154,15 @@ def site_key(url: Any) -> str:
     """The site an address belongs to: a SITES key, "host:<host>" or "" (not https on one public DNS name, a vendor jobwatch
     fills, a job feed (FEED_HOSTS), a bot wall (WALLED_HOSTS), a look-alike of a known board)."""
     s = str(url or "").strip()
-    if not s or _bad_chars(s) or not _ext_queue.site_url(s):
-        return ""
-    host = _host(s)
+    return _host_site(_host(s)) if _plain_https(s) else ""
+
+
+def _plain_https(s: str) -> bool:
+    return bool(s) and not _bad_chars(s) and _ext_queue.site_url(s)
+
+
+def _host_site(host: str) -> str:
+    """site_key of an address on `host` that is https on one plain DNS name."""
     if not host or host.rsplit(".", 1)[-1] in _PRIVATE_TLDS or _filled_vendor(host) or _feed_host(host):
         return ""
     brand = off_limits_site(host)
@@ -168,32 +177,42 @@ def site_for_job(job: Any) -> str:
     vendor its address is on) has a form filler, the job came from a broad job feed (sources.FEEDS: its posting links out to
     the employer, whose link the owner may paste as a lead), or neither address names a site. A source of APPLIES_ELSEWHERE
     (a careers page that sends the application to another site): only its apply address on that site's hosts counts."""
-    source = str(_field(job, "source") or "")
-    if source in forms.APPLY_SOURCES or source in _feed_sources():
-        return ""
-    if source in APPLIES_ELSEWHERE:
-        u = str(_field(job, "apply_url") or "")
-        host = _host(u)
-        ok = any(host == d or host.endswith("." + d) for d in APPLIES_ELSEWHERE[source])
-        return site_key(u) if ok and not _filled_vendor(host) else ""
-    for u in (_field(job, "apply_url"), _field(job, "url")):
-        if not u:
-            continue
-        if _filled_vendor(_host(u)):
-            return ""
-        key = site_key(u)
-        if key:
-            return key
-    return ""
+    return _site_of(job)[0]
 
 
 def address(job: Any) -> str:
     """The address of the job that site_for_job read its site from ("" when none)."""
-    key = site_for_job(job)
+    return _site_of(job)[1]
+
+
+def _site_of(job: Any, hosts: Optional[Dict[str, Tuple[bool, str]]] = None) -> Tuple[str, str]:
+    """(site_for_job, address) in one pass. `hosts`: one caller's {host: (_filled_vendor, _host_site)}, shared by the jobs of
+    its loop."""
+    source = str(_field(job, "source") or "")
+    if source in forms.APPLY_SOURCES or source in _feed_sources():
+        return "", ""
+    if source in APPLIES_ELSEWHERE:
+        u = str(_field(job, "apply_url") or "")
+        host = _host(u)
+        ok = any(host == d or host.endswith("." + d) for d in APPLIES_ELSEWHERE[source])
+        key = site_key(u) if ok and not _filled_vendor(host) else ""
+        return key, u.strip() if key else ""
     for u in (_field(job, "apply_url"), _field(job, "url")):
-        if key and u and site_key(u) == key:
-            return str(u).strip()
-    return ""
+        if not u:
+            continue
+        host = _host(u)
+        if hosts is not None and host not in hosts:
+            hosts[host] = (_filled_vendor(host), _host_site(host))
+        filled, site = hosts[host] if hosts is not None else (_filled_vendor(host), None)
+        if filled:
+            return "", ""
+        s = str(u).strip()
+        if not _plain_https(s):
+            continue
+        key = _host_site(host) if site is None else site
+        if key:
+            return key, s
+    return "", ""
 
 
 def valid_key(key: Any) -> bool:
@@ -606,22 +625,26 @@ def pending(store, asked: bool = False, every: bool = False) -> List[Dict[str, A
             return []
         rows = store.apply_candidates(job_sources(), PENDING_SCAN, **engine._scope_args(wide(profile)))
         rows += pasted_waiting(store)
-        pacer = engine._Pacer(store)
+        try:
+            suppressed = set(store.suppressed_companies())     # engine._Pacer's "suppressed" rule, without its other reads
+        except Exception:
+            suppressed = set()
         parked = [r for r in store.latest_applications() if r.get("status") == "NEEDS_HUMAN"
                   and r.get("state") not in ("dismissed", "applied_manually")]
     except Exception:
         return []
     found: Dict[str, List[str]] = {}
+    hosts: Dict[str, Tuple[bool, str]] = {}
     for r in rows:
-        if engine.excluded_word(profile, r.get("title")) or pacer.company_why_not(r) == "suppressed":
+        if engine.excluded_word(profile, r.get("title")) or (suppressed and engine._norm_words(r.get("company")) in suppressed):
             continue
-        key = site_for_job(r)
+        key, where = _site_of(r, hosts)
         if key and (key != _li.SOURCE or r.get("source") == _li.SOURCE):
-            found.setdefault(key, []).append(address(r))
+            found.setdefault(key, []).append(where)
     for r in parked:
-        key = site_for_job(r)
+        key, where = _site_of(r, hosts)
         if key and str(r.get("note") or "") == signed_out_note(key):
-            found.setdefault(key, []).append(address(r))
+            found.setdefault(key, []).append(where)
     out = []
     for key, urls in found.items():
         d = get(store, key)

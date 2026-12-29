@@ -447,11 +447,10 @@ class TestApplications(StoreCase):
         self.assertEqual(got, out)
         with open(out, newline="", encoding="utf-8-sig") as f:
             rows = list(csv.reader(f))
-        self.assertEqual(rows[0], ["time", "company", "title", "location", "url", "fit", "status", "note", "last_event", "outcome",
-                                   "outcome_date"])
+        self.assertEqual(rows[0], ["time", "company", "title", "location", "url", "fit", "status", "note", "last_event"])
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[1][1:], ["Acme Corp", "Backend Engineer", "Pune", "https://example.com/acme/1/apply", "strong", "FILLED",
-                                       "note, with comma", "note, with comma", "", ""])
+                                       "note, with comma", "note, with comma"])
         self.assertEqual(rows[2][2], 'SDE 1, "Payments", India')
         self.assertEqual(rows[2][7], "line1\nline2")
         self.assertEqual((rows[1][8], rows[2][8]), ("note, with comma", "line1 line2"))
@@ -525,7 +524,7 @@ class TestApplications(StoreCase):
     def test_export_with_no_applications_writes_header(self):
         p = self.s.export_tracker_csv()
         self.assertEqual(p.read_text(encoding="utf-8-sig").strip(),
-                         "time,company,title,location,url,fit,status,note,last_event,outcome,outcome_date")
+                         "time,company,title,location,url,fit,status,note,last_event")
 
 
 class TestSettingsEventsStats(StoreCase):

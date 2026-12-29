@@ -1,6 +1,5 @@
-"""Job detail (/job/<id>): title block, why this fit, how applying works, actions, application timeline, what happened after
-applying (the person's own record: POST /job/<id>/outcome), description, more from the same company. Pure: view-model in, Markup
-out.
+"""Job detail (/job/<id>): title block, why this fit, how applying works, actions, application timeline, description, more from
+the same company. Pure: view-model in, Markup out.
 
 The whole job is article#job-detail, so the same markup works as the full page and as the master-detail pane on /jobs (enhance.js
 takes that element out of this page and swaps it into [data-region="detail"]). The title is the page's only <h1>.
@@ -11,17 +10,16 @@ from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
 from ... import counts as _counts
-from ... import outcomes, sites
-from ..ui.components import (PRACTICE_LABEL, Column, actions, button, csrf, external_link, fit_meter, hidden,
-                             ledger, post_form, reject_menu, restore_button, section, stamp, state_stamp, status_label,
-                             status_stamp, tier_stamp, verdict_note, verdict_stamp)
+from ... import sites
+from ..ui.components import (PRACTICE_LABEL, Column, actions, external_link, fit_meter, ledger, post_form, reject_menu,
+                             restore_button, section, stamp, state_stamp, status_label, status_stamp, tier_stamp, verdict_note,
+                             verdict_stamp)
 from ..ui.components.fit import fit_word
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
 from . import _again, _sessions
 from ._ext import ExtState, send_control
-from .applications import outcome_stamp
 from .jobs import APPLIED_STATUSES, JobRow, age, apply_form, fact_chips, job_age, posted_phrase
 from .settings import level_stamp
 
@@ -87,13 +85,6 @@ class SentRow:
 
 
 @dataclass(frozen=True)
-class OutcomeState:
-    can_set: bool = False    # the job was applied to, so the person may record what happened
-    key: str = ""            # outcomes.OUTCOMES key or ""
-    when: str = ""           # ISO time it was recorded
-
-
-@dataclass(frozen=True)
 class JobDetail:
     job: JobRow
     now: float
@@ -103,7 +94,6 @@ class JobDetail:
     ext: ExtState = ExtState()                        # the browser extension's view of this job
     log: Tuple[LogEntry, ...] = ()                    # the application log, oldest first
     sent: Tuple[SentRow, ...] = ()                    # "what was sent": the rows of the newest answer summary
-    outcome: OutcomeState = OutcomeState()
     clicked: bool = False                             # engine.submit_clicked: Assisted apply needs the Apply again anyway tick
     site: Optional[sites.SiteRow] = None              # sites.for_job with the owner's signed-in sites; None reads it here
     session: Optional[_sessions.SiteState] = None     # that site's row of Settings, Signed-in sites, when it is one
@@ -225,25 +215,6 @@ def _timeline(j: JobRow, t: Tuple[TimelineEntry, ...], filled_shown: bool = Fals
     return section("Application", el("ol", rows, class_="timeline", aria_label="Application history, newest first"), id="jd-app")
 
 
-def _outcome(ctx: Ctx, j: JobRow, o: OutcomeState) -> Markup:
-    if not o.can_set:
-        return Markup("")
-    nxt = "/job/%d" % j.id
-    now = (el("p", "Recorded: ", outcome_stamp(o.key), " on ", el("time", o.when[:10], datetime=o.when[:19]),
-              class_="outcome__now") if o.key
-           else el("p", "Nothing recorded yet.", class_="outcome__now"))
-    picks = [button(outcomes.LABELS[k], "primary" if k == o.key else "secondary", "sm", type_="submit", name="outcome", value=k,
-                    aria_pressed="true" if k == o.key else "false") for k in outcomes.OUTCOMES]
-    if o.key:
-        picks.append(button("Clear", "ghost", "sm", type_="submit", name="outcome", value="clear"))
-    form = el("form", csrf(ctx), hidden("next", nxt),
-              el("fieldset", el("legend", "What happened?", class_="field__label"), el("div", picks, class_="actions"),
-                 class_="outcome__picks"),
-              method="post", action=nxt + "/outcome", class_="form outcome", data_enhance=True)
-    return section("After applying", now, form,
-                   el("p", "Only you record this. jobwatch never reads your email and never contacts anyone.", class_="note"),
-                   id="jd-outcome")
-
 
 def headline(status: str, log: Tuple[LogEntry, ...], note: str = "") -> str:
     """One line on what the application came to, in the words of the status stamps (status_label: the row's note decides a
@@ -331,7 +302,7 @@ def article(ctx: Ctx, vm: JobDetail) -> Markup:
              el("div", _again.warning(), class_="again") if vm.clicked else None)
     return el("article", _head(j, vm.now), _actions(ctx, j, vm.clicked), again, _site(ctx, vm, row), _extension(ctx, j, vm.ext), _why(j),
               _timeline(j, vm.timeline, bool(vm.sent), row.level),
-              _outcome(ctx, j, vm.outcome), _record(vm),
+              _record(vm),
               _description(vm.description),
               _related(j, vm.related), id="job-detail", class_="job-detail", aria_labelledby="job-detail-title")
 

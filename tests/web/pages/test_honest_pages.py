@@ -87,11 +87,12 @@ class SettingsPage(WebBase):
         self.assertIn("At most %d applications on the same application site" % applyqueue.VENDOR_LIMIT, body)
         self.assertEqual(len(re.findall(r'<details class="settings__group" id="group-[a-z]+">', body)), len(sv.GROUPS))
         self.assertNotIn('class="settings__group" id="group-applying" open', body)
-        for name in ("interval_minutes", "market_interval_minutes", "os_alerts", "followup_days", "daily_summary",
+        for name in ("interval_minutes", "market_interval_minutes", "os_alerts", "daily_summary",
                      "company_cooldown_days", "apply_gap_min", "apply_gap_max", "apply_job_timeout_s", "max_apply_per_day",
                      "apply_workers", "apply_headless", "strict_captcha", "apply_hours_start", "apply_hours_end", "apply_days",
                      "apply_days_form", "enabled"):
             self.assertIn('name="%s"' % name, body, name)
+        self.assertNotIn('name="followup_days"', body)         # the no-reply count was removed (2026-12-29)
         for anchor, _label in sv.INDEX:
             self.assertEqual(body.count('id="%s"' % anchor), 1, anchor)
         self.assertNotIn("looks like a person", body)

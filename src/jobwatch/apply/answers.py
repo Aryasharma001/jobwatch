@@ -19,6 +19,9 @@ from .. import paths
 SKIP = "__skip__"   # rule answer: leave a conditional question alone
 MAX_PENDING = 100
 MAX_LEARNED = 300   # rules learned from typing; the oldest go first, rules the person saved are never dropped
+JOB_ANSWERS = "job_answers"     # {"<job id>": [rule, ...]}: answers the person gave for that one job, kept until it is done
+MAX_JOB_ANSWER_JOBS = 1000
+MAX_JOB_RULES = 40
 _LOCK = threading.RLock()
 LOCK = _LOCK   # held around every load_answers -> save_answers sequence, here and in callers that edit the bank themselves
 
@@ -302,6 +305,41 @@ def resolve_pending(index: int, approve: bool) -> bool:
     return True
 
 
+def job_rules(answers: Any, job: Any) -> List[Dict[str, Any]]:
+    """The rules saved for this one job (JOB_ANSWERS); none for a job you are not interested in or applied to yourself."""
+    if not isinstance(answers, dict) or not isinstance(job, dict) or job.get("state") in ("dismissed", "applied_manually"):
+        return []
+    saved = answers.get(JOB_ANSWERS)
+    try:
+        rules = saved.get(str(int(job["id"]))) if isinstance(saved, dict) else None
+    except (KeyError, TypeError, ValueError):
+        return []
+    return [r for r in rules if isinstance(r, dict) and r.get("match")] if isinstance(rules, list) else []
+
+
+def keep_job_rules(by_job: Dict[int, List[Dict[str, Any]]], keep: Any = None, load: Any = None, save: Any = None) -> None:
+    """Save each job's rules (`by_job`: job id -> rules) as answers for that job alone, a rule replacing the job's earlier one
+    for the same pattern. keep: ids of the jobs whose answers may still be needed; the others' are dropped (None drops
+    nothing). At most MAX_JOB_RULES rules per job and MAX_JOB_ANSWER_JOBS jobs, the job saved longest ago dropped first.
+    load / save: the answers store to use. Raises what saving raises."""
+    with _LOCK:
+        a = (load or load_answers)() or {}
+        old = a.get(JOB_ANSWERS)
+        bank = {str(k): list(v) for k, v in old.items() if isinstance(v, list)} if isinstance(old, dict) else {}
+        for jid, rules in by_job.items():
+            key, new = str(int(jid)), [dict(r) for r in rules if isinstance(r, dict) and r.get("match")]
+            if not new:
+                continue
+            matches = {r["match"] for r in new}
+            kept = [r for r in bank.pop(key, []) if isinstance(r, dict) and r.get("match") not in matches]
+            bank[key] = (kept + new)[-MAX_JOB_RULES:]
+        if keep is not None:
+            live = {str(int(j)) for j in keep} | {str(int(j)) for j in by_job}
+            bank = {k: v for k, v in bank.items() if k in live}
+        a[JOB_ANSWERS] = dict(list(bank.items())[-MAX_JOB_ANSWER_JOBS:])
+        (save or save_answers)(a)
+
+
 MAX_PLACES = 200
 
 
@@ -406,11 +444,16 @@ def chosen_variant(answers: Any, job: Any) -> Optional[Dict[str, Any]]:
 
 
 def answers_for_job(answers: Any, job: Any) -> Dict[str, Any]:
-    """A shallow copy of `answers` for applying to one job: with resume variants saved, `resume_path` becomes the chosen
-    variant's file and VARIANT_KEY names it (DEFAULT_RESUME when no variant fits or its file cannot be sent right now, and
-    `resume_path` stays as it was). Without variants the copy is the same as `answers`. Never raises."""
+    """A shallow copy of `answers` for applying to one job: the rules saved for this job alone (job_rules) come first and the
+    other jobs' are left out (no JOB_ANSWERS key); with resume variants saved, `resume_path` becomes the chosen variant's file
+    and VARIANT_KEY names it (DEFAULT_RESUME when no variant fits or its file cannot be sent right now, and `resume_path` stays
+    as it was). Never raises."""
     a = dict(answers) if isinstance(answers, dict) else {}
     try:
+        own = job_rules(a, job)
+        a.pop(JOB_ANSWERS, None)
+        if own:
+            a["rules"] = own + list(a.get("rules") or [])
         if not saved_variants(a):
             return a
         a[VARIANT_KEY] = DEFAULT_RESUME

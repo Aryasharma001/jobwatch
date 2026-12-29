@@ -1,7 +1,7 @@
 """Needs you: GET /needs-you (the queue, best fit first like the engine's apply order, ten to a page, plus the strong jobs on
-sites jobwatch cannot fill), POST /needs-you/<id> (save answers, optionally remember them, apply again), POST /needs-you/questions
-(one answer for a question many jobs wait on, then those jobs apply again) and POST /needs-you/next (the next waiting job into the
-visible assist lane, only on that explicit click)."""
+sites jobwatch cannot fill), POST /needs-you/<id> (save answers, remembered ones for every job and the others for this job alone,
+then optionally apply again), POST /needs-you/questions (answers for questions many jobs wait on; every job they complete applies
+again) and POST /needs-you/next (the next waiting job into the visible assist lane, only on that explicit click)."""
 from __future__ import annotations
 
 import re
@@ -150,15 +150,31 @@ def _fresh_plans(app: Any) -> dict:
     return _shared.fresh_plans(app)
 
 
-def _asked_groups(app: Any, answers: Any) -> tuple:
+ASKED_PER_PAGE = 20
+ASKED_FLASH = "needs_asked_flash"    # stash: the flash of a grouped save, shown at the top of its section
+
+
+def _asked_groups(app: Any, answers: Any, req: Req) -> dict:
+    """The NeedsVM fields of "Questions blocking N jobs": page `qpage` of the groups (ASKED_PER_PAGE, the one blocking most
+    jobs first) and the totals over every page. `ask=<key>` (links from other pages) opens the page holding that question."""
+    groups = _shared.question_groups(app, answers or {})
+    pages = max(1, -(-len(groups) // ASKED_PER_PAGE))
+    try:
+        page = min(max(1, int(req.q("qpage", "1"))), pages)
+    except ValueError:
+        page = 1
+    at = next((i for i, g in enumerate(groups) if g.key == req.q("ask")), None) if req.q("ask") else None
+    if at is not None:
+        page = at // ASKED_PER_PAGE + 1
     out = []
-    for g in _shared.question_groups(app, answers or {}):
+    for g in groups[(page - 1) * ASKED_PER_PAGE:page * ASKED_PER_PAGE]:
         jobs = []
         for jid in g.job_ids:
             j = app.store.get_job(jid) or {}
             jobs.append(view.AskedJob(jid, str(j.get("company") or ""), str(j.get("title") or "")))
         out.append(view.AskedGroup(g.key, g.label, g.kind, tuple(g.options), g.sensitive, g.consent, tuple(jobs)))
-    return tuple(out)
+    return dict(asked=tuple(out), asked_page=page, asked_pages=pages, asked_total=len(groups),
+                asked_jobs=len({j for g in groups for j in g.job_ids}), asked_flash=_shared.take(app, ASKED_FLASH) or "")
 
 
 def needs_page(app: Any, req: Req) -> Resp:
@@ -185,7 +201,7 @@ def needs_page(app: Any, req: Req) -> Resp:
         with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as ex:
             for j, (qs, err) in zip(jobs, ex.map(lambda j: _questions(app, j, answers), jobs)):
                 items.append(_item(app, j, qs or [], err, _shared.ext_state(j, paired, queued), rows))
-    asked = _asked_groups(app, answers)
+    asked = _asked_groups(app, answers, req)
     q = _shared.queue_counts(app.store)
     code, line = _shared.queue_blocker(app.store)
     queues = view.Queues(auto_waiting=q["auto_queued"], auto_running=q["auto_running"], lane_waiting=q["lane_queued"],
@@ -195,8 +211,8 @@ def needs_page(app: Any, req: Req) -> Resp:
                       category=category, categories=tuple((k, counts[k]) for k, _t, _b in view.NEEDS_CATEGORIES if counts.get(k)),
                       all_total=len(sets.needs_you_ids), alerts=_alert_items(app), status_line=line, status_code=code,
                       next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
-                      sites_summary=view.sites_summary(sites.site_levels(sessions=sessions_routes.states(app.store))), asked=asked,
-                      sessions=sessions_routes.pending_vm(app.store))
+                      sites_summary=view.sites_summary(sites.site_levels(sessions=sessions_routes.states(app.store))),
+                      sessions=sessions_routes.pending_vm(app.store), **asked)
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 
@@ -216,17 +232,38 @@ def needs_next(app: Any, req: Req) -> Resp:
 
 
 def _job_rule(label: str, answer: Any, kind: Any) -> dict:
-    """An answer for one job's next run only, for that whole label (resolver._whole_label)."""
+    """An answer for one job only, for that whole label (resolver._whole_label)."""
     return {"match": label_regex(label), "answer": answer, "kind": kind or None, "exact": True}
 
 
+def _keep_for_jobs(app: Any, api: Any, by_job: dict) -> dict:
+    """Save answers for single jobs (answers.keep_job_rules; the answers of jobs that are done are dropped meanwhile). -> the
+    rules that could not be saved, by job id ({} when all were): they can go with that job's next run only."""
+    by_job = {jid: rules for jid, rules in by_job.items() if rules}
+    if not by_job:
+        return {}
+    try:
+        keep = asked_mod.kept_job_ids(engine.queue_sets(app.store))
+    except Exception:
+        keep = None
+    try:
+        answers_mod.keep_job_rules(by_job, keep, api.load_answers, api.save_answers)
+    except Exception:
+        return by_job
+    return {}
+
+
 def needs_submit(app: Any, req: Req, jid: str) -> Resp:
+    """POST /needs-you/<id>: remembered answers become rules for every job (add_rule), the others are kept for this job alone
+    (_keep_for_jobs). Then Save answers (view.SAVE_ONLY) only sends the job when that answered its last question in Auto mode;
+    Save answers and apply now sends it back to the extension, out unattended in Auto mode when nothing is left, else to the
+    visible assist lane."""
     jid_n = int(jid)
     j = app.store.get_job(jid_n)
     if not j:
         return app.not_found()
     api = engine.apply_api()
-    ephemeral = []
+    own = []
     unsaved = 0
     try:
         n = min(200, int(req.f("n", "0")))
@@ -254,9 +291,11 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
                 api.add_rule(rule["match"], answer, kind or None, exact=True)
             except Exception:
                 unsaved += 1
-                ephemeral.append(rule)
+                own.append(rule)
         else:
-            ephemeral.append(rule)
+            own.append(rule)
+    plan = _fresh_plans(app).get(jid_n)
+    ephemeral = _keep_for_jobs(app, api, {jid_n: own} if j.get("state") != "dismissed" else {}).get(jid_n, [])
     app.plan_cache.clear()
     lost = (" %d answer(s) could not be saved for later jobs." % unsaved) if unsaved else ""
     auto = _auto_mode() == "auto"
@@ -264,14 +303,16 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
     if j.get("state") == "dismissed":
         app.flash("You marked this job not interested. Restore it first if you want to apply.", "warn")
     elif not again and engine.submit_clicked(app.store, jid_n):
-        dropped = " Answers not marked remember were not kept." if ephemeral else ""
+        dropped = " %d answer(s) could not be saved for this job." % len(ephemeral) if ephemeral else ""
         app.flash(_again.CLICKED_TEXT + ". The job stays in Needs you: tick %s to apply again." % _again.LABEL + dropped + lost,
                   "warn")
+    elif req.f(view.SAVE_ONLY):
+        _save_only(app, j, plan, ephemeral, lost, auto)
     elif _ext_job(j) and _shared.ext_status(app.store).get("paired"):
         if not ext_queue.add(app.store, jid_n):
             app.flash("The extension cannot take this job. Open the posting and apply there.", "warn")
         else:
-            left = (" %d answer(s) not marked remember are not available to the extension: type them on the page."
+            left = (" %d answer(s) could not be saved, so the extension cannot use them: type them on the page."
                     % len(ephemeral)) if ephemeral else ""
             app.flash("Saved. The job is back with the extension, which fills the form again with your answers." + left + lost,
                       "warn" if left or lost else "ok")
@@ -294,6 +335,37 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
     else:
         _try_again(app, jid_n, ephemeral, lost)
     return redirect("/needs-you")
+
+
+def _save_only(app: Any, job: dict, plan: Any, unkept: list, lost: str, auto: bool) -> None:
+    """Save answers, open nothing: the job stays in Needs you, unless that answered its last question in Auto mode; then it goes
+    out like a job answered on the grouped form (engine.requeue_answered). Jobs a remembered answer completes go out too."""
+    jid = int(job["id"])
+    if unkept:
+        app.flash("%d answer(s) could not be saved for this job: type them again." % len(unkept) + lost, "warn")
+        return
+    engine.hold_unparking(app.store, [jid], on=False)
+    left = asked_mod.open_questions(app.store, job, app._answers(), plan)
+    res = engine.requeue_answered(app.store, [(jid, [])]) if auto and not left else None
+    if left:
+        app.flash("Saved. This job stays in Needs you until its other %d question(s) are answered; what you answered is kept."
+                  % len(left) + lost, "warn" if lost else "ok")
+    elif res is None:
+        app.flash("Saved. Every question of this job is answered now: press Apply now when you want to apply." + lost,
+                  "warn" if lost else "ok")
+    elif res["queued"]:
+        app.flash("Saved. Every question of this job is answered, so it is applying now, next to the others." + lost,
+                  "warn" if lost else "ok")
+    elif res["waiting"]:
+        _kick_soon(app)
+        app.flash("Saved. Every question of this job is answered: it goes out on its own as soon as the apply queue has room."
+                  + lost, "warn" if lost else "ok")
+    elif res["skipped"]:
+        app.flash("Saved. This job was not applied to: %s." % (app.store.get_job(jid) or {}).get("app_note") + lost, "warn")
+    else:
+        app.flash("Saved. Every question is answered, but this job stays in Needs you: press Apply now on it to open the form."
+                  + lost, "warn")
+    engine.unpark_answered(app.store)
 
 
 def _try_again(app: Any, jid: int, rules: list, lost: str) -> None:
@@ -340,15 +412,15 @@ def _remember(app: Any, api: Any, g: Any, answer: Any) -> None:
 
 
 def needs_questions(app: Any, req: Req) -> Resp:
-    """POST /needs-you/questions: one answer per grouped question (fields g, a_<key>, rem_<key>, skip_<key> = job ids). Saved
-    through add_rule when remember is ticked and no job is skipped for it, else kept for the jobs not skipped, for their next run
-    only; then every job not skipped for any question whose stored questions are all answered now goes out again through
-    engine.requeue_answered."""
+    """POST /needs-you/questions: one answer per grouped question (fields g, a_<key>, rem_<key>, skip_<key> = job ids; any
+    subset). Saved through add_rule when remember is ticked and no job is skipped for it, else kept for each job not skipped
+    for any question of this form (_keep_for_jobs, until that job is done); then every such job whose stored questions are all
+    answered now goes out again through engine.requeue_answered, and the page comes back at the same questions page (`next`)."""
     api = engine.apply_api()
     plans = _fresh_plans(app)
     groups = {g.key: g for g in _shared.question_groups(app, app._answers())}
-    saved, unsaved, bad, touched, not_kept, skipped = 0, [], [], set(), [], set()
-    extra: dict = {}
+    saved, answered, unsaved, bad, touched, not_kept, skipped = 0, 0, [], [], set(), [], set()
+    own: dict = {}
     for key in dict.fromkeys(req.fl("g")):
         g = groups.get(key)
         raw = [x for x in req.fl("a_" + key) if x != ""]
@@ -375,8 +447,10 @@ def needs_questions(app: Any, req: Req) -> Resp:
         if not keep:
             for jid, label in g.members:
                 if jid in jobs:
-                    extra.setdefault(jid, []).append(_job_rule(label, answer, g.kind))
+                    own.setdefault(jid, []).append(_job_rule(label, answer, g.kind))
+        answered += 1 if keep or jobs else 0
         touched.update(jobs)
+    extra = _keep_for_jobs(app, api, {jid: rules for jid, rules in own.items() if jid not in skipped})
     app.plan_cache.clear()
     fresh, ready, left = app._answers(), [], 0
     for jid in sorted(touched - skipped):
@@ -394,8 +468,8 @@ def needs_questions(app: Any, req: Req) -> Resp:
     if res["waiting"]:
         _kick_soon(app)
     parts = []
-    if saved:
-        parts.append("Saved %d answer(s) for later jobs." % saved)
+    if answered:
+        parts.append("Saved %d answer(s)%s." % (answered, " (%d remembered for later jobs)" % saved if saved else ""))
     if res["queued"]:
         parts.append("%d job(s) are applying again." % len(res["queued"]))
     if res["waiting"]:
@@ -405,10 +479,10 @@ def needs_questions(app: Any, req: Req) -> Resp:
                      "company any more (see each job's note)." % len(res["skipped"]))
     if res["kept"]:
         parts.append("%d job(s) stay in Needs you: open each one (applying may be off, the queue may be full for a job auto mode does "
-                     "not apply to on its own, the job needs a person anyway, or the browser extension only uses remembered "
-                     "answers)." % len(res["kept"]))
+                     "not apply to on its own, the job needs a person anyway, or an answer could not be saved and the browser "
+                     "extension only uses saved answers)." % len(res["kept"]))
     if left:
-        parts.append("%d job(s) still miss an answer and stay in Needs you." % left)
+        parts.append("%d job(s) still miss an answer and stay in Needs you; what you answered for them is kept." % left)
     if not_kept:
         parts.append("Not remembered for later jobs because you skipped a job for it: %s. Used only for the other jobs."
                      % "; ".join(not_kept))
@@ -424,14 +498,19 @@ def needs_questions(app: Any, req: Req) -> Resp:
                      % ("1 job" if one else "%d jobs" % len(skipped), "it stays" if one else "they stay", "; ".join(names), more,
                         "it" if one else "them", "it" if one else "each"))
     if unsaved:
-        parts.append("Could not save: %s." % "; ".join(unsaved))
+        parts.append("Could not remember for later jobs, so kept for the jobs listed only: %s." % "; ".join(unsaved))
+    if extra:
+        parts.append("Could not save the answers for %d job(s): they go with that job's next run only." % len(extra))
     if bad:
         parts.append("Not one of the choices, not saved: %s." % "; ".join(bad))
     if not parts:
         parts.append("Nothing was answered.")
-    app.flash(" ".join(parts), "warn" if unsaved or bad or res["kept"] or res["skipped"] or not_kept else "ok" if saved or res["queued"]
-              else "info")
-    return redirect("/needs-you")
+    msg = " ".join(parts)
+    app.flash(msg, "warn" if unsaved or extra or bad or res["kept"] or res["skipped"] or not_kept else
+              "ok" if answered or res["queued"] else "info")
+    _shared.stash(app, ASKED_FLASH, msg)
+    back = safe_next(req.f("next", "/needs-you")).split("#", 1)[0]
+    return redirect((back if back.split("?", 1)[0] == "/needs-you" else "/needs-you") + "#" + view.ASKED_ID)
 
 
 def needs_learned(app: Any, req: Req, index: str, action: str) -> Resp:

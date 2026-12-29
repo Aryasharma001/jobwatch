@@ -16,8 +16,10 @@ chips come from the same snapshot, so a chip's number is always the length of th
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from .db import ReadScope
 
 HIDDEN_STATES = ("dismissed", "applied_manually")
 STALLED = "STALLED"
@@ -69,10 +71,24 @@ def _lanes(apply: Any) -> Tuple[int, int, int, int]:
         return 0, 0, 0, 0
 
 
+def _copy(sets: QueueSets) -> QueueSets:
+    return replace(sets, rows=tuple(dict(r) for r in sets.rows), done=dict(sets.done), chips=dict(sets.chips))
+
+
 def queue_sets(store: Any, live: Optional[Iterable[int]] = None) -> QueueSets:
     """Build the sets. `live`: ids of the jobs the apply queue is working on (default: the engine's APPLY, read before and after the
-    query so a job that starts or ends meanwhile is never taken for stalled)."""
+    query so a job that starts or ends meanwhile is never taken for stalled). Inside a db.ReadScope they are built once while
+    nothing is written and the live jobs and lanes stay the same."""
     eng = _engine()
+    if not ReadScope.active() or not hasattr(store, "memo"):
+        return _queue_sets(store, live, eng)
+    if live is not None:
+        live = frozenset(int(i) for i in live)
+    ids = live if live is not None else frozenset(eng.APPLY.live_ids()) | frozenset(eng.ext_waiting_ids(store))
+    return store.memo(("queue_sets", live is None, ids, _lanes(eng.APPLY)), lambda: _queue_sets(store, live, eng), _copy)
+
+
+def _queue_sets(store: Any, live: Optional[Iterable[int]], eng: Any) -> QueueSets:
     before = set(eng.APPLY.live_ids()) if live is None else None
     latest = store.latest_applications()
     live_set = {int(i) for i in live} if live is not None else (

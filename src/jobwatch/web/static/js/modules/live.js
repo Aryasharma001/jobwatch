@@ -4,9 +4,16 @@
    or errors repeatedly (maxErrors errors without a stable connection or message), it falls back to polling /api/status (5s) and
    /api/alerts (3s), and quietly probes SSE again later (60s, doubling to 5min) so a flapping server cannot cause a reconnect storm.
    Everything is cleaned up by stopLive() (main.js calls it on pagehide).
+   One stream for every tab (createSharedFeed, when the browser has navigator.locks and BroadcastChannel): only the tab holding
+   the Web Lock LIVE_NAME runs the transport above and relays each status, alert (with its id) and reachability change on the
+   BroadcastChannel LIVE_NAME; the other tabs render from the channel and open no connection, so open tabs never use up the
+   browser's few connections per host. When the holder goes (pagehide, close, or leaveLive() as it starts loading another
+   page) the lock passes to a waiting tab, which opens the stream from the last alert id it saw (?since=). Every tab still
+   shows and sounds each alert once.
+   Without those two APIs every tab has its own stream, as before.
 
    Exports: mmss, clockTime, hhmm, deriveView, countsView, titleWithCount, jobsSignature, shouldRefreshTop, createTopRefresher, createFeed,
-            initLive, stopLive, refreshLive.
+            createSharedFeed, pickFeed, LIVE_NAME, initLive, stopLive, refreshLive, leaveLive.
    Hooks (all optional; absent elements are skipped):
      [data-live]              status block. Gets data-state="waiting|checking|applying|paused|error" and class "sweep--<state>" (old ones removed).
        [data-live-dot]        left alone (css styles it from the block state); JS only makes sure it is aria-hidden.
@@ -169,12 +176,15 @@ export function createTopRefresher({
 /**
  * Transport state machine, no DOM. Injected: EventSourceCtor (may be undefined), fetchJson(url) -> Promise<object>, timers, now().
  * Callbacks: onStatus(obj), onAlert(obj), onMode("sse"|"polling"|"stopped"), onReachable(bool).
+ * `url` may be a function, read each time a stream opens. fetchOnStart=false skips the one-shot status and alerts fetch of
+ * start().
  * Returns { start, stop, refresh, mode, setLastAlert }.
  */
 export function createFeed({
   EventSourceCtor, fetchJson, timers = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) },
   now = () => Date.now(), url = "/api/events", onStatus = () => {}, onAlert = () => {}, onMode = () => {}, onReachable = () => {},
   maxErrors = 3, stableMs = 10000, statusPollMs = 5000, alertPollMs = 3000, sseRetryMs = 60000, sseRetryMaxMs = 300000, lastAlert = 0,
+  fetchOnStart = true,
 } = {}) {
   let es = null;
   let mode = "stopped";
@@ -257,7 +267,7 @@ export function createFeed({
   function openSse(probe) {
     if (typeof EventSourceCtor !== "function") { startPolling(); return; }
     let source;
-    try { source = new EventSourceCtor(url); } catch { if (!probe) startPolling(); return; }
+    try { source = new EventSourceCtor(typeof url === "function" ? url() : url); } catch { if (!probe) startPolling(); return; }
     es = source;
     probing = probe;
     errors = 0;
@@ -303,8 +313,7 @@ export function createFeed({
       stopped = false;
       errors = 0;
       retryDelay = sseRetryMs;
-      fetchStatus();
-      fetchAlerts();
+      if (fetchOnStart) { fetchStatus(); fetchAlerts(); }
       openSse(false);
     },
     stop() {
@@ -318,6 +327,199 @@ export function createFeed({
     mode: () => mode,
     setLastAlert(id) { last = Math.max(last, Number(id) || 0); },
   };
+}
+
+export const LIVE_NAME = "jobwatch-live";
+
+/**
+ * One stream shared by every tab (see the top of this file). Injected besides createFeed's options: locks (navigator.locks),
+ * BroadcastChannelCtor, AbortControllerCtor, rejoinMs. Modes: "sse" | "polling" while this tab holds the stream, "follower" while
+ * another one does, "stopped". leave(): give the stream up now (this page is being replaced); the tab asks for it again after
+ * rejoinMs if it is still here. A lock request that fails for another reason than our own abort gives this tab its own stream.
+ * The holder tells the channel whether it is hidden and how it gets its data; a hidden tab that polls gets its timers slowed by
+ * the browser, so a visible follower then takes the lock over (steal) and the old holder waits in line again: there is always
+ * one holder, and each tab still drops an alert id it has seen. isHidden() is injected; call visibilityChanged() when it changes.
+ * Returns { start, stop, refresh, mode, setLastAlert, leave, visibilityChanged }.
+ */
+export function createSharedFeed({
+  locks, BroadcastChannelCtor, AbortControllerCtor = globalThis.AbortController, fetchJson,
+  timers = { setTimeout: globalThis.setTimeout.bind(globalThis), clearTimeout: globalThis.clearTimeout.bind(globalThis) },
+  url = "/api/events", onStatus = () => {}, onAlert = () => {}, onMode = () => {}, onReachable = () => {}, lastAlert = 0,
+  rejoinMs = 10000, isHidden = () => false, ...feedOptions
+} = {}) {
+  let last = Number(lastAlert) || 0;
+  let stopped = true;
+  let channel = null;
+  let inner = null;        // the transport, while this tab holds the stream (or has its own)
+  let own = false;         // inner is this tab's own stream: the lock could not be used
+  let release = null;      // ends the lock callback, which hands the lock on
+  let waiting = null;      // the AbortController of a lock request not granted yet
+  let heldBy = null;       // the request whose grant inner belongs to
+  let holder = null;       // the holder's latest {hidden, mode}, as a follower heard it
+  let rejoin = null;
+  let mode = "stopped";
+
+  const post = (msg) => { try { channel?.postMessage(msg); } catch { /* closed */ } };
+  const announce = () => { if (inner && !own) post({ type: "holder", hidden: Boolean(isHidden()), mode }); };
+  const setMode = (m) => { if (m !== mode) { mode = m; onMode(m); announce(); } };
+
+  function deliver(a) {
+    const id = Number(a?.id) || 0;
+    if (id && id <= last) return false;
+    if (id) last = id;
+    onAlert(a);
+    return true;
+  }
+
+  async function fetchStatus() {
+    try {
+      const j = await fetchJson("/api/status");
+      if (stopped) return;
+      onReachable(true);
+      onStatus(j);
+    } catch {
+      if (!stopped) onReachable(false);
+    }
+  }
+
+  async function fetchAlerts() {
+    try {
+      const j = await fetchJson(`/api/alerts?after=${last}`);
+      if (stopped) return;
+      for (const a of j?.alerts ?? []) deliver(a);
+    } catch { /* quiet, as createFeed */ }
+  }
+
+  function onMessage(event) {
+    const m = event?.data;
+    if (stopped || !m || typeof m !== "object") return;
+    if (m.type === "hello") { announce(); return; }
+    if (inner) return;
+    if (m.type === "status") onStatus(m.status);
+    else if (m.type === "alert") deliver(m.alert);
+    else if (m.type === "reach") onReachable(Boolean(m.ok));
+    else if (m.type === "holder") { holder = { hidden: Boolean(m.hidden), mode: m.mode }; takeOver(); }
+  }
+
+  function takeOver() {
+    if (stopped || inner || own || isHidden() || !holder?.hidden || holder.mode !== "polling") return;
+    holder = null;
+    join(true);
+  }
+
+  function transport(relay) {
+    return createFeed({
+      ...feedOptions, fetchJson, timers, lastAlert: last, fetchOnStart: false,
+      url: relay ? () => `${url}?since=${last}` : url,
+      onStatus: (j) => { onStatus(j); if (relay) post({ type: "status", status: j }); },
+      onAlert: (a) => { if (deliver(a) && relay) post({ type: "alert", alert: a }); },
+      onReachable: (ok) => { onReachable(ok); if (relay) post({ type: "reach", ok }); },
+      onMode: setMode,
+    });
+  }
+
+  function hold(ctl) {
+    if (stopped || waiting !== ctl) return undefined;      // given up while the grant was on its way: hand it on at once
+    waiting = null;
+    heldBy = ctl;
+    inner = transport(true);
+    inner.start();
+    announce();
+    return new Promise((resolve) => { release = resolve; });
+  }
+
+  function alone() {
+    if (stopped || inner) return;
+    own = true;
+    inner = transport(false);
+    inner.start();
+  }
+
+  function join(steal = false) {
+    if (stopped || inner || (waiting && !steal)) return;
+    if (waiting) { const old = waiting; waiting = null; old.abort(); }     // a steal replaces our place in the line
+    const abortable = !steal && typeof AbortControllerCtor === "function";      // a steal cannot carry a signal
+    const ctl = abortable ? new AbortControllerCtor() : { signal: undefined, abort() {} };
+    waiting = ctl;
+    setMode("follower");
+    let granted;
+    try {
+      granted = locks.request(LIVE_NAME, steal ? { steal: true } : ctl.signal ? { signal: ctl.signal } : {}, () => hold(ctl));
+    } catch {
+      waiting = null;
+      if (steal) join(); else alone();
+      return;
+    }
+    Promise.resolve(granted).catch(() => {
+      if (heldBy === ctl) { lost(); return; }              // another tab took the lock over: wait in line again
+      if (waiting === ctl) waiting = null;
+      if (ctl.signal?.aborted) return;
+      if (steal) join(); else alone();
+    });
+  }
+
+  function giveUp() {
+    if (waiting) { const ctl = waiting; waiting = null; ctl.abort(); }
+    if (inner && !own) {
+      inner.stop();
+      inner = null;
+      heldBy = null;
+      const done = release;
+      release = null;
+      done?.();
+    }
+  }
+
+  function lost() {
+    giveUp();
+    if (stopped) return;
+    setMode("follower");
+    join();
+  }
+
+  return {
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      try {
+        channel = new BroadcastChannelCtor(LIVE_NAME);
+        channel.onmessage = onMessage;
+      } catch { channel = null; }
+      fetchStatus();
+      fetchAlerts();
+      if (channel) { join(); post({ type: "hello" }); } else alone();
+    },
+    stop() {
+      stopped = true;
+      if (rejoin !== null) { timers.clearTimeout(rejoin); rejoin = null; }
+      giveUp();
+      inner?.stop();
+      inner = null;
+      own = false;
+      try { channel?.close(); } catch { /* closed */ }
+      channel = null;
+      setMode("stopped");
+    },
+    leave() {
+      if (stopped || own) return;
+      giveUp();
+      setMode("follower");
+      if (rejoin !== null) timers.clearTimeout(rejoin);
+      rejoin = timers.setTimeout(() => { rejoin = null; join(); }, rejoinMs);
+    },
+    refresh() { if (stopped) return; if (inner) inner.refresh(); else fetchStatus(); },
+    mode: () => mode,
+    setLastAlert(id) { last = Math.max(last, Number(id) || 0); inner?.setLastAlert(id); },
+    visibilityChanged() { if (inner) announce(); else takeOver(); },
+  };
+}
+
+/** createSharedFeed when both `locks.request` and BroadcastChannelCtor exist, else createFeed with the same options. */
+export function pickFeed({ locks, BroadcastChannelCtor, ...opts } = {}) {
+  if (typeof locks?.request === "function" && typeof BroadcastChannelCtor === "function") {
+    return createSharedFeed({ locks, BroadcastChannelCtor, ...opts });
+  }
+  return createFeed(opts);
 }
 
 /* ------------------------------------------------------------------------------------------ DOM binding */
@@ -440,7 +642,7 @@ function noteJobs(j) {
   if (changed && topNode()) topRefresher?.request();
 }
 
-const resumeTop = () => { if (!document.hidden) topRefresher?.resume(); };
+const onVisibility = () => { feed?.visibilityChanged?.(); if (!document.hidden) topRefresher?.resume(); };
 
 function onStatus(j) {
   status = j;
@@ -453,16 +655,19 @@ export function initLive() {
   if (feed) { render(); return; }
   stateClasses = ["waiting", "checking", "applying", "paused", "error"].map((s) => `sweep--${s}`);
   baseTitle = document.title.replace(/^\(\d+\)\s+/, "");
-  feed = createFeed({
+  feed = pickFeed({
+    locks: globalThis.navigator?.locks,
+    BroadcastChannelCtor: globalThis.BroadcastChannel,
     EventSourceCtor: globalThis.EventSource,
     fetchJson: (u) => api(u, { json: true, timeoutMs: 8000 }),
     lastAlert: parseInt(meta("last-alert") || "0", 10) || 0,
     onStatus,
     onAlert: handleAlert,
     onReachable: (ok) => { if (offline === ok) { offline = !ok; render(); } },
+    isHidden: () => document.hidden,
   });
   topRefresher = createTopRefresher({ load: loadTop, apply: applyTop, isHidden: () => document.hidden, isBusy: topBusy });
-  document.addEventListener("visibilitychange", resumeTop);
+  document.addEventListener("visibilitychange", onVisibility);
   feed.start();
   tickTimer = setInterval(render, 1000);
   render();
@@ -470,12 +675,16 @@ export function initLive() {
 
 export function refreshLive(refetch = true) { render(); if (refetch) feed?.refresh(); }
 
+/** This page is about to be replaced (progress.js saw the click or submit): hand the shared stream on first, so the next page's
+ *  request never waits behind it. Nothing changes for a tab with its own stream. */
+export function leaveLive() { feed?.leave?.(); }
+
 export function stopLive() {
   feed?.stop();
   feed = null;
   topRefresher?.cancel();
   topRefresher = null;
-  document.removeEventListener("visibilitychange", resumeTop);
+  document.removeEventListener("visibilitychange", onVisibility);
   clearInterval(tickTimer);
   tickTimer = null;
 }

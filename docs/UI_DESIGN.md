@@ -94,8 +94,8 @@ below 700px it becomes a bottom bar with the five main destinations and a "More"
   give every column that holds names or prose a `min-inline-size` (see `#sites`, `.apps`). A table that reflows to one block
   per row (`.co__list` under 700px; `.apps` under 1000px, where the rail turns to icons) puts the column label in `td::before`
   and every child of the cell in column 2. The Applications table keeps the columns people act on (Company with the posting
-  link under it, Role with location and note as further lines, Status, Outcome, Lane, Fit, When, Actions), so it needs no
-  sideways scrolling at 1280px.
+  link under it, Role with location and note as further lines, Status, Lane, Fit, When, Actions), so it needs no
+  sideways scrolling at 1280px; it shows 100 rows a page with the Jobs page's pager.
 * `.stat` (label in mono small-caps, value in display serif 2rem tabular, hint line). `.spark` inline SVG sparkline,
   `.funnel` inline SVG found > strong > queued > submitted. Both use `currentColor`, carry `<title>` and `role="img"`.
 * `.tally` (`ui/components/tally.py`): one ruled row of labelled figures (mono small-caps label over a tabular value, hairlines
@@ -125,7 +125,10 @@ Welcome (editorial landing, 4 numbered ledger steps, honest limits, one CTA), On
 index), Start (live ledger of the first sweep, checklist, Auto toggle), Dashboard (briefing, needs-you strip, four stats with
 sparkline, funnel, "where your applications stand", top fits as a short wire, recent alerts), Jobs (filter bar with chips + search,
 wire list, master-detail, keyboard), Job detail (why this fit: matched skills / level / domain / verdict reason; actions; application
-timeline), Needs you (queue grouped by category, inline answer forms), Applications (ledger table, status filter, CSV),
+timeline), Needs you (queue grouped by category, inline answer forms with "Save answers" and "Save answers and apply now"; the
+questions blocking jobs 20 to a page with the page's pager, a Save answers button under each question that saves the whole form,
+and after a save the same page at `#needs-asked` with the message at the top of that section), Applications (ledger table,
+status filter, CSV),
 Companies (registry, add leads, import), Search (engine link-outs + paste results), Profile and answers (in-page index + sections),
 Settings (grouped sections), error and result pages. Each page has a proper `<h1>`, landmarks, and an empty state.
 

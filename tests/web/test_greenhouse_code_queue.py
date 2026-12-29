@@ -212,3 +212,62 @@ class FollowUpTest(QueueBase):
             self.assertTrue(engine.APPLY.wait_idle(10))
         self.assertEqual([c["job_id"] for c in self.calls], [a, a])
         self.assertTrue(all(not c["unattended"] and not c["headless"] for c in self.calls))
+
+
+class Review8QueueTest(QueueBase):
+    def coded(self, i):
+        jid = self.add_job(i, "Backend Engineer", token="r%d" % i)
+        self.store.set_application(jid, "NEEDS_HUMAN", runner.GH_CODE_NOTE)
+        return jid
+
+    def test_clear_checks_presses_only_in_auto_mode_read_when_the_run_starts(self):
+        engine.save_profile(Profile(current_title="Engineer", auto_apply=True, auto_submit=False))      # Review mode
+        self.go(self.coded(1), auto_submit=False, origin=SITTING)
+        self.assertEqual((self.calls[-1]["auto_submit"], self.calls[-1]["code_wait"]), (False, False))
+        engine.save_profile(Profile(current_title="Engineer", auto_apply=False, auto_submit=False))     # off
+        self.go(self.coded(2), auto_submit=False, origin=SITTING)
+        self.assertEqual((self.calls[-1]["auto_submit"], self.calls[-1]["code_wait"]), (False, False))
+        engine.save_profile(Profile(current_title="Engineer", auto_apply=True, auto_submit=True))       # Auto mode
+        self.go(self.coded(3), auto_submit=False, origin=SITTING)
+        self.assertEqual((self.calls[-1]["auto_submit"], self.calls[-1]["code_wait"]), (True, True))
+
+    def test_a_follow_up_checks_mode_hours_and_awake_again_when_it_starts(self):
+        from jobwatch.applyqueue import FOLLOW_UP
+        cases = (("asleep", mock.patch("jobwatch.awake.now", lambda store, when=None: False)),
+                 ("review mode", mock.patch.object(engine, "auto_mode", lambda profile: "review")),
+                 ("applying hours closed", mock.patch.object(engine, "apply_window_open", lambda store, when=None: False)),
+                 ("practice mode", mock.patch.object(engine, "practice_on", lambda store: True)))
+        for i, (why, patch) in enumerate(cases, 1):
+            with self.subTest(why=why), patch, mock.patch("jobwatch.awake.now", lambda store, when=None: why != "asleep"):
+                jid = self.coded(i)
+                self.assertTrue(runner._GH_HOLD.acquire(blocking=False))      # as _gh_follow_up takes it for the run
+                engine.APPLY._gh_holder = jid
+                self.go(jid, auto_submit=False, origin=FOLLOW_UP)
+                job = self.store.get_job(jid)
+                self.assertEqual((job["app_status"], job["app_note"]), ("NEEDS_HUMAN", runner.GH_CODE_NOTE))
+                self.assertFalse(runner._GH_HOLD.locked())
+        self.assertEqual(self.calls, [])
+
+    def test_the_slot_is_freed_exactly_once(self):
+        from jobwatch.applyqueue import FOLLOW_UP
+        self.assertTrue(runner._GH_HOLD.acquire(blocking=False))
+        engine.APPLY._gh_holder = 5
+        with engine.APPLY._lock:
+            engine.APPLY._done_locked(5, FOLLOW_UP)                           # the follow-up ended (or was cancelled)
+        self.assertFalse(runner._GH_HOLD.locked())
+        self.assertTrue(runner._GH_HOLD.acquire(blocking=False))              # another window holds it now
+        try:
+            with engine.APPLY._lock:
+                engine.APPLY._done_locked(5, FOLLOW_UP)                       # stop() dropping the same item again
+            self.assertTrue(runner._GH_HOLD.locked())
+        finally:
+            runner._GH_HOLD.release()
+
+
+class AwakeSettingsMessagesTest(WebBase):
+    def test_same_hour_means_all_day_and_one_hour_alone_is_refused_plainly(self):
+        from jobwatch import awake
+        self.assertIn("same hour", self.get("/settings")[2])
+        self.post("/settings/pacing", {"awake_from": "7"})
+        self.assertIn("both", self.app._flash[0])
+        self.assertEqual(awake.hours(self.store), awake.DEFAULT)

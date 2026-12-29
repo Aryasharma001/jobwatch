@@ -2,21 +2,21 @@
 /settings/ai/key/<1|2>/save|test|models|remove. HTTP in, HTTP out: each calls jobwatch.ai and flashes one plain sentence, which
 never holds a key (ai.keys.check and ai.client build their sentences from provider names and models only).
 
-The live model list read by Load models is kept in the store setting "ai_models" {provider: {"ids": [...], "at": iso}} for the
-model field's suggestions; nothing on this page reaches the network on a GET.
+The live model list read by Load models is kept by client.model_list in the store setting "ai_models" {provider: {ids,
+modes, at}} for the model field's suggestions (marked when a model takes JSON output); nothing on this page reaches the
+network on a GET. The page carries client.out_sentence when every key ran out (views/_ai.out_banner).
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Tuple
 
 from ...ai import client, keys, providers
 from ..routing import Req, Resp, redirect
 from ..views import _ai as view
 from .profile import NO_STORE
 
-MODELS_KEY = "ai_models"
+MODELS_KEY = client.MODELS_KEY
 ANSWERS_HREF = "/ai-answers"
 ACTIONS = ("save", "test", "models", "remove")
 
@@ -29,15 +29,23 @@ def _limits_text(p: Mapping[str, Any]) -> str:
             about = "about " if k == "rpd" and lim.get("rpd_estimate") else ""
             parts.append("{}{:,} {}".format(about, int(lim[k]), unit))
     text = (", ".join(parts) + ". ") if parts else ""
-    return (text + str(lim.get("note") or "")).strip()
+    when = str(lim.get("checked") or "")
+    again = " Checked %s." % when if when and when != providers.checked() else ""
+    return (text + str(lim.get("note") or "") + again).strip()
 
 
-def _cached_models(store: Any) -> Dict[str, List[str]]:
+def _cached_models(store: Any) -> Dict[str, List[Tuple[str, bool]]]:
+    """{provider: [(model id, takes JSON output)]} from the live list Load models kept."""
     try:
         raw = store.get_setting(MODELS_KEY, {}) or {}
     except Exception:
         return {}
-    return {str(k): [str(i) for i in (v.get("ids") or [])] for k, v in raw.items() if isinstance(v, Mapping)}
+    out: Dict[str, List[Tuple[str, bool]]] = {}
+    for k, v in raw.items():
+        if isinstance(v, Mapping):
+            modes = v.get("modes") if isinstance(v.get("modes"), Mapping) else {}
+            out[str(k)] = [(str(i), modes.get(i, "prompt") != "prompt") for i in (v.get("ids") or [])]
+    return out
 
 
 def _has_route(app: Any, path: str) -> bool:
@@ -71,15 +79,17 @@ def page_vm(app: Any) -> view.AIVM:
         e, s = saved[slot - 1], status.get(slot, {})
         p = providers.get(e["provider"]) or {}
         known = providers.model_ids(p)
+        live = cached.get(e["provider"], [])
+        json_ids = tuple(i for i in known if providers.json_mode(p, i) != "prompt") + tuple(i for i, j in live if j)
         slots.append(view.KeyRow(slot=slot, saved=True, provider=e["provider"], label=str(p.get("label") or e["provider"]),
                                  masked=keys.masked(e["key"]) or "(no key)", model=e["model"], account_id=e["account_id"],
                                  base_url=e["base_url"], daily_cap=int(e["daily_cap"]), on=bool(e["on"]),
-                                 requests=int(s.get("requests") or 0), state=str(s.get("state") or ""),
-                                 sentence=str(s.get("sentence") or ""),
-                                 models=tuple(dict.fromkeys(known + cached.get(e["provider"], []))),
+                                 requests=int(s.get("requests") or 0), tokens=int(s.get("tokens") or 0),
+                                 state=str(s.get("state") or ""), sentence=str(s.get("sentence") or ""),
+                                 models=tuple(dict.fromkeys(known + [i for i, _j in live])), json_models=json_ids,
                                  privacy=str(p.get("privacy") or ""), key_page=str(p.get("key_page") or "")))
     return view.AIVM(on=keys.enabled(), keys=tuple(slots), providers=tuple(rows), checked=checked,
-                     answers_href=ANSWERS_HREF if _has_route(app, ANSWERS_HREF) else "")
+                     answers_href=ANSWERS_HREF if _has_route(app, ANSWERS_HREF) else "", out=client.out_sentence(app.store))
 
 
 def ai_get(app: Any, req: Req) -> Resp:
@@ -117,16 +127,12 @@ def _save(app: Any, req: Req, slot: int) -> str:
 
 
 def _models(app: Any, entry: Mapping[str, Any]) -> None:
-    ids, sentence = client.models(entry)
-    if not sentence and ids:
-        try:
-            cache = dict(app.store.get_setting(MODELS_KEY, {}) or {})
-            cache[entry["provider"]] = {"ids": ids, "at": datetime.now().isoformat(timespec="seconds")}
-            app.store.set_setting(MODELS_KEY, cache)
-        except Exception:
-            pass
-        app.flash("%s lists %d %s for this key. Choose one under Model (it suggests them as you type) and save." % (
-            providers.label(entry["provider"]), len(ids), "model" if len(ids) == 1 else "models"), "ok")
+    rows, sentence = client.model_list(entry, app.store)
+    if not sentence and rows:
+        n, js = len(rows), sum(1 for r in rows if r["json"])
+        app.flash("%s lists %d %s for this key; %d %s JSON output (marked in the list). Choose one under Model (it suggests "
+                  "them as you type) and save." % (providers.label(entry["provider"]), n, "model" if n == 1 else "models",
+                                                   js, "takes" if js == 1 else "take"), "ok")
     else:
         app.flash(sentence or "No model list came back.", "warn")
 

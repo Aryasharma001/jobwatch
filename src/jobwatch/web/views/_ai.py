@@ -67,9 +67,11 @@ class KeyRow:
     daily_cap: int = 0
     on: bool = True
     requests: int = 0
+    tokens: int = 0
     state: str = ""
     sentence: str = ""
     models: Tuple[str, ...] = ()      # suggestions for the model field
+    json_models: Tuple[str, ...] = ()  # those that take a JSON output format
     privacy: str = ""
     key_page: str = ""
 
@@ -81,6 +83,7 @@ class AIVM:
     providers: Tuple[ProviderRow, ...] = ()
     checked: str = ""
     answers_href: str = ""            # the list of AI answers, when that page exists
+    out: str = ""                     # client.out_sentence: every key ran out or stopped
 
 
 def path(slot: int, action: str) -> str:
@@ -94,7 +97,8 @@ def _provider_choices(vm: AIVM) -> Sequence[Tuple[str, str]]:
 def _status(k: KeyRow) -> Markup:
     word, variant = STATE_STAMP.get(k.state, ("", ""))
     return el("p", stamp(word, variant), " ", k.sentence if k.state != "ready" else None,
-              " " if k.state != "ready" else None, "Today: %d of %d requests." % (k.requests, k.daily_cap),
+              " " if k.state != "ready" else None,
+              "Today: %d of %d requests, %s tokens." % (k.requests, k.daily_cap, "{:,}".format(k.tokens)),
               class_="settings__net")
 
 
@@ -128,7 +132,8 @@ def _form(ctx: Ctx, vm: AIVM, k: KeyRow) -> Markup:
                     hint="Only for a model on this computer (Ollama http://127.0.0.1:11434/v1, LM Studio "
                          "http://127.0.0.1:1234/v1) or another provider (an https address ending in /v1)."),
               class_="settings__grid")
-    return el("form", csrf(ctx), grid, el("datalist", options([(m, m) for m in k.models]), id=datalist),
+    labels = [(m, m + " (JSON output)" if m in k.json_models else m) for m in k.models]
+    return el("form", csrf(ctx), grid, el("datalist", options(labels), id=datalist),
               check("on", "Use this key", k.on or not k.saved, id=fid + "on"), hidden("on_form", "1"),
               form_actions(button("Save key %d" % k.slot, "primary", type_="submit")),
               method="post", action=path(k.slot, "save"), class_="form settings__form")
@@ -185,8 +190,17 @@ def render(ctx: Ctx, vm: AIVM) -> Markup:
                     el("p", link_button(vm.answers_href, "See and remove AI answers", size="sm", icon_name="chevron-right"),
                        class_="settings__diag") if vm.answers_href else None,
                     id=ANCHOR)
-    body = [intro] + [_key_section(ctx, vm, k) for k in vm.keys] + [_providers(vm)]
+    body = [out_banner(vm.out, here=True), intro] + [_key_section(ctx, vm, k) for k in vm.keys] + [_providers(vm)]
     return document(ctx, TITLE, join([head] + body), heading=False)
+
+
+def out_banner(text: str, here: bool = False) -> Optional[Markup]:
+    """The notice the dashboard, Needs you and this page show while every saved key ran out or stopped
+    (client.out_sentence; "" shows nothing). `here`: on this page, without the link to it."""
+    if not text:
+        return None
+    link = None if here else el("a", "Open AI answers", href=HREF)
+    return notice(join([text, " " if link else None, link]), "warn")
 
 
 def settings_card(ctx: Ctx) -> Markup:

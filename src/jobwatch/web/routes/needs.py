@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List
 
 from ... import engine, sessionlane, sessions, sites, sitting
+from ...ai import client as ai_client
 from ...apply import answers as answers_mod
 from ...apply.answers import label_regex
 from ...apply.resolver import follow_up
@@ -260,7 +261,7 @@ def needs_page(app: Any, req: Req) -> Resp:
                       next_url=req.raw_target, ext_health=_shared.ext_banner(app.store),
                       sites_summary=view.sites_summary(sites.site_levels(sessions=sessions_routes.states(app.store))),
                       sessions=sessions_routes.pending_vm(app.store), checks=_checks(app, by_ai), ai_jobs=ai_jobs,
-                      ai_total=len(ai_ids), **asked)
+                      ai_total=len(ai_ids), ai_out=ai_client.out_sentence(app.store), **asked)
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 

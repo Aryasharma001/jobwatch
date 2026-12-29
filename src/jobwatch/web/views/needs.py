@@ -28,7 +28,7 @@ from ...apply.resolver import follow_up
 from ...applyqueue import OPENED_NOTE
 from ...ext import reasons as reason_codes
 from ...ext.questions import category
-from . import _again, _sessions, _status
+from . import _again, _ai, _sessions, _status
 from ._ext import ExtState, send_control
 from ._resume import HREF as RESUME_HREF
 
@@ -218,6 +218,7 @@ class NeedsVM:
     checks: Optional[Checks] = None     # the Clear checks panel; None leaves it out
     ai_jobs: Tuple[AskedJob, ...] = ()  # jobs the AI model is still answering (not listed as needing you), the first ones
     ai_total: int = 0           # all of them
+    ai_out: str = ""            # ai.client.out_sentence: every AI key ran out or stopped
 
 
 def needs_category(note: object, reason: object = "") -> str:
@@ -695,7 +696,7 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     yourself = alerts_section(ctx, vm)
     checks = checks_section(ctx, vm.checks, vm.next_url)
     if not vm.items:
-        body = join([page_head("Needs you", eyebrow="Queue"), checks, status_card(vm),
+        body = join([page_head("Needs you", eyebrow="Queue"), _ai.out_banner(vm.ai_out), checks, status_card(vm),
                      _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm), queues(ctx, vm.queues), ai_line(vm),
                      asked, learned,
                      empty("Nothing needs you.", "jobwatch will tell you when something does.", link_button("/jobs", "Browse jobs")), yourself, why_section(vm.why),
@@ -704,7 +705,8 @@ def render(ctx: Ctx, vm: NeedsVM) -> Markup:
     groups = _groups(vm.items)
     totals = dict(vm.categories)
     shown = [(key, title, blurb) for key, title, blurb in NEEDS_CATEGORIES if key in groups]
-    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))), checks,
+    parts: List[object] = [page_head("Needs you", eyebrow="Queue", lede=_lede(vm.all_total or len(vm.items))),
+                           _ai.out_banner(vm.ai_out), checks,
                            status_card(vm), _sessions.card(ctx, vm.sessions, vm.next_url), sites_line(vm),
                            queues(ctx, vm.queues), ai_line(vm),
                            asked, learned,

@@ -433,6 +433,24 @@ jobs to open with every answer filled so only the check and Submit are left; lat
 * Status at the end of the round (2026-12-30): the full suites pass on both interpreters (4,768 tests each) and the Node tests
   377 of 377. No real provider call and no live Greenhouse application were made.
 
+### Iteration 13 (2026-12-30): OpenRouter ready for a real key, keys running out, review 8's P2s
+
+The owner found Groq's key not free in practice and chose OpenRouter. OpenRouter's docs and its public model list (read without
+a key on 2026-12-30): `openrouter/free` is a real router that picks a free model supporting what the request needs, so jobwatch
+now sends it a strict JSON schema; five other free models with JSON output are listed in ai_providers.json. No request carries
+a header that names the app or the person (OpenRouter makes public app pages from them); the free models reason, so the length limit gets a reasoning allowance (an empty
+cut-off answer would waste one of the 50 daily requests).
+
+* A key that runs out (OpenRouter's daily free limit until its reset, a 402 or any "no credits" answer until a new key is saved)
+  is recognised; when no key can answer, a notice on the dashboard, Needs you and the AI page asks for another key, one alert is
+  raised, and jobwatch works without a model (the jobs it was waiting to map show in Needs you again). The AI page shows each
+  key's requests and tokens today. The mapping prompt is about a third shorter.
+* Review 8's P2s: Snowplow and 13 other analytics collectors no longer count as the person's send; Clear checks presses
+  Greenhouse's first Submit only in Auto mode (checked when the run starts); the code wait passes start_text_hit; with resume_auto
+  on the resume never answers No; and its P3s (the window stays with the person after an error, the one-window slot is freed once,
+  the follow-up re-checks the hours, the not-sent rule needs a greenhouse.io host, the watch is armed before jobwatch's press).
+  These fixes were checked by their tests and the lead, not by another independent review.
+
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by

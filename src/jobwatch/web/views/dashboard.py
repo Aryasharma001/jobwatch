@@ -17,7 +17,7 @@ from ..ui.components import (AlertItem, FunnelStep, Tally, alert_feed, briefing,
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _sessions, _status, _tonight
+from . import _ai, _sessions, _status, _tonight
 from . import last_night as night_view
 from ._profile_fields import SCOPE_TEXT
 from .jobs import JobRow, leads_box, wire_job
@@ -131,6 +131,7 @@ class DashboardVM:
     apply: ApplyState = ApplyState()
     setup: str = ""                   # "Finish setup" sentence; "" once the first run is done
     network_problem: str = ""
+    ai_out: str = ""                  # ai.client.out_sentence: every AI key ran out or stopped
     total_jobs: int = 0
     sweep_running: bool = False
     last_check: str = ""              # "14:41": when the newest watch or market check finished
@@ -398,6 +399,7 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     night = (el("div", _night(vm.night), _tonight.card(vm.tonight, id="dash-tonight", ctx=ctx, next_url="/") if vm.tonight else None,
                 class_="dash-night")
              if vm.night or vm.tonight else None)
-    body = join([head, _setup(vm.setup), net, status_card(vm), _sessions.card(ctx, vm.sessions, "/"), _practice(vm.practice),
+    body = join([head, _setup(vm.setup), net, _ai.out_banner(vm.ai_out), status_card(vm), _sessions.card(ctx, vm.sessions, "/"),
+                 _practice(vm.practice),
                  _briefing(vm), night, _needs(ctx, vm), _stats(vm), grid, foot])
     return document(ctx, "Dashboard", body, active="/", heading=False)

@@ -1710,6 +1710,17 @@ Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read tod
   store it is counted and a key/model problem stops the key, a success clears it). `models(entry) -> (ids, sentence)` (GET
   `<base>/models`; known models first; speech/guard/embedding models left out; on failure the known list and a sentence).
   `token_limit(store)` (limits.tpm of the first ready key), `clear(store, provider)`, `next_reset(now)`.
+  `model_list(entry, store=None) -> ([{id, json, mode}], sentence)` (mode from the live supported_parameters:
+  structured_outputs -> json_schema, response_format -> json_object, else prompt; with store kept in setting `ai_models`
+  {provider: {ids, modes, at}} and used for a model the data file does not list). Provider `headers` from the data file (none
+  today; never Authorization/Referer/X-Title) go on every request. 402 (not the in-flight budget, which only waits),
+  and 403/429 with quota/credits/billing wording -> stop "credits" until clear(); `stop` in ai_usage is key | model |
+  credits. A 200 body with only an `error` object is classified by its code. `out_reasons(store)` / `out_sentence(store)`:
+  when every saved key that is on is exhausted, capped or stopped (none ready or cooling): "Your AI key ran out
+  (<provider>: daily free limit until HH:MM | your daily limit until HH:MM | no credits left). Add another key in Settings,
+  AI answers. Until then jobwatch answers only from your own facts." ("cannot answer" when a stop is not running out). One
+  alert (notify, link /settings/ai) when it first holds, setting `ai_out_alert` until a key answers again.
+  views/_ai.out_banner(text) shows it on the dashboard (DashboardVM.ai_out), Needs you (NeedsVM.ai_out) and the AI page.
   Store setting `ai_usage` {provider: {day, requests, tokens, cooling_until, exhausted_until, fails, last_error, broken,
   learned}}.
 * Web: `routes/ai.py` (area "ai") GET `/settings/ai` (no network on a GET), POST `/settings/ai/switch` (ai_on 1|0), POST

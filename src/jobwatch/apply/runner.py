@@ -1241,13 +1241,32 @@ def _path_of(url: str) -> str:
         return ""
 
 
+# The usual analytics collectors, by their own hosts and by the path shapes they keep behind a site's own (first-party) host:
+# Snowplow (Greenhouse's c.spl.greenhouse.io, one POST per tracked event), Segment, Mixpanel, Amplitude, Heap, Hotjar,
+# FullStory, Sentry, Datadog RUM, Google Analytics, DoubleClick, Bing UET and the Facebook pixel. Exact shapes only, so a job
+# board named after one of these companies (boards.greenhouse.io/amplitude/jobs/1) is still a form.
+_COLLECTOR_HOST_RE = re.compile(r"(?:^|\.)(?:spl\.greenhouse\.io|[\w-]*snowplow[\w-]*\.[\w.-]+|api\.segment\.io|"
+                                r"api(?:-js)?\.mixpanel\.com|api2?\.amplitude\.com|heapanalytics\.com|[\w-]+\.hotjar\.(?:com|io)|"
+                                r"rs\.fullstory\.com|[\w-]+\.ingest\.(?:\w+\.)?sentry\.io|"
+                                r"browser-intake-[\w.-]*datadoghq\.(?:com|eu)|"
+                                r"(?:[\w-]+\.)?google-analytics\.com|(?:[\w-]+\.)*doubleclick\.net|bat\.bing\.com|"
+                                r"www\.facebook\.com)$", re.I)
+_COLLECTOR_PATH_RE = re.compile(r"/com\.snowplowanalytics\.snowplow/|^/(?:i|tp2)$|^/v1/(?:t|p|i|b|batch|track|page|identify)/?$|"
+                                r"^/(?:track|engage|decide)/?$|^/2/httpapi/?$|^/batch/?$|^/h$|^/rec/(?:bundle|page)\b|"
+                                r"^/api/\d+/(?:envelope|store)/?$|^/api/v2/(?:rum|logs)/?$|^/(?:[gj]/)?collect/?$|"
+                                r"^/action/0/?$|^/tr/?$", re.I)
+
+
 def _telemetry(url: str) -> bool:
-    """Is `url` background traffic (_TELEMETRY_WORDS in its host, or as a whole word of its path)?"""
+    """Is `url` background traffic (_TELEMETRY_WORDS in its host, or as a whole word of its path, or a known collector's own
+    host or path shape)?"""
     try:
         parts = urlsplit(str(url or ""))
     except ValueError:
         return False
-    return bool(_TELEMETRY_RE.search(parts.hostname or "") or _TELEMETRY_PATH_RE.search(parts.path or ""))
+    host, path = parts.hostname or "", parts.path or ""
+    return bool(_TELEMETRY_RE.search(host) or _TELEMETRY_PATH_RE.search(path) or _COLLECTOR_HOST_RE.search(host)
+                or _COLLECTOR_PATH_RE.search(path))
 
 
 def _form_post(request, page_url: str, telemetry: bool = False) -> bool:
@@ -1266,8 +1285,8 @@ def _form_post(request, page_url: str, telemetry: bool = False) -> bool:
 
 
 def _greenhouse(job: Any, page) -> bool:
-    if job_ref(job)["source"] == "greenhouse":
-        return True
+    """The page is Greenhouse's own (a greenhouse.io host): its code step and answers are known; a "greenhouse" job shown on
+    another host is not judged by them."""
     host = _hostname(getattr(page, "url", "") or "")
     return host == "greenhouse.io" or host.endswith(".greenhouse.io")
 
@@ -1275,7 +1294,7 @@ def _greenhouse(job: Any, page) -> bool:
 _GH_STEP_SELECTORS = ("fieldset#email-verification", "#security-input-0")
 
 
-def gh_step(page, job: Any) -> str:
+def gh_step(page, job: Any, start_text_hit: bool = False) -> str:
     """After jobwatch's Submit on a Greenhouse job, with no confirmation (its /confirmation address or confirmation wording):
     "code" when Greenhouse's emailed code step shows (its fieldset or first code box, or its legend), "captcha" for its
     reCAPTCHA rejection, else "" (anything less certain is judged as before). Never raises."""
@@ -1283,8 +1302,8 @@ def gh_step(page, job: Any) -> str:
         if not _greenhouse(job, page):
             return ""
         text = _body(page) or ""
-        if verify_submitted(text, getattr(page, "url", "") or "", "greenhouse"):
-            return ""
+        if verify_submitted("" if start_text_hit else text, getattr(page, "url", "") or "", "greenhouse"):
+            return ""                       # confirmation wording the posting showed before anything was sent proves nothing
         if GH_STEP_RE.search(text):
             return "code"
         for sel in _GH_STEP_SELECTORS:
@@ -1300,7 +1319,8 @@ def gh_step(page, job: Any) -> str:
 
 
 def gh_wait(page, job: Any, watch: "_Watch", on_event, on_record, start_url: str, source: str,
-            should_stop: Optional[Callable[[], bool]] = None, seconds: float = 0.0) -> Tuple[str, str]:
+            should_stop: Optional[Callable[[], bool]] = None, seconds: float = 0.0, start_text_hit: bool = False
+            ) -> Tuple[str, str]:
     """Greenhouse's code step is showing after jobwatch's Submit: keep the window open up to `seconds` (GH_HOLD_S) for the
     person to type the emailed code and press Submit application. jobwatch types and presses nothing meanwhile. A confirmation
     after their form request: SUBMITTED; their form request with no confirmation: UNCONFIRMED (never retried); no request when
@@ -1313,17 +1333,37 @@ def gh_wait(page, job: Any, watch: "_Watch", on_event, on_record, start_url: str
     on_event("alert", "Greenhouse emailed you a code for %s%s: type it in the open window and press Submit application."
              % (title, " at " + company if company else ""))
     watch.arm(getattr(page, "url", "") or start_url)
+    base = min(watch.total(), 1)             # jobwatch's own press, when the watch saw it: anything beyond is the person's
     try:
-        outcome = wait_for_outcome(page, seconds, on_event, start_url, source, should_stop=should_stop, watch=watch,
-                                   start_text=_body(page) or "", titles=_titles_of(job))
+        outcome = wait_for_outcome(page, seconds, on_event, start_url, source, start_text_hit, should_stop=should_stop,
+                                   watch=watch, start_text=_body(page) or "", titles=_titles_of(job))
     except _Stopped:
         outcome = "stopped"
-    if outcome == "success":
+    if outcome == "success" and watch.total() > base:
         _confirmed(page, on_record, start_url, by_you=True, posted=True)
         return "SUBMITTED", "submitted by you"
-    if watch.sent_form():
+    if watch.total() > base:
         return "UNCONFIRMED", BY_YOU_SENT_NOTE
     return "NEEDS_HUMAN", GH_CODE_NOTE
+
+
+def _left_to_person(page, job: Any, watch: "_Watch", on_event, on_record, start_url: str, source: str, start_text_hit: bool,
+                    should_stop: Optional[Callable[[], bool]], seen: Dict[str, Any], unsent: Tuple[str, str],
+                    pressed: bool) -> Tuple[str, str]:
+    """A Clear checks run (code_wait, a person at the window) where jobwatch did not press, or pressed and a CAPTCHA or a form
+    error showed: the window stays open up to HUMAN_WAIT_S for the person; nothing is pressed for them. Their request then a
+    confirmation: SUBMITTED; their request with none: UNCONFIRMED; nothing from them: `unsent`. `pressed`: jobwatch's own
+    press is the first request the armed watch saw, never counted as theirs."""
+    watch.arm(getattr(page, "url", "") or start_url)
+    base = min(watch.total(), 1) if pressed else watch.total()
+    outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit, should_stop=should_stop,
+                               seen=seen, watch=watch, start_text=_body(page) or "", titles=_titles_of(job))
+    if outcome == "success" and watch.total() > base:
+        _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=True)
+        return "SUBMITTED", "submitted by you"
+    if watch.total() > base:
+        return "UNCONFIRMED", BY_YOU_SENT_NOTE
+    return unsent
 
 
 def _submission(request, form_url: str, source: str, telemetry: bool = False) -> bool:
@@ -1394,8 +1434,14 @@ class _Watch:
         return bool(self.posts or self.maybe)
 
     def arm(self, form_url: str) -> None:
+        if self.form_url:
+            return                          # armed already (before jobwatch's own press): listening once
         self.form_url = str(form_url or "") or "about:blank"
         _listen(self.current, self._request, True)
+
+    def total(self) -> int:
+        """The requests sent_form counts so far."""
+        return self.sends + self.maybe_sends
 
     def after_request(self, first_seen: Dict[int, float]) -> bool:
         """A confirmation showing now came after a form request: one seen on an earlier page, or on this page before the
@@ -2119,8 +2165,13 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if unattended and _gate(page, _body(page) or "") == "challenge":    # appeared while filling
                     on_event("warn", "a CAPTCHA challenge showed on the form: left for you, not submitted")
                     return "NEEDS_HUMAN", CAPTCHA_PAGE_NOTE
+                person = code_wait and not unattended      # Clear checks: someone is at this window
                 btn = _submit_button(page)
                 if btn is None:
+                    if person:
+                        on_event("alert", "no Submit button was found: finish the form in the window and press Submit yourself")
+                        return _left_to_person(page, job, watch, on_event, on_record, start_url, source, start_text_hit,
+                                               should_stop, seen, ("FILLED", f"filled, not submitted; screenshot: {shot}"), False)
                     return "NEEDS_HUMAN", f"no Submit button found; screenshot: {shot}"
                 _check_stop(should_stop)
                 held = pre_submit(_body(page) or "") if pre_submit is not None else None
@@ -2129,6 +2180,9 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 blank = _empty_required(page, [], before_submit=True)
                 if blank:
                     on_event("warn", f"{len(blank)} required field(s) are empty right before Submit: left for you, not submitted")
+                    if person:
+                        return _left_to_person(page, job, watch, on_event, on_record, start_url, source, start_text_hit,
+                                               should_stop, seen, ("FILLED", f"filled, not submitted; screenshot: {shot}"), False)
                     return "NEEDS_HUMAN", f"missing: {'; '.join(blank)} [unfilled field]"
                 on_event("info", "every required field is answered and filled; clicking Submit")
                 sent: List[str] = []
@@ -2138,6 +2192,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     if armed[0] and _form_post(request, url_before):
                         sent.append(str(request.method))
                 url_before = getattr(page, "url", "") or ""
+                if code_wait:
+                    watch.arm(url_before)                # before our own press: no request of the person's can be missed
                 _listen(page, on_request, True)
                 try:
                     before = _body(page) or ""
@@ -2178,10 +2234,11 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if outcome == "success":
                     _confirmed(page, on_record)
                     return "SUBMITTED", "auto-submitted"
-                gh = gh_step(page, job) if outcome != "closed" else ""
+                gh = gh_step(page, job, start_text_hit) if outcome != "closed" else ""
                 if gh == "code" and code_wait and (not unattended or _GH_HOLD.acquire(blocking=False)):
                     try:
-                        return gh_wait(page, job, watch, on_event, on_record, start_url, source, should_stop)
+                        return gh_wait(page, job, watch, on_event, on_record, start_url, source, should_stop,
+                                       start_text_hit=start_text_hit)
                     finally:
                         if unattended:
                             _GH_HOLD.release()
@@ -2195,14 +2252,26 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     pass
                 if outcome == "challenge":           # unattended: stop, never retry, never touch the widget
                     on_event("warn", "a CAPTCHA challenge showed after Submit: left for you")
-                    return "NEEDS_HUMAN", ("missing: a CAPTCHA challenge showed after Submit; open the posting and finish the "
+                    left = ("NEEDS_HUMAN", "missing: a CAPTCHA challenge showed after Submit; open the posting and finish the "
                                            "application yourself [captcha]")
+                    if person:
+                        on_event("alert", "NEEDS YOU NOW: a CAPTCHA showed after Submit. Solve it in the window and press "
+                                          "Submit if the form is still showing.")
+                        return _left_to_person(page, job, watch, on_event, on_record, start_url, source, start_text_hit,
+                                               should_stop, seen, left, True)
+                    return left
                 if outcome == "errors":
                     m = FORM_ERROR_RE.search(_body(page) or "")
                     shown = m.group(0) if m else "a form error"
                     on_event("warn", f"the form shows an error after Submit ({shown}): left for you, not clicked again")
-                    return "NEEDS_HUMAN", (f"submit not confirmed: the form shows an error after Submit ({shown}); check the "
+                    left = ("NEEDS_HUMAN", f"submit not confirmed: the form shows an error after Submit ({shown}); check the "
                                            f"browser/screenshot: {shot}")
+                    if person:
+                        on_event("alert", f"NEEDS YOU NOW: the form shows an error after Submit ({shown}). Fix it in the "
+                                          "window and press Submit.")
+                        return _left_to_person(page, job, watch, on_event, on_record, start_url, source, start_text_hit,
+                                               should_stop, seen, left, True)
+                    return left
                 if outcome == "code":
                     on_event("warn", "an emailed security code step showed after Submit: left for you")
                     return "NEEDS_HUMAN", ("missing: an emailed security code step showed after Submit; open the posting and "

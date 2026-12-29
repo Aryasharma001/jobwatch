@@ -13,7 +13,7 @@ from jobwatch.apply import answers as answers_mod
 from jobwatch.apply import resume_infer as ri
 from jobwatch.apply.answers import default_answers
 from jobwatch.apply.forms import Question
-from jobwatch.apply.resolver import build_plan
+from jobwatch.apply.resolver import build_plan, resolve
 from jobwatch.web.views import _resume
 
 from tests.apply._common import HomeTestCase
@@ -58,6 +58,36 @@ class ResumeAutoPlan(HomeTestCase):
         on = {s.key for s in ri.pending_suggestions(self.answers(resume_auto=True))}
         self.assertLess(on, off)
         self.assertIn("rule:scala", off - on, "a confident one is a suggestion too while the setting is off")
+
+    def test_on_the_resume_never_answers_no(self):
+        def plan(label, kind="bool", opts=()):
+            q = Question(label=label, required=True, kind=kind, options=list(opts), name="x")
+            return build_plan({"company": "Initech"}, self.answers(resume_auto=True), [q])
+        self.assertEqual(plan("Do you have 2+ years of experience with Scala?").fills[0].value, True)
+        for label, kind, opts in (("Do you have 5+ years of experience with Scala?", "bool", ()),
+                                  ("Do you have more than 3 years of experience with Scala?", "select", ("Yes", "No"))):
+            p = plan(label, kind, opts)
+            with self.subTest(label=label):
+                self.assertEqual((p.fills, [q.label for q in p.missing]), ([], [label]))
+
+    def test_on_resume_employers_give_yes_only_and_the_owners_list_gives_no(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("Test User\nBackend Engineer\n\nEXPERIENCE\nGlobex Corporation | Backend Engineer | Jan 2019 - Present\n"
+                    "Built payment services.\nUmbrella Labs | Software Engineer | Jun 2016 - Dec 2018\nBuilt search.\n")
+        ri._FACTS_CACHE.clear()
+        a = self.answers(resume_auto=True, former_employers="", current_company="", worked_here_before=None)
+
+        def worked(label, company, answers=a):
+            f = resolve(Question(label=label, required=True, kind="bool"), answers, company)
+            return None if f is None else f.value
+        self.assertIs(worked("Have you ever worked for Globex Corporation?", "Initech"), True)
+        self.assertIs(worked("Have you ever been employed by Umbrella Labs?", "Initech"), True)
+        for label in ("Have you previously worked at Initech?", "Are you currently employed by Umbrella Labs?",
+                      "Have you worked for us before?"):
+            with self.subTest(label=label):
+                self.assertIsNone(worked(label, "Initech"), "never a No from the resume")
+        self.assertIs(worked("Have you previously worked at Initech?", "Initech", dict(a, former_employers="Example Bank")),
+                      False, "the owner's own list")
 
     def test_the_setting_survives_save_and_load(self):
         a = answers_mod.load_answers()

@@ -142,6 +142,9 @@ def save_pacing(app: Any, req: Req) -> Resp:
         vals["rehearsal"] = 1 if req.f("rehearsal") else 0
     if req.f("trust_seen_vendors_form"):
         vals["trust_seen_vendors"] = 1 if req.f("trust_seen_vendors") else 0
+    if bool(req.f(awake.FROM_KEY)) != bool(req.f(awake.TO_KEY)):
+        app.flash("Not saved: choose both awake hours, from and to (the same hour twice means all day).", "warn")
+        return redirect("/settings#pacing")
     if req.f(awake.FROM_KEY) and req.f(awake.TO_KEY):
         try:
             awake.save(app.store, req.f(awake.FROM_KEY), req.f(awake.TO_KEY))

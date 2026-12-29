@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .forms import Question
 from .resolver import (_EEO_RE, _ESSAY_RE, _MARKETING_RE, _QUESTION_FORM_RE, _STD_RX, Fill, _as_question, _choose, _norm_label,
-                       _threshold)
+                       _passes, _threshold, _vs)
 
 FILL_CONFIDENCE = 0.85
 _MAX_TEXT = 400_000
@@ -1666,9 +1666,9 @@ def resolve_from_resume(question: Any, facts: Optional[ResumeFacts]) -> Optional
             return None
         n = _threshold(label, q)
         if n is not None:
-            if sk.years is None or sk.years_confidence < FILL_CONFIDENCE:
-                return None
-            return _choose(q, sk.years >= n, f"resume: {sk.name} {_num(sk.years)} yrs vs {n}+", key="threshold")
+            if sk.years is None or sk.years_confidence < FILL_CONFIDENCE or not _passes(sk.years, n, label):
+                return None      # the resume may give a Yes, never a No
+            return _choose(q, True, f"resume: {sk.name} {_num(sk.years)} yrs vs {_vs(n, label)}", key="threshold")
         if yes_no:
             if _YEARS_CUE.search(label) or sk.confidence < FILL_CONFIDENCE:
                 return None

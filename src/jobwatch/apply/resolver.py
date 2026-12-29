@@ -2089,7 +2089,8 @@ def _resume_employers(answers: Dict[str, Any]) -> Tuple[List[Tuple[str, bool]], 
 
 def _employment_value(q: Question, label: str, answers: Dict[str, Any], company: str) -> Optional[bool]:
     """Has the user worked for the company the question names (or the hiring company for "worked here / for us")? Yes only for a
-    company in the employers the user listed (or the resume's); No only when that list is not empty and the company is not in it.
+    company in the employers the user listed (or, with resume_auto on, the resume's); No only when the user's own list is not
+    empty and the company is not in it, never from the resume.
     The yes/no profile answer for "worked here before" still answers a question that names no company, and must agree."""
     said = answers.get("worked_here_before")
     wb = None if said in (None, "") else _bool_of(said)
@@ -2104,16 +2105,16 @@ def _employment_value(q: Question, label: str, answers: Dict[str, Any], company:
     target = names[0]
     now = re.search(r"\b(current|currently|presently)\b", label) and not re.search(
         r"\b(previous|previously|former|formerly|ever|past|before)\b", label)
-    resume, complete = _resume_employers(answers)
+    resume = _resume_employers(answers)[0]
     resume = [(c.replace(" ", ""), cur) for c, cur in resume]
     listed = [_co(x).replace(" ", "") for x in re.split(r"[,;\n]", str(answers.get("former_employers") or "")) if _co(x)]
     current = [_co(answers.get("current_company")).replace(" ", "")] if _co(answers.get("current_company")) else []
     if now:
         pool = current + [c for c, cur in resume if cur]
-        known = bool(current) or (complete and any(cur for _c, cur in resume))
+        known = bool(current)
     else:
         pool = listed + current + [c for c, _cur in resume]
-        known = bool(listed) or complete
+        known = bool(listed)
     if target in pool:
         v: Optional[bool] = True
     elif any(target.startswith(p) or p.startswith(target) for p in pool):

@@ -62,12 +62,20 @@
       "default_model": "openrouter/free",
       "json_mode": "json_object",
       "length_param": "max_tokens",
+      "reasoning_allowance": 1500,
       "free_suffix": ":free",
       "free_ids": ["openrouter/free"],
+      "models_checked": "2026-12-30",
       "models": [
-        {"id": "openrouter/free", "json_mode": "prompt", "note": "Picks one of the free models for each request."}
+        {"id": "openrouter/free", "json_mode": "json_schema", "reasoning_allowance": 1500,
+         "note": "Picks a free model that takes structured output for each request."},
+        {"id": "z-ai/glm-5.3:free", "json_mode": "json_schema", "reasoning_allowance": 1500},
+        {"id": "prime-intellect/intellect-4:free", "json_mode": "json_schema", "reasoning_allowance": 1500},
+        {"id": "particle-ai/particle-1:free", "json_mode": "json_schema", "reasoning_allowance": 1500},
+        {"id": "liquid/lfm-3-1.7b:free", "json_mode": "json_schema", "reasoning_allowance": 1500},
+        {"id": "recursive/flint-v1.1:free", "json_mode": "json_object", "reasoning_allowance": 1500}
       ],
-      "limits": {"rpm": 20, "rpd": 50, "tpm": null, "tpd": null, "per": "account", "checked": "2026-12-29",
+      "limits": {"rpm": 20, "rpd": 50, "tpm": null, "tpd": null, "per": "account", "checked": "2026-12-30",
                  "note": "50 requests a day across all free models (1,000 after a one-time purchase of 10 credits). Failed requests count too."},
       "key_page": "https://openrouter.ai/docs/quickstart",
       "help_page": "https://openrouter.ai/docs/guides/privacy/provider-logging",

@@ -619,6 +619,15 @@ your application." (now a challenge in `runner.CHALLENGE_RE` and in the extensio
   is never a second such window; it starts only in Auto mode, inside the applying hours, outside practice mode and at most once
   per job and awake period (setting `gh_follow_ups`, `awake.period`); a code step in the follow-up itself ends at GH_CODE_NOTE
   and the job waits for Clear checks. Otherwise the job waits for Clear checks.
+- Only on a greenhouse.io page (not on a "greenhouse" job shown elsewhere), and only in Auto mode read when the run starts:
+  in Review mode or with applying off the person presses Submit, as on any job. A follow-up checks Auto mode, the applying and
+  awake hours and practice mode again right before it starts (else the job waits for Clear checks) and frees `_GH_HOLD`
+  exactly once (`ApplyWorker._gh_holder`). The request watch is armed before jobwatch's own press, which never counts as the
+  person's; confirmation wording the posting showed before anything was sent proves nothing (start_text_hit). If after the
+  press a CAPTCHA or a form error shows, or before it a required field is blank or no Submit button is found, the window stays
+  open for the person (`runner._left_to_person`). Analytics are never the form going out: Snowplow (`c.spl.greenhouse.io`,
+  one POST per tracked event) and the usual collectors by host and path shape (`runner._COLLECTOR_HOST_RE`,
+  `_COLLECTOR_PATH_RE`), while a board named after one of them stays a form.
 - jobwatch never reads mail, never types into the code boxes and never solves a check.
 
 ## Needs you and Clear checks

@@ -39,12 +39,12 @@ class Ask(AIBase):
         self.assertEqual((u["requests"], u["tokens"], u["day"]), (1, 321, client._day(time.time())))
 
     def test_prompt_mode_spells_out_the_schema_and_reads_fenced_json(self):
-        keys.save_entry(1, {"provider": "openrouter", "key": KEY_B})
-        self.fake.script("/or/", (200, {}, chat("```json\n" + json.dumps({"answers": []}) + "\n```")))
+        keys.save_entry(1, {"provider": "cloudflare", "key": KEY_B, "account_id": ACCOUNT, "model": "@cf/openai/gpt-oss-20b"})
+        self.fake.script("/cf/", (200, {}, chat("```json\n" + json.dumps({"answers": []}) + "\n```")))
         r = self.ask()
         self.assertTrue(r.ok, r.error)
         body = self.fake.sent()[0]["body"]
-        self.assertNotIn("response_format", body)                  # openrouter/free: the schema goes in the prompt
+        self.assertNotIn("response_format", body)                  # a prompt-mode model: the schema goes in the prompt
         self.assertIn('"required":["answers"]', body["messages"][0]["content"])
 
     def test_a_daily_limit_falls_back_to_the_second_key_and_stays_off_until_its_reset(self):
@@ -175,8 +175,8 @@ class Ask(AIBase):
                                              "reasoning_effort": "none"}),
                 ("groq", "acme-chat", {"model": "acme-chat", "messages": messages, "temperature": 0,
                                       "max_completion_tokens": 900, "response_format": strict}),
-                ("openrouter", "openrouter/free", {"model": "openrouter/free", "messages": in_prompt, "temperature": 0,
-                                                  "max_tokens": 900}),
+                ("openrouter", "openrouter/free", {"model": "openrouter/free", "messages": messages, "temperature": 0,
+                                                  "max_tokens": 2400, "response_format": strict}),
                 ("cloudflare", "@cf/openai/gpt-oss-120b", {"model": "@cf/openai/gpt-oss-120b", "messages": in_prompt,
                                                           "temperature": 0, "max_tokens": 2400})]
         for provider, model, want in rows:
@@ -482,7 +482,7 @@ class TestAndModels(AIBase):
                 ((401, {}, {"error": {"message": "Invalid API Key"}}), False, "Groq did not accept the key (HTTP 401)"),
                 ((403, {}, {}), False, "Groq did not accept the key (HTTP 403)"),
                 ((404, {}, {}), False, "Groq does not offer the model openai/gpt-oss-120b to this key"),
-                ((402, {}, {}), False, "Groq asks for payment to use openai/gpt-oss-120b"),
+                ((402, {}, {}), False, "Groq says this key has no credits left."),
                 ((429, {"retry-after": "5"}, MINUTE_BODY), True, "reached its per-minute limit"),
                 ((429, {}, DAY_BODY), True, "reached its daily limit"),
                 ((500, {}, "oops"), False, "Groq had a problem of its own (HTTP 500)."),
@@ -524,7 +524,7 @@ class TestAndModels(AIBase):
                             {"id": "globex/tiny:free"}]}
         self.fake.script("/or/v1/models", (200, {}, listing))
         ids, sentence = client.models(e)
-        self.assertEqual((ids, sentence), (["openrouter/free", "globex/tiny:free", "z-ai/glm-5.3:free"], ""))
+        self.assertEqual((ids, sentence), (["openrouter/free", "z-ai/glm-5.3:free", "globex/tiny:free"], ""))
         self.assertEqual(self.fake.sent()[0]["headers"]["Authorization"], "Bearer " + KEY_A)
 
     def test_models_groq_skips_speech_and_guard_models_and_falls_back_to_the_known_list(self):

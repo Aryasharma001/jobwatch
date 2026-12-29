@@ -21,6 +21,8 @@ REQUIRED = ("key", "label", "base_url", "needs_key", "needs_account_id", "needs_
 LIMIT_KEYS = ("rpm", "rpd", "tpm", "tpd")
 LENGTH_PARAMS = ("max_tokens", "max_completion_tokens")
 RESERVED = ("model", "messages", "response_format", "temperature", "stream") + LENGTH_PARAMS
+FORBIDDEN_HEADERS = ("authorization", "cookie", "http-referer", "referer", "host", "content-type", "content-length",
+                     "user-agent", "accept")
 CAP_SHARE = 0.8              # the default daily cap: this share of the provider's requests per day
 _KEY_RX = re.compile(r"^[a-z][a-z0-9_-]{1,30}$")
 _lock = threading.Lock()
@@ -64,6 +66,10 @@ def validate(data: Any) -> List[str]:
                     out.append("%s has a bad %s" % (key, k))
         if p.get("length_param", "max_tokens") not in LENGTH_PARAMS:
             out.append("%s has an unknown length_param" % key)
+        hdrs = p.get("headers", {})
+        if not isinstance(hdrs, Mapping) or any(not isinstance(k, str) or not isinstance(v, str) or k.lower() in FORBIDDEN_HEADERS
+                                                or "\n" in v or "\r" in v for k, v in hdrs.items()):
+            out.append("%s has bad headers" % key)
         models = p["models"]
         if not isinstance(models, list) or any(not isinstance(m, Mapping) or not m.get("id")
                                                or m.get("json_mode", p["json_mode"]) not in JSON_MODES
@@ -122,6 +128,16 @@ def _model(provider: Mapping[str, Any], model: str) -> Mapping[str, Any]:
     return next((m for m in provider.get("models") or [] if m.get("id") == model), {})
 
 
+def has_model(provider: Mapping[str, Any], model: str) -> bool:
+    return bool(_model(provider, model))
+
+
+def headers(provider: Mapping[str, Any]) -> Dict[str, str]:
+    """The provider's optional request headers from the data file (none today: OpenRouter turns X-Title/HTTP-Referer into a
+    public app page), never one that carries a key or a referrer."""
+    return {str(k): str(v) for k, v in (provider.get("headers") or {}).items() if str(k).lower() not in FORBIDDEN_HEADERS}
+
+
 def json_mode(provider: Mapping[str, Any], model: str) -> str:
     """How to ask this model for JSON: json_schema, json_object or prompt (the schema in the prompt only)."""
     return str(_model(provider, model).get("json_mode") or provider.get("json_mode") or "prompt")
@@ -136,7 +152,9 @@ def extras(provider: Mapping[str, Any], model: str) -> Dict[str, Any]:
 
 
 def reasoning_allowance(provider: Mapping[str, Any], model: str) -> int:
-    return int(_model(provider, model).get("reasoning_allowance") or 0)
+    """The model's own allowance; for a model the file does not list, the provider's (OpenRouter's free models reason)."""
+    m = _model(provider, model)
+    return int((m.get("reasoning_allowance") if m else provider.get("reasoning_allowance")) or 0)
 
 
 def default_cap(provider: Mapping[str, Any]) -> int:

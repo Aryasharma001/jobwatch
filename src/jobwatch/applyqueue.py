@@ -161,6 +161,7 @@ class ApplyWorker:
         self._workers: Dict[int, threading.Thread] = {}
         self._wnum = itertools.count(1)
         self._max_workers = DEFAULT_WORKERS
+        self._gh_holder: Optional[int] = None     # the follow-up job holding runner._GH_HOLD (_gh_follow_up), freed once
         self._abandoned: Dict[int, threading.Thread] = {}   # job id -> hung job thread the watchdog gave up on
         self._prio: set = set()                   # waiting or running unattended jobs the person just answered
         self._vendor: Dict[int, str] = {}         # waiting or running unattended job id -> form vendor
@@ -447,8 +448,9 @@ class ApplyWorker:
         return [t for t in ts if t is not None and t.is_alive() and t is not threading.current_thread()]
 
     def _done_locked(self, job_id: int, origin: str) -> None:
-        if origin == FOLLOW_UP:
-            _release_gh_slot()          # the follow-up held the one code-step window from its start (_gh_follow_up)
+        if origin == FOLLOW_UP and self._gh_holder == job_id:
+            self._gh_holder = None      # the follow-up held the one code-step window from its start: freed exactly once
+            _release_gh_slot()
         self._queued_ids.discard(job_id)
         self._assist_ids.discard(job_id)
         self._vendor.pop(job_id, None)
@@ -474,8 +476,8 @@ class ApplyWorker:
         jid = int(job["id"])
         try:
             profile = eng.load_profile() if eng.profile_exists() else None
-            if profile is None or eng.auto_mode(profile) != "auto" or not _awake.now(store) or not eng.apply_window_open(store) \
-                    or eng.practice_on(store) or _linkedin_lane().claims(store, job) or _session_lanes().claims(store, job):
+            if profile is None or not _follow_up_ok(store, profile) or _linkedin_lane().claims(store, job) \
+                    or _session_lanes().claims(store, job):
                 return False
             period = _awake.period(store)
             done = store.get_setting(FOLLOW_UP_KEY, {})
@@ -487,6 +489,8 @@ class ApplyWorker:
         from .apply import runner as _runner
         if not _runner._GH_HOLD.acquire(blocking=False):
             return False                # another code-step window is open: this job waits for Clear checks
+        with self._lock:
+            self._gh_holder = jid
         started = False
         try:
             done.pop(str(jid), None)
@@ -496,7 +500,12 @@ class ApplyWorker:
         except Exception:
             started = False
         if not started:
-            _release_gh_slot()
+            with self._lock:
+                mine = self._gh_holder == jid
+                if mine:
+                    self._gh_holder = None
+            if mine:
+                _release_gh_slot()
         return started
 
     def _gap(self, store, last_end: float, slot: dict) -> None:
@@ -929,6 +938,10 @@ class ApplyWorker:
         if job.get("state") == "dismissed":
             _log(store, f"skipped a waiting application: you marked job {job_id} not interested")
             return
+        if origin == FOLLOW_UP and not _follow_up_ok(store):
+            from .apply import runner as _runner          # Auto mode, the hours or practice changed while it waited
+            store.set_application(job_id, "NEEDS_HUMAN", _runner.GH_CODE_NOTE)
+            return
         if _linkedin_lane().claims(store, job):     # LinkedIn Easy Apply has its own lane and window (linkedinlane.py)
             _linkedin_lane().LANE.submit(store, job_id, auto_submit=auto_submit, extra_rules=extra_rules,
                                          origin=_li_origin(origin))
@@ -1062,7 +1075,7 @@ class ApplyWorker:
                     kw["strict_captcha"] = strict
             if eng._accepts(api.run_apply, "code_wait"):
                 if origin in (SITTING, FOLLOW_UP) and not missing and not unattended and not eng.practice_on(store) \
-                        and _gh_code_job(store, job_id):
+                        and _auto_mode_now(eng) and _gh_code_job(store, job_id):
                     # Clear checks presses Greenhouse's first Submit; you type the code
                     kw["auto_submit"] = kw["code_wait"] = True
                 elif unattended and kw["auto_submit"] and not kw["headless"] and _awake.now(store):
@@ -1224,6 +1237,24 @@ def _gh_not_sent(note: str) -> bool:
     """The run ended at Greenhouse's code step or reCAPTCHA rejection (runner.gh_step): Greenhouse accepted nothing."""
     from .apply import runner as _runner
     return note in (_runner.GH_CODE_NOTE, _runner.GH_CAPTCHA_NOTE)
+
+
+def _auto_mode_now(eng) -> bool:
+    """Auto mode is on in the profile as it is saved now (read when a run starts, not when it was queued)."""
+    try:
+        return eng.auto_mode(eng.load_profile()) == "auto" if eng.profile_exists() else False
+    except Exception:
+        return False
+
+
+def _follow_up_ok(store, profile=None) -> bool:
+    """A visible follow-up for a Greenhouse code step may run now: Auto mode, the awake hours, the applying hours, no practice."""
+    eng = _engine()
+    try:
+        auto = (eng.auto_mode(profile) == "auto") if profile is not None else _auto_mode_now(eng)
+        return auto and _awake.now(store) and eng.apply_window_open(store) and not eng.practice_on(store)
+    except Exception:
+        return False
 
 
 def _gh_code_note(note: str) -> bool:

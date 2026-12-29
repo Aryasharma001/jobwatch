@@ -22,6 +22,7 @@ if str(ROOT / "scripts") not in sys.path:
 
 import _mock  # noqa: E402
 
+from jobwatch import notify  # noqa: E402
 from jobwatch.ai import client, keys, providers  # noqa: E402
 
 KEY_A = "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"
@@ -122,12 +123,14 @@ class AIBase(unittest.TestCase):
         rows["cloudflare"]["base_url"] = self.fake.url + "/cf/{account_id}/ai/v1"
         self.rows = rows
         patches = [mock.patch.dict(providers._cache, {"providers": rows}),
-                   mock.patch.object(client, "_sleep", side_effect=self.slept_for)]
+                   mock.patch.object(client, "_sleep", side_effect=self.slept_for),
+                   mock.patch.object(notify, "OS_ENABLED", False)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         self.slept: List[float] = []
         client._recent.clear()
+        notify.clear_feed()
 
     def slept_for(self, s: float) -> None:
         self.slept.append(round(float(s), 2))

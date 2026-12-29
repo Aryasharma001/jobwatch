@@ -21,7 +21,7 @@ class Providers(unittest.TestCase):
     def test_every_provider_says_where_data_goes_and_when_limits_were_checked(self):
         for key, p in providers.load().items():
             with self.subTest(key):
-                self.assertEqual(p["limits"]["checked"], "2026-12-29")
+                self.assertEqual(p["limits"]["checked"], "2026-12-30" if key == "openrouter" else "2026-12-29")
                 self.assertTrue(p["privacy"].endswith("."))
                 self.assertTrue(p["signup_note"])
                 if key in ("groq", "cloudflare", "openrouter"):

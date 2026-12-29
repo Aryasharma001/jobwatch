@@ -93,7 +93,10 @@ keys at one provider to get around its limits: Groq and OpenRouter treat that as
 
 - Free models: 20 requests a minute and 50 a day (1,000 a day after a one-time purchase of 10 credits). Failed requests count
   too. https://openrouter.ai/docs/api/reference/limits
-- jobwatch offers only models whose name ends in `:free`, and `openrouter/free`, which picks a free model for each request.
+- jobwatch offers only models whose name ends in `:free`, and `openrouter/free` (the default, checked on 2026-12-30),
+  which picks a free model that can answer in JSON for each request. Load models marks the models that take JSON output.
+  Free models think before they answer, so jobwatch allows them room for that; free models cost no money. jobwatch sends
+  no header that names the app or you (OpenRouter makes a public app page from X-Title / HTTP-Referer).
 
 ### A model on this computer
 
@@ -134,8 +137,14 @@ jobwatch sends goes to that address, so use a provider whose terms you have read
 - Switch AI answers off: AI answers, Off, Save. Nothing is sent to any model while it is off.
 
 When a provider refuses a key (HTTP 401 or 403) or no longer offers the model (404), jobwatch stops using that key and says so
-on the AI answers page and in Recent events, until you save it again. When it reaches a daily limit, jobwatch uses the other key
-until the limit starts again. A provider that does not answer is tried again later, each time a little later.
+on the AI answers page and in Recent events, until you save it again. A key with no credits left (HTTP 402, or a provider's
+"quota" or "credits" message) is stopped the same way. When it reaches a daily limit, jobwatch uses the other key until the
+limit starts again. A provider that does not answer is tried again later, each time a little later.
+
+When no saved key can answer, jobwatch keeps working without a model: it answers only from your own facts, and questions it
+cannot answer wait for you in Needs you. The dashboard, Needs you and AI answers then say "Your AI key ran out (...). Add
+another key in Settings, AI answers.", and one alert says so once. The notice goes away as soon as a key can answer again.
+The AI answers page shows each key's requests and tokens today.
 
 `python run.py --new-profile` keeps `ai.json` in place: your keys stay, today's counts start again.
 

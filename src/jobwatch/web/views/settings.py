@@ -252,7 +252,8 @@ def _pacing(ctx: Ctx, vm: SettingsVM) -> Markup:
               el("p", "During these hours, when Greenhouse emails you a security code for an application jobwatch sends "
                       "by itself, it opens in a visible window (once per job and day) and stays open for 15 minutes "
                       "with a loud alert so you can type the code and press Submit application; one such window at a "
-                      "time. Outside these hours the job waits for Clear checks on Needs you. "
+                      "time. Outside these hours the job waits for Clear checks on Needs you. The same hour twice means all "
+                      "day. "
                       "jobwatch never reads your mail or types the code.",
                  class_="field__hint"),
               el("div", [field(k, label, str(p.get(k, d)), kind="select", choices=HOUR_CHOICES)

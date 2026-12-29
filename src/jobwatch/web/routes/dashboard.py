@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
 from ... import counts, daily, engine, forecast, notify, sites, sitting
+from ...ai import client as ai_client
 from ...discovery import boards
 from ...ext import health as ext_health
 from .. import app as webapp
@@ -247,6 +248,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         apply=apply,
         setup=setup_text(jr),
         network_problem=str(app.network[1]) if app.network and not app.network[0] else "",
+        ai_out=ai_client.out_sentence(store),
         total_jobs=found,
         sweep_running=bool(jr.get("sweep_running")) or sched.get("state") == "checking",
         last_check=last_check(sched),

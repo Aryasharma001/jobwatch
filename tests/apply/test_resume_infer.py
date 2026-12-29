@@ -584,7 +584,7 @@ class ResolveTests(Base):
         self.assertEqual(self.r("How many years of experience do you have in k8s?", "select",
                                 ["Less than 1 year", "1-3 years", "4+ years"]), None)    # role-derived only: not a fill
         self.assertEqual(self.r("Do you have 5+ years of experience with Python?", "select", ["Yes", "No"]).option, "Yes")
-        self.assertEqual(self.r("Do you have 8+ years of experience with Python?", "select", ["Yes", "No"]).option, "No")
+        self.assertIsNone(self.r("Do you have 8+ years of experience with Python?", "select", ["Yes", "No"]))  # never a No
         self.assertIs(self.r("Do you have experience with Kubernetes?", "bool").value, True)
         self.assertEqual(self.r("Have you worked with Postgres?", "select", ["Yes", "No"]).option, "Yes")
         self.assertEqual(self.r("Highest level of education", "select", ["High School", "Bachelor's Degree", "Master's Degree"]).option,

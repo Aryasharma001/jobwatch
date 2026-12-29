@@ -228,9 +228,9 @@ class EmployerTests(SeattleCase):
                           "Developer, Example Bank    Mar 2018 - Dec 2020\n", encoding="utf-8")
         a = self.us(resume_path=str(resume), worked_here_before=None, current_company="", resume_auto=True)
         self.assertEqual(opt(resolve(Q("Have you previously worked for Example Bank?"), a)), "Yes")
-        self.assertEqual(opt(resolve(Q("Have you been employed by Initech before?"), a)), "No")
+        self.assertIsNone(resolve(Q("Have you been employed by Initech before?"), a))          # never a No from the resume
         self.assertEqual(opt(resolve(Q("Are you a current Acme Corp employee?"), a)), "Yes")
-        self.assertEqual(opt(resolve(Q("Are you a current Example Bank employee?"), a)), "No")
+        self.assertIsNone(resolve(Q("Are you a current Example Bank employee?"), a))
 
 
 class LanguageTests(SeattleCase):

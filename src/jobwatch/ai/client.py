@@ -17,6 +17,8 @@ test_key(entry, store=None) -> (ok, sentence)   one tiny request
 models(entry) -> (ids, sentence)                the provider's live /models list (OpenRouter: free ids only)
 token_limit(store) -> int | None                tokens per minute of the first usable key's provider
 clear(store, provider)                          forget a key or model problem (the owner saved the key again)
+model_list(entry, store=None) -> (rows, sentence)  like models, rows {id, json, mode}; with store the list is kept
+out_sentence(store) -> str      when every saved key ran out or stopped: the sentence asking for another key ("" otherwise)
 
 Usage per provider lives in the store setting "ai_usage": {provider: {day (UTC), requests, tokens, cooling_until,
 exhausted_until, fails, last_error, broken}}. A request is counted before it is sent (OpenRouter counts failed ones too). Per
@@ -49,6 +51,11 @@ from .. import net
 from . import keys, providers
 
 USAGE_KEY = "ai_usage"
+MODELS_KEY = "ai_models"     # {provider: {ids, modes {id: json mode}, at}}: the live list Load models read last
+OUT_KEY = "ai_out_alert"     # True while the alert that every key ran out has been raised
+OUT_LINK = "/settings/ai"
+_CREDIT_WORDS = ("insufficient_quota", "current quota", "insufficient credits", "out of credits", "no credits",
+                 "credit balance", "billing", "payment required")
 TIMEOUT_S = 60.0
 TEST_TIMEOUT_S = 20.0
 MODELS_TIMEOUT_S = 20.0
@@ -115,7 +122,7 @@ def next_reset(now: float) -> float:
 
 def _blank(now: float) -> Dict[str, Any]:
     return {"day": _day(now), "requests": 0, "tokens": 0, "cooling_until": 0.0, "exhausted_until": 0.0, "fails": 0,
-            "last_error": "", "broken": "", "learned": {}}
+            "last_error": "", "broken": "", "stop": "", "learned": {}}
 
 
 def _record(usage: Mapping[str, Any], provider: str, now: float) -> Dict[str, Any]:
@@ -243,8 +250,10 @@ class _Refused(Exception):
     pass
 
 
-def _http(url: str, key: str, payload: Optional[dict], timeout: float) -> Tuple[int, Any, str]:
-    """(status, headers, body text) for any HTTP answer; network failures raise. https only, except to this computer."""
+def _http(url: str, key: str, payload: Optional[dict], timeout: float,
+          extra: Optional[Mapping[str, str]] = None) -> Tuple[int, Any, str]:
+    """(status, headers, body text) for any HTTP answer; network failures raise. https only, except to this computer.
+    `extra`: the provider's own optional headers (providers.headers), never one that carries a key or a referrer."""
     u = urlsplit(url)
     host = (u.hostname or "").lower()
     if not (u.scheme == "https" or (u.scheme == "http" and _loopback(host))) or "@" in u.netloc:
@@ -256,8 +265,9 @@ def _http(url: str, key: str, payload: Optional[dict], timeout: float) -> Tuple[
     headers = {"User-Agent": net.UA, "Accept": "application/json"}
     data = None
     if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
+        data = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    headers.update({k: v for k, v in (extra or {}).items() if k.lower() not in providers.FORBIDDEN_HEADERS})
     if key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
@@ -355,8 +365,9 @@ def _limit(headers: Any, body: str, now: float) -> Tuple[str, float]:
             until_epoch = v / 1000.0 if v > 1e11 else v
     except ValueError:
         pass
+    soon = until_epoch - now if until_epoch and until_epoch > now else None
     if any(w in text for w in _MINUTE_WORDS):
-        return "minute", min(ra or hint or 20.0, 60.0)
+        return "minute", min(ra or hint or soon or 20.0, 60.0)
     if any(w in text for w in _DAY_WORDS):
         wait = hint or ra or (until_epoch - now if until_epoch else None)
         return "day", wait if wait and wait > DAY_LIMIT_S else next_reset(now) - now
@@ -366,7 +377,7 @@ def _limit(headers: Any, body: str, now: float) -> Tuple[str, float]:
         return "day", reset_req
     if until_epoch and until_epoch - now > DAY_LIMIT_S:
         return "day", until_epoch - now
-    return "minute", min(ra or hint or 20.0, 60.0)
+    return "minute", min(ra or hint or soon or 20.0, 60.0)
 
 
 def _parse_object(content: Any) -> Optional[Dict[str, Any]]:
@@ -384,8 +395,7 @@ def _parse_object(content: Any) -> Optional[Dict[str, Any]]:
 
 
 def _schema_prompt(schema: Mapping[str, Any]) -> str:
-    return ("Reply with one JSON object only, no other text. It must match this JSON schema: "
-            + json.dumps(schema, separators=(",", ":")))
+    return "Reply with only a JSON object matching this schema: " + json.dumps(schema, separators=(",", ":"))
 
 
 def _body(entry: Mapping[str, Any], system: str, user: str, schema: Mapping[str, Any], limit: int, mode: str,
@@ -412,8 +422,22 @@ def _classify(entry: Mapping[str, Any], status: int, headers: Any, text: str, no
     p = providers.get(entry["provider"]) or {}
     name, model = p.get("label", entry["provider"]), entry["model"]
     msg = _clean(_error_text(text), entry)
-    if status in (400, 422) and any(k.lower() in (text or "").lower() for k in (extras or {})):
+    low = (text or "").lower()
+    if status in (400, 422) and any(k.lower() in low for k in (extras or {})):
         return _Reply("extras", "%s did not accept a setting jobwatch sends for %s." % (name, model))
+    out = "%s says this key has no credits left. Add credits there, or save another key in Settings, AI answers." % name
+    if status == 402:
+        hdrs = {str(k).lower(): v for k, v in (headers.items() if headers is not None else ())}
+        if "in_flight" in low or hdrs.get("retry-after"):
+            return _Reply("minute", "%s asked jobwatch to wait while its spending check settles." % name,
+                          wait=min(_seconds(hdrs.get("retry-after")) or 20.0, 60.0))
+        return _Reply("credits", out)
+    timed = any(w in low for w in _MINUTE_WORDS + _DAY_WORDS[:3])
+    if status in (403, 429) and any(w in low for w in _CREDIT_WORDS) and not timed:
+        return _Reply("credits", out)
+    if status == 403 and ("budget" in low or "credit" in low):
+        return _Reply("credits", "%s says this key used up its budget. Raise it there, or save another key in Settings, AI "
+                                 "answers." % name)
     if status == 429:
         kind, wait = _limit(headers, text, now)
         return _Reply(kind, ("%s says this key reached its daily limit." % name if kind == "day"
@@ -422,8 +446,12 @@ def _classify(entry: Mapping[str, Any], status: int, headers: Any, text: str, no
         page = p.get("key_page") or ""
         return _Reply("key", "%s did not accept the key (HTTP %d). Copy the whole key again%s, paste it and save it." % (
             name, status, " from " + page if page else ""))
-    if status == 402:
-        return _Reply("model", "%s asks for payment to use %s with this key. Choose a free model and save." % (name, model))
+    if status == 404 and mode != "prompt" and any(w in low for w in ("requested parameters", "response_format",
+                                                                         "structured output", "json_schema")):
+        return _Reply("format", "%s has no endpoint for %s that takes this request format." % (name, model))
+    if status == 404 and ("data policy" in low or "privacy" in low):
+        return _Reply("model", "%s has no endpoint for %s that fits your privacy settings there. Allow more providers in "
+                               "%s's privacy settings, or choose another model, and save it." % (name, model, name))
     if status == 404:
         return _Reply("model", "%s does not offer the model %s to this key. Choose another model (Load models lists them) and "
                                "save it." % (name, model))
@@ -445,13 +473,16 @@ def _chat(entry: Mapping[str, Any], system: str, user: str, schema: Mapping[str,
     name, base = p.get("label", entry["provider"]), providers.base_url(entry)
     try:
         status, headers, text = _http(base + "/chat/completions", entry.get("key") or "",
-                                      _body(entry, system, user, schema, limit, mode, extras), timeout)
+                                      _body(entry, system, user, schema, limit, mode, extras), timeout, providers.headers(p))
     except Exception as e:
         return _Reply("network", _network_sentence(e, name, base, timeout))
     if status != 200:
         return _classify(entry, status, headers, text, now, mode, extras)
     try:
         d = json.loads(text)
+        err = d.get("error") if isinstance(d, dict) and "choices" not in d else None
+        if isinstance(err, dict) and int(err.get("code") or 0) >= 400:
+            return _classify(entry, int(err["code"]), headers, text, now, mode, extras)
         choice = d["choices"][0]
         content = (choice.get("message") or {}).get("content")
         finish = str(choice.get("finish_reason") or "")
@@ -502,7 +533,7 @@ def _ask(store: Any, system: str, user: str, schema: Dict[str, Any], max_tokens:
             continue
         prov, name = p["key"], p["label"]
         last = (prov, entry["model"])
-        mode = providers.json_mode(p, entry["model"])
+        mode = _mode(store, p, entry["model"])
         extras = providers.extras(p, entry["model"])
         learned = _get(store, prov, _clock()).get("learned") or {}
         if learned.get("model") == entry["model"]:              # what worked last time for this key and model
@@ -548,6 +579,7 @@ def _ask(store: Any, system: str, user: str, schema: Dict[str, Any], max_tokens:
                 if (mode, bool(extras)) != first:
                     changes["learned"] = {"model": entry["model"], "mode": mode, "extras": bool(extras)}
                 _update(store, prov, now, **changes)
+                _notice_out(store)
                 return AskResult(True, r.data, prov, entry["model"], "", None, calls)
             if r.kind == "format":
                 mode = "prompt"
@@ -579,12 +611,12 @@ def _ask(store: Any, system: str, user: str, schema: Dict[str, Any], max_tokens:
                 _log(store, "info", "AI answers: %s reached its daily limit; jobwatch uses it again at %s." % (
                     name, _clock_text(now + r.wait)))
                 break
-            if r.kind in ("key", "model"):
-                _update(store, prov, now, broken=r.sentence, last_error=r.sentence)
+            if r.kind in ("key", "model", "credits"):
+                _update(store, prov, now, broken=r.sentence, last_error=r.sentence, stop=r.kind)
                 errors.append(r.sentence)
                 _log(store, "warn", "AI answers: jobwatch stopped using the %s key until you save it again in Settings, AI "
-                                    "answers (%s)." % (name, "the key was not accepted" if r.kind == "key"
-                                                       else "the model is not offered"))
+                                    "answers (%s)." % (name, {"key": "the key was not accepted", "credits": "no credits left"}
+                                                       .get(r.kind, "the model is not offered")))
                 break
             if r.kind in ("down", "network"):
                 rec = _update(store, prov, now, **{"+fails": 1})
@@ -596,6 +628,7 @@ def _ask(store: Any, system: str, user: str, schema: Dict[str, Any], max_tokens:
             _update(store, prov, now, last_error=r.sentence)
             errors.append(r.sentence)
             break
+    _notice_out(store)
     return _fail(" ".join(dict.fromkeys(errors)) or "No AI key could answer.", calls, min(waits) if waits else None, *last)
 
 
@@ -604,7 +637,8 @@ def clear(store: Any, provider: str) -> None:
     key again); today's count stays."""
     try:
         _update(store, str(provider), _clock(), broken="", last_error="", cooling_until=0.0, exhausted_until=0.0, fails=0,
-                learned={})
+                learned={}, stop="")
+        _notice_out(store)
     except Exception:
         pass
 
@@ -668,47 +702,148 @@ def test_key(entry: Mapping[str, Any], store: Any = None) -> Tuple[bool, str]:
             _update(store, p["key"], now, **{"+requests": 1})
         r = _chat(dict(entry), "Reply with the JSON object {\"ok\": true}.", "Say ok.", {"type": "object"}, 16, "prompt",
                   now, TEST_TIMEOUT_S)
+        if store is not None and r.tokens:
+            _update(store, p["key"], now, **{"+tokens": r.tokens})
         if r.kind in ("ok", "bad_json", "cut_off"):
             if store is not None:
-                _update(store, p["key"], now, broken="", last_error="", fails=0, cooling_until=0.0)
+                _update(store, p["key"], now, broken="", last_error="", fails=0, cooling_until=0.0, stop="")
+                _notice_out(store)
             return True, "%s answered with %s. This key works." % (name, entry.get("model"))
         if r.kind in ("minute", "day"):
             if store is not None and r.kind == "day":
                 _update(store, p["key"], now, broken="", exhausted_until=now + r.wait, last_error=r.sentence)
             return True, ("%s accepted the key, but it reached its %s limit, so jobwatch waits before it uses it." % (
                 name, "daily" if r.kind == "day" else "per-minute"))
-        if store is not None and r.kind in ("key", "model"):
-            _update(store, p["key"], now, broken=r.sentence, last_error=r.sentence)
+        if store is not None and r.kind in ("key", "model", "credits"):
+            _update(store, p["key"], now, broken=r.sentence, last_error=r.sentence, stop=r.kind)
+            _notice_out(store)
         return False, r.sentence
     except Exception as e:
         return False, "The test failed (%s)." % type(e).__name__
 
 
-def models(entry: Mapping[str, Any]) -> Tuple[List[str], str]:
-    """(model ids, sentence): the provider's live list (OpenRouter: free models only; known free models first), or the models
-    jobwatch knows with a sentence saying why the live list could not be read."""
+def _live_mode(params: Any) -> str:
+    sp = set(params or [])
+    return "json_schema" if "structured_outputs" in sp else "json_object" if "response_format" in sp else "prompt"
+
+
+def _mode(store: Any, p: Mapping[str, Any], model: str) -> str:
+    """How to ask `model` for JSON: the data file's mode for a model it lists, else the mode the live list gave it (Load
+    models), else the provider's default."""
+    if providers.has_model(p, model):
+        return providers.json_mode(p, model)
+    try:
+        live = ((store.get_setting(MODELS_KEY, {}) or {}).get(p["key"]) or {}).get("modes") or {}
+    except Exception:
+        live = {}
+    mode = live.get(model) if isinstance(live, Mapping) else None
+    return str(mode) if mode in providers.JSON_MODES else providers.json_mode(p, model)
+
+
+def model_list(entry: Mapping[str, Any], store: Any = None) -> Tuple[List[Dict[str, Any]], str]:
+    """([{id, json, mode}], sentence): the provider's live /models list (OpenRouter: free models only; known models first;
+    json: the model takes a JSON output format, from its supported_parameters when the list gives them), or the models
+    jobwatch knows with a sentence saying why the live list could not be read. With `store` a live list is kept
+    (MODELS_KEY) for the model field's suggestions and the JSON mode of a model the data file does not list."""
     p = providers.get(entry.get("provider"))
     if p is None:
         return [], "Choose a provider first."
     name, known = p["label"], providers.model_ids(p)
+
+    def row(i: str, mode: str) -> Dict[str, Any]:
+        return {"id": i, "json": mode != "prompt", "mode": mode}
+    fallback_rows = [row(i, providers.json_mode(p, i)) for i in known]
     base = providers.base_url(entry)
     fallback = (" These are the models jobwatch knows." if known else "")
     try:
-        status_, _h, text = _http(base + "/models", str(entry.get("key") or ""), None, MODELS_TIMEOUT_S)
+        status_, _h, text = _http(base + "/models", str(entry.get("key") or ""), None, MODELS_TIMEOUT_S, providers.headers(p))
     except Exception as e:
-        return known, _network_sentence(e, name, base, MODELS_TIMEOUT_S) + fallback
+        return fallback_rows, _network_sentence(e, name, base, MODELS_TIMEOUT_S) + fallback
     if status_ != 200:
-        return known, _classify(entry, status_, _h, text, _clock(), "prompt").sentence + fallback
+        return fallback_rows, _classify(entry, status_, _h, text, _clock(), "prompt").sentence + fallback
     try:
-        rows = json.loads(text).get("data") or []
-        ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
+        listed = [r for r in json.loads(text).get("data") or [] if isinstance(r, dict) and r.get("id")]
     except (ValueError, AttributeError, KeyError, TypeError):
-        return known, "%s's model list could not be read.%s" % (name, fallback)
-    if p.get("free_suffix"):
-        free = set(p.get("free_ids") or [])
-        ids = [i for i in ids if i.endswith(p["free_suffix"]) or i in free]
-    ids = [i for i in dict.fromkeys(ids) if not _NOT_CHAT.search(i)]
-    ids = [i for i in known if i in ids] + sorted(i for i in ids if i not in known)
+        return fallback_rows, "%s's model list could not be read.%s" % (name, fallback)
+    modes: Dict[str, str] = {}
+    for r in listed:
+        i = str(r["id"])
+        if p.get("free_suffix") and not (i.endswith(p["free_suffix"]) or i in set(p.get("free_ids") or [])):
+            continue
+        if _NOT_CHAT.search(i) or i in modes:
+            continue
+        given = "supported_parameters" in r and not providers.has_model(p, i)
+        modes[i] = _live_mode(r.get("supported_parameters")) if given else providers.json_mode(p, i)
+    ids = [i for i in known if i in modes] + sorted(i for i in modes if i not in known)
     if not ids:
-        return known, "%s lists no model jobwatch can use.%s" % (name, fallback)
-    return ids[:MAX_MODELS], ""
+        return fallback_rows, "%s lists no model jobwatch can use.%s" % (name, fallback)
+    ids = ids[:MAX_MODELS]
+    if store is not None:
+        try:
+            cache = dict(store.get_setting(MODELS_KEY, {}) or {})
+            cache[p["key"]] = {"ids": ids, "modes": {i: modes[i] for i in ids},
+                               "at": datetime.now().isoformat(timespec="seconds")}
+            store.set_setting(MODELS_KEY, cache)
+        except Exception:
+            pass
+    return [row(i, modes[i]) for i in ids], ""
+
+
+def models(entry: Mapping[str, Any]) -> Tuple[List[str], str]:
+    """(model ids, sentence): model_list without the JSON marks."""
+    rows, sentence = model_list(entry)
+    return [r["id"] for r in rows], sentence
+
+
+# ------------------------------------------------------------------------------------------------------- ran out
+def out_reasons(store: Any) -> List[Tuple[str, str, bool]]:
+    """[(provider label, why, ran out)] when AI answers are on, a key is saved and none can answer for longer than a
+    cool-down: every key that is on is at a daily limit, at the owner's cap or stopped. [] otherwise."""
+    try:
+        if not keys.enabled():
+            return []
+        entries = keys.load()
+        now, u = _clock(), _usage(store)
+        out: List[Tuple[str, str, bool]] = []
+        for e in entries:
+            r = _record(u, e["provider"], now)
+            state, until, _sentence = _state(e, r, now)
+            name = providers.label(e["provider"]).split(" (", 1)[0]
+            if state in ("ready", "cooling"):
+                return []
+            if state == "exhausted":
+                out.append((name, "daily free limit until %s" % _clock_text(until or now), True))
+            elif state == "capped":
+                out.append((name, "your daily limit until %s" % _clock_text(until or now), True))
+            elif state == "broken":
+                why = {"credits": ("no credits left", True), "key": ("key not accepted", False),
+                       "model": ("model not offered", False)}.get(str(r.get("stop") or ""), ("stopped", False))
+                out.append((name,) + why)
+        return out
+    except Exception:
+        return []
+
+
+def out_sentence(store: Any) -> str:
+    reasons = out_reasons(store)
+    if not reasons:
+        return ""
+    what = "Your AI key%s %s" % ("s" if len(reasons) > 1 else "", "ran out" if all(r[2] for r in reasons) else "cannot answer")
+    return ("%s (%s). Add another key in Settings, AI answers. Until then jobwatch answers only from your own facts."
+            % (what, "; ".join("%s: %s" % (n, w) for n, w, _r in reasons)))
+
+
+def _notice_out(store: Any) -> None:
+    """One alert when the keys stop being able to answer, none again until a key answered in between."""
+    try:
+        text = out_sentence(store)
+        raised = bool(store.get_setting(OUT_KEY, False))
+        if text and not raised:
+            store.set_setting(OUT_KEY, True)
+            _log(store, "warn", "AI answers: " + text)
+            from .. import notify
+            notify.notify(text.split(" (", 1)[0], text, True, "Your AI key ran out.", link=OUT_LINK, kind="ai")
+        elif not text and raised:
+            store.set_setting(OUT_KEY, False)
+    except Exception:
+        pass

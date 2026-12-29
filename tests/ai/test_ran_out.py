@@ -48,7 +48,8 @@ class RanOut(AIBase):
         self.assertEqual((ok, sentence), (True, "OpenRouter (free models) answered with openrouter/free. This key works."))
         [req] = self.fake.sent()
         for name in ("X-Title", "HTTP-Referer", "Referer", "X-OpenRouter-Title"):
-            self.assertNotIn(name, req["headers"], "nothing that names the app or the person: OpenRouter makes public app pages from these")
+            self.assertNotIn(name, req["headers"],
+                             "nothing that names the app or the person: OpenRouter makes public app pages from these")
         self.assertNotIn("Referer", req["headers"])
         self.assertEqual((req["body"]["max_tokens"], req["body"]["temperature"]), (16, 0))
         self.assertEqual(set(req["body"]), {"model", "messages", "max_tokens", "temperature"}, "no extras for OpenRouter")

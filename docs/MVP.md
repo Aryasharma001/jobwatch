@@ -438,7 +438,8 @@ jobs to open with every answer filled so only the check and Submit are left; lat
 The owner found Groq's key not free in practice and chose OpenRouter. OpenRouter's docs and its public model list (read without
 a key on 2026-12-30): `openrouter/free` is a real router that picks a free model supporting what the request needs, so jobwatch
 now sends it a strict JSON schema; five other free models with JSON output are listed in ai_providers.json. No request carries
-a header that names the app or the person (OpenRouter makes public app pages from them); the free models reason, so the length limit gets a reasoning allowance (an empty
+a header that names the app or the person (OpenRouter makes public app pages from them); the free models reason, so the length
+limit gets a reasoning allowance (an empty
 cut-off answer would waste one of the 50 daily requests).
 
 * A key that runs out (OpenRouter's daily free limit until its reset, a 402 or any "no credits" answer until a new key is saved)

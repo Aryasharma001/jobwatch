@@ -30,7 +30,9 @@ class PageReads(Base):
         for jid, status in zip(ids, ("NEEDS_HUMAN", "SUBMITTED", "QUEUED", "FILLED")):
             self.store.set_application(jid, status, "test")
         self.reads = 0
-        self.store._conn.set_trace_callback(self._trace)
+        for conn in (self.store._wconn, self.store._rconn):     # both connections: a GET page reads on the second
+            if conn is not None:
+                conn.set_trace_callback(self._trace)
         self.builds = 0
         real = queuesets._queue_sets
 

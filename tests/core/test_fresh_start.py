@@ -104,14 +104,16 @@ class TempHome(unittest.TestCase):
         return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
-class StartOver(TempHome):
+class KeepHistory(TempHome):
+    FLAGS = ("--new-profile", "--keep-history")
+
     def test_moves_the_profile_away_and_keeps_only_the_jobs_that_were_sent(self):
         ids = self.fill()
         sent = sorted(ids[n] for n in ("submitted", "unconfirmed", "filled", "manual"))
         before = {t: rows(self.home / "jobwatch.db", f"SELECT * FROM {t} WHERE job_id IN ({','.join('?' * 4)}) ORDER BY id",
                           sent) for t in APP_TABLES}
         old_jobs = rows(self.home / "jobwatch.db", "SELECT * FROM jobs ORDER BY id")
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         self.assertEqual(self.started, [{"profile": False, "second": False}], "jobwatch then starts as usual, lock still held")
 
@@ -157,7 +159,7 @@ class StartOver(TempHome):
         self.fill()
         keys.save_entry(1, {"provider": "groq", "key": "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"})
         before = (self.home / "ai.json").read_bytes()
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         [backup] = self.backups()
         self.assertEqual((self.home / "ai.json").read_bytes(), before)
@@ -166,60 +168,14 @@ class StartOver(TempHome):
         self.assertIn("your AI keys", out)
         self.assertNotIn("TESTKEY", out)
 
-    def test_refused_while_jobwatch_runs_and_nothing_moves(self):
-        self.fill()
-        other = instance.InstanceLock(self.home)
-        self.assertTrue(other.acquire())
-        self.addCleanup(other.release)
-        other.record(8770)
-        before = listing(self.home)
-        code, out = self.main("--new-profile", "--yes")
-        self.assertEqual(code, 1)
-        self.assertIn("jobwatch is already running at http://127.0.0.1:8770/", out)
-        self.assertIn("Close it first to start over with a new profile.", out)
-        self.assertEqual(listing(self.home), before)
-        self.assertEqual(self.started, [])
-
-    def test_anything_but_yes_changes_nothing(self):
-        self.fill()
-        before = listing(self.home)
-        for reply in (["n"], [""], ["sure"], EOFError()):
-            code, out = self.main("--new-profile", answer=reply)
-            self.assertEqual(code, 0, reply)
-            self.assertIn("Nothing changed.", out)
-        self.assertEqual(listing(self.home), before)
-        self.assertEqual(self.started, [])
-        code, out = self.main("--new-profile", answer=["Yes"])
-        self.assertEqual((code, len(self.backups())), (0, 1))
-
     def test_the_question_names_the_backup_folder(self):
         asked = []
-        self.assertEqual(fresh.start_over(self.home, ask=lambda q: asked.append(q) or "n", say=lambda s: None), 0)
+        self.assertEqual(fresh.start_over(self.home, keep_history=True, ask=lambda q: asked.append(q) or "n",
+                                          say=lambda s: None), 0)
         [q] = asked
         self.assertTrue(q.startswith("Start over with a new profile? Your current profile, answers and job list move to "
                                      + str(self.home / fresh.BACKUP_DIR)), q)
         self.assertTrue(q.rstrip().endswith("[y/N]"), q)
-
-    def test_a_file_in_use_moves_everything_back(self):
-        self.fill()
-        before = listing(self.home)
-        profile = (self.home / "profile.json").read_text(encoding="utf-8")
-        real = os.replace
-
-        def busy(src, dst):
-            if Path(src).name == "logs" and fresh.BACKUP_DIR in Path(dst).parts:
-                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
-            return real(src, dst)
-
-        with mock.patch.object(fresh.os, "replace", busy):
-            code, out = self.main("--new-profile", "--yes")
-        self.assertEqual(code, 1)
-        self.assertIn("Close jobwatch and its browser windows, then try again.", out)
-        self.assertIn("Nothing changed.", out)
-        self.assertEqual(listing(self.home), before)
-        self.assertEqual((self.home / "profile.json").read_text(encoding="utf-8"), profile)
-        self.assertEqual(len(rows(self.home / "jobwatch.db", "SELECT id FROM jobs")), 8)
-        self.assertEqual(self.started, [])
 
     def test_a_damaged_database_moves_everything_back(self):
         self.fill()
@@ -227,7 +183,7 @@ class StartOver(TempHome):
             (self.home / ("jobwatch.db" + suffix)).unlink(missing_ok=True)
         (self.home / "jobwatch.db").write_bytes(b"not a database" * 100)
         before = listing(self.home)
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 1)
         self.assertIn("Could not copy the jobs you applied to", out)
         self.assertIn("Nothing changed.", out)
@@ -243,7 +199,7 @@ class StartOver(TempHome):
         subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parents[2] / "src")], env=env, check=True,
                        timeout=60)
         self.assertGreater((self.home / "jobwatch.db-wal").stat().st_size, 0, "the rows are only in the -wal file")
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Kept 1 job you applied to", out)
         self.assertEqual(rows(self.home / "jobwatch.db", "SELECT status, note FROM applications"), [("SUBMITTED", "sent")])
@@ -266,7 +222,7 @@ class StartOver(TempHome):
             PRAGMA user_version = 1;
         """)
         con.close()
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Kept 1 job you applied to", out)
         store = Store(self.home / "jobwatch.db")
@@ -282,9 +238,9 @@ class StartOver(TempHome):
 
     def test_twice_makes_two_backups_and_keeps_the_sent_jobs(self):
         ids = self.fill()
-        self.assertEqual(self.main("--new-profile", "--yes")[0], 0)
+        self.assertEqual(self.main(*self.FLAGS, "--yes")[0], 0)
         (self.home / "profile.json").write_text("{}", encoding="utf-8")
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         first, second = self.backups()
         self.assertNotEqual(first.name, second.name)
@@ -296,41 +252,155 @@ class StartOver(TempHome):
         self.assertIn("Kept 4 jobs", out)
 
     def test_an_empty_folder_starts_over_too(self):
-        code, out = self.main("--new-profile", "--yes")
+        code, out = self.main(*self.FLAGS, "--yes")
         self.assertEqual(code, 0)
         self.assertIn("Kept 0 jobs", out)
         self.assertEqual(rows(self.home / "jobwatch.db", "SELECT COUNT(*) FROM jobs"), [(0,)])
 
-
-class Help(unittest.TestCase):
-    def test_help_explains_the_flag(self):
-        text = " ".join(cli._parser().format_help().split())
-        self.assertIn("--new-profile", text)
-        self.assertIn("start over with a new profile", text)
-        self.assertIn("--yes", text)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class Edges(TempHome):
     def test_a_practice_fill_alone_is_not_kept_but_a_real_fill_is(self):
         ids = self.fill()
-        self.main("--new-profile", "--yes")
+        self.main(*self.FLAGS, "--yes")
         kept = {r[0] for r in rows(self.home / "jobwatch.db", "SELECT id FROM jobs")}
         self.assertNotIn(ids["practice"], kept, "nothing was sent for a practice fill: it may be applied to for real")
         self.assertIn(ids["filled"], kept)
 
+
+class Both:
+    """The same rules with and without --keep-history (mixed into a TempHome test case)."""
+
+    def test_refused_while_jobwatch_runs_and_nothing_moves(self):
+        self.fill()
+        other = instance.InstanceLock(self.home)
+        self.assertTrue(other.acquire())
+        self.addCleanup(other.release)
+        other.record(8770)
+        before = listing(self.home)
+        code, out = self.main(*self.FLAGS, "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("jobwatch is already running at http://127.0.0.1:8770/", out)
+        self.assertIn("Close it first to start over with a new profile.", out)
+        self.assertEqual(listing(self.home), before)
+        self.assertEqual(self.started, [])
+
+    def test_anything_but_yes_changes_nothing(self):
+        self.fill()
+        before = listing(self.home)
+        for reply in (["n"], [""], ["sure"], EOFError()):
+            code, out = self.main(*self.FLAGS, answer=reply)
+            self.assertEqual(code, 0, reply)
+            self.assertIn("Nothing changed.", out)
+        self.assertEqual(listing(self.home), before)
+        self.assertEqual(self.started, [])
+        code, out = self.main(*self.FLAGS, answer=["Yes"])
+        self.assertEqual((code, len(self.backups())), (0, 1))
+
+    def test_a_file_in_use_moves_everything_back(self):
+        self.fill()
+        before = listing(self.home)
+        profile = (self.home / "profile.json").read_text(encoding="utf-8")
+        real = os.replace
+
+        def busy(src, dst):
+            if Path(src).name == "logs" and fresh.BACKUP_DIR in Path(dst).parts:
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            return real(src, dst)
+
+        with mock.patch.object(fresh.os, "replace", busy):
+            code, out = self.main(*self.FLAGS, "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("Close jobwatch and its browser windows, then try again.", out)
+        self.assertIn("Nothing changed.", out)
+        self.assertEqual(listing(self.home), before)
+        self.assertEqual((self.home / "profile.json").read_text(encoding="utf-8"), profile)
+        self.assertEqual(len(rows(self.home / "jobwatch.db", "SELECT id FROM jobs")), 8)
+        self.assertEqual(self.started, [])
+
     def test_no_console_to_ask_in_changes_nothing(self):
         self.fill()
         for error in (RuntimeError("input(): lost sys.stdin"), OSError("no console")):
-            code, out = self.main("--new-profile", answer=error)
+            code, out = self.main(*self.FLAGS, answer=error)
             self.assertEqual(code, 0)
             self.assertIn("Nothing changed.", out)
             self.assertEqual(self.backups(), [])
             self.assertTrue((self.home / "profile.json").is_file())
 
+
+class BothDefault(Both, TempHome):
+    FLAGS = ("--new-profile",)
+
+
+class BothKeepHistory(Both, TempHome):
+    FLAGS = ("--new-profile", "--keep-history")
+
+
+class Default(TempHome):
+    """--new-profile alone: a raw new session."""
+
+    def test_everything_moves_and_jobwatch_starts_empty(self):
+        from jobwatch.ai import keys
+        self.fill()
+        keys.save_entry(1, {"provider": "groq", "key": "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"})
+        everything = listing(self.home)
+        old_jobs = rows(self.home / "jobwatch.db", "SELECT * FROM jobs ORDER BY id")
+        code, out = self.main("--new-profile", "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.started, [{"profile": False, "second": False}], "jobwatch then starts as usual, lock still held")
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), sorted([fresh.BACKUP_DIR, instance.LOCK_NAME]))
+        [backup] = self.backups()
+        self.assertEqual(listing(backup), [n for n in everything if n != instance.LOCK_NAME])
+        for name in ("browser/Default/Cookies", "linkedin-browser/Default/Cookies", "site-browsers/x/Default/Cookies",
+                     "screenshots/abc123.png", "ai.json", "profile.json", "answers.json", "logs/jobwatch.log"):
+            self.assertTrue((backup / name).is_file(), name)
+        self.assertEqual(rows(backup / "jobwatch.db", "SELECT * FROM jobs ORDER BY id"), old_jobs, "the old list is untouched")
+        self.assertFalse(engine.profile_exists())
+        self.assertEqual(keys.load(), [])
+        store = Store()
+        try:
+            self.assertEqual(store.count_jobs(), 0)
+            self.assertEqual(store.list_applications(), [])
+            self.assertIsNone(store.get_setting(SUPPRESSED_KEY))
+            self.assertIsNone(store.get_setting("welcome_seen"))
+        finally:
+            store.close()
+        text = " ".join(out.split())
+        self.assertIn(f"Everything moved to {backup}: your profile, answers, job list and applications, settings, site "
+                      "sign-ins and AI keys.", text)
+        self.assertIn("does not know which jobs were applied to before", text)
+        self.assertIn("--keep-history", text)
+        self.assertIn("To undo: stop jobwatch", text)
+        self.assertNotIn("Kept", text)
+        self.assertNotIn("TESTKEY", text)
+
+    def test_the_question_says_what_moves_and_points_to_keep_history(self):
+        asked = []
+        self.assertEqual(fresh.start_over(self.home, ask=lambda q: asked.append(q) or "n", say=lambda s: None), 0)
+        [q] = asked
+        self.assertTrue(q.startswith("Start over with a new profile? Everything moves to "
+                                     + str(self.home / fresh.BACKUP_DIR)), q)
+        self.assertIn(": your profile, answers, job list and applications, settings, site sign-ins and AI keys. jobwatch "
+                      "starts empty and does not know which jobs were applied to before: if this is still you, stop and use "
+                      "--keep-history instead, or it may apply to the same jobs again.", q)
+        self.assertTrue(q.rstrip().endswith("[y/N]"), q)
+
+    def test_the_old_database_is_never_opened(self):
+        (self.home / "jobwatch.db").write_bytes(b"not a database" * 100)
+        code, out = self.main("--new-profile", "--yes")
+        self.assertEqual(code, 0)
+        [backup] = self.backups()
+        self.assertEqual((backup / "jobwatch.db").read_bytes(), b"not a database" * 100)
+        self.assertFalse((self.home / "jobwatch.db").exists(), "the app's own start makes the new one")
+
+    def test_twice_makes_two_backups(self):
+        self.fill()
+        self.assertEqual(self.main("--new-profile", "--yes")[0], 0)
+        (self.home / "profile.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.main("--new-profile", "--yes")[0], 0)
+        first, second = self.backups()
+        self.assertTrue((first / "answers.json").is_file())
+        self.assertEqual(sorted(p.name for p in second.iterdir()), ["profile.json"])
+
+
+class Flags(TempHome):
     def test_yes_alone_is_refused(self):
         self.fill()
         err = io.StringIO()
@@ -339,3 +409,26 @@ class Edges(TempHome):
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("--new-profile", err.getvalue())
         self.assertEqual(self.backups(), [])
+
+    def test_keep_history_alone_is_refused(self):
+        self.fill()
+        before = listing(self.home)
+        for argv in (["--keep-history"], ["--keep-history", "--yes"]):
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err), self.assertRaises(SystemExit) as stop:
+                cli.main(argv)
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("only goes with --new-profile", err.getvalue())
+        self.assertEqual(listing(self.home), before)
+
+    def test_help_explains_the_flags(self):
+        text = " ".join(cli._parser().format_help().split())
+        self.assertIn("--new-profile", text)
+        self.assertIn("start over with a new profile", text)
+        self.assertIn("--keep-history", text)
+        self.assertIn("every job that was or may have been sent", text)
+        self.assertIn("--yes", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

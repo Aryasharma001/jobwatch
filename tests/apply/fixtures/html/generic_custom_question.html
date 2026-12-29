@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Software Engineer - Acme Corp careers</title></head>
+<body>
+<main>
+  <h1>Software Engineer</h1>
+  <p>Acme Corp. Build reliable services with a small team.</p>
+  <form id="application-form" method="post" action="/__apply">
+    <h2>Apply for this job</h2>
+    <div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required></div>
+    <div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required></div>
+    <div class="field"><label for="email">Email address *</label><input type="email" id="email" name="email" required></div>
+    <div class="field"><label for="motive">What motivates you in your work? *</label>
+      <textarea id="motive" name="motive" required></textarea></div>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+  <div id="result" hidden>Thank you for applying!</div>
+</main>
+</body></html>

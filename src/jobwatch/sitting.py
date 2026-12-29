@@ -151,6 +151,9 @@ def human_jobs(store: Any, applyable: Callable[[str], bool], again: bool = False
         return out
     answers = _answers()
     ai = ai_pending(store) if ai is None else set(ai)
+    prefetch = getattr(store, "prefetch_jobs", None)
+    if prefetch is not None:            # inside a page: the get_job rows below from one read (Store._prefetch_parts)
+        prefetch([j for j in ids if j not in skip and j not in ai])
     for jid in ids:
         if jid in skip or jid in ai:
             continue

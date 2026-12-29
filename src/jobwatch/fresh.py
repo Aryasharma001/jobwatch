@@ -1,11 +1,16 @@
 """`python run.py --new-profile`: start over with a new profile. Owner: web.
 
-Everything in the data folder is moved (renamed, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>/ except the
-sign-in browser folders, the screenshots, the AI keys (ai.json), the instance lock and old-profiles itself. A new jobwatch.db
-then keeps only the jobs that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a practice
-fill excepted, or state applied_manually) with all their application rows, attempts and application log, ids unchanged, so
-jobwatch never applies to them twice, and the companies you marked not interested (jobwatch never applies there by itself). A
-failure moves everything back. cli.main calls start_over while it holds the instance lock (the lock file stays in place),
+By default everything in the data folder is moved (renamed, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>/ except
+old-profiles itself and the instance lock: profile, answers, job list and applications, settings, site sign-ins, screenshots,
+logs and AI keys. jobwatch then starts empty, a raw new session that does not know which jobs were applied to before.
+
+With keep_history (`--keep-history`) the sign-in browser folders, the screenshots and the AI keys (ai.json) stay, and a new
+jobwatch.db keeps only the jobs that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a
+practice fill excepted, or state applied_manually) with all their application rows, attempts and application log, ids
+unchanged, so jobwatch never applies to them twice, and the companies you marked not interested (jobwatch never applies there
+by itself).
+
+A failure moves everything back. cli.main calls start_over while it holds the instance lock (the lock file stays in place),
 then starts as usual.
 """
 from __future__ import annotations
@@ -22,7 +27,10 @@ from .engine import PRACTICE_NOTE
 
 BACKUP_DIR = "old-profiles"
 DB_NAME = "jobwatch.db"
-STAY = (BACKUP_DIR, instance.LOCK_NAME, "browser", "linkedin-browser", "site-browsers", "screenshots", "ai.json")
+STAY = (BACKUP_DIR, instance.LOCK_NAME)
+HISTORY_STAY = STAY + ("browser", "linkedin-browser", "site-browsers", "screenshots", "ai.json")
+EVERYTHING = "your profile, answers, job list and applications, settings, site sign-ins and AI keys"
+STARTS_EMPTY = "jobwatch starts empty and does not know which jobs were applied to before"
 SENT_STATUSES = ("SUBMITTED", "UNCONFIRMED")
 KEPT_SETTINGS = (SUPPRESSED_KEY,)
 COPIED = (("jobs", "id"), ("applications", "job_id"), ("apply_attempts", "job_id"), ("application_events", "job_id"))
@@ -30,16 +38,20 @@ BUSY_TEXT = "Close jobwatch and its browser windows, then try again."
 _DB_FILES = ("", "-wal", "-shm", "-journal")
 
 
-def start_over(home, *, yes: bool = False, ask: Optional[Callable[[str], str]] = None,
+def start_over(home, *, yes: bool = False, keep_history: bool = False, ask: Optional[Callable[[str], str]] = None,
                say: Callable[[str], None] = print) -> Optional[int]:
     """None once `home` holds a new profile (jobwatch then starts as usual); otherwise the exit code: 0 when the person did not
     say yes (nothing changed), 1 when it failed (everything moved back). `ask` defaults to input()."""
     home = Path(home)
     planned = home / BACKUP_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
+    if keep_history:
+        question = f"Start over with a new profile? Your current profile, answers and job list move to {planned}."
+    else:
+        question = (f"Start over with a new profile? Everything moves to {planned}: {EVERYTHING}. {STARTS_EMPTY}: if this is "
+                    "still you, stop and use --keep-history instead, or it may apply to the same jobs again.")
     if not yes:
         try:
-            reply = (ask or input)(f"Start over with a new profile? Your current profile, answers and job list move to "
-                                   f"{planned}. [y/N] ")
+            reply = (ask or input)(question + " [y/N] ")
         except (EOFError, OSError, RuntimeError):      # no console to ask in (pythonw): nothing changes
             reply = ""
         if reply.strip().lower() not in ("y", "yes"):
@@ -53,11 +65,12 @@ def start_over(home, *, yes: bool = False, ask: Optional[Callable[[str], str]] =
     moved: List[str] = []
     name, made_db = "", False
     try:
-        for name in _to_move(home):
+        for name in _to_move(home, HISTORY_STAY if keep_history else STAY):
             os.replace(home / name, backup / name)
             moved.append(name)
-        made_db = True
-        kept = _keep_sent(backup / DB_NAME, home / DB_NAME)
+        if keep_history:
+            made_db = True
+            kept = _keep_sent(backup / DB_NAME, home / DB_NAME)
     except BaseException as e:
         left = _move_back(home, backup, moved, made_db)
         if not isinstance(e, (OSError, sqlite3.Error)):
@@ -74,6 +87,13 @@ def start_over(home, *, yes: bool = False, ask: Optional[Callable[[str], str]] =
             say(BUSY_TEXT)
         return 1
     say("Started over with a new profile.")
+    if not keep_history:
+        say(f"Everything moved to {backup}: {EVERYTHING}.")
+        say(f"{STARTS_EMPTY}. If this is still you, undo this now and start over with --new-profile --keep-history "
+            "instead, or it may apply to the same jobs again.")
+        say(f"To undo: stop jobwatch, delete everything in {home} except the {BACKUP_DIR} folder, then move everything from "
+            f"{backup} back into {home}.")
+        return None
     say(f"Your old profile, answers and job list are in {backup}")
     say(f"Kept {kept} job{'' if kept == 1 else 's'} you applied to (or that may have been sent), so jobwatch never applies "
         "to them twice.")
@@ -97,8 +117,8 @@ def _new_folder(planned: Path) -> Path:
             n += 1
 
 
-def _to_move(home: Path) -> List[str]:
-    stay = {os.path.normcase(n) for n in STAY}
+def _to_move(home: Path, keep_in_place) -> List[str]:
+    stay = {os.path.normcase(n) for n in keep_in_place}
     with os.scandir(home) as it:
         return sorted(e.name for e in it if os.path.normcase(e.name) not in stay)
 

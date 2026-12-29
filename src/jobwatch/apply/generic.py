@@ -779,12 +779,13 @@ def _key(q: Question) -> Tuple[str, str, str]:
 def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, practice: bool,
                on_event: Optional[Callable[[str, str], None]], on_record: Optional[Callable[[str, Any], None]],
                should_stop: Optional[Callable[[], bool]], max_steps: int = MAX_STEPS, expected_url: str = "",
-               before_text: str = "") -> Tuple[str, str]:
+               before_text: str = "", store: Any = None) -> Tuple[str, str]:
     """Fill the application showing on `page` (already open on the job's site) and, only with auto_submit, nothing missing,
     every field verified and the page still on the job's site (`expected_url`, else the page it started on), walk its steps and
     submit it. Practice and review mode fill the page that shows and press nothing. Returns (APP_STATUS, note); never raises.
     on_record: "answers" (record.answer_row lines), "submitting" right before every press of a step or the final control
-    (False / raising: not pressed), "confirmation"."""
+    (False / raising: not pressed), "confirmation". store: required questions a plan misses are first answered from the
+    owner's data or by their AI model (ai.answer.plan_again)."""
     on_event = on_event or _quiet
     start = str(expected_url or getattr(page, "url", "") or "")
     watch = runner._Watch(lambda addr: same_site(addr, start), "")
@@ -795,7 +796,7 @@ def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, pr
     _listen(page, "framenavigated", nav, True)
     sent = runner._Watch(lambda addr: True, "")       # every form request from the run's first marker on
     sent.current = page
-    state = {"pressed": False, "stepped": False, "sent": sent, "before": str(before_text or "")}
+    state = {"pressed": False, "stepped": False, "sent": sent, "before": str(before_text or ""), "store": store}
     try:
         return _apply(page, job, answers or {}, watch, state, bool(auto_submit) and not practice, bool(practice), on_event,
                       on_record, should_stop, max(1, int(max_steps)))
@@ -897,6 +898,10 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
                 break
             planned.update(_key(q) for q in fresh)
             plan = build_plan(job, answers, questions=fresh)
+            if plan.missing and state.get("store") is not None:
+                from ..ai import answer as _ai
+                plan, answers = _ai.plan_again(state["store"], job, plan, answers,
+                                               lambda more, fresh=fresh: build_plan(job, more, questions=fresh))
             if plan.missing:
                 labels = "; ".join(q.label[:50] for q in plan.missing)
                 cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))
@@ -1103,7 +1108,8 @@ def _after_press(got: Tuple[str, str], sent: bool) -> Tuple[str, str]:
 def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Optional[Callable[[str, Any], None]],
               on_event: Optional[Callable[[str, str], None]], should_stop: Optional[Callable[[], bool]], job: Any = None,
               answers: Optional[Dict[str, Any]] = None, expected_url: str = "",
-              same: Optional[Callable[[], bool]] = None, seen: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
+              same: Optional[Callable[[], bool]] = None, seen: Optional[Dict[str, str]] = None,
+              store: Any = None) -> Tuple[str, str]:
     """A site that applies with the profile stored on it when its Apply button is pressed: that press is the Submit. Practice or
     not auto_submit: FILLED (ready for you), never pressed. Auto: `same` (when given) looks again right before the press that
     it is still the job's one Apply control (else nothing is pressed); the "submitting" record, one press of that element, then
@@ -1263,11 +1269,11 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                     unlisten()
                     return _after_press(apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice,
                                                    on_event=on_event, on_record=mark, should_stop=should_stop,
-                                                   expected_url=start, before_text=before), True)
+                                                   expected_url=start, before_text=before, store=store), True)
                 unlisten(requests=False)        # a request while the form is filled still counts as sent
                 got = apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice, on_event=on_event,
                                  on_record=mark, should_stop=should_stop, expected_url=start,
-                                 before_text=before)
+                                 before_text=before, store=store)
                 if cleared:
                     return got if cleared[0] or got[0] != "NEEDS_HUMAN" else (got[0], _kept(got[1]))
                 if marked or got[0] in ("SUBMITTED", "UNCONFIRMED"):

@@ -13,8 +13,8 @@ import time
 from datetime import datetime
 from typing import Any
 
-from ... import (applyqueue, awake, counts, daily, diagnostics, engine, forecast, linkedinlane, notify, paths, sessionlane,
-                sessions, sites)
+from ... import (applyqueue, awake, counts, daily, diagnostics, engine, forecast, funnel, linkedinlane, notify, paths, perf,
+                sessionlane, sessions, sites)
 from ...apply import linkedin
 from ...ext import health as ext_health
 from ...ext import pairing
@@ -166,8 +166,26 @@ def save_pacing(app: Any, req: Req) -> Resp:
 
 
 def diagnostics_text(app: Any, req: Req) -> Resp:
-    """GET /diagnostics: diagnostics.bundle as plain text (scrubbed there) for the person to copy. Nothing is sent anywhere."""
-    return Resp(200, diagnostics.bundle(app.store), "text/plain; charset=utf-8", headers=NO_STORE)
+    """GET /diagnostics: diagnostics.bundle as plain text (scrubbed there) for the person to copy, then the apply funnel of the
+    last 24 hours (funnel.py: counts and question labels only), the slow pages and the database speed (perf.py: route and query
+    names, times and thread names only). Nothing is sent anywhere."""
+    text = diagnostics.bundle(app.store).rstrip("\n")
+    extra = ["", "== funnel, last 24 hours"] + funnel_lines(app)
+    slow = getattr(app, "slow", None)
+    extra += ["", "== slow pages"] + slow.text() if slow is not None else []
+    extra += ["", "== database speed"] + perf.speed_text(app.store)
+    return Resp(200, text + "\n" + "\n".join(extra) + "\n", "text/plain; charset=utf-8", headers=NO_STORE)
+
+
+def funnel_lines(app: Any) -> list:
+    try:
+        f = funnel.last_24h(app.store)
+        waiting = funnel.waiting_now(app.store)
+    except Exception as e:
+        return ["(could not be read: %s)" % type(e).__name__]
+    plan = _try(lambda: forecast.tonight(app.store), None)
+    return funnel.text(f, _try(lambda: counts.today_counts(app.store), None), waiting,
+                       _try(lambda: _shared.question_groups(app), []), funnel.held_by_limit(plan))
 
 
 def linkedin_vm(store: Any) -> _linkedin.LinkedInVM:

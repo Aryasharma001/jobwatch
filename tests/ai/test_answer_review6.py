@@ -223,7 +223,8 @@ class NamesTotalsLimits(AiBase):
         answer.answer_waiting(self.store)
         self.assertTrue(jid)
         texts = [str(e.get("message")) for e in self.store.recent_events(50)]
-        self.assertTrue(any("skill years, saved answers and Facts about me" in t for t in texts), texts)
+        self.assertTrue(any("skill years, saved answers, Facts about me, resume and LinkedIn profile" in t for t in texts),
+                        texts)
 
 
 if __name__ == "__main__":

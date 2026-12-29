@@ -132,13 +132,13 @@ class DistinctTechnologies(Base):
 
 
 class SubjectiveYesNoAndStrictThresholds(Base):
-    def test_proficient_skilled_experienced_or_expert_waits(self):
+    def test_proficient_skilled_experienced_or_expert_is_never_answered_by_code(self):
         a = dict(OWNER, skill_years="Python: 0.5")
         for label in ("Are you proficient in Python?", "Are you skilled in Python?", "Are you experienced with Python?",
                       "Are you an expert in Python?"):
             for kind, opts in (("select", YN), ("bool", [])):
                 with self.subTest(label=label, kind=kind):
-                    self.assertFalse(answer.eligible(q(label, kind, opts), "Initech"))
+                    self.assertTrue(answer.eligible(q(label, kind, opts), "Initech"), "the model's, checked")
                     self.assertIsNone(code(label, a, kind, opts))
 
     def test_more_than_over_greater_than_and_exceeding_are_strict(self):

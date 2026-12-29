@@ -254,17 +254,20 @@ def run_market_sweep(store, profile, *, on_event=...) -> CycleResult            
 #                own interval; exposes status (state: idle|checking|waiting, next_run_at, last_result) for a live countdown in the UI.
 # cli.py : `python run.py` (repo-root launcher that puts src/ on sys.path; also `python -m jobwatch`) -> starts the stdlib server on 127.0.0.1:8765 and opens the browser; flags --port, --no-browser,
 #          --insecure, --once (one cycle, print summary), --test-alert, --setup-cli (minimal terminal onboarding),
-#          --new-profile [--yes] (fresh.start_over, then the usual start).
-# fresh.py : start_over(home, *, yes=False, ask=None, say=print) -> None (started over; cli then starts as usual) | 0 (not
-#            "y"/"yes": nothing changed) | 1 (failed: everything moved back). cli.main calls it while it holds the instance lock
-#            (another jobwatch on the folder: "Close it first to start over with a new profile.", exit 1). Every entry of home
-#            except old-profiles/, jobwatch.lock, browser/, linkedin-browser/, site-browsers/, screenshots/ and ai.json is renamed
-#            (os.replace, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>[-N]/. A new jobwatch.db (Store()) then
+#          --new-profile [--keep-history] [--yes] (fresh.start_over, then the usual start; --keep-history or --yes without
+#          --new-profile is refused).
+# fresh.py : start_over(home, *, yes=False, keep_history=False, ask=None, say=print) -> None (started over; cli then starts as
+#            usual) | 0 (not "y"/"yes": nothing changed) | 1 (failed: everything moved back). cli.main calls it while it holds
+#            the instance lock (another jobwatch on the folder: "Close it first to start over with a new profile.", exit 1).
+#            Default: every entry of home except old-profiles/ and jobwatch.lock (STAY) is renamed (os.replace, never deleted or
+#            copied) into old-profiles/<YYYYMMDD-HHMMSS>[-N]/, sign-in folders, screenshots and ai.json included; the old database
+#            is not opened and jobwatch starts empty (no jobs, settings, sign-ins or keys). keep_history: browser/,
+#            linkedin-browser/, site-browsers/, screenshots/ and ai.json also stay (HISTORY_STAY), and a new jobwatch.db (Store())
 #            gets, by ATTACH of the moved file (only read), every job with an application row SUBMITTED, UNCONFIRMED or FILLED
-#            or state applied_manually, with its applications, apply_attempts and application_events rows, ids unchanged,
-#            columns both sides have; each table's AUTOINCREMENT counter starts past the old database's highest id. No settings,
-#            companies or events. An OSError while moving or an sqlite3 error while copying removes the new database files and
-#            moves everything back.
+#            (a practice fill excepted) or state applied_manually, with its applications, apply_attempts and application_events
+#            rows, ids unchanged, columns both sides have, plus the suppressed-companies setting; each table's AUTOINCREMENT
+#            counter starts past the old database's highest id. No other settings, companies or events. An OSError while moving
+#            or an sqlite3 error while copying removes the new database files and moves everything back.
 ```
 Web UI (stdlib `http.server.ThreadingHTTPServer` + HTML built in Python with `html.escape` everywhere + small vanilla JS in
 web/static; no build step, no CDN, works offline): pages
@@ -1669,7 +1672,8 @@ Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read tod
   qwen3.8-27b: reasoning_effort "none"; cloudflare gpt-oss: allowance 1500), limits {rpm, rpd, tpm, tpd, checked, note},
   key_page (official https URL), help_page, signup_note, privacy (one sentence), recommended. `length_param(p)`,
   `extras(p, model)`, `reasoning_allowance(p, model)`; extras never carry RESERVED fields.
-* `ai/keys.py`: `<data folder>/ai.json` = `{"on": bool, "keys": [entry, entry]}` (paths.ai_path(); stays on --new-profile),
+* `ai/keys.py`: `<data folder>/ai.json` = `{"on": bool, "keys": [entry, entry]}` (paths.ai_path(); stays on --new-profile
+  --keep-history, moves to the backup on a plain --new-profile),
   entry `{provider, key, account_id, model, base_url, daily_cap, on}`, at most MAX_KEYS (2), first used first, one per
   provider. `load() -> [entry]` (normalised, never raises), `enabled()`, `set_enabled(on)`, `check(entry, others) -> entry`
   (ValueError with one plain sentence that never holds the key), `save_entry(slot, entry) -> entry` (blank key keeps the
@@ -1735,52 +1739,67 @@ Pages (Applications "today", Dashboard tiles and Last 24 hours, Limits) read tod
 ## AI answers (src/jobwatch/ai/answer.py; docs/AUTOFILL.md, "Answers from your AI model")
 
 * `facts_of(profile, answers) -> Facts` {skills: SKILLS canon -> years from the owner's `skill_years` above 0 (`_declared`;
-  above yoe + 1: dropped), shown (canon -> as the owner wrote it), title, employer (`_name_like`: plain names, no
-  `_PLACEHOLDER_NAME_RE`, no `_STATUS_RE`, never the person's own name), years_total, owned (`_owned`: the owner's own rules
-  for a technology question, `_own_key(wording, kind, choices)` -> answer)}; skills keyed by `_tech`, with `_DISTINCT`
-  names (angularjs, spring boot, pyspark, asp.net) apart. `stated_years(label, answers, threshold=False)` -> (technology,
-  years) for resolver rung 4b. The resume is never read. Kept per
-  version of its inputs; never raises. `profile_fingerprint(answers) -> str`: Facts.as_list() and VERSION (4); "" when
-  unreadable.
-* `shape(question, company="") -> (shape, technology) | None`: "years", "yesno", "list" (exactly `_LIST_LABEL_RE`), "map"
-  (a text box asking "how long" about one technology in `_MAP_WORDS`), "about" (a textarea, `_ABOUT_RE`: "tell us (a bit)
-  about yourself"), "level" (never eligible). `sensitive(question, company="") -> bool`: the deny layers (`_DENY_RE`,
-  money, record.sensitive_category on label and options, learn_block sensitive reasons, `_reuse_class` "" classifiers,
-  declines, residence, knowing someone); also resolver._own_text's gate; True on any error. `eligible(question,
-  company="") -> bool`: a shape other than level, not `_about_company`, not `sensitive`, no profile fact only the person
-  gives. Never raises (False).
+  above yoe + 1: dropped), shown (canon -> as the owner wrote it), title, employer, former (other employers), education
+  (degree, field, university), languages (each `_name_like`: plain names, no `_PLACEHOLDER_NAME_RE`, no `_STATUS_RE`,
+  never the person's own name; lists of at most 12), years_total, owned (`_owned`: the owner's own rules for a technology
+  question, `_own_key(wording, kind, choices)` -> answer)}; `Facts.text()` the lines a request carries; skills keyed by
+  `_tech`, with `_DISTINCT` names (angularjs, spring boot, pyspark, asp.net) apart. `stated_years(label, answers,
+  threshold=False)` -> (technology, years) for resolver rung 4b. Kept per version of its inputs; never raises.
+  `profile_fingerprint(answers) -> str`: VERSION (5), Facts.as_list(), the hashes of `resume_text(answers)` and
+  `linkedin_text(answers)` (answers "linkedin_pdf", read with resume_infer.read_resume_text, model context only), the
+  owner's about_me / why_looking / projects; "" when unreadable.
+* `shape(question, company="") -> (shape, technology) | None`: the shapes code answers, "years", "yesno", "list" (exactly
+  `_LIST_LABEL_RE`), "about" (a textarea, `_ABOUT_RE`), and "level". `sensitive(question, company="") -> bool`: the deny
+  layers on the label and every option (`_DENY_RE`, `_FAMILY_RE` after `_initials`, money, record.sensitive_category,
+  places, `_age_options`, learn_block sensitive reasons, `_reuse_class` "" classifiers, declines, residence, knowing
+  someone, `_EMPLOYER_REL_RE`, a non-essay naming the asking company or "us / our / we"); also resolver._own_text's gate;
+  True on any error. `eligible(question, company="") -> bool`: a kind in select, bool, multiselect, textarea, text; a label
+  of at most MAX_LABEL; not a follow-up; not `sensitive`; a technology question neither `_about_company` nor `_NEGATED_RE`;
+  no `_NOT_ASKED_KEYS` profile fact. Never raises (False).
 * `code_answer(question, facts, company="")` / `_code(form, tech, question, facts)`: jobwatch's own answer, None = unknown:
   the owner's own answer for this same wording and field first (a No included); yesno Yes in skills (bool or Yes/No
-  select only); years the skill years
-  (months when asked; a text box, or the one matching year-range choice); list the choices in skills (one for a select);
-  about `about_text`. Never a No, 0, "none of these" or empty selection of its own. `about_text(facts) -> str | None`:
-  "<title> with <yoe> years of experience, most recently at <employer>. I work with <up to MAX_ABOUT_SKILLS skills, most
-  years first>.", parts with a missing or unclean fact left out.
-* `usable(question, rule, company="", answers=None) -> bool` (resolver.resolve_scored at fill time): eligible, and the rule
-  equals `_code` from the owner's data now (a mapped one with marker["form"]); an about rule only while answers["about_me"]
-  is empty. Any other rule (an older essay) never.
-* Requests: mappings only (`MAP_SYSTEM`, MAP_SCHEMA {answers: [{id, shape, technology}]}, `_user_map`: the question labels
-  through redact with `_private(answers)`, nothing else); `_ask_map` keeps only "years" for the technology jobwatch found
-  in a "how long" label. `batches(items, base_chars, budget)`: <= BATCH (10) within the token budget.
-* Marker `ai`: {source: "code" | "template", provider, model, quote (CODE_QUOTE, OWN_QUOTE when the owner's own answer
-  decided, TEMPLATE_QUOTE), at, profile_fp, question, form (mapped)}. `mark_rows`: source SOURCE_CODE ("your skill years
-  and answers") or SOURCE_TEMPLATE ("your title, years, employer and skill years"), basis the marker's quote.
+  select only); years the skill years (months when asked; a text box, or the one matching year-range choice); list the
+  choices in skills (one for a select); about `about_text`. Never a No, 0, "none of these" or empty selection of its own.
+  `about_text(facts) -> str | None`: "<title> with <yoe> years of experience, most recently at <employer>. I work with <up
+  to MAX_ABOUT_SKILLS skills, most years first>.", parts with a missing or unclean fact left out.
+* `context(profile, answers) -> (texts, fingerprint, local)`: texts "FACTS", "THEIR OWN WORDS", "RESUME", "LINKEDIN
+  PROFILE" blocks within CONTEXT_CHARS (resume RESUME_CHARS, LinkedIn LINKEDIN_CHARS, each own text OWN_TEXT_CHARS), every
+  resume / LinkedIn line and own-text sentence through `_sendable(line, _private(answers))` (`clean_text(text, private,
+  limit)`: personal sections dropped, summary, experience, skills, projects, education, certifications first); local the
+  owner's whole resume, LinkedIn text and answers fields, never sent, for `_absent`. Kept per fingerprint; never raises.
+* `usable(question, rule, company="", answers=None) -> bool` (resolver.resolve_scored at fill time): eligible, and for a
+  code rule equal to `_code` from the owner's data now; an about rule only while answers["about_me"] is empty; a model rule
+  (marker source "model") was checked when made. Any other rule (an older essay) never.
+* Requests: `SYSTEM`, `SCHEMA` {answers: [{id, value (string | null), quote (string | null)}]}, `_user(texts, batch,
+  private)`: TEXTS block, `JOBS [{id, title, company}]` for one job's questions, QUESTIONS block [{id, question, type (one
+  choice | several choices | essay | short text), choices [{id o1.., text}], job}] through redact. `batches(items,
+  base_chars, budget)`: <= BATCH (10) questions, <= MAX_LONG (3) essays, within the token budget; `_max_tokens(batch)` 80 +
+  60 a question + 320 an essay, at most MAX_TOKENS. `check(item, value, quote, sent, local)` -> the kept answer (a choice's
+  text, a list for a multi-select, True / False for a bool, else the text) or None: see docs/AUTOFILL.md, "The checks".
+* Marker `ai`: {source: "code" | "template" | "model", provider, model, quote (CODE_QUOTE, OWN_QUOTE when the owner's own
+  answer decided, TEMPLATE_QUOTE, the model's quote), at, profile_fp, question, form (code), job {title, company} (a model's
+  answer to one job's question)}. `mark_rows`: source SOURCE_CODE ("your skill years and answers"), SOURCE_TEMPLATE ("your
+  title, years, employer and skill years") or SOURCE ("your AI model"), basis the marker's quote.
 * `answer_waiting(store, *, max_calls=None) -> {"asked", "answered", "unknown", "calls", "jobs_ready"}`: one pass at a time
-  (module lock); with client.available. Open questions of ext.questions.waiting_jobs (answers without stale AI rules), eligible
-  ones, minus ASKED_KEY entries of this fingerprint ("answered" | "unknown"; a failed request that reached a provider, any
-  error or a reply with none of the ids, "failed" twice -> "unknown"), completable jobs first; technology and about questions
-  by `_code` with no request, then one client.ask_json per mapping batch; stops at the first failure (wait_until -> no tick
-  before it). Kept: grouped ->
-  `answers.add_rule(label_regex(label), answer, kind, options, exact=True, ai=marker,
-  load, save)` of engine.apply_api() (first wording, then each wording the bank does not answer yet); one job's question ->
-  `answers.keep_job_rules`. Then `engine.unpark_answered(store)` -> jobs_ready, one info event. Never raises.
-* `answer_missing(store, job, missing, deadline=PLAN_DEADLINE_S) -> [rule]` (applyqueue `_ai_first`, after build_plan): the
-  same for one plan's missing questions, at most one mapping request, only when client.ready (else available), skipped while
-  a pass runs; in
-  its own thread waited for at most `deadline` (45 s); ask_json gets the same absolute time as `deadline=` (a reply it cut
-  off, error client.LATE, does not count against the question), a later reply saved for the next run; applyqueue adds the rules
-  to this run and calls `build_plan(job, answers, questions=plan.questions)` (captcha kept), else `build_plan(job, answers)`.
-  Never raises; [] changes nothing.
+  (module lock); with client.available. Open questions of ext.questions.waiting_jobs (answers without stale AI rules) of the
+  jobs whose every open question is eligible and not handled for this fingerprint (ASKED_KEY "answered" | "unknown"; a
+  failed request that reached a provider, any error or a reply with none of the ids, "failed" twice -> "unknown"), the
+  groups of the most jobs first; code shapes by `_code` with no request, the rest one client.ask_json per batch, kept what
+  `check` keeps; stops at the first failure (wait_until -> no tick before it). Kept: grouped ->
+  `answers.add_rule(label_regex(label), answer, kind, options, exact=True, ai=marker, load, save)` of engine.apply_api()
+  (first wording, then each wording the bank does not answer yet); one job's question -> `answers.keep_job_rules`. Then
+  `engine.unpark_answered(store)` -> jobs_ready, one info event. Never raises.
+* `answer_missing(store, job, missing, deadline=PLAN_DEADLINE_S) -> [rule]`: the same for one plan's missing questions, at
+  most one request, only when client.ready (else available), skipped while a pass runs; in its own thread waited for at
+  most `deadline` (45 s); ask_json gets the same absolute time as `deadline=` (a reply it cut off, error client.LATE, does
+  not count against the question), a later reply saved for the next run. Never raises; [] changes nothing.
+  `plan_again(store, job, plan, answers, rebuild, deadline=PLAN_DEADLINE_S) -> (plan, answers)`: answer_missing for
+  plan.missing, the rules put first in a copy of answers and `rebuild(answers)` planned again; unchanged without a store,
+  without missing questions or rules; never raises. Called by every lane right after it plans: applyqueue `_ai_first`
+  (same steps, `build_plan(job, answers, questions=plan.questions)`, captcha kept), `generic.apply_page(..., store=None)`
+  (each round's fresh questions; siteflows.run and generic.one_click pass their store), `linkedin.run(..., store=None)`
+  (each Easy Apply step; linkedinlane passes its store when the runner takes it), `ext.plan.build(job, body, answers, mode,
+  store=None)` (deadline `ext.plan.AI_DEADLINE_S`, 6 s; routes/ext.py passes app.store).
 * `tick(store, now=None) -> bool` (engine.ai_answer_tick from apply_tick, Auto mode only): a daemon thread runs
   answer_waiting PERIOD_S (600 s) after the last pass, or DEBOUNCE_S (60 s) after it when a job newly waits for a question.
 * Rule marker `answers.AI` = "ai" (above). resolver.resolve_scored keeps an AI rule only when `usable(question, rule,

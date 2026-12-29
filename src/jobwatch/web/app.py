@@ -15,7 +15,7 @@ import time
 from importlib import import_module
 from typing import Iterable, Optional
 
-from .. import engine, notify, sitting
+from .. import engine, notify, perf, sitting
 from ..apply import linkedin
 from ..db import ReadScope
 from ..apply.answers import answers_for_job, note_store
@@ -57,6 +57,7 @@ class App:
         self._flash_lock = threading.Lock()
         self.started = time.time()
         self.assets = Assets()
+        self.slow = perf.SlowPages()
         self.events = Hub(self.live_status, notify.alerts_since, notify.latest_id)
         self.router = Router()
         from . import routes as _area_routes
@@ -207,8 +208,8 @@ class App:
                 "sessions": sessions}
 
     def live_status(self) -> dict:
-        """status() for the live-events poll: its reads are shared like a page's (ReadScope)."""
-        with ReadScope():
+        """status() for the live-events poll: its reads are shared like a page's and never wait for a save (ReadScope)."""
+        with ReadScope(reader=True):
             return self.status()
 
     def os_alerts_on(self) -> bool:
@@ -234,8 +235,45 @@ class App:
             self.router.add(method, pattern, (lambda f: lambda req, *g: f(self, req, *g))(fn))
 
     def handle(self, req: Req) -> Resp:
-        with ReadScope():       # a page reads the queue snapshot once, however many parts of it use it
-            return self.router.dispatch(req) or self.not_found()
+        with perf.measure() as t:
+            # a page reads the queue snapshot once, however many parts of it use it; a GET page reads beside the savers
+            with ReadScope(reader=req.method == "GET"):
+                resp = self.router.dispatch(req) or self.not_found()
+            split = t.split(time.perf_counter() - t.start)
+        if resp.stream is None:
+            resp.headers = dict(resp.headers, **{"Server-Timing": perf.server_timing(split)})   # never a shared dict
+            if req.method == "GET" and resp.ctype.startswith("text/html"):
+                self._note_page(req, split, t, len(resp.body or b""))
+        return resp
+
+    def _note_page(self, req: Req, split: dict, t: "perf.Timing", size: int) -> None:
+        """Copy diagnostics' slow pages (perf.SlowPages): the route and query names only, the time split and what was running."""
+        try:
+            name = perf.route_name(req.path, req.query, self.router.routes(), req.method)
+            ctx = self._page_context() if self.slow.wants(split["total"]) else None
+            self.slow.note(name, split, t.sql, size, t.waits, ctx)
+        except Exception:
+            pass
+
+    def _page_context(self) -> dict:
+        ctx: dict = {}
+        try:
+            ctx["checking"] = ((self.scheduler.status() if self.scheduler else None) or {}).get("state") == "checking"
+        except Exception:
+            pass
+        try:
+            ctx["applying"] = int(engine.APPLY.status().get("running") or 0)
+        except Exception:
+            pass
+        sizes = self.slow.sizes(self._store_sizes)
+        if sizes:
+            ctx["jobs"], ctx["applications"] = sizes
+        return ctx
+
+    def _store_sizes(self) -> tuple:
+        with self.store._lock:
+            r = self.store._conn.execute("SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM applications)").fetchone()
+        return int(r[0]), int(r[1])
 
     def api_check_path(self, req: Req) -> Resp:
         path = clean_path(req.f("path"))

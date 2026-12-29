@@ -23,7 +23,7 @@ IN_FLIGHT = {"error": {"code": 402, "message": "This request would exceed your a
                                               "in-flight requests.",
                        "metadata": {"reason": "in_flight_budget_exhausted", "limit_source": "openrouter_in_flight_budget"}}}
 NO_AUTH = {"error": {"code": 401, "message": "No auth credentials found"}}
-MAP_SCHEMA = answer.MAP_SCHEMA
+MAP_SCHEMA = answer.SCHEMA
 OUT_START = "Your AI key ran out (OpenRouter: daily free limit until "
 BANNER = '<div class="notice notice--warn"><p class="flash__text">'       # the notice, not the alert feed's copy
 OUT_END = "). Add another key in Settings, AI answers. Until then jobwatch answers only from your own facts."
@@ -165,13 +165,13 @@ class RanOut(AIBase):
                                                           separators=(",", ":")) + "\n" + answer.QUESTIONS_END
         keys.save_entry(1, {"provider": "groq", "key": KEY_A, "model": "qwen/qwen3.8-27b"})
         self.fake.script("/groq/", OK)
-        client.ask_json(self.store, answer.MAP_SYSTEM, user, MAP_SCHEMA, max_tokens=72)
+        client.ask_json(self.store, answer.SYSTEM, user, MAP_SCHEMA, max_tokens=72)
         req = self.fake.sent()[-1]
         self.assertEqual(req["body"]["max_completion_tokens"], 72, "sized to its answers: no reasoning model, no allowance")
         self.assertLess(int(req["headers"]["Content-Length"]), 1600)
         self.openrouter()
         self.fake.script("/or/", OK)
-        client.ask_json(self.store, answer.MAP_SYSTEM, user, MAP_SCHEMA, max_tokens=72)
+        client.ask_json(self.store, answer.SYSTEM, user, MAP_SCHEMA, max_tokens=72)
         req = self.fake.sent()[-1]
         self.assertEqual(req["body"]["max_tokens"], 72 + 1500, "openrouter/free reasons: the allowance keeps the answer")
         self.assertEqual(set(req["body"]), {"model", "messages", "max_tokens", "temperature", "response_format"})

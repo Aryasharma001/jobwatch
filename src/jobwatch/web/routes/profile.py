@@ -188,6 +188,10 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
                 a["resume_path"] = clean_path(req.f("ans_resume_path"))
                 if a["resume_path"] and not os.path.isfile(os.path.expanduser(a["resume_path"])):
                     warn += " Your resume file was not found at that path, so applications cannot upload it yet."
+            if "ans_linkedin_pdf" in req.form:
+                a["linkedin_pdf"] = clean_path(req.f("ans_linkedin_pdf"))
+                if a["linkedin_pdf"] and not os.path.isfile(os.path.expanduser(a["linkedin_pdf"])):
+                    warn += " Your LinkedIn PDF was not found at that path."
             if "ans_cover_letter_path" in req.form:
                 a["cover_letter_path"] = clean_path(req.f("ans_cover_letter_path"))
             dropped: List[str] = []

@@ -72,6 +72,7 @@ class Question:
     kind: str = "text"
     options: Tuple[str, ...] = ()
     required: bool = True
+    consent: bool = False       # a consent or declaration: never remembered, answered for this job only
 
 
 @dataclass(frozen=True)
@@ -295,8 +296,8 @@ def _control(it: NeedItem, q: Question) -> Markup:
 def _question(it: NeedItem, q: Question) -> Markup:
     i = q.index
     return el("div", _control(it, q), hidden("label_%d" % i, q.label), hidden("kind_%d" % i, q.kind),
-              el("div", None if follow_up(q.label) else check("remember_%d" % i, "remember this answer", checked=True,
-                                                                 id="remember-%d-%d" % (it.job_id, i)),
+              el("div", None if follow_up(q.label) or q.consent else check("remember_%d" % i, "remember this answer",
+                                                                              checked=True, id="remember-%d-%d" % (it.job_id, i)),
                  check("skip_%d" % i, "skip: leave blank (does not apply to me)", id="skip-%d-%d" % (it.job_id, i)),
                  class_="need__opts"),
               class_="need__q")
@@ -417,9 +418,10 @@ def queues(ctx: Ctx, q: Queues) -> Markup:
 
 ASKED_LEDE = ("Answer any of these and press Save answers under any question: everything you typed on this page is saved, every "
               "job whose questions are all answered then goes back to applying, and the jobs that still miss something keep "
-              "what you answered for them. Questions about work authorisation, sponsorship, pay, demographics, the law or "
-              "consent are remembered for later jobs only when you tick remember, and only for the same wording; otherwise "
-              "the answer is kept for the jobs listed only.")
+              "what you answered for them. Remembered answers go to your saved answers (Profile, Remembered answers) and are "
+              "used on every job that asks the same; questions about work authorisation, sponsorship, pay, demographics or "
+              "the law only for the same wording. Untick remember to keep an answer for the jobs listed only. A consent or "
+              "declaration is never remembered.")
 
 
 def _asked_jobs(g: AskedGroup) -> Markup:
@@ -431,10 +433,10 @@ def _asked_jobs(g: AskedGroup) -> Markup:
 
 def _asked_item(g: AskedGroup) -> Markup:
     hint = ("Consent or declaration: used for the jobs listed here only, never remembered." if g.consent else
-            "Remembered only if you tick remember, and only for this exact wording; otherwise kept for the jobs listed only."
+            "Remembered for this exact wording, for every job that asks it; untick remember to keep it for these jobs only."
             if g.sensitive else "")
     remember = (None if g.consent else
-                check("rem_" + g.key, "remember this answer for later jobs", checked=not g.sensitive, id="asked-rem-" + g.key))
+                check("rem_" + g.key, "remember this answer for later jobs", checked=True, id="asked-rem-" + g.key))
     skips = [check("skip_" + g.key, "skip this job: %s" % " · ".join(x for x in (j.title, j.company) if x), value=str(j.job_id),
                    id="asked-skip-%s-%d" % (g.key, j.job_id)) for j in g.jobs]
     return el("div", hidden("g", g.key), _answer_field("a_" + g.key, "asked-" + g.key, g.label, g.kind, g.options, hint),

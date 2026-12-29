@@ -39,7 +39,7 @@ def answers_path() -> Path:
 
 
 def ai_path() -> Path:
-    """The owner's AI keys (jobwatch.ai.keys); stays in place on --new-profile."""
+    """The owner's AI keys (jobwatch.ai.keys); stays in place only on --new-profile --keep-history."""
     return home() / "ai.json"
 
 

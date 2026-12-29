@@ -1,47 +1,64 @@
 # AI answers (optional)
 
-Application forms ask many questions about the technologies you use: years with one, whether you have used it, which of a
-list. With AI answers on, jobwatch answers those itself, only from what you stated, so fewer jobs wait for you in Needs you.
-A model with your key only reads unusual question wordings. Without a key everything works as before.
+Application forms ask questions jobwatch cannot answer from your profile alone: custom questions, technologies in unusual
+wordings, levels, short answers and essays. With AI answers on, your own data still answers first, and your AI model
+answers every other question that is not sensitive, from your facts, your own texts, your resume and your LinkedIn profile.
+Its answers are used right away, without asking you, so jobs go out instead of waiting in Needs you. Without a key
+everything works as before.
 
 Settings, AI answers (`/settings/ai`) holds the switch, up to two keys and today's use of each.
 
 ## What is sent, and what never is
 
-Nothing about you is sent. Code decides every answer, only from what you stated; a model only reads the wording of an
-unusual question.
+- **Your own data always answers first, with no request.** Technology questions ("Do you have experience with X?", "Years
+  of experience with X", "Which of the following technologies have you used?") get Yes, a number of years or X among the
+  choices when X is in your "Years with each skill" (Profile, "What I can tell jobwatch once") with more than 0 years, or
+  when you answered the same question yourself before (a saved answer, including a resume suggestion you accepted in
+  Settings). Your About me, Why I am looking and Projects texts from Facts about me answer the plainly worded questions
+  they fit, word for word. With About me empty, "Tell us about yourself" gets one plain sentence built from what you stated:
+  "Backend Engineer with 4 years of experience, most recently at Acme Corp. I work with Python, Go and Kubernetes."
+- **Your AI model answers every other question that is not sensitive**: custom questions, technology questions in any
+  wording, levels, choices, short answers and essays. It answers from what jobwatch sends it, and nothing else:
+  - the questions (their words, the kind of field and the choices), with the job's title and company for a question only
+    one job asks (never the job description);
+  - your facts: current title and employer, other employers, total years, years with each skill, education and the
+    languages you speak, each only when it is a plain name;
+  - your About me, Why I am looking and Projects texts;
+  - the text of your resume and of your LinkedIn profile. LinkedIn: on your LinkedIn profile page use More, Save to PDF,
+    then choose that file under Profile, resume, "LinkedIn profile (PDF, optional)". jobwatch never fetches LinkedIn
+    itself; it reads the file on this computer, and that text is only ever given to your model, never used for
+    jobwatch's own answers.
+  Before anything is sent, your name, e-mail, phone, street address, postcode, links and handles are removed, and every
+  line of a personal section (personal details, declaration, references, hobbies) or about your birth date or age,
+  gender, marital status, family, religion or caste, health, nationality, visas or immigration, pay or CTC, identity
+  numbers, military service, time off or a place you live is left out whole. The summary, experience, skills, projects,
+  education and certifications go first, within about 6 KB.
+- **Every answer is checked before it is used**, else the question waits for you: a choice must be one of the question's
+  own options (by id), a multi-select only listed ones; every answer must quote words of what was sent; a Yes, a level or
+  years about a technology need a quote naming it, and a No, none or 0 only when that technology appears nowhere in your
+  resume, LinkedIn profile, facts or answers (checked by jobwatch, not by the model); numbers in a short answer or essay
+  must appear in what was sent, and a company named in an essay must be the asking company or in what was sent; essays fit
+  the field and are at most 150 words; no contact details, and nothing of the sensitive families below.
+- **Never sent and never answered by a model**: questions about work authorisation, visas or sponsorship, citizenship or
+  where you live, pay (salary, CTC, rates, bonuses, in any currency or wording, in the question or its choices),
+  demographics (gender, race, religion, caste, disability, veteran status, age and age bands, pregnancy, marital status),
+  criminal or background matters, identity numbers, consents, declarations, attestations and signatures, relationships
+  with the employer (worked here, know anyone, referrals), contact details and file uploads. These are answered only from
+  your own facts in your profile, or they wait for you. Text in a question that tries to give the model instructions
+  changes nothing: what comes back is checked like any answer.
 
-- **Technology questions are answered by jobwatch itself, only from what you stated.** "Do you have experience with X?",
-  "Years of experience with X", "Which of the following technologies have you used?" (X a technology in jobwatch's skill
-  list) get Yes, a number of years, or X among the choices only when X is in your "Years with each skill" (Profile, "What I
-  can tell jobwatch once") with more than 0 years, or when you answered the same question about X yourself before (a saved
-  answer, including a resume suggestion you accepted in Settings). Your resume never answers these questions by itself: it
-  only suggests answers you confirm. jobwatch never answers No, 0 or "none of these" itself: without your own statement the
-  question waits for you (Clear checks). Years are never above your total experience + 1 and go only in a box that takes a
-  number or a choice of year ranges. Level and proficiency questions, and a question about the asking company itself
-  ("Have you worked in Oracle?" asked by Oracle), always stay for you.
-- **An unusual "how long" wording** ("Kafka, how long" in a text box) is sent to the model alone, the question's words and
-  nothing else, only to learn whether it asks for years; jobwatch then answers it from your years with each skill. Your
-  name, e-mail, phone and address are removed even from that.
-- **Essays are never written by a model.** Your own texts from Facts about me are used word for word, and only when the
-  whole question is one of a few plain wordings: About me for "Tell us about yourself", "Describe yourself", "Introduce
-  yourself", "About you"; Why I am looking for "Why are you interested in this role?", "Why do you want to work here?", "Why
-  this company?" or the same with the asking company's own name; Projects for "Describe a project" and plain variants
-  ("Describe a project you led", "Describe a side project"). Anything more in the question (your salary, a visa, a notice
-  period, a failed project) makes it wait for you; so does a length limit ("in 3 words", "max 200 characters") your text
-  does not fit, and a text naming another company than the asking one. With About me empty, "Tell us about yourself" (only
-  that) gets one plain sentence built from what you stated: "Backend Engineer with 4 years of experience, most recently at
-  Acme Corp. I work with Python, Go and Kubernetes." Your title and employer are used only when they are plain names (no
-  placeholder such as N/A or Open To Work, no "laid off", no place, nothing about family, faith, health, status or visas),
-  the technologies only from your years with each skill, most years first.
+A model's answer is used like an answer you saved: one a question group shares goes into your answers bank with an AI
+marker and serves every job that asks it; one only a single job asks is saved for that job alone. Every use is logged in the
+job's application log as coming from "your AI model", with the quote it rests on. Each question group is asked once for
+your profile: when your facts, texts, resume or LinkedIn profile change, the answers are made again, and an answer made for
+an earlier version is never used.
 
-Never sent: your resume, your Facts about me and your answers, your name, e-mail, phone, address, links and ids, and any
-question about work authorisation, visa or sponsorship, pay, demographics (EEO), the law (for example a criminal record),
-consent and declarations, or your relationships with the employer; file uploads; single legal checkboxes. These are
-answered only from your own facts in your profile, or they wait for you. Text in a question that tries to give the model
-instructions changes nothing: the model can only say what shape a question has. Each question is answered once for your
-profile, and the answer serves every job that asks the same thing. When your profile or resume changes, the answers are
-made again, and every AI answer is checked again against your data before a form uses it.
+Requests stay inside the free limits (OpenRouter's free tier allows 50 requests a day and 20 a minute): up to 10 questions
+go in one request, at most 3 of them essays; a question is asked only when its answer would let a job go out (a job with a
+sensitive open question would wait anyway, so none of its questions are asked); the question groups blocking the most jobs
+in Needs you go first; when a key reaches its limit jobwatch stops for the day. When a lane plans a form (the apply queue,
+the LinkedIn and signed-in site lanes, the browser extension) and a key is ready, the form's missing non-sensitive questions
+are answered in one request right then and used in that same run; with no key ready the job waits as before.
 
 Your key stays in `ai.json` in your data folder. It is never logged, never shown in a page (only its last four characters),
 never in the diagnostics text and never in the tracker file. jobwatch sends it only to its own provider, over https (or to a
@@ -146,12 +163,13 @@ cannot answer wait for you in Needs you. The dashboard, Needs you and AI answers
 another key in Settings, AI answers.", and one alert says so once. The notice goes away as soon as a key can answer again.
 The AI answers page shows each key's requests and tokens today.
 
-`python run.py --new-profile` keeps `ai.json` in place: your keys stay, today's counts start again.
+`python run.py --new-profile` moves `ai.json` into the backup with everything else (a new session has no keys);
+`python run.py --new-profile --keep-history` keeps it in place: your keys stay, today's counts start again.
 
 ## See and remove AI answers
 
-Every technology answer jobwatch worked out shows in the job's application log as coming from "your skill years and
-answers", and the plain "tell us about yourself" sentence as coming from "your title, years, employer and skill years". Settings,
-AI answers, See and
-remove AI answers lists every AI answer with its question,
-the quote, when it was made and how many jobs used it: remove one, or remove all of them. A removed answer is no longer used.
+Every answer jobwatch worked out shows in the job's application log with where it came from: "your skill years and answers"
+for a technology answer from your own data, "your title, years, employer and skill years" for the plain "tell us about
+yourself" sentence, and "your AI model" with the quote for a model's answer. Settings, AI answers, See and remove AI answers
+lists every AI answer with its question, the quote, when it was made and how many jobs used it: remove one, or remove all of
+them. A removed answer is no longer used, and its question waits for you.

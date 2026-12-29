@@ -733,10 +733,13 @@ class LinkedInLane:
         timed_out = threading.Event()
         box: Dict[str, Any] = {}
 
+        more = {"store": store} if eng._accepts(self.runner, "store") else {}
+
         def work() -> None:
             try:
                 box["result"] = self.runner(job, answers, submit=submit, profile_dir=str(paths.linkedin_profile_dir()),
-                                            on_event=on_event, on_record=on_record, should_stop=stopped, check_job=check_job)
+                                            on_event=on_event, on_record=on_record, should_stop=stopped, check_job=check_job,
+                                            **more)
             except BaseException as e:      # handed to the lane thread below
                 box["error"] = e
             finally:

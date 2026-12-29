@@ -26,8 +26,13 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--test-alert", action="store_true", help="send a test alert (sound + popup) and exit")
     ap.add_argument("--setup-cli", action="store_true", help="answer the first-run questions in the terminal instead of the browser")
     ap.add_argument("--new-profile", action="store_true",
-                    help="start over with a new profile: your profile, answers and job list move to a backup folder (your "
-                         "site sign-ins and the jobs you applied to are kept), then jobwatch starts with the first-run questions")
+                    help="start over with a new profile: everything in the data folder (profile, answers, job list and "
+                         "applications, settings, site sign-ins, AI keys) moves to a backup folder, then jobwatch starts "
+                         "empty with the first-run questions")
+    ap.add_argument("--keep-history", action="store_true",
+                    help="with --new-profile: keep your site sign-ins, screenshots, AI keys, the companies you marked not "
+                         "interested and every job that was or may have been sent, so jobwatch never applies to them twice "
+                         "(use this when it is still you)")
     ap.add_argument("--yes", action="store_true", help="with --new-profile: do not ask first")
     return ap
 
@@ -116,8 +121,9 @@ def _already_running(args) -> int:
 def main(argv=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.yes and not args.new_profile:
-        parser.error("--yes only goes with --new-profile")
+    for flag, given in (("--yes", args.yes), ("--keep-history", args.keep_history)):
+        if given and not args.new_profile:
+            parser.error(f"{flag} only goes with --new-profile")
     if args.setup_cli:
         setup_cli()
         return 0
@@ -132,7 +138,8 @@ def main(argv=None) -> int:
         return _already_running(args)
     try:
         if args.new_profile:
-            code = fresh.start_over(paths.home(), yes=args.yes)     # the lock stays held: nothing can open the data meanwhile
+            # the lock stays held: nothing can open the data meanwhile
+            code = fresh.start_over(paths.home(), yes=args.yes, keep_history=args.keep_history)
             if code is not None:
                 return code
         return _run(args, lock)

@@ -690,6 +690,9 @@ def _learned(rule: Dict[str, Any]) -> bool:
     return bool(rule.get("learned") or (rule.get("label") and not rule.get("exact")))
 
 
+_CUT_WORDING = 150     # ext.questions.CUT_LABEL: a saved or asked wording this long may have been cut where it was stored
+
+
 def _whole_label(rule: Dict[str, Any]) -> bool:
     """A rule saved for one question's wording: marked `exact`, or an older unmarked `label_regex` pattern of several words."""
     m = str(rule.get("match") or "")
@@ -720,8 +723,10 @@ def _rule_for(rules: Sequence[Dict[str, Any]], label: str, kind: str, options: S
                     return r
                 continue
             if _whole_label(r):
-                if plain_label(_saved_wording(r)) == plain_label(label):
-                    return r
+                saved, asked_plain = plain_label(_saved_wording(r)), plain_label(label)
+                if saved == asked_plain or (len(_saved_wording(r)) >= _CUT_WORDING and asked_plain.startswith(saved)) \
+                        or (len(label) >= _CUT_WORDING and saved.startswith(asked_plain)):
+                    return r                # a long wording stored cut (record.MAX_LABEL) is the question it begins
                 continue
             try:
                 if re.search(str(r.get("match", "")), label, re.I):

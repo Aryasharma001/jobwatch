@@ -30,8 +30,9 @@ class Counted(unittest.TestCase):
             self.store.set_application(jid, status, "test")
         self.reads = 0
         self.statements = []
-        self.store._conn.set_trace_callback(self._trace)
-        self.addCleanup(lambda: self.store._conn.set_trace_callback(None))
+        for conn in (self.store._wconn, self.store._rconn):     # both connections: a GET page reads on the second
+            if conn is not None:
+                conn.set_trace_callback(self._trace)
 
     def _trace(self, sql):
         self.statements.append(sql)
@@ -163,6 +164,51 @@ class MemoTest(Counted):
         with ReadScope():
             self.assertEqual(len(self.store.latest_applications()), 4)
             self.assertEqual(other.latest_applications(), [])
+
+
+class SettingsMemoTest(Counted):
+    def _setting_reads(self):
+        return sum(1 for sql in self.statements if "FROM settings WHERE key" in sql)
+
+    def test_a_scope_reads_each_setting_once_and_hands_out_fresh_values(self):
+        self.store.set_setting("filters", {"words": ["a"]})
+        self.statements.clear()
+        with ReadScope():
+            first = self.store.get_setting("filters")
+            first["words"].append("changed")
+            second = self.store.get_setting("filters")
+            self.assertEqual(self.store.get_setting("missing", "dflt"), "dflt")
+            self.assertEqual(self.store.get_setting("missing", "dflt"), "dflt")
+            self.assertEqual(self._setting_reads(), 2, "one read per key")
+            self.assertEqual(second, {"words": ["a"]})
+            self.store.set_setting("filters", {"words": ["b"]})
+            self.assertEqual(self.store.get_setting("filters"), {"words": ["b"]}, "a write drops it")
+        self.statements.clear()
+        self.store.get_setting("filters")
+        self.store.get_setting("filters")
+        self.assertEqual(self._setting_reads(), 2, "outside a scope every call reads")
+
+    def test_a_memo_hit_does_not_wait_for_the_lock(self):
+        import time
+        with ReadScope():
+            self.store.latest_applications()
+            self.store.get_setting("k")
+            started, done = threading.Event(), threading.Event()
+
+            def hold():
+                with self.store._lock:
+                    started.set()
+                    done.wait(5)
+            t = threading.Thread(target=hold)
+            t.start()
+            started.wait(5)
+            t0 = time.perf_counter()
+            self.store.latest_applications()
+            self.store.get_setting("k")
+            took = time.perf_counter() - t0
+            done.set()
+            t.join(5)
+        self.assertLess(took, 1.0, "served from the memo while another thread held the lock")
 
 
 class QueueSetsMemoTest(Counted):

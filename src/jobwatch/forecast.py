@@ -24,6 +24,7 @@ RUN_SAMPLE = 50              # recent attempts read to measure how long one appl
 RUN_DAYS = 14                # ... from the last this many days
 RUN_LIMITS = (5.0, 3600.0)   # measured durations outside this range are left out
 CANDIDATES = 5000            # best-fit candidates read (the forecast says "at least" when there are more)
+HISTORY_ROWS = 1000          # the rows sessionlane.maybe_sent reads of each job
 NEEDS_HREF = "/needs-you"
 SHARE_MIN = 20               # fewer recent tries than this: the share of forms that finish without you is "not measured yet"
 SHARE_DAYS = 14
@@ -145,6 +146,9 @@ def _ready(store, profile, mode: str, begin: datetime) -> Dict[str, Any]:
     rows = store.apply_candidates(engine._applyable_sources(), CANDIDATES, retry_before=retry_before,
                                   max_attempts=engine.APPLY_RETRIES + 1, **engine._scope_args(profile))
     out["more"] = len(rows) >= CANDIDATES
+    prefetch = getattr(store, "prefetch_histories", None)
+    if prefetch is not None:        # the histories submit_clicked (sessionlane.maybe_sent) reads, in one read
+        prefetch([r["id"] for r in rows if r.get("app_status")], HISTORY_ROWS)
     rows = [r for r in rows if not engine.excluded_word(profile, r.get("title"))
             and not (r.get("app_status") and engine.submit_clicked(store, r["id"]))]
     api, pacer = engine.apply_api(), engine._Pacer(store)

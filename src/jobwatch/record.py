@@ -21,6 +21,7 @@ KINDS = ("queued", "started", "opened", "filled", "answer_summary", "needs_you",
          "unconfirmed", "not_sent", "failed", "skipped", "not_interested", "restored", "released", "outcome")
 MAX_VALUE = 120
 MAX_LABEL = 160
+MAX_ASKED_LABEL = 1000      # a question that needs the person keeps its whole wording: its answer is saved for that wording
 MAX_TEXT = 500
 MAX_CONFIRMATION = 300
 MAX_ROWS = 80
@@ -144,7 +145,7 @@ def answer_row(label: Any, value: Any, how: str, filled: bool, verified: Optiona
 
 def missing_row(label: Any, reason: Any) -> Dict[str, Any]:
     """A required question nobody could answer: it was not sent, the reason is the resolver's category."""
-    return {"label": clean(label, MAX_LABEL), "source": "needs you", "basis": clean(reason, MAX_VALUE), "answer": "",
+    return {"label": clean(label, MAX_ASKED_LABEL), "source": "needs you", "basis": clean(reason, MAX_VALUE), "answer": "",
             "filled": False, "verified": None, "sensitive": bool(sensitive_category(label))}
 
 

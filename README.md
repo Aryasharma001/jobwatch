@@ -36,34 +36,41 @@ If certificate errors continue, `python run.py --insecure` turns off certificate
 | `python run.py --once` | One check, print a summary (add `--market` for a full sweep) |
 | `python run.py --setup-cli` | Answer the setup questions in the terminal |
 | `python run.py --port N --no-browser` | Change the port or skip opening the browser |
-| `python run.py --new-profile` | Start over with a new profile (add `--yes` to skip the question) |
+| `python run.py --new-profile` | Start over with an empty data folder (add `--keep-history` to keep your sign-ins and the jobs you applied to, `--yes` to skip the question) |
 
 Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 
 ## Start over with a new profile
 
-Close jobwatch first, then run `python run.py --new-profile` (Windows: `py run.py --new-profile`). After you answer `y`, your
-profile, your saved answers, the job list, the settings and the logs move to a new folder `old-profiles/<date-time>` in your
-data folder. Nothing is deleted. jobwatch then starts with the first-run questions, and the first scan starts once you answer
-them.
+Close jobwatch first, then run `python run.py --new-profile` (Windows: `py run.py --new-profile`). After you answer `y`,
+everything in your data folder moves to a new folder `old-profiles/<date-time>` in it: your profile, saved answers, job list and
+applications, settings, logs, screenshots, site sign-ins and AI keys. Nothing is deleted. jobwatch then starts empty with the
+first-run questions, and the first scan starts once you answer them. It no longer knows which jobs were applied to before, so
+use this for a different person or a really new start. To undo, stop jobwatch, delete everything in your data folder except the
+`old-profiles` folder, then move everything from the `old-profiles/<date-time>` folder back into the data folder.
 
-These stay: your sign-ins in jobwatch's own site windows (turn each site on again under Settings, Signed-in sites), the
-screenshots, your AI keys (`ai.json`), and every job jobwatch sent or may have sent, or that you marked as applied, so it never
-applies to one of them twice. Pair the browser extension again if you use it.
-
-To undo, stop jobwatch, delete `jobwatch.db`, `jobwatch.db-wal` and `jobwatch.db-shm` in your data folder, then move everything
-from the `old-profiles/<date-time>` folder back into the data folder.
+If it is still you, run `python run.py --new-profile --keep-history` instead. Your profile, saved answers, the job list, the
+settings and the logs move the same way, but these stay: your sign-ins in jobwatch's own site windows (turn each site on again
+under Settings, Signed-in sites), the screenshots, your AI keys (`ai.json`), the companies you marked not interested, and every
+job jobwatch sent or may have sent, or that you marked as applied, so it never applies to one of them twice. Pair the browser
+extension again if you use it. To undo, stop jobwatch, delete `jobwatch.db`, `jobwatch.db-wal` and `jobwatch.db-shm` in your
+data folder, then move everything from the `old-profiles/<date-time>` folder back into the data folder.
 
 ## AI answers (optional)
 
-With AI answers on, jobwatch answers the technology questions forms ask (years with one, yes or no, which ones) itself,
-only from what you stated: your years with each skill (Profile, "What I can tell jobwatch once") and your own saved
-answers, so fewer jobs wait in Needs you; it never answers No by itself, and your resume never answers these questions
-(resume suggestions you accept in Settings become your saved answers). Essays are your own About me, Why I am looking and
-Projects texts from Facts about me, used only for plainly worded questions, or, for "tell us about yourself", a plain
-sentence built from your title, years, employer and skill years. With a free key from Groq, Cloudflare Workers AI or
-OpenRouter (or a model on this computer through Ollama or LM Studio), a model only reads unusual question wordings.
-Nothing about you is sent: not your resume, your name, your contact details or any answer of yours. Add a key under Settings,
+With AI answers on, jobwatch answers the questions forms ask that your own data does not, so fewer jobs wait in Needs you.
+Your own data always answers first: your years with each skill (Profile, "What I can tell jobwatch once"), your saved
+answers, and your About me, Why I am looking and Projects texts from Facts about me; "tell us about yourself" without an
+About me gets a plain sentence built from your title, years, employer and skill years. Every other question that is not
+sensitive (custom questions, technology questions in any wording, choices, short answers and essays) is answered by your AI
+model, with a free key from Groq, Cloudflare Workers AI or OpenRouter (or a model on this computer through Ollama or LM
+Studio), and its answers are used right away, in the same run, without asking you. The model gets the questions, the job's
+title and company, your facts and own texts, and the text of your resume and of your LinkedIn profile (an optional PDF you
+save from LinkedIn, under Profile, resume), with your name, contact details and private lines removed. jobwatch checks
+every answer before it is used: a choice among the options, a quote from what was sent, no No about a technology your texts
+name, no number or company your texts do not hold. Questions about work authorisation, visas, citizenship or where you
+live, pay, demographics, criminal matters, identity numbers, consents, an employer you know, contact details and file
+uploads are never sent: they wait for you. Add a key under Settings,
 AI answers. How to get a free key, what is sent, the limits and how to remove AI answers:
 [docs/AI_ANSWERS.md](docs/AI_ANSWERS.md).
 

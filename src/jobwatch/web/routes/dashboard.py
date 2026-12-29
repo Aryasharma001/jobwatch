@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, List, Mapping, Optional, Tuple, TypeVar
 
 from ... import counts, daily, engine, forecast, notify, sites, sitting
+from ... import funnel as apply_funnel
 from ...ai import client as ai_client
 from ...discovery import boards
 from ...ext import health as ext_health
@@ -257,7 +258,9 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         day=_safe(lambda: last_day(store), None),
         coverage=_safe(lambda: coverage_rows(store, profile, did, plan["ready"] if plan else None), None),
         night=_safe(lambda: overnight.night(app), None), tonight=_safe(lambda: _tonight.tonight_vm(plan), None),
-        practice=bool((st.get("practice") or {}).get("on")), sessions=sessions_routes.pending_vm(store))
+        practice=bool((st.get("practice") or {}).get("on")), sessions=sessions_routes.pending_vm(store),
+        funnel_line=_safe(lambda: apply_funnel.dashboard_line(apply_funnel.last_24h(store), apply_funnel.held_by_limit(plan)),
+                          ""))
 
 
 def dashboard(app: Any, req: Req) -> Resp:

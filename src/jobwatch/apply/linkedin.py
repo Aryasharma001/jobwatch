@@ -741,11 +741,12 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, submit: bool, profile_d
         on_record: Optional[Callable[[str, Any], None]] = None,
         should_stop: Optional[Callable[[], bool]] = None,
         check_job: Optional[Callable[[Dict[str, str], str], Optional[Tuple[str, str]]]] = None,
-        sync_playwright=None) -> Result:
+        sync_playwright=None, store: Any = None) -> Result:
     """One LinkedIn job in jobwatch's own visible LinkedIn window. submit: walk the steps and click Submit when every required
     answer is known, each press after its "submitting" record (else fill the first step, press nothing and wait for the person
     to finish it). check_job(details read from the page, page text): the lane's re-check of the
-    job once it is read; a (status, note) answer ends the run with it. Never raises."""
+    job once it is read; a (status, note) answer ends the run with it. store: required questions a step's plan misses are
+    first answered from the owner's data or by their AI model (ai.answer.plan_again). Never raises."""
     url = str(job.get("url") or "")
     link = parse_job_link(url)
     if not link.ok:
@@ -764,7 +765,7 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, submit: bool, profile_d
                 on_event("warn", str(e))
                 return Result("NO_BROWSER", str(e))
             try:
-                return _browse(ctx, job, link.url, answers, submit, on_event, on_record, should_stop, check_job)
+                return _browse(ctx, job, link.url, answers, submit, on_event, on_record, should_stop, check_job, store)
             finally:
                 try:
                     ctx.close()
@@ -794,11 +795,11 @@ def _on_job_page(page, job_id: str) -> bool:
     return bool(re.search(r"/jobs/view/(?:[^/?#]*-)?%s(?:[/?#]|$)|[?&]currentJobId=%s(?:[&#]|$)" % (job_id, job_id), url))
 
 
-def _browse(ctx, job, url, answers, submit, on_event, on_record, should_stop, check_job) -> Result:
+def _browse(ctx, job, url, answers, submit, on_event, on_record, should_stop, check_job, store=None) -> Result:
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     sent = runner._Watch(lambda addr: True, "")      # every form request from the run's first marker on
     sent.current = page
-    run = {"clicked": False, "stepped": False, "sent": sent}    # Submit pressed; an Easy Apply step pressed
+    run = {"clicked": False, "stepped": False, "sent": sent, "store": store}    # Submit pressed; an Easy Apply step pressed
     job_id = parse_job_link(url).job_id
     try:
         runner._check_stop(should_stop)
@@ -936,7 +937,12 @@ def _steps(page, job, answers, submit, on_event, on_record, should_stop, run) ->
         untick_follow(dialog, on_event)
         entries = read_questions(dialog)
         by_key = {str(e.get("key")): e for e in entries}
-        plan = build_plan(job, answers, questions=[to_question(e) for e in entries])
+        asked = [to_question(e) for e in entries]
+        plan = build_plan(job, answers, questions=asked)
+        if plan.missing and run.get("store") is not None:
+            from ..ai import answer as _ai
+            plan, answers = _ai.plan_again(run["store"], job, plan, answers,
+                                           lambda more, asked=asked: build_plan(job, more, questions=asked))
         if plan.missing:
             labels = "; ".join(q.label[:50] for q in plan.missing)
             cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))

@@ -101,14 +101,14 @@ class Grouping(QuestionQueueBase):
         assert_classes_styled(self, body)
         self.assertNotIn(HOSTILE, body)
 
-    def test_sensitive_questions_show_with_remember_off_and_consents_without_it(self):
+    def test_sensitive_questions_show_with_remember_on_and_consents_without_it(self):
         self.park(1, "Acme Corp", [SPONSOR, CONSENT])
         sponsor, consent = self.group_of(SPONSOR[0]), self.group_of(CONSENT[0])
         self.assertTrue(sponsor.sensitive and not sponsor.consent)
         self.assertTrue(consent.consent)
         body = self.get("/needs-you")[2]
         fields = form_fields(body, "/needs-you/questions")
-        self.assertNotIn("rem_" + sponsor.key, fields)
+        self.assertEqual(fields["rem_" + sponsor.key], ["1"])              # the owner's own answer, saved for this wording
         self.assertIn('id="asked-rem-%s"' % sponsor.key, body)
         self.assertNotIn('id="asked-rem-%s"' % consent.key, body)
 
@@ -167,7 +167,7 @@ class Answering(QuestionQueueBase):
     def test_an_answer_not_remembered_is_kept_for_those_jobs_only(self):
         jid = self.park(1, "Acme Corp", [SPONSOR], ext=False)
         key = self.group_of(SPONSOR[0]).key
-        self.answer({"a_" + key: ["No"]})
+        self.answer({"a_" + key: ["No"], "rem_" + key: []})
         self.assertEqual(self.apply.rules_added, [])
         self.assertEqual(self.sent, [(jid, {"auto_submit": True, "origin": "auto", "priority": True})])
         self.assertEqual(self.own(jid),
@@ -223,7 +223,7 @@ class Answering(QuestionQueueBase):
             msg, _k = self.answer({"a_" + self.group_of(NIGHT[0]).key: ["Yes"]})
         self.assertEqual(self.sent, [])
         self.assertEqual((self.status_of(jid), self.store.get_job(jid)["app_note"]), ("NEEDS_HUMAN", engine.ANSWERED_NOTE))
-        self.assertIn("wait for room", msg)
+        self.assertIn("waits for room", msg)
         self.assertNotIn("Questions blocking", self.get("/needs-you")[2])
         with mock.patch.object(engine, "setup_checklist", return_value=[]):
             engine.kick_auto_apply(self.store, wait=None)
@@ -318,19 +318,21 @@ class Answering(QuestionQueueBase):
     def test_an_answer_that_could_not_be_kept_cannot_go_to_the_extension_so_without_a_browser_the_job_stays(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [SPONSOR])
+        key = self.group_of(SPONSOR[0]).key
         with mock.patch.object(engine, "browser_missing", return_value=True), \
                 mock.patch("jobwatch.apply.answers.keep_job_rules", side_effect=OSError("disk full")):
-            msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+            msg, kind = self.answer({"a_" + key: ["No"], "rem_" + key: []})
         self.assertEqual((queue.list(self.store), self.status_of(jid)), ([], "NEEDS_HUMAN"))
-        self.assertIn("only uses saved answers", msg)
+        self.assertIn("an answer kept for this job alone cannot go to the browser extension", msg)
         self.assertIn("Could not save the answers for 1 job(s)", msg)
         self.assertEqual(kind, "warn")
 
     def test_an_answer_that_could_not_be_kept_goes_to_jobwatchs_own_browser_unattended_when_the_extension_would_take_it(self):
         pair_store(self.store, seen_ago=5)
         jid = self.park(1, "Acme Corp", [SPONSOR])
+        key = self.group_of(SPONSOR[0]).key
         with mock.patch("jobwatch.apply.answers.keep_job_rules", side_effect=OSError("disk full")):
-            msg, _k = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+            msg, _k = self.answer({"a_" + key: ["No"], "rem_" + key: []})
         self.assertEqual(queue.list(self.store), [])
         self.assertEqual([(j, kw["auto_submit"], kw["origin"], kw["priority"], bool(kw["extra_rules"])) for j, kw in self.sent],
                          [(jid, True, "auto", True, True)])
@@ -384,7 +386,7 @@ class SkippingAJob(QuestionQueueBase):
         a = self.park(1, "Acme Corp", [NIGHT, TRAVEL])
         b = self.park(2, "Globex", [NIGHT, TRAVEL], title="Platform Engineer")
         night, travel = self.group_of(NIGHT[0]).key, self.group_of(TRAVEL[0]).key
-        msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"]})
+        msg, _k = self.answer({"a_" + night: ["Yes"], "skip_" + night: [str(b)], "a_" + travel: ["No"], "rem_" + travel: []})
         self.assertEqual(self.apply.rules_added, [])
         self.assertEqual([j for j, _kw in self.sent], [a])
         self.assertEqual(self.status_of(b), "NEEDS_HUMAN")

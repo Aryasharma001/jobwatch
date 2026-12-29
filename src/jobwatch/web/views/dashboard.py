@@ -144,6 +144,7 @@ class DashboardVM:
     tonight: Optional[_tonight.Tonight] = None        # forecast.tonight; None leaves the card out
     practice: bool = False                            # practice mode is on: forms are filled and nothing is sent
     sessions: Tuple[_sessions.Pending, ...] = ()      # sessions.pending: sites where jobs wait for you to sign in
+    funnel_line: str = ""             # funnel.dashboard_line: the last 24 hours' apply funnel (details in Copy diagnostics)
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -292,7 +293,7 @@ def _applying(vm: DashboardVM) -> Markup:
 DAY_ALWAYS = ("sent_confirmed", "sent_unconfirmed", "needs_you", "error", "skipped")
 
 
-def _day(d: Optional[DayView]) -> Markup:
+def _day(d: Optional[DayView], funnel_line: str = "") -> Markup:
     if d is None:
         return Markup("")
     hrefs = {key: href for key, _text, href, _words in night_view.ROWS}
@@ -307,7 +308,9 @@ def _day(d: Optional[DayView]) -> Markup:
     cov = el("p", el("strong", d.coverage), class_="night__coverage") if d.coverage else None
     lede = ("The 24 hours to %s: each job once, by where it stood at the end, in the words Last night uses." % d.until
             if d.until else "Each job once, by where it stood at the end, in the words Last night uses.")
-    return section("Last 24 hours", cov, tally(items, "Applications in the last 24 hours", id="dash-day-tally"), why, quiet,
+    line = (el("p", funnel_line, " ", el("a", "Details in Copy diagnostics", href="/diagnostics"), class_="note")
+            if funnel_line else None)
+    return section("Last 24 hours", cov, line, tally(items, "Applications in the last 24 hours", id="dash-day-tally"), why, quiet,
                    id="dash-day", lede=lede)
 
 
@@ -392,7 +395,7 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     pipeline = section("Pipeline", funnel(list(vm.funnel)), id="dash-funnel") if vm.funnel else None
     grid = el("div",
               el("div", _top(ctx, vm), alerts, class_="dash-main"),
-              el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), _day(vm.day),
+              el("div", el("div", sweep(ctx.status, "panel"), class_="dash-status"), _applying(vm), _day(vm.day, vm.funnel_line),
                  pipeline, _coverage(vm.coverage), _did(vm.did), class_="dash-side"),
               class_="dash-grid")
     foot = el("div", leads_box(ctx), _portals(vm.portals), class_="dash-foot")

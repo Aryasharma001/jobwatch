@@ -72,7 +72,6 @@ class Page(PageBase):
 
     def test_what_a_page_or_the_model_sent_is_escaped(self):
         label = "Do you have experience with Kubernetes? " + HOSTILE
-        self.assertFalse(answer.eligible({"label": label, "kind": "select", "options": ["Yes", "No"]}), "never asked")
         self.apply.answers["rules"].append({"match": answers_mod.label_regex(label), "answer": HOSTILE, "kind": "select",
                                             "exact": True, "ai": {"question": label, "quote": HOSTILE, "profile_fp": "x"}})
         self.assertEqual(self.ai_questions(), [label])
@@ -108,6 +107,39 @@ class Page(PageBase):
         self.assertEqual([r["match"] for r in self.apply.answers["rules"]], ["pets"])
         self.post("/ai-answers/remove-all", {})
         self.assertIn("There were no AI answers to remove.", self.app._flash[0])
+
+
+class LinkedInProfile(PageBase):
+    def test_the_profile_saves_the_linkedin_pdf_and_its_text_goes_with_the_resume(self):
+        body = self.get("/profile")[2]
+        assert_clean_page(body)
+        self.assertIn('name="ans_linkedin_pdf"', body)
+        self.assertIn("On your LinkedIn profile page use More, Save to PDF, then choose that file here.", body)
+        path = os.path.join(self.tmp, "linkedin.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("Test User\ntest@example.com\nExperience\nGlobex, 2018 - 2020: wrote Go services for payments.\n")
+        status, _h, _b = self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_linkedin_pdf": '"%s"' % path})
+        self.assertEqual(status, 303)
+        self.assertEqual(self.apply.answers["linkedin_pdf"], path)
+        self.assertIn("Globex, 2018 - 2020: wrote Go services for payments.", answer.linkedin_text(self.apply.answers))
+        texts = answer.context(None, self.apply.answers)[0]
+        self.assertIn("LINKEDIN PROFILE\nExperience\nGlobex, 2018 - 2020: wrote Go services for payments.", texts)
+        self.assertNotIn("test@example.com", texts)
+        self.post("/profile", {"yoe": "4", "ans_present": "1", "ans_linkedin_pdf": "/definitely/missing.pdf"})
+        self.assertIn("Your LinkedIn PDF was not found at that path.", self.app._flash[0])
+
+    def test_the_linkedin_text_never_answers_by_itself(self):
+        path = os.path.join(self.tmp, "linkedin.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("Skills\nKafka: 5 years\n")
+        self.apply.answers["linkedin_pdf"] = path
+        from jobwatch.apply import resolver
+        from jobwatch.apply.forms import Question
+        f = resolver.resolve(Question(label="Years of experience with Kafka", required=True, kind="text"),
+                             dict(self.apply.answers, resume_auto=True), "Initech")
+        self.assertIsNone(f)
+        self.assertIsNone(answer.code_answer({"label": "Years of experience with Kafka", "kind": "text", "options": []},
+                                             answer.facts_of(None, self.apply.answers)))
 
 
 class JobLog(PageBase):

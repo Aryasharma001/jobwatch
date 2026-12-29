@@ -1047,8 +1047,11 @@ class ApplyWorker:
         if missing and not attended:
             cats = ", ".join(sorted(eng._plan_categories(plan, missing)))
             labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
+            known = _already_blocking(store, job_id, missing)
             _log_answers(store, job_id, lambda: _planned_rows(plan))
             store.set_application(job_id, "NEEDS_HUMAN", f"missing: {labels} [{cats}]")
+            if known:       # every one of its questions already holds many jobs: parked quietly, not an attempt
+                return
             _reasons.run_attempt(store, job, "NEEDS_HUMAN", f"missing: {labels} [{cats}]", plan)
             _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {len(missing)} question(s) "
                            f"need your answer before I can apply ({cats}).", True, "A job needs your answer.",
@@ -1253,6 +1256,21 @@ def _follow_up_ok(store, profile=None) -> bool:
     try:
         auto = (eng.auto_mode(profile) == "auto") if profile is not None else _auto_mode_now(eng)
         return auto and _awake.now(store) and eng.apply_window_open(store) and not eng.practice_on(store)
+    except Exception:
+        return False
+
+
+BLOCKING_MANY = 3       # waiting jobs one question must already hold before a new job parked for it is parked quietly
+
+
+def _already_blocking(store, job_id: int, missing) -> bool:
+    """Every question a job's plan misses already holds at least BLOCKING_MANY other jobs in Needs you (their notes name it):
+    one answer unblocks them all, so this park is no news (no attempt counted, no alert). Never raises (False)."""
+    try:
+        notes = [str(r.get("note") or "") for r in _engine().queue_sets(store).rows
+                 if r.get("chip") == "NEEDS_HUMAN" and int(r["job_id"]) != int(job_id)]
+        labels = [str(getattr(q, "label", q))[:50] for q in missing]
+        return bool(labels) and all(sum(1 for n in notes if lb and lb in n) >= BLOCKING_MANY for lb in labels)
     except Exception:
         return False
 

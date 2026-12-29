@@ -20,19 +20,21 @@ from ..ui.shell import document
 TITLE = "AI answers"
 HREF = "/settings/ai"
 ANCHOR = "ai"
-NEVER_SENT = ("Nothing about you is sent: your resume, your Facts about me and your answers are never sent, and questions about "
-              "work authorisation, visa, pay, age, demographics, health, the law, consent or an employer you know are never "
-              "sent either. A model with your key only reads the wording of an unusual question, such as \"Kafka, how "
-              "long\", to tell jobwatch whether it asks for years. Your name, email, phone and address are removed even from "
-              "that.")
-WHAT = ("jobwatch answers the technology questions forms ask (years with one, yes or no, which ones) itself, only from what "
-        "you stated: your years with each skill and your own saved answers. It never answers No by itself, and your resume "
-        "never answers anything: resume suggestions you accept in Settings become your own saved answers. Essays are your own "
-        "texts from Facts about me, or, for \"tell us about yourself\", a plain sentence built from your title, years, "
-        "employer and skill years. With a free key from a provider you choose, a model only reads unusual question wordings. "
-        "Anything else stays for you. Each question is answered once and remembered for every job that asks it.")
-CARD = ("Optional: answers come only from what you stated in Facts about me and your saved answers; with a free key you get "
-        "yourself, a model only reads unusual question wordings, and nothing about you is sent.")
+NEVER_SENT = ("Questions about work authorisation, visa, pay, citizenship or where you live, age, demographics, health, criminal "
+              "matters, identity numbers, consent or an employer you know are never sent: they wait for you. For the other "
+              "questions your AI model gets the question, the job's title and company, your facts and own texts from Facts "
+              "about me, and the text of your resume and LinkedIn profile. Your name, email, phone and address are removed, "
+              "and lines about your birth date, family, religion, health, nationality, visas or pay are left out.")
+WHAT = ("Your own data answers first: your years with each skill, your saved answers and your texts in Facts about me; "
+        "\"tell us about yourself\" without an About me text gets a plain sentence built from your title, years, employer and "
+        "skill years. Every other question that is not sensitive, custom questions, choices and essays included, is answered "
+        "by your AI model, with a free key from a provider you choose, and the answer is used right away. jobwatch checks "
+        "each answer first: a choice must be one of the options, every answer must quote the texts sent, a No about a "
+        "technology only when your texts never name it, no number or company your texts do not hold, essays of at most 150 "
+        "words, no contact details. Each question is answered once, remembered for every job that asks it and listed on the "
+        "AI answers page, where you can remove it.")
+CARD = ("Optional: with a free key you get yourself, your AI model answers what your own data does not, from your facts, "
+        "resume and LinkedIn profile without your contact details; sensitive questions are never sent.")
 NOT_BUILT_IN = ("Some free tiers are not offered here: their terms say people may read or train on personal text, forbid "
                 "personal use, or there is no lasting free tier. docs/AI_ANSWERS.md explains each.")
 ONE_PER_PROVIDER = ("Used when key 1 is at a limit. Choose a different provider: jobwatch never uses two keys or accounts of one "

@@ -58,7 +58,8 @@ class Base(QuestionQueueBase):
 class GroupedForm(Base):
     def test_a_sensitive_answer_is_kept_and_the_job_goes_out_when_its_last_question_is_answered_later(self):
         jid = self.park(1, "Acme Corp", [SPONSOR, TRAVEL], ext=False)
-        msg, _k = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        key = self.group_of(SPONSOR[0]).key
+        msg, _k = self.answer({"a_" + key: ["No"], "rem_" + key: []})         # remember unticked: for this job only
         self.assertEqual((self.sent, self.status_of(jid)), ([], "NEEDS_HUMAN"))
         self.assertEqual(self.own(jid), [SPONSOR_RULE])
         self.assertEqual(self.apply.rules_added, [], "not remembered for later jobs")
@@ -84,7 +85,8 @@ class GroupedForm(Base):
         a = self.park(1, "Acme Corp", [SPONSOR], ext=False)
         b = self.park(2, "Globex", [SPONSOR, TRAVEL], ext=False)
         c = self.park(3, "Initech", [TRAVEL], ext=False)
-        msg, kind = self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        key = self.group_of(SPONSOR[0]).key
+        msg, kind = self.answer({"a_" + key: ["No"], "rem_" + key: []})       # remember unticked: for these jobs only
         self.assertEqual(self.sent_ids(), [a])
         self.assertEqual((self.status_of(b), self.status_of(c)), ("NEEDS_HUMAN", "NEEDS_HUMAN"))
         self.assertEqual(self.own(b), [SPONSOR_RULE])
@@ -143,7 +145,7 @@ class GroupedForm(Base):
         a = self.park(1, "Acme Corp", [SPONSOR, TRAVEL], ext=False)
         b = self.park(2, "Globex", [SPONSOR, TRAVEL], ext=False)
         sponsor, travel = self.group_of(SPONSOR[0]).key, self.group_of(TRAVEL[0]).key
-        self.answer({"a_" + sponsor: ["No"], "a_" + travel: ["Yes"], "skip_" + travel: [str(b)]})
+        self.answer({"a_" + sponsor: ["No"], "rem_" + sponsor: [], "a_" + travel: ["Yes"], "skip_" + travel: [str(b)]})
         travel_rule = dict(SPONSOR_RULE, match=re.escape(TRAVEL[0].lower()), answer="Yes")
         self.assertEqual(sorted(r["match"] for r in self.own(a)), sorted([SPONSOR_RULE["match"], travel_rule["match"]]))
         self.assertEqual(self.own(b), [])
@@ -235,7 +237,8 @@ class OwnAnswersReachEveryRun(Base):
     def test_dismissing_a_job_drops_its_answers(self):
         a = self.park(1, "Acme Corp", [SPONSOR, TRAVEL], ext=False)
         b = self.park(2, "Globex", [SPONSOR, TRAVEL], ext=False)
-        self.answer({"a_" + self.group_of(SPONSOR[0]).key: ["No"]})
+        key = self.group_of(SPONSOR[0]).key
+        self.answer({"a_" + key: ["No"], "rem_" + key: []})                    # remember unticked: for these jobs only
         self.assertEqual((self.own(a), self.own(b)), ([SPONSOR_RULE], [SPONSOR_RULE]))
         status, _h, _b = self.post("/job/%d/not-interested" % a, {"next": "/needs-you"})
         self.assertEqual(status, 303)

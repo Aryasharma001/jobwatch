@@ -35,7 +35,9 @@ class PoolBeforeExtension(QueueBase):
         super().setUp()
         engine.save_profile(self.auto_profile(cap=50))
         pair_store(self.store, seen_ago=10)
-        for p in (mock.patch.object(engine, "setup_checklist", return_value=[]),):
+        # these tests predate the Greenhouse-first rule (engine._ext_first): its own test turns it back on
+        for p in (mock.patch.object(engine, "setup_checklist", return_value=[]),
+                  mock.patch.object(engine, "EXT_FIRST_SOURCES", ())):
             p.start()
             self.addCleanup(p.stop)
 
@@ -63,6 +65,13 @@ class PoolBeforeExtension(QueueBase):
         self.assertEqual(engine.ext_route(self.store, {"id": jid}), "ext")
         other = self.strong(2, "Globex")
         self.assertEqual(engine.ext_route(self.store, {"id": other}), "")
+
+    def test_greenhouse_goes_to_the_owners_browser_when_the_extension_is_heard(self):
+        """Greenhouse scores each Submit with reCAPTCHA; the owner's own browser meets its emailed code less often."""
+        gh = self.strong(1, "Acme Corp")
+        self.assertEqual(engine.ext_route(self.store, {"id": gh}), "", "with the rule off: the pool")
+        with mock.patch.object(engine, "EXT_FIRST_SOURCES", ("greenhouse",)):
+            self.assertEqual(engine.ext_route(self.store, {"id": gh}), "ext")
 
     def test_review_mode_still_fills_in_your_own_browser(self):
         engine.save_profile(self.auto_profile(cap=50, mode="review"))

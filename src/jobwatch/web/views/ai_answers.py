@@ -64,11 +64,10 @@ def render(ctx: Ctx, vm: AiAnswersVM) -> Markup:
         head_actions.append(post_form(ctx, "/ai-answers/remove-all", "Remove all AI answers", kind="danger", size="md",
                                       confirm="Remove every AI answer? Their questions then wait for you."))
     head = page_head("AI answers", eyebrow="Answers",
-                     lede="Answers to questions jobs waited on, all worked out by jobwatch from what you stated: your years "
-                          "with each skill and your own saved answers; for \"tell us about yourself\", a plain sentence "
-                          "built from your title, years, employer and skill years. Your resume never answers anything, and "
-                          "your AI model only read unusual question wordings. Remove any answer you do not want used: its "
-                          "question then waits for you in Needs you.",
+                     lede="Answers to questions jobs waited on: jobwatch's own from your years with each skill and your "
+                          "saved answers, a plain sentence for \"tell us about yourself\", and your AI model's for the other "
+                          "questions, each with the words of your texts it rests on. They are used without asking you. "
+                          "Remove any answer you do not want used: its question then waits for you in Needs you.",
                      actions=head_actions)
     table = ledger([Column("Question"), Column("Answer"), Column("Rests on"), Column("Used for"), Column("Used by", numeric=True),
                     Column("When", mono=True), Column("Remove", hidden_label=True)],
@@ -76,8 +75,10 @@ def render(ctx: Ctx, vm: AiAnswersVM) -> Markup:
                    empty=empty("No AI answers yet.",
                                "Add a key in Settings and turn on Auto mode: jobwatch then answers the questions jobs wait on "
                                "from your own data, and lists every answer here.", settings))
-    about = prose("Nothing about you is sent to your AI model: it only reads unusual question wordings. Questions about pay, "
-                  "work authorisation, sponsorship, demographics, consent, legal matters or your contact details are never "
-                  "answered here: those come only from your own answers, or wait for you.")
+    about = prose("Your AI model gets the question, the job's title and company, your facts and own texts, and your resume "
+                  "and LinkedIn profile text without your name, contact details or private lines. Questions about pay, "
+                  "work authorisation, sponsorship, citizenship, demographics, criminal matters, consent, an employer you "
+                  "know or your contact details are never sent and never answered here: those come only from your own "
+                  "answers, or wait for you.")
     body = join([head, section("Every AI answer", table, id="ai-answers"), about])
     return document(ctx, "AI answers", body, heading=False)

@@ -1049,7 +1049,7 @@ def ext_route(store, row: dict, queued: bool = False) -> str:
         if not job or _ext_queue.off_limits(job) or not _ext_queue.site_url(_ext_queue.offer_url(job)):
             return ""
         if not browser_missing() and pool_can_apply(job) and not (queued and _ext_grace(store)) \
-                and auto_mode(load_profile() if profile_exists() else Profile()) == "auto":
+                and auto_mode(load_profile() if profile_exists() else Profile()) == "auto" and not _ext_first(store, job):
             return ""
         if _ext_no_access(store, job) and not browser_missing():
             return ""
@@ -1093,9 +1093,23 @@ def _route(store, row: dict, priority: bool = False) -> str:
     one job at a time) already has jobs waiting and this computer has a browser for them: it then runs next to the extension's
     job instead of behind it."""
     route = ext_route(store, row)
-    if route == "ext" and priority and _ext_load(store) > 0 and not browser_missing():
+    if route == "ext" and priority and _ext_load(store) > 0 and not browser_missing() and not _ext_first(store, row):
         return ""
     return route
+
+
+EXT_FIRST_SOURCES = ("greenhouse",)    # sites whose invisible reCAPTCHA trusts the owner's own browser more (fewer code steps)
+
+
+def _ext_first(store, job: dict) -> bool:
+    """A job on a site where the owner's own browser (the paired extension, heard lately and not stuck) applies better than
+    jobwatch's throwaway one: Greenhouse scores each Submit with reCAPTCHA and emails a code when the score is low. Never
+    raises."""
+    try:
+        return str(job.get("source") or "") in EXT_FIRST_SOURCES and not _ext_no_access(store, job) \
+            and _ext_heard(store, clock()) and not _ext_health.stalled(store, clock())
+    except Exception:
+        return False
 
 
 def _ext_no_access(store, job: dict) -> bool:
@@ -2575,7 +2589,7 @@ def _mark_answered_waiting(store, jid: int) -> None:
         store.set_application(int(jid), "NEEDS_HUMAN", ANSWERED_NOTE)
 
 
-def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> dict:
+def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=(), why: Optional[dict] = None) -> dict:
     """Jobs from Needs you whose questions are all answered now go out again by the queueing path (`_send`: the extension when it
     takes them, else jobwatch's browser; the apply queue's caps, the daily cap at take time, not interested and the submit-time
     re-check all apply). `jobs`: [(job id, answers for that run only)]; those reach jobwatch's browser only, so a job
@@ -2596,9 +2610,14 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
     confirmation (opened_unconfirmed) is kept like a clicked one. A job whose title holds a word the profile
     now excludes, or whose company you are not interested in any more, is not sent in any of these ways: it ends SKIPPED with
     the reason ("skipped"; guards.answered_block). A job whose Submit was already clicked once (submit_clicked) stays ("kept")
-    unless its id is in `apply_again` (you chose to apply again). -> {"queued", "waiting", "kept", "skipped"}: job id lists.
-    Never raises."""
+    unless its id is in `apply_again` (you chose to apply again). -> {"queued", "waiting", "kept", "skipped"}: job id lists;
+    `why` (a dict, when given) gets {job id: REQUEUE_WHY key} for every kept or waiting job. Never raises."""
     out: dict = {"queued": [], "waiting": [], "kept": [], "skipped": []}
+    reasons = why if isinstance(why, dict) else {}
+
+    def keep(jid, reason: str, where: str = "kept") -> None:
+        out[where].append(jid)
+        reasons[jid] = reason
     again_ok = {int(j) for j in apply_again or ()}
     try:
         profile = load_profile() if profile_exists() else Profile()
@@ -2618,12 +2637,15 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                 row = store.get_job(int(jid))
                 if row:
                     fresh_verdict(store, row)
-                if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN" \
-                        or mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
+                if not row or row.get("state") in ("dismissed", "applied_manually") or row.get("app_status") != "NEEDS_HUMAN":
+                    keep(jid, "gone")
+                    continue
+                if mode == "off" or (mode == "auto" and row.get("apply_verdict") == "assist") \
                         or seen.get(_identity(row), set()) - {int(jid)} - unsent \
                         or (int(jid) not in again_ok
                             and (submit_clicked(store, int(jid)) or opened_unconfirmed(store, int(jid)))):
-                    out["kept"].append(jid)
+                    keep(jid, "off" if mode == "off" else "person" if row.get("apply_verdict") == "assist" and mode == "auto"
+                         else "duplicate" if seen.get(_identity(row), set()) - {int(jid)} - unsent else "clicked")
                     continue
                 if _skip_if_blocked(store, row, profile):
                     out["skipped"].append(jid)
@@ -2636,14 +2658,14 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                 direct = mode == "auto" and not li and not own_source and not browser_missing() and not hard_mismatch(row) \
                     and (own_fit or bool(extra and (not locked or _route(store, row, True) == "ext")))
                 if extra and not direct and _route(store, row, True) == "ext":
-                    out["kept"].append(jid)
+                    keep(jid, "extension")
                     continue
                 if closed and (li or (not direct and not own and _route(store, row, True) == "ext")):
                     if extra or li:         # the LinkedIn lane has no hours of its own; this run's answers are not remembered
-                        out["kept"].append(jid)
+                        keep(jid, "hours")
                     else:
                         _mark_answered_waiting(store, int(jid))
-                        out["waiting"].append(jid)
+                        keep(jid, "hours", "waiting")
                     continue
                 if li:
                     sent = "queued" if APPLY.submit(store, int(jid), auto_submit=(mode == "auto"), extra_rules=extra,
@@ -2665,16 +2687,25 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=()) -> d
                     unsent.discard(int(jid))
                 elif sent or extra or own or (browser_missing() and ext_route(store, row) != "ext") \
                         or int(jid) in APPLY.live_ids() or store.get_job(int(jid)).get("app_status") != "NEEDS_HUMAN":
-                    out["kept"].append(jid)
+                    keep(jid, "running" if int(jid) in APPLY.live_ids() else "room" if not sent and (own or extra) else "other")
                 else:
                     _mark_answered_waiting(store, int(jid))
-                    out["waiting"].append(jid)
+                    keep(jid, "room", "waiting")
             except Exception:
-                out["kept"].append(jid)
+                keep(jid, "other")
     finally:
         if locked:
             _kick_lock.release()
     return out
+
+
+# Why requeue_answered left a job in Needs you (its "why"), in words the Needs you flash uses.
+REQUEUE_WHY = {"gone": "it is no longer waiting there", "off": "applying is off", "person": "it needs you at the form anyway "
+               "(a CAPTCHA box, or a site jobwatch fills but you submit): use Clear checks", "duplicate": "the same opening "
+               "went out from another board", "clicked": "Submit was already clicked once: tick Apply again anyway on it",
+               "extension": "an answer kept for this job alone cannot go to the browser extension", "hours": "it waits for "
+               "your applying hours", "room": "it waits for room in the apply queue or today's limit",
+               "running": "it is already running", "other": "it could not be sent now"}
 
 
 UNPARK_SEEN_KEY = "unpark_seen"

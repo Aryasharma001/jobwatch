@@ -104,7 +104,7 @@ FACT_GROUPS: Sequence[Tuple[str, Tuple[str, ...], bool]] = (
     ("You and the employer", ("adult", "worked_here_before"), False),
     ("Joining", ("notice_days", "available_from"), False),
     ("Where and how you work", ("willing_to_relocate", "willing_onsite"), False),
-    ("In your own words", ("about_me", "why_looking", "projects"), False))
+    ("In your own words", ("about_me", "why_looking", "projects"), True))
 FACT_KEYS = frozenset(k for _h, keys, _sent in FACT_GROUPS for k in keys)
 FACT_HINTS = {
     "notice_days": "Written as 60, 60 days, 8 weeks, 2 months or immediate; jobwatch keeps it in days (a month is 30 days). A "
@@ -112,10 +112,14 @@ FACT_HINTS = {
     "current_ctc": "Your whole yearly package in your own country's currency, written as forms should see it: 18 LPA or 1800000. "
                    "A box asking in lakhs gets 18. The fixed part alone is under Skill years and pay.",
     "expected_ctc": "The same way: 24 LPA or 2400000. A list of ranges gets the one range that holds it."}
+LINKEDIN_HINT = ("On your LinkedIn profile page use More, Save to PDF, then choose that file here. jobwatch reads it on this "
+                 "computer and, with AI answers on, sends your AI model its text without your contact details, like your "
+                 "resume; jobwatch's own answers never come from it.")
 FACTS_LEDE = ("Answered once, used on every form; jobwatch never guesses these, so leave one empty and that question waits for "
-              "you on Needs you. These facts and your resume are never sent to an AI model. With AI answers on, answers "
-              "come only from what you stated here, in your years with each skill and in your saved answers; your resume "
-              "only suggests answers you confirm in Settings, and a model only reads unusual question wordings.")
+              "you on Needs you. Your work authorisation, pay, age and the other sensitive facts here are never sent to an AI "
+              "model. With AI answers on, your own texts here, your title, employers, education, languages and years with each "
+              "skill, and your resume and LinkedIn profile text without your contact details are what your AI model answers "
+              "the other questions from.")
 SENT_NOTE = "also given to your AI model as background when AI answers are on"
 DEMOGRAPHICS_NOTE = ('Gender, race, disability, veteran status and similar questions: always "decline to self-identify" when the '
                      "form offers it, otherwise left for you. jobwatch never answers them any other way.")
@@ -172,6 +176,7 @@ class AnswersForm:
     bools: Mapping[str, str] = dc_field(default_factory=dict)     # key -> "yes" | "no" | ""
     resume_path: str = ""
     resume_state: str = "empty"                                    # ok | missing | empty (checked by the route)
+    linkedin_pdf: str = ""
     cover_letter_path: str = ""
     consent: bool = False
     work_modes: Tuple[str, ...] = ()
@@ -222,6 +227,7 @@ def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
     keys = [k for k, _l, _p in ANSWER_TEXT] + [k for k, _l, _p, _h in ANSWER_MORE]
     return AnswersForm(text={k: str(a.get(k) or "") for k in keys}, bools=bools,
                        resume_path=str(a.get("resume_path") or ""), resume_state=resume_state,
+                       linkedin_pdf=str(a.get("linkedin_pdf") or ""),
                        cover_letter_path=str(a.get("cover_letter_path") or ""), consent=bool(a.get("consent")),
                        work_modes=tuple(m for m in (modes if isinstance(modes, list) else []) if isinstance(m, str)))
 
@@ -349,6 +355,9 @@ def answers_fields(vm: AnswersForm, essentials_only: bool = False, id: Optional[
                       placeholder="C:\\Users\\you\\resume.pdf or /Users/you/resume.pdf", describedby="resume-status",
                       data_check_path=True, autocomplete="off", spellcheck="false"),
                 path_check(vm.resume_state, RESUME_NOTE, id="resume-status"),
+                field("ans_linkedin_pdf", "LinkedIn profile (PDF, optional)", vm.linkedin_pdf, id="linkedin_pdf",
+                      placeholder="C:\\Users\\you\\linkedin.pdf or /Users/you/linkedin.pdf", hint=LINKEDIN_HINT,
+                      autocomplete="off", spellcheck="false"),
                 class_="field--wide resume-field")
     items = [hidden("ans_present", "1"), resume]
     skip = FACT_KEYS if facts_apart else frozenset()

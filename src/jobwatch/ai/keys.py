@@ -1,7 +1,7 @@
 """The owner's AI keys: <data folder>/ai.json (paths.ai_path()), {"on": bool, "keys": [entry, entry]}, at most MAX_KEYS entries
 {provider, key, account_id, model, base_url, daily_cap, on}, the first used first. Written atomically (a temporary file in the
-same folder, flushed, then os.replace); it stays in place on --new-profile. A key is never logged, flashed or shown: pages get
-masked(key). One key per provider: the second key is another provider, never a second account of the same one.
+same folder, flushed, then os.replace); it stays in place only on --new-profile --keep-history. A key is never logged, flashed
+or shown: pages get masked(key). One key per provider: the second key is another provider, never a second account of the same one.
 """
 from __future__ import annotations
 

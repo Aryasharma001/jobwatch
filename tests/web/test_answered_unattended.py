@@ -180,7 +180,7 @@ class KickLockBusy(AnsweredBase):
         try:
             with mock.patch.object(engine, "requeue_answered", lambda store, jobs, lock_timeout=10: real(store, jobs, 0.2)):
                 msg, _k = self.answer_grouped()
-            self.assertIn("1 job(s) wait for room in the apply queue and go out on their own", msg)
+            self.assertIn("1 job(s) go out on their own soon: 1 because it waits for room in the apply queue", msg)
             self.assertEqual(self.rec.calls, [])
             engine._kick_lock.release()
             released = True

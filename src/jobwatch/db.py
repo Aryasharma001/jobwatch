@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from . import dedupe as _dedupe
 from . import diagnostics as _diagnostics
-from . import paths, posting_time, record
+from . import paths, perf as _perf, posting_time, record
 from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
@@ -170,17 +170,25 @@ RETIRED_SETTINGS = ("brave_api_key", "adzuna_app_id", "adzuna_app_key", "discove
                     "discovery_watch_at")
 
 
+_SQL_CALLS = frozenset(("execute", "executemany", "executescript"))
+
+
+def _is_select(sql: Any) -> bool:
+    return str(sql).lstrip()[:6].upper() == "SELECT"
+
+
 class _Locked:
     """The store's connection, or one of its cursors, behind the store's lock: every call that reaches SQLite holds it. The
     SQLite library may be built for one thread per connection at a time (THREADSAFE=2, as on macOS): a call from a second
     thread while another is inside SQLite can crash the whole process, so nothing that reads the connection, not even a test
     or a cursor read after its query's lock was released, can skip the lock. The lock is reentrant (the store's own methods
     already hold it)."""
-    __slots__ = ("_obj", "_lock")
+    __slots__ = ("_obj", "_lock", "_main")
 
-    def __init__(self, obj: Any, lock: Any):
+    def __init__(self, obj: Any, lock: Any, main: Any = None):
         object.__setattr__(self, "_obj", obj)
         object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "_main", main)     # the reader's main connection: every statement but a SELECT runs there
 
     def __getattr__(self, name: str) -> Any:
         # a bound method keeps its cursor alive: it is looked up and dropped behind the lock at each call, so the cursor is
@@ -188,15 +196,30 @@ class _Locked:
         with self._lock:
             value = getattr(self._obj, name)
             if isinstance(value, (sqlite3.Connection, sqlite3.Cursor)):
-                return _Locked(value, self._lock)               # cursor.connection
+                return _Locked(value, self._lock, self._main)   # cursor.connection
             if not isinstance(value, (types.BuiltinMethodType, types.MethodType)):
                 return value                                    # row_factory, text_factory, lastrowid, rowcount ...
             del value
 
         def call(*args: Any, **kwargs: Any) -> Any:
+            if self._main is not None and name in _SQL_CALLS and not _is_select(args[0] if args else ""):
+                return getattr(self._main, name)(*args, **kwargs)
             with self._lock:
-                out = getattr(self._obj, name)(*args, **kwargs)
-                return _Locked(out, self._lock) if isinstance(out, sqlite3.Cursor) else out
+                if name in _SQL_CALLS and args and hasattr(self._lock, "sql"):
+                    self._lock.sql = args[0]                    # what the holder runs now (perf.TimedLock.holder)
+                    if not _is_select(args[0]):
+                        self._lock.writes += 1                  # every write path, for Store.memo
+                t = _perf.current()
+                if t is None:
+                    out = getattr(self._obj, name)(*args, **kwargs)
+                else:
+                    t0 = time.perf_counter()
+                    try:
+                        out = getattr(self._obj, name)(*args, **kwargs)
+                    finally:
+                        t.db += time.perf_counter() - t0
+                        t.sql += name in _SQL_CALLS
+                return _Locked(out, self._lock, self._main) if isinstance(out, sqlite3.Cursor) else out
         return call
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -217,7 +240,14 @@ class _Locked:
 
     def __next__(self) -> Any:
         with self._lock:
-            return next(self._obj)
+            t = _perf.current()
+            if t is None:
+                return next(self._obj)
+            t0 = time.perf_counter()
+            try:
+                return next(self._obj)
+            finally:
+                t.db += time.perf_counter() - t0
 
     def __del__(self) -> None:
         # a cursor resets its statement when it is freed: that, too, happens behind the lock
@@ -234,17 +264,23 @@ _SCOPE = threading.local()
 class ReadScope:
     """`with ReadScope():` one page render, or one live-status computation, on this thread: inside it Store.memo reads once and
     hands every caller its own copy. Other threads (apply workers, the scheduler) never see it; a nested scope joins the
-    outer one."""
+    outer one. `reader=True` (a GET page, the live-status poll): the store's SELECTs also go through its second connection,
+    which never waits for another thread's save (Store._reads_aside)."""
+
+    def __init__(self, reader: bool = False):
+        self._reader = reader
 
     def __enter__(self) -> "ReadScope":
         self._outer = getattr(_SCOPE, "memo", None) is not None
         if not self._outer:
             _SCOPE.memo = {}
+            _SCOPE.reader = self._reader
         return self
 
     def __exit__(self, *exc: Any) -> None:
         if not self._outer:
             _SCOPE.memo = None
+            _SCOPE.reader = False
 
     @staticmethod
     def active() -> bool:
@@ -255,22 +291,55 @@ class Store:
     def __init__(self, path: Optional[Path] = None):
         self.path = Path(path) if path else paths.db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        self._wlock = _perf.TimedLock()     # reentrant; knows its holder for Copy diagnostics (perf.py)
         self._csv_lock = threading.Lock()
         self._csv_state = threading.Lock()
         self._csv_due: Dict[str, Any] = {"dirty": False, "timer": None, "last": float("-inf"), "closed": False}
         self.desc_retry: Dict[str, float] = {}   # in memory only (engine._desc_retry_later): job key -> time it may be asked again
-        self._conn = _Locked(sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None),
-                             self._lock)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
+        self._rlock = _perf.TimedLock()
+        self._rconn: Optional[_Locked] = None
+        self._wconn = _Locked(sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None),
+                              self._wlock)
+        self._wconn.row_factory = sqlite3.Row
+        with self._wlock:
             try:
-                self._conn.execute("PRAGMA journal_mode=WAL")
+                wal = str(self._wconn.execute("PRAGMA journal_mode=WAL").fetchone()[0]).lower() == "wal"
             except sqlite3.DatabaseError:
-                pass
-            self._conn.execute("PRAGMA synchronous=FULL")   # every commit on disk: the Submit-clicked mark must survive a power cut
-            self._conn.execute("PRAGMA foreign_keys=ON")
+                wal = False
+            self._wconn.execute("PRAGMA synchronous=FULL")   # every commit on disk: the Submit mark must survive a power cut
+            self._wconn.execute("PRAGMA foreign_keys=ON")
             self._migrate()
+        self._rconn = self._open_reader() if wal else None
+
+    def _open_reader(self) -> Optional[_Locked]:
+        """The second connection, for SELECTs of GET pages and the live-status poll (WAL: a reader never waits for the writer's
+        COMMIT). None when it cannot open: everything then uses the one connection, as before."""
+        try:
+            conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30, isolation_level=None)
+        except sqlite3.Error:
+            return None
+        try:
+            conn.row_factory = sqlite3.Row
+            for pragma in ("synchronous=FULL", "foreign_keys=ON", "query_only=ON"):    # query_only: a stray write fails here
+                conn.execute("PRAGMA " + pragma)
+        except sqlite3.Error:
+            conn.close()
+            return None
+        return _Locked(conn, self._rlock, self._wconn)       # nobody else has it yet: wrapped once it is set up
+
+    def _reads_aside(self) -> bool:
+        """This thread's reads go through the second connection: inside a ReadScope(reader=True), while this thread does not hold
+        the main lock (inside a transaction it reads what it wrote)."""
+        return (self._rconn is not None and getattr(_SCOPE, "reader", False)
+                and self._wlock._thread is not threading.current_thread())
+
+    @property
+    def _conn(self) -> "_Locked":
+        return self._rconn if self._reads_aside() else self._wconn
+
+    @property
+    def _lock(self) -> Any:
+        return self._rlock if self._reads_aside() else self._wlock
 
     # ------------------------------------------------------------------------------------------------ plumbing
     def close(self) -> None:
@@ -280,8 +349,11 @@ class Store:
             self._csv_due["closed"] = True
         with self._csv_lock:            # an export a timer thread is still writing ends first
             pass
-        with self._lock:
-            self._conn.close()
+        with self._wlock:
+            self._wconn.close()
+        if self._rconn is not None:
+            with self._rlock:
+                self._rconn.close()
 
     def _migrate(self) -> None:
         c = self._conn
@@ -325,12 +397,12 @@ class Store:
 
     def memo(self, key: Any, read: Any, copy: Any) -> Any:
         """Inside a ReadScope on this thread: `read()` once and `copy(value)` to every caller, read again after any write through
-        this store's connection (SQLite's total_changes counts every INSERT, UPDATE and DELETE of every path and thread).
-        Outside a scope: `read()`."""
+        this store's connection (perf.TimedLock.writes counts every statement but a SELECT, of every path and thread, without
+        taking the lock: a memo hit never waits behind another thread's save). Outside a scope: `read()`."""
         memo = getattr(_SCOPE, "memo", None)
         if memo is None:
             return read()
-        changes = self._conn.total_changes
+        changes = self._wlock.writes
         hit = memo.get((self, key))
         if hit is None or hit[0] != changes:
             hit = memo[(self, key)] = (changes, read())
@@ -422,18 +494,55 @@ class Store:
         return {r["key"] for r in rows}
 
     def get_job(self, job_id: int) -> Optional[Dict[str, Any]]:
-        with self._lock:
-            r = self._conn.execute(f"SELECT {_JOB_FIELDS} FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if r is None:
-                return None
-            a = self._conn.execute("SELECT id, status, note, screenshot, time FROM applications WHERE job_id=? "
-                                   "ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        raw = self.memo(("job", job_id), lambda: self._read_job(job_id), lambda v: v)     # prefetch_jobs: one read for many
+        if raw is None:
+            return None
+        r, a = raw
         d = self._row(r)
         d["app_screenshot"] = a["screenshot"] if a else ""
         d["app_time"] = a["time"] if a else ""
         if a:  # the application table is the source of truth
             d["app_status"], d["app_note"] = a["status"], a["note"]
         return d
+
+    def _read_job(self, job_id: int) -> Optional[tuple]:
+        with self._lock:
+            r = self._conn.execute(f"SELECT {_JOB_FIELDS} FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if r is None:
+                return None
+            a = self._conn.execute("SELECT id, status, note, screenshot, time FROM applications WHERE job_id=? "
+                                   "ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        return dict(r), (dict(a) if a else None)
+
+    def _prefetch_parts(self, job_ids):
+        """(ids, put) per 500 distinct ids inside a ReadScope (nothing outside one): put(key, value) stores what the single
+        call would read under that call's memo key, so a loop over the ids reads once; a write before a call drops it as usual."""
+        memo = getattr(_SCOPE, "memo", None)
+        if memo is None:
+            return
+        ids = [int(i) for i in dict.fromkeys(job_ids or ())]
+        changes = self._wlock.writes
+
+        def put(key: tuple, value: Any) -> None:
+            memo[(self, key)] = (changes, value)
+        for at in range(0, len(ids), 500):
+            yield ids[at:at + 500], put
+
+    def prefetch_jobs(self, job_ids) -> None:
+        """get_job of these ids from two reads instead of two per id (see _prefetch_parts)."""
+        for part, put in self._prefetch_parts(job_ids):
+            marks = ",".join("?" * len(part))
+            with self._lock:
+                jobs = {int(r["id"]): dict(r) for r in self._conn.execute(
+                    f"SELECT {_JOB_FIELDS} FROM jobs WHERE id IN ({marks})", part).fetchall()}
+                apps = {int(r["job_id"]): dict(r) for r in self._conn.execute(
+                    "SELECT a.job_id, a.id, a.status, a.note, a.screenshot, a.time FROM applications a WHERE a.job_id IN (%s) "
+                    "AND a.id = (SELECT MAX(id) FROM applications WHERE job_id = a.job_id)" % marks, part).fetchall()}
+            for jid in part:
+                app = apps.get(jid)
+                if app is not None:
+                    del app["job_id"]
+                put(("job", jid), (jobs[jid], app) if jid in jobs else None)
 
     def _where(self, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None, family=None,
                remote=None, since=None, domain=None, verdict=None, **_ignored) -> tuple:
@@ -1104,10 +1213,29 @@ class Store:
 
     def application_history(self, job_id: int, limit: int = 50) -> List[Dict[str, Any]]:
         """Every application row of one job, newest first: {status, note, screenshot, time}. Empty for an unknown job."""
+        limit = max(0, int(limit))
+        rows = self.memo(("history", int(job_id), limit), lambda: self._read_history(job_id, limit), lambda v: v)
+        return [dict(r) for r in rows]
+
+    def _read_history(self, job_id: int, limit: int) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute("SELECT status, note, screenshot, time FROM applications WHERE job_id=? ORDER BY id DESC "
-                                      "LIMIT ?", (int(job_id), max(0, int(limit)))).fetchall()
+                                      "LIMIT ?", (int(job_id), limit)).fetchall()
         return [dict(r) for r in rows]
+
+    def prefetch_histories(self, job_ids, limit: int = 50) -> None:
+        """application_history(id, limit) of these ids from one read instead of one per id (see _prefetch_parts)."""
+        limit = max(0, int(limit))
+        for part, put in self._prefetch_parts(job_ids):
+            with self._lock:
+                rows = self._conn.execute("SELECT job_id, status, note, screenshot, time FROM applications WHERE job_id IN (%s) "
+                                          "ORDER BY id DESC" % ",".join("?" * len(part)), part).fetchall()
+            by_job: Dict[int, List[Dict[str, Any]]] = {}
+            for r in rows:
+                d = dict(r)
+                by_job.setdefault(int(d.pop("job_id")), []).append(d)
+            for jid in part:
+                put(("history", jid, limit), by_job.get(jid, [])[:limit])
 
     @staticmethod
     def _add_event_locked(db: sqlite3.Connection, job_id: int, via: str, kind: str, text: str = "",
@@ -1161,9 +1289,7 @@ class Store:
 
     def application_events(self, job_id: int) -> List[Dict[str, Any]]:
         """The application log of one job, oldest first: {id, time, via, kind, text, data}. Empty for an unknown job."""
-        with self._lock:
-            rows = self._conn.execute("SELECT id, time, via, kind, text, data FROM application_events WHERE job_id=? ORDER BY id",
-                                      (int(job_id),)).fetchall()
+        rows = self.memo(("events", int(job_id)), lambda: self._read_events(job_id), lambda v: v)    # see prefetch_events
         out = []
         for r in rows:
             d = dict(r)
@@ -1173,6 +1299,44 @@ class Store:
                 d["data"] = {}
             out.append(d)
         return out
+
+    def started_since(self, since: str) -> List[Dict[str, Any]]:
+        """{job_id, source, url, apply_url} of every application run started at or after the local ISO time `since` (one
+        "started" application-log row each; Copy diagnostics' funnel). Nothing about the job beyond where it is."""
+        with self._lock:
+            rows = self._conn.execute("SELECT e.job_id, j.source, j.url, j.apply_url FROM application_events e JOIN jobs j "
+                                      "ON j.id = e.job_id WHERE e.kind = 'started' AND e.time >= ?", (str(since),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def jobs_with_events(self, job_ids, kinds) -> Set[int]:
+        """Those of `job_ids` with at least one application-log row of one of `kinds`."""
+        ids, kinds = [int(i) for i in dict.fromkeys(job_ids or ())], list(kinds)
+        out: Set[int] = set()
+        for at in range(0, len(ids), 500):
+            part = ids[at:at + 500]
+            with self._lock:
+                rows = self._conn.execute("SELECT DISTINCT job_id FROM application_events WHERE job_id IN (%s) AND kind IN (%s)"
+                                          % (",".join("?" * len(part)), ",".join("?" * len(kinds))), part + kinds).fetchall()
+            out.update(int(r[0]) for r in rows)
+        return out
+
+    def _read_events(self, job_id: int) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute("SELECT id, time, via, kind, text, data FROM application_events "
+                                                        "WHERE job_id=? ORDER BY id", (int(job_id),)).fetchall()]
+
+    def prefetch_events(self, job_ids) -> None:
+        """application_events of these ids from one read instead of one per id (see _prefetch_parts)."""
+        for part, put in self._prefetch_parts(job_ids):
+            with self._lock:
+                rows = self._conn.execute("SELECT job_id, id, time, via, kind, text, data FROM application_events "
+                                          "WHERE job_id IN (%s) ORDER BY id" % ",".join("?" * len(part)), part).fetchall()
+            by_job: Dict[int, List[Dict[str, Any]]] = {}
+            for r in rows:
+                d = dict(r)
+                by_job.setdefault(int(d.pop("job_id")), []).append(d)
+            for jid in part:
+                put(("events", jid), by_job.get(jid, []))
 
     def latest_since(self, since: str) -> List[Dict[str, Any]]:
         """{job_id, status, note, state} of the jobs whose latest application row was written at or after the local ISO time
@@ -1255,14 +1419,18 @@ class Store:
 
     # ------------------------------------------------------------------------------------------------ settings + events
     def get_setting(self, key: str, default: Any = None) -> Any:
-        with self._lock:
-            r = self._conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        if r is None:
+        raw = self.memo(("setting", key), lambda: self._read_setting(key), lambda v: v)     # a page reads each key once
+        if raw is None:
             return default
         try:
-            return json.loads(r["value"])
+            return json.loads(raw)
         except ValueError:
             return default
+
+    def _read_setting(self, key: str) -> Optional[str]:
+        with self._lock:
+            r = self._conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return None if r is None else r["value"]
 
     def set_setting(self, key: str, value: Any) -> None:
         with self._tx() as db:
@@ -1368,16 +1536,16 @@ class _Tx:
         self._s = store
 
     def __enter__(self) -> sqlite3.Connection:
-        self._s._lock.acquire()
+        self._s._wlock.acquire()            # always the main connection: every write goes through it
         try:
-            self._s._conn.execute("BEGIN IMMEDIATE")
+            self._s._wconn.execute("BEGIN IMMEDIATE")
         except BaseException:
-            self._s._lock.release()
+            self._s._wlock.release()
             raise
-        return self._s._conn
+        return self._s._wconn
 
     def __exit__(self, et, ev, tb) -> None:
         try:
-            self._s._conn.execute("COMMIT" if et is None else "ROLLBACK")
+            self._s._wconn.execute("COMMIT" if et is None else "ROLLBACK")
         finally:
-            self._s._lock.release()
+            self._s._wlock.release()

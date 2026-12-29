@@ -26,6 +26,9 @@ EXT_NOTE = "browser extension"
 MAX_PER_JOB = 40
 MAX_JOBS = 1000
 QUESTION_CATEGORIES = ("question", "essay")
+# a stored wording this long may have been cut (record.MAX_LABEL): a longer one that begins with it is the same
+CUT_LABEL = 150
+CUT_KEY = 140       # plain wording characters that group a long question, cut or whole, as one
 _ASKED_RE = re.compile(r"Needs your answer: (.+?)(\.(?= Not submitted because)|\.\s*$|$)", re.S)
 _FAMILY = {"text": "text", "textarea": "text", "select": "choice", "bool": "choice", "checkbox": "choice", "radio": "choice",
            "multiselect": "multi"}
@@ -84,9 +87,15 @@ def asked(store: Any, job: Dict[str, Any], cached: Optional[Sequence[Dict[str, A
                  if e.get("kind") == "answer_summary" and isinstance(e.get("data"), dict)), [])
     out = [{"label": str(q.get("label")), "kind": str(q.get("kind") or ""), "options": [str(o) for o in q.get("options") or []]}
            for q in cached or [] if isinstance(q, dict) and q.get("label")]
-    out += [{"label": str(r["label"]), "kind": str(r.get("kind") or ""), "options": [str(o) for o in r.get("options") or []]}
-            for r in rows if isinstance(r, dict) and r.get("source") == "needs you" and r.get("label")]
     known = [q["label"] for q in out]
+    for r in rows:
+        if not (isinstance(r, dict) and r.get("source") == "needs you" and r.get("label")):
+            continue
+        label = str(r["label"])
+        if len(label) >= CUT_LABEL and any(k != label and k.startswith(label) for k in known):
+            continue                # a long wording the log kept cut: the whole one is already here
+        out.append({"label": label, "kind": str(r.get("kind") or ""), "options": [str(o) for o in r.get("options") or []]})
+        known.append(label)
     for label in _note_labels(str(job.get("app_note") or "")):
         if label and not any(k == label or k.startswith(label) for k in known):
             out.append({"label": label, "kind": "", "options": []})
@@ -236,7 +245,8 @@ def _signature(q: Dict[str, Any], company: str) -> Optional[Tuple[tuple, bool, b
     family, opts = _FAMILY.get(kind, kind or "any"), tuple(answers_mod.option_key(options))
     if cls and not consent:
         return (cls, family, tuple(sorted(answers_mod.concept_tokens(label))), opts), False, False
-    return ("exact", family, answers_mod.plain_label(label), opts), True, consent
+    plain = answers_mod.plain_label(label)
+    return ("exact", family, plain[:CUT_KEY] if len(plain) >= CUT_KEY else plain, opts), True, consent
 
 
 def _key(sig: tuple) -> str:
@@ -248,6 +258,9 @@ def groups(store: Any, jobs: Sequence[Dict[str, Any]], answers: Dict[str, Any],
     """The open questions of `jobs` grouped, the group that unblocks the most jobs first (then the question text)."""
     found: Dict[tuple, Group] = {}
     fp = fingerprint(answers)
+    prefetch = getattr(store, "prefetch_events", None)
+    if prefetch is not None:
+        prefetch([int(j["id"]) for j in list(jobs)[:MAX_JOBS]])     # one read for every job's application log (asked)
     for job in list(jobs)[:MAX_JOBS]:
         jid, company = int(job["id"]), str(job.get("company") or "")
         for q in open_questions(store, job, answers, (cached or {}).get(jid), fp):
@@ -258,6 +271,8 @@ def groups(store: Any, jobs: Sequence[Dict[str, Any]], answers: Dict[str, Any],
             if g is None:
                 g = found[sig[0]] = Group(_key(sig[0]), q["label"], q.get("kind") or "", tuple(q.get("options") or ()),
                                           sig[1], sig[2])
+            elif len(q["label"]) > len(g.label) and (q.get("kind") or not g.kind):
+                g.label, g.kind, g.options = q["label"], q.get("kind") or g.kind, tuple(q.get("options") or g.options)
             if (jid, q["label"]) not in g.members:
                 g.members.append((jid, q["label"]))
     return sorted(found.values(), key=lambda g: (-len(g.job_ids), g.label.lower()))
@@ -267,6 +282,9 @@ def waiting_jobs(store: Any, sets: Any) -> List[Dict[str, Any]]:
     """The jobs in Needs you that a question holds (category question or essay), best fit first, as Store.get_job rows."""
     cat = {int(r["job_id"]): category(r.get("note"), r.get("apply_reason")) for r in sets.rows if r.get("chip") == "NEEDS_HUMAN"}
     out: List[Dict[str, Any]] = []
+    prefetch = getattr(store, "prefetch_jobs", None)
+    if prefetch is not None:
+        prefetch([int(j) for j in sets.needs_you_ids if cat.get(int(j)) in QUESTION_CATEGORIES])   # one read, not two a job
     for jid in sets.needs_you_ids:
         if cat.get(int(jid)) in QUESTION_CATEGORIES:
             job = store.get_job(int(jid))

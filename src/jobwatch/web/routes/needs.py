@@ -15,6 +15,8 @@ from ... import engine, sessionlane, sessions, sites, sitting
 from ...ai import client as ai_client
 from ...apply import answers as answers_mod
 from ...apply.answers import label_regex
+from ...apply import resolver
+from ...apply.forms import Question
 from ...apply.resolver import follow_up
 from ...applyqueue import OPENED_NOTE, PERSON
 from ...ext import queue as ext_queue
@@ -99,7 +101,8 @@ def _park(app: Any, job: dict, rows: dict) -> Any:
 
 
 def _item(app: Any, job: dict, questions: list, err: Any, ext: Any, rows: Any = None) -> view.NeedItem:
-    qs = tuple(view.Question(i, q["label"], q["kind"], tuple(q["options"]), bool(q["required"])) for i, q in enumerate(questions))
+    qs = tuple(view.Question(i, q["label"], q["kind"], tuple(q["options"]), bool(q["required"]),
+                             _consent(q["label"], q["options"])) for i, q in enumerate(questions))
     return view.NeedItem(job_id=int(job["id"]), title=str(job.get("title") or ""), company=str(job.get("company") or ""),
                          location=str(job.get("location") or ""), tier=str(job.get("tier") or ""), score=job.get("score"),
                          note=str(job.get("app_note") or ""), reason=str(job.get("apply_reason") or ""),
@@ -303,6 +306,31 @@ def checks_post(app: Any, req: Req, action: str) -> Resp:
     return redirect(back)
 
 
+def _requeue(app: Any, jobs: list, why: dict, **kw: Any) -> dict:
+    """engine.requeue_answered, with `why` filled in when it takes one."""
+    fn = engine.requeue_answered
+    if engine._accepts(fn, "why"):
+        kw["why"] = why
+    return fn(app.store, jobs, **kw)
+
+
+def _why_words(why: dict, ids: Any, default: str = "other") -> str:
+    """Why requeue_answered left these jobs (engine.REQUEUE_WHY), counted per reason, most first."""
+    counts = Counter(why.get(i, default) for i in ids)
+    words = getattr(engine, "REQUEUE_WHY", {})
+    return "; ".join("%d because %s" % (n, words.get(k, words.get("other", "it could not be sent now")))
+                     for k, n in counts.most_common())
+
+
+def _consent(label: str, options: Any = ()) -> bool:
+    """A consent or declaration (resolver.learn_block): never remembered, answered for its job only."""
+    try:
+        return resolver.learn_block(Question(label=str(label), required=True, kind="text",
+                                             options=[str(o) for o in options or ()])) == asked_mod.CONSENT
+    except Exception:
+        return True
+
+
 def _job_rule(label: str, answer: Any, kind: Any) -> dict:
     """An answer for one job only, for that whole label (resolver._whole_label)."""
     return {"match": label_regex(label), "answer": answer, "kind": kind or None, "exact": True}
@@ -336,7 +364,7 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
         return app.not_found()
     api = engine.apply_api()
     own = []
-    unsaved = 0
+    unsaved = remembered = 0
     try:
         n = min(200, int(req.f("n", "0")))
     except ValueError:
@@ -358,9 +386,10 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
             else:
                 answer = raw[0].strip()
         rule = dict(_job_rule(label, answer, kind), kind=kind)
-        if req.f(f"remember_{i}") and not follow_up(label):
+        if req.f(f"remember_{i}") and not follow_up(label) and not _consent(label, req.fl(f"options_{i}")):
             try:
                 api.add_rule(rule["match"], answer, kind or None, exact=True)
+                remembered += 1
             except Exception:
                 unsaved += 1
                 own.append(rule)
@@ -409,6 +438,8 @@ def needs_submit(app: Any, req: Req, jid: str) -> Resp:
             _try_again(app, jid_n, ephemeral, lost)
     else:
         _try_again(app, jid_n, ephemeral, lost)
+    if remembered and not req.f(view.SAVE_ONLY):
+        engine.unpark_answered(app.store)      # the other jobs a remembered answer completes go out too (Auto mode)
     return redirect("/needs-you")
 
 
@@ -421,7 +452,8 @@ def _save_only(app: Any, job: dict, plan: Any, unkept: list, lost: str, auto: bo
         return
     engine.hold_unparking(app.store, [jid], on=False)
     left = asked_mod.open_questions(app.store, job, app._answers(), plan)
-    res = engine.requeue_answered(app.store, [(jid, [])]) if auto and not left else None
+    why: dict = {}
+    res = _requeue(app, [(jid, [])], why) if auto and not left else None
     if left:
         app.flash("Saved. This job stays in Needs you until its other %d question(s) are answered; what you answered is kept."
                   % len(left) + lost, "warn" if lost else "ok")
@@ -438,8 +470,8 @@ def _save_only(app: Any, job: dict, plan: Any, unkept: list, lost: str, auto: bo
     elif res["skipped"]:
         app.flash("Saved. This job was not applied to: %s." % (app.store.get_job(jid) or {}).get("app_note") + lost, "warn")
     else:
-        app.flash("Saved. Every question is answered, but this job stays in Needs you: press Apply now on it to open the form."
-                  + lost, "warn")
+        app.flash("Saved. Every question is answered, but this job stays in Needs you: %s. Press Apply now on it to open the "
+                  "form." % _why_words(why, [jid]) + lost, "warn")
     engine.unpark_answered(app.store)
 
 
@@ -536,7 +568,8 @@ def needs_questions(app: Any, req: Req) -> Resp:
             left += 1
         else:
             ready.append((jid, extra.get(jid, [])))
-    res = engine.requeue_answered(app.store, ready) if ready else {"queued": [], "waiting": [], "kept": [], "skipped": []}
+    why: dict = {}
+    res = _requeue(app, ready, why) if ready else {"queued": [], "waiting": [], "kept": [], "skipped": []}
     engine.hold_unparking(app.store, skipped)
     engine.hold_unparking(app.store, touched - skipped, on=False)
     engine.unpark_answered(app.store)
@@ -548,14 +581,12 @@ def needs_questions(app: Any, req: Req) -> Resp:
     if res["queued"]:
         parts.append("%d job(s) are applying again." % len(res["queued"]))
     if res["waiting"]:
-        parts.append("%d job(s) wait for room in the apply queue and go out on their own." % len(res["waiting"]))
+        parts.append("%d job(s) go out on their own soon: %s." % (len(res["waiting"]), _why_words(why, res["waiting"], "room")))
     if res["skipped"]:
         parts.append("%d job(s) were not applied to: the title holds a word you now exclude or you are not interested in the "
                      "company any more (see each job's note)." % len(res["skipped"]))
     if res["kept"]:
-        parts.append("%d job(s) stay in Needs you: open each one (applying may be off, the queue may be full for a job auto mode does "
-                     "not apply to on its own, the job needs a person anyway, or an answer could not be saved and the browser "
-                     "extension only uses saved answers)." % len(res["kept"]))
+        parts.append("%d job(s) stay in Needs you: %s." % (len(res["kept"]), _why_words(why, res["kept"])))
     if left:
         parts.append("%d job(s) still miss an answer and stay in Needs you; what you answered for them is kept." % left)
     if not_kept:

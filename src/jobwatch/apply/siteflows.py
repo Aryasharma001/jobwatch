@@ -750,14 +750,15 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         on_event("info", f"jobwatch's first application on {label} by itself: it checks how this one ends before it sends "
                          "another there")
     got = _apply_choice(page, job, answers, flow, choice, titles, label, expected, own, title, submit=submit, practice=practice,
-                        on_event=on_event, on_record=on_record, should_stop=should_stop, site=site, before=job_text)
+                        on_event=on_event, on_record=on_record, should_stop=should_stop, site=site, before=job_text,
+                        store=store)
     if hold and got.status == "FILLED":
         return got._replace(note=hold)
     return got
 
 
 def _apply_choice(page, job, answers, flow, choice: Choice, titles, label, expected, own, title, *, submit, practice, on_event,
-                  on_record, should_stop, site, before: str = "") -> Result:
+                  on_record, should_stop, site, before: str = "", store: Any = None) -> Result:
     if choice.kind == "signed_out":
         on_event("warn", f"{label} asks you to sign in before applying: left for you")
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
@@ -783,7 +784,7 @@ def _apply_choice(page, job, answers, flow, choice: Choice, titles, label, expec
             return Result("SKIPPED", EXTERNAL_NOTE.format(host=runner._hostname(there) or "another site"), external=there)
         return Result("NEEDS_HUMAN", STAYED_NOTE.format(label=label))
     kw = dict(submit=submit, practice=practice, on_event=on_event, on_record=on_record, should_stop=should_stop, site=site,
-              expected=expected)
+              expected=expected, store=store)
     if flow.target and c.get("css"):
         _open(page, _target(c, str(getattr(page, "url", "") or "") or expected), on_record)
         return _application(page, job, answers, flow, titles, before=before, **kw)
@@ -853,7 +854,7 @@ def _near_title(stored: str, shown: str) -> bool:
 
 
 def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on_event, on_record, should_stop, site,
-                 expected, before: str = "") -> Result:
+                 expected, before: str = "", store: Any = None) -> Result:
     """After the GET that opened the application: the tenant's own steps, then generic.apply_page. The page must still be on
     the job's site before anything is chosen or typed. `before` (the job page's text) tells what the new page brought: the
     site's chrome on both is never read as a check (runner._gate)."""
@@ -896,7 +897,8 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
         on_event("warn", f"{runner._hostname(here) or 'the site'} shows a sign-in or create-account page: left for you")
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
     status, note = generic.apply_page(page, job, answers, auto_submit=submit, practice=practice, on_event=on_event,
-                                      on_record=on_record, should_stop=should_stop, expected_url=expected, before_text=before)
+                                      on_record=on_record, should_stop=should_stop, expected_url=expected, before_text=before,
+                                      store=store)
     return _result(status, note, site)
 
 
@@ -925,7 +927,7 @@ def _still(page, flow: Flow, c: Dict[str, Any], *, site: str, expected: str, own
 
 
 def _press(page, c: Dict[str, Any], job, answers, *, submit, practice, on_event, on_record, should_stop, site, expected, flow,
-           own, title) -> Result:
+           own, title, store: Any = None) -> Result:
     """A control whose press may itself apply (one-click unknown): generic.one_click, which never presses it in practice or
     review mode, looks again that it is the same control (`_still`) and writes the "submitting" record before its one press."""
     loc = page.locator('[data-jw-apply="%d"]' % int(c.get("n", -1)))
@@ -943,7 +945,7 @@ def _press(page, c: Dict[str, Any], job, answers, *, submit, practice, on_event,
         status, note = generic.one_click(page, loc, auto_submit=submit, practice=practice, on_record=on_record, on_event=on_event,
                                          should_stop=should_stop, job=job, answers=answers, expected_url=expected,
                                          same=lambda: _still(page, flow, c, site=site, expected=expected, own=own, title=title),
-                                         seen=seen)
+                                         seen=seen, store=store)
     finally:
         runner._listen(page, sent._request, False)
     there = vendor_url(seen.get("left", "")) if status == "NEEDS_HUMAN" and not sent.sent() else ""

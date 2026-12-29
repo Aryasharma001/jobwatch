@@ -185,7 +185,7 @@ def plan(app: Any, st: State, req: "_ExtReq") -> Resp:
     again = (guards.recheck(job, profile, answers, engine.clock(), store=app.store, auto=queued, live=False) if profile is not None
              else guards.Verdict(False, guards.CHECK_FAILED, PROFILE_REASON))
     try:
-        response = (ext_plan.build(job, req.json, answers, mode) if again.ok else
+        response = (ext_plan.build(job, req.json, answers, mode, store=app.store) if again.ok else
                     {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False, "reason": again.reason})
     except ext_plan.BadPlan as e:
         return _err(400, str(e))

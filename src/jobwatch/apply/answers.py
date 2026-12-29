@@ -125,7 +125,7 @@ _STRING_KEYS = ("first_name", "last_name", "email", "phone", "linkedin", "github
                 "how_heard", "university", "graduation_year", "degree",
                 "region", "postal_code", "work_authorised_in", "needs_sponsorship_in", "work_status", "available_from",
                 "expected_pay_other", "min_pay", "field_of_study", "graduation_month", "languages", "former_employers",
-                "projects", "about_me", "why_looking")
+                "projects", "about_me", "why_looking", "linkedin_pdf")
 _BOOL_KEYS = ("authorized_to_work", "needs_sponsorship", "willing_to_relocate", "willing_onsite", "worked_here_before", "adult")
 
 

@@ -72,6 +72,12 @@ class ConnectionBehindTheLock(unittest.TestCase):
                 self.assertEqual(s._conn.executemany("INSERT INTO t VALUES (?)", [(1,), (2,)]).rowcount, 2)
                 self.assertEqual([r[0] for r in s._conn.execute("SELECT x FROM t ORDER BY x")], [1, 2])
                 self.assertEqual(s._conn.execute("INSERT INTO t VALUES (3)").lastrowid, 3)
+                import sqlite3
+                self.assertIs(s._conn.row_factory, sqlite3.Row)                    # attributes come back as they are
+                self.assertIsInstance(cur.connection, db._Locked)                 # a cursor's connection stays behind the lock
+                with s._conn:                                                      # the connection's own context manager
+                    s._conn.execute("INSERT INTO t VALUES (4)")
+                self.assertEqual(s._conn.execute("SELECT COUNT(*) FROM t").fetchone()[0], 4)
             finally:
                 s.close()
 

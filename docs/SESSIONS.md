@@ -18,14 +18,17 @@ This document is binding for every module below. Change it first when the design
 * A CAPTCHA, security check, "unusual activity" or rate-limit page, and a one-time code the site asks for before jobwatch
   pressed anything in the run, stops that site at once: the job is NEEDS_HUMAN, the site pauses for `PAUSE_S` (6 h) and says
   so; a CAPTCHA or Turnstile box that shows beside a verification step pauses it too. CAPTCHA wording and frames are read on
-  the whole page. The security and code words are read where a site shows a check: the whole page when it does not show the
-  job's title (a check page, whatever site chrome is around it), else its title, h1 and h2 headings, alert, status and live
-  regions (up to 1,000 characters), dialogs and field labels (parts up to 300 characters); after a press, also any line that
-  press brought ("Enter the verification code we sent to your email" under the form). Ordinary codes (ZIP, postal,
+  the whole page. The security and code words are read where a site shows a check: the page title, h1 and h2 headings,
+  status and live regions, dialogs and field labels (parts up to 300 characters) and alert regions (up to 1,000); before any
+  press also the whole page when it does not show the job's title (a check page, whatever site chrome is around it); after a
+  press, or on a page the job page led to, also the lines that press brought ("Enter the verification code we sent to your
+  email" under the form), never the site's chrome or a description that was already there. Ordinary codes (ZIP, postal,
   country, referral, promotion) are taken out first. So a job whose description asks for "security code reviews", fraud
-  work on "unusual activity" or says "users enter the verification code we text them" is applied to. Known limit: a
-  security notice shown only as plain text on the job's own page, outside headings, alerts and dialogs (or in a dialog
-  longer than 300 characters), is not read before the press; the CAPTCHA checks still are. A
+  work on "unusual activity" or says "users enter the verification code we text them" is applied to, and a footer that
+  says "we never ask for your verification code" is no check. Known limits: a security notice shown only as plain text on
+  the job's own page, outside headings, alerts and dialogs (or in a dialog longer than 300 characters), is not read before
+  the press (the CAPTCHA checks still are); a description that a press brings in (an /apply page that repeats it) is read;
+  a pasted-link job whose own title names "unusual activity" or a "verification code" pauses its site. A
   code or verification step inside the job's own application (Site flows, Verification steps) is that job's step:
   NEEDS_HUMAN, no pause. Nothing is solved or bypassed. No stealth: no user-agent or webdriver changes, no simulated human
   input, no fingerprint tricks.
@@ -745,3 +748,30 @@ tests/core/test_db_threads.py, and each test fails without its fix (mutation-che
 * Left as they are: a box that sends a verification link beside the final control, a checkbox or update words is pressed
   (N-D, the cost of N1); a bare "Security code" in a plain block of a long page after Submit reads as "the form is still
   showing" rather than a code step when the page did not change around it (no pause, the note stays honest).
+
+## Decisions made while fixing confirmation review 9 (runner.py, generic.py, siteflows.py; 2026-12-29)
+
+Each has a test in tests/apply/test_r10_apply.py (fixtures `r10_*.html`) or tests/core/test_db_threads.py, and each test fails
+without its fix (mutation-checked, 11 of 11).
+
+* **R9-1, the site's chrome after a press.** `runner._check_text(whole=False)` after a press: the code and security words
+  count only in the lines it brought (`runner._new_lines`) and in the page's notices, never in the whole page, so a footer
+  "we never ask for your verification code" on a form page without the job's title is no check. The text before the press
+  reaches every check that follows one: one_click's, apply_page's steps (`apply_page(before_text=...)`, the job page's text
+  when Apply or a GET led to the form), the check before Submit (`state["before"]`), the waits after Submit and the owner's
+  window. Before anything is pressed a page without the job's title still counts whole (N-B).
+* **R9-2, stored titles with extras.** `runner._title_forms` also tries a title without a part in brackets or after " - ",
+  " | " or a comma, and siteflows adds the page's own title when it is a near copy of the stored one (`_near_title`: the words
+  of one hold all of the other's, at least two), so "Backend Engineer (Remote)" and "Senior Backend Engineer" match a page
+  that says "Backend Engineer"; a check page's own heading ("Oops!") never does. A job with no stored title (a pasted link)
+  uses the page's title.
+* **R9-3, live regions.** Only alert regions (role=alert, alertdialog) are read up to 1,000 characters; status and
+  aria-live regions are parts up to 300, so a description inside one is no notice.
+* **R9-4, thank_you.** A job number followed by `thank_you`, `thankyou`, `applied`, `received` and similar is that job's id
+  (`siteflows._JOB_PAGE_SEG_RE`), so another job's `/jobs/91234/thank_you` stays another job's. The round-8 N2 entry above
+  is superseded by this and by round 9's N-C.
+* **P3.** The pool runner's attended waits pass the page's text when they start (a code step after the person's Submit is
+  seen); "a code was sent to +1 555 0100" and "the OTP code" are code words; the store wrapper's `with conn:`, attributes and
+  `cursor.connection` have a test.
+* Left as they are: a description that a press brings in, and a pasted-link job whose own title names the check words (both
+  as in rounds 7 and 8); the newsletter slide-in and link-box limits above.

@@ -331,11 +331,33 @@ title counts whole; the pre-press check of a signed-in site uses the stored titl
 only the job's own pages follow it; a telemetry-looking address of the site is a possible step only when its path names the
 application. Also: the owner window's wait gets the job's titles and its starting text, the posting-gone test makes sure the
 gone posting runs first, and the store's wrapper supports `with conn:` and returns attributes as they are. Each has a test that
-fails without its fix (mutation-checked, 8 of 8). Review 7's and review 8's lane scenarios, rerun on a copy of this round's
+fails without its fix (mutation-checked, 8 of 8; the owner window's titles and the wrapper's `with` support had no test,
+the wrapper's has one since iteration 10). Review 7's and review 8's lane scenarios, rerun on a copy of this round's
 code in the isolated browser on local pages only, give the expected result in every case (50 scenarios): the description,
 ZIP and country-code jobs submit, the long alert and the rate-limit page pause the site, another job of the same company stays
 another job, and the analytics click leaves the job to be applied to again. Status at the end of the round (2026-12-29): the
 full suites pass on both interpreters (4,500 tests each) and the Node tests 358 of 358.
+
+### Iteration 10 (2026-12-29): ninth review (confirmation) and its fixes
+
+The confirmation review of the iteration 9 round (commit cadecd6) re-ran review 8's and review 7's harnesses (63 scenarios, the
+same results as the lead's) and its own fixtures on copies of the code in the isolated headless browser against local pages
+only. It confirmed N-A, N-B, N-C and N-E fixed for the reviewed shapes and found no P0 or P1 (the third review in a row). It
+found P2 regressions of round 9: after a press a page without the job's title was read whole, so a site footer such as "we
+never ask for your verification code" on a form page or an applied page paused the site and handed it over (R9-1); a stored
+title with extras ("Backend Engineer (Remote)") that the page does not show in full made the whole description count (R9-2);
+a description inside an aria-live region was read as a 1,000-character alert (R9-3); another job's `/jobs/91234/thank_you`
+counted as this job's in the owner window (R9-4); and P3 notes and doc lines.
+
+Fixed in this round (docs/SESSIONS.md, "Decisions made while fixing confirmation review 9"): after a press only the lines it
+brought and the notices count, and the text before the press reaches every check that follows one; stored titles match the
+page without brackets or trailing parts, and the page's own title counts when it is a near copy; only alert regions are long
+notices; thank_you, applied and similar segments keep a job number a job id; the attended waits pass their starting text; two
+code wordings more; a test for the wrapper's new behaviour. Each has a test that fails without its fix (mutation-checked, 11 of
+11). Reviews 7, 8 and 9's lane scenarios (71), rerun on a copy of this round's code in the isolated browser on local pages
+only, give the expected result in every case except the two documented limits that rounds 7 and 8 share (a description a
+press brings in; a pasted-link job whose own title names the check words). Status at the end of the round (2026-12-29):
+the full suites pass on both interpreters (4,508 tests each) and the Node tests 358 of 358.
 
 ## 6. Open items by criterion
 
@@ -352,7 +374,8 @@ full suites pass on both interpreters (4,500 tests each) and the Node tests 358 
   corrected in iteration 5 (below). A form left to the owner holds its site's window for up to 15 minutes, so on a
   handed-over site a night of such forms goes one every 15 minutes or so; the job page says "waits for jobwatch's window"
   while its window waits for the owner.
-* M9: the review of the iteration 9 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
+* M9: the fixes of iteration 10 were checked by the lead (suites, mutations, the three reviews' lane harnesses), not by a
+  further independent review. Decided, kept as they are: the test phone number "+911234567890"
   (a fake: Indian mobile numbers never start with 1) and the Atlassian company name in the Atlassian adapter's own tests
   (tests/sources/test_atlassian.py, which reads that employer's public postings); other tests use Acme Corp.
 

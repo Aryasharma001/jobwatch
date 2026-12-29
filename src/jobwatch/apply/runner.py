@@ -77,13 +77,15 @@ GENERIC_CONFIRM_URL_RE = re.compile(r"/confirmation\b|/thank[-_]?you\b|/submitte
 BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
                             r"discount|voucher|invite|invitation|access|source|tracking|reference|employee|tax|currency|"
                             r"language|dress)[\s-]*codes?\b|\bpincodes?\b|\bcodes? of conduct\b", re.I)
-_CODE_KIND = r"(?:(?:\d+[- ]?(?:digit|character)|six[- ]digit|one[- ]time|security|verification|confirmation|sms|new)\s+){0,3}"
+_CODE_KIND = (r"(?:(?:\d+[- ]?(?:digit|character)|six[- ]digit|one[- ]time|security|verification|confirmation|sms|otp|new)"
+              r"\s+){0,3}")
 # A code step's own words, read where a site shows a check (_check_text) once BENIGN_CODE_RE is out ("Enter the code", "Enter
 # the 6-digit verification code", "the code we sent", "a code was sent to your email", "we emailed you a security code").
 CODE_RE = re.compile(
     r"\benter\s+(?:the|your|a|this)\s+" + _CODE_KIND + r"code\b(?!\s+(?:review|reviews|freeze|base|quality))|"
     r"\bcode\s+(?:(?:we|that we|was|has been|that was|is being)\s+)?(?:just\s+)?(?:sent|e-?mailed|texted)\s+"
-    r"(?:you\b|to\s+you\b|to\s+(?:your|the)\s+(?:e-?mail|phone|mobile|number|inbox|device|address)\b)|"
+    r"(?:you\b|to\s+you\b|to\s+(?:your|the)\s+(?:e-?mail|phone|mobile|number|inbox|device|address)\b|"
+    r"to\s+(?:\+?\d[\d\s().*-]{5,}\d|[\w.*+-]+@[\w.*-]+))|"
     r"\bcode\s+(?:we|that we)\s+(?:just\s+)?(?:sent|e-?mailed|texted)\b|"
     r"\bcode\s+(?:was|has been)\s+(?:just\s+)?(?:sent|e-?mailed|texted)(?=\s*(?:[.!,;:]|$))|"
     r"\b(?:sent|e-?mailed|texted)\s+(?:you\s+|to\s+you\s+)?(?:a|an|the|your)\s+" + _CODE_KIND + r"code\b"
@@ -746,9 +748,9 @@ _CHECK_TEXT_JS = """() => {
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
   const add = (t, kind) => { t = String(t || "").replace(/\\s+/g, " ").trim(); if (t) out.push([kind, t]); };
   add(document.title, "part");
-  const alerts = '[role="alert"], [role="alertdialog"], [role="status"], [aria-live="polite"], [aria-live="assertive"]';
-  for (const el of document.querySelectorAll(alerts)) if (shown(el)) add(el.innerText, "alert");
-  const sel = 'h1, h2, [role="dialog"], dialog[open], [aria-modal="true"], [role="dialog"] h3, dialog[open] h3';
+  for (const el of document.querySelectorAll('[role="alert"], [role="alertdialog"]')) if (shown(el)) add(el.innerText, "alert");
+  const sel = 'h1, h2, [role="status"], [aria-live="polite"], [aria-live="assertive"], [role="dialog"], dialog[open], ' +
+              '[aria-modal="true"], [role="dialog"] h3, dialog[open] h3';
   for (const el of document.querySelectorAll(sel)) if (shown(el)) add(el.innerText, "part");
   for (const el of document.querySelectorAll("input, textarea, select")) {
     if (el.type === "hidden" || !shown(el)) continue;
@@ -764,15 +766,30 @@ def _titles_of(job: Any) -> Tuple[str, ...]:
     return (t,) if t else ()
 
 
-def _check_text(page, text: str, titles: Tuple[str, ...] = ()) -> str:
-    """Where a site shows a security or code check: the page title, its h1 and h2 headings, dialogs and the labels of the
-    fields showing (parts up to _CHECK_PART_MAX), alert, status and live regions (up to _CHECK_ALERT_MAX), none holding the
-    job's title; and all of `text` when the page does not show the job's title (with no `titles`: when it is at most
-    CHECK_PAGE_MAX long): a page that is only the check, whatever chrome is around it. Never a posting's description."""
-    own = [n for n in (_norm(t) for t in titles) if len(n) >= 3]
+def _title_forms(titles: Tuple[str, ...]) -> List[str]:
+    """The job's titles as _norm text, each also without a part in brackets or after " - ", " | " or a comma ("Backend
+    Engineer (Remote)" -> "backend engineer"), when that core keeps two words."""
+    out: List[str] = []
+    for t in titles:
+        n = _norm(t)
+        if len(n) >= 3:
+            out.append(n)
+        core = _norm(re.split(r"\s[-–|]\s|,", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(t or "")))[0])
+        if len(core.split()) >= 2 and core not in out:
+            out.append(core)
+    return out
+
+
+def _check_text(page, text: str, titles: Tuple[str, ...] = (), whole: bool = True) -> str:
+    """Where a site shows a security or code check: the page title, its h1 and h2 headings, status and live regions, dialogs
+    and the labels of the fields showing (parts up to _CHECK_PART_MAX), alert regions (up to _CHECK_ALERT_MAX), none holding
+    the job's title (_title_forms); and, with `whole` (before any press), all of `text` when the page does not show the job's
+    title (with no `titles`: when it is at most CHECK_PAGE_MAX long): a page that is only the check, whatever chrome is around
+    it. After a press the lines it brought are read instead (_gate). Never a posting's description."""
+    own = _title_forms(titles)
     parts: List[str] = []
     shows_title = any(n in _norm(text) for n in own)
-    if (own and not shows_title) or (not own and len(text or "") <= CHECK_PAGE_MAX):
+    if whole and ((own and not shows_title) or (not own and len(text or "") <= CHECK_PAGE_MAX)):
         parts.append(text or "")
     try:
         got = page.evaluate(_CHECK_TEXT_JS)
@@ -796,9 +813,9 @@ def _new_lines(text: str, before: str) -> str:
 def _gate(page, text: str, titles: Tuple[str, ...] = (), before: str = "") -> Optional[str]:
     """'challenge' | 'code' | None for what is blocking on the page right now. CAPTCHA wording and frames count anywhere on the
     page; a code step's words (CODE_RE, CODE_NAME_RE, ordinary codes taken out) where a site shows a check (_check_text,
-    `titles` the job's: the whole page when it does not show the job, else its headings, alerts, dialogs and field labels)
-    and, after a press (`before`: the page's text before it), in any line the press brought. Never in a posting's own
-    description."""
+    `titles` the job's: before any press the whole page when it does not show the job, else its headings, alerts, dialogs and
+    field labels) and, after a press (`before`: the page's text before it), in the lines that press brought and those notices
+    only, never the site's chrome or a posting's description that was there before."""
     if CHALLENGE_RE.search(text):
         return "challenge"
     for js in (_CAPTCHA_JS, _TURNSTILE_JS):
@@ -812,7 +829,7 @@ def _gate(page, text: str, titles: Tuple[str, ...] = (), before: str = "") -> Op
         new = BENIGN_CODE_RE.sub(" ", _new_lines(text, before)) if before else ""
         if CODE_RE.search(new) or CODE_NAME_RE.search(new):
             return "code"
-        where = BENIGN_CODE_RE.sub(" ", _check_text(page, text, titles))
+        where = BENIGN_CODE_RE.sub(" ", _check_text(page, text, titles, whole=not before))
         if CODE_RE.search(where) or CODE_NAME_RE.search(where):
             return "code"
     return None
@@ -1989,7 +2006,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
                 watch.arm(getattr(page, "url", "") or url)
                 outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                           should_stop=should_stop, seen=seen, watch=watch,
+                                           should_stop=should_stop, seen=seen, watch=watch, start_text=_body(page) or "",
                                            titles=_titles_of(job))
                 if outcome == "success":
                     _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
@@ -2089,7 +2106,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
             watch.arm(getattr(page, "url", "") or url)
             outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                       should_stop=should_stop, seen=seen, watch=watch,
+                                       should_stop=should_stop, seen=seen, watch=watch, start_text=_body(page) or "",
                                        titles=_titles_of(job))
             if outcome == "success":
                 _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))

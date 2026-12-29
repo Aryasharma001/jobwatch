@@ -408,8 +408,10 @@ def same_job(url: str, start: str, site: str, own: Set[str]) -> Optional[bool]:
 
 
 # What may follow a job's own number in its address: the job's own pages ("/jobs/90001/apply", "/jobs/90001/thanks").
-_JOB_PAGE_SEG_RE = re.compile(r"^(?:apply|application|applications|thanks|thank-?you|confirmation|confirm|submit|submitted|"
-                              r"success|done|complete|view|details)$", re.I)
+_JOB_PAGE_SEG_RE = re.compile(r"^(?:apply|application|applications|applied|thanks|thank[-_]?you|confirmation|confirm|submit|"
+                              r"submitted|success|done|complete|view|details|received|"
+                              r"application[-_](?:received|submitted|sent))$",
+                              re.I)
 
 
 def _ids(key: str) -> Set[str]:
@@ -728,8 +730,13 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         hold = UNREAD_NOTE
     job.update({k: details[k] for k in ("title", "company", "location") if details[k]})
     runner._check_stop(should_stop)
-    # the stored title only: a check page's own heading ("Oops!") read as the job's title would hide the page's words
-    blocked = generic._blocked(page, runner._body(page) or "", (known,) if known else ())
+    # the stored title (a check page's own heading, "Oops!", read as the job's title would hide the page's words); a job
+    # without one (a pasted link) uses the title read from the page
+    check_titles = (known,) if known else tuple(t for t in (details["title"],) if t)
+    if known and _near_title(known, details["title"]):
+        check_titles += (details["title"],)             # "Backend Engineer" on the page of "Senior Backend Engineer"
+    job_text = runner._body(page) or ""
+    blocked = generic._blocked(page, job_text, check_titles)
     if blocked:
         return _result(blocked[0], blocked[1], site)
     title = details["title"] or known
@@ -743,14 +750,14 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         on_event("info", f"jobwatch's first application on {label} by itself: it checks how this one ends before it sends "
                          "another there")
     got = _apply_choice(page, job, answers, flow, choice, titles, label, expected, own, title, submit=submit, practice=practice,
-                        on_event=on_event, on_record=on_record, should_stop=should_stop, site=site)
+                        on_event=on_event, on_record=on_record, should_stop=should_stop, site=site, before=job_text)
     if hold and got.status == "FILLED":
         return got._replace(note=hold)
     return got
 
 
 def _apply_choice(page, job, answers, flow, choice: Choice, titles, label, expected, own, title, *, submit, practice, on_event,
-                  on_record, should_stop, site) -> Result:
+                  on_record, should_stop, site, before: str = "") -> Result:
     if choice.kind == "signed_out":
         on_event("warn", f"{label} asks you to sign in before applying: left for you")
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
@@ -779,7 +786,7 @@ def _apply_choice(page, job, answers, flow, choice: Choice, titles, label, expec
               expected=expected)
     if flow.target and c.get("css"):
         _open(page, _target(c, str(getattr(page, "url", "") or "") or expected), on_record)
-        return _application(page, job, answers, flow, titles, **kw)
+        return _application(page, job, answers, flow, titles, before=before, **kw)
     if flow.get_re is not None and href and flow.get_re.search(runner.urlsplit_path(href)):
         try:
             _open(page, href, on_record)
@@ -789,7 +796,7 @@ def _apply_choice(page, job, answers, flow, choice: Choice, titles, label, expec
                 on_event("warn", f"{host} does not answer (the site is offline): nothing was pressed, jobwatch tries again later")
                 return Result("ERROR", OFFLINE_NOTE.format(host=host))
             raise
-        return _application(page, job, answers, flow, titles, **kw)
+        return _application(page, job, answers, flow, titles, before=before, **kw)
     return _press(page, c, job, answers, flow=flow, own=own, title=title, **kw)
 
 
@@ -838,15 +845,23 @@ def _manual(page):
     return None
 
 
+def _near_title(stored: str, shown: str) -> bool:
+    """Is the title the page shows a near copy of the stored one: the words of one hold all of the other's, at least two
+    ("Backend Engineer" for "Senior Backend Engineer (Remote)"), never a check page's own heading such as "Oops!"."""
+    a, b = set(runner._norm(stored).split()), set(runner._norm(shown).split())
+    return min(len(a), len(b)) >= 2 and (a <= b or b <= a)
+
+
 def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on_event, on_record, should_stop, site,
-                 expected) -> Result:
+                 expected, before: str = "") -> Result:
     """After the GET that opened the application: the tenant's own steps, then generic.apply_page. The page must still be on
-    the job's site before anything is chosen or typed."""
+    the job's site before anything is chosen or typed. `before` (the job page's text) tells what the new page brought: the
+    site's chrome on both is never read as a check (runner._gate)."""
     runner._check_stop(should_stop)
     here = str(getattr(page, "url", "") or "")
     if not on_site(here, expected, site):
         return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
-    blocked = generic._blocked(page, runner._body(page) or "", titles)
+    blocked = generic._blocked(page, runner._body(page) or "", titles, before)
     if blocked:
         return _result(blocked[0], blocked[1], site)
     if flow.key == "icims":
@@ -881,7 +896,7 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
         on_event("warn", f"{runner._hostname(here) or 'the site'} shows a sign-in or create-account page: left for you")
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)
     status, note = generic.apply_page(page, job, answers, auto_submit=submit, practice=practice, on_event=on_event,
-                                      on_record=on_record, should_stop=should_stop, expected_url=expected)
+                                      on_record=on_record, should_stop=should_stop, expected_url=expected, before_text=before)
     return _result(status, note, site)
 
 

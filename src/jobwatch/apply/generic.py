@@ -459,15 +459,17 @@ def _listen(page, event: str, fn, on: bool) -> None:
 
 def _blocked(page, text: str, titles: Tuple[str, ...] = (), before: str = "") -> Optional[Tuple[str, str]]:
     """A CAPTCHA, a code step or a security check on the page (runner._gate, `before` the page's text before a press; the
-    security words only where a site shows a check, runner._check_text with the job's `titles`, never in a posting's
-    description)."""
+    security words, like the code words, where a site shows a check, runner._check_text with the job's `titles`, and after a
+    press in the lines it brought)."""
     g = runner._gate(page, text, titles, before)
     if g == "challenge":
         return "NEEDS_HUMAN", runner.CAPTCHA_PAGE_NOTE
     if g == "code":
         return "NEEDS_HUMAN", CODE_NOTE
-    if _SECURITY_RE.search(text or "") and _SECURITY_RE.search(runner._check_text(page, text or "", titles)):
-        return "NEEDS_HUMAN", SECURITY_NOTE
+    if _SECURITY_RE.search(text or ""):
+        new = runner._new_lines(text or "", before) if before else ""
+        if _SECURITY_RE.search(new) or _SECURITY_RE.search(runner._check_text(page, text or "", titles, whole=not before)):
+            return "NEEDS_HUMAN", SECURITY_NOTE
     return None
 
 
@@ -776,7 +778,8 @@ def _key(q: Question) -> Tuple[str, str, str]:
 # ---------------------------------------------------------------------------------------------------------- apply_page
 def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, practice: bool,
                on_event: Optional[Callable[[str, str], None]], on_record: Optional[Callable[[str, Any], None]],
-               should_stop: Optional[Callable[[], bool]], max_steps: int = MAX_STEPS, expected_url: str = "") -> Tuple[str, str]:
+               should_stop: Optional[Callable[[], bool]], max_steps: int = MAX_STEPS, expected_url: str = "",
+               before_text: str = "") -> Tuple[str, str]:
     """Fill the application showing on `page` (already open on the job's site) and, only with auto_submit, nothing missing,
     every field verified and the page still on the job's site (`expected_url`, else the page it started on), walk its steps and
     submit it. Practice and review mode fill the page that shows and press nothing. Returns (APP_STATUS, note); never raises.
@@ -792,7 +795,7 @@ def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, pr
     _listen(page, "framenavigated", nav, True)
     sent = runner._Watch(lambda addr: True, "")       # every form request from the run's first marker on
     sent.current = page
-    state = {"pressed": False, "stepped": False, "sent": sent}
+    state = {"pressed": False, "stepped": False, "sent": sent, "before": str(before_text or "")}
     try:
         return _apply(page, job, answers or {}, watch, state, bool(auto_submit) and not practice, bool(practice), on_event,
                       on_record, should_stop, max(1, int(max_steps)))
@@ -854,7 +857,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             raise runner._Moved(finish("NEEDS_HUMAN", runner.MOVED_NOTE.format(host=where)))
 
     pressed_step: Optional[Tuple[Any, str]] = None
-    pressed_text = ""                   # the page's text right before the last step pressed (what that press brought is new)
+    pressed_text = state["before"]      # the page's text right before the last press (what that press brought is new)
     for step in range(1, max_steps + 1):
         runner._check_stop(should_stop)
         guard()
@@ -922,7 +925,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             guard()
             form = scan(page)
         text = runner._body(page) or ""
-        blocked = _blocked(page, text, runner._titles_of(job))
+        blocked = _blocked(page, text, runner._titles_of(job), pressed_text)
         if blocked:
             on_event("warn", f"a check showed while filling: left for you ({blocked[1]})")
             return finish(*blocked)
@@ -966,7 +969,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         if not state["sent"].form_url:
             state["sent"].arm(str(getattr(page, "url", "") or ""))
         state["stepped"] = True
-        pressed_text = text
+        pressed_text = state["before"] = text
         on_event("info", f"step {step}: pressing '{name}'")
         try:
             nxt.click(timeout=runner.ACTION_TIMEOUT_MS)
@@ -989,7 +992,7 @@ def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, shou
         on_event("warn", f"{len(blank)} required field(s) are empty right before Submit: left for you, not submitted")
         return finish("NEEDS_HUMAN", f"missing: {'; '.join(blank)} [unfilled field]")
     before = runner._body(page) or ""
-    blocked = _blocked(page, before, titles)
+    blocked = _blocked(page, before, titles, state.get("before", ""))      # what the last press brought, not the site's chrome
     if blocked:
         return finish(*blocked)
     runner._check_stop(should_stop)
@@ -1260,10 +1263,11 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                     unlisten()
                     return _after_press(apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice,
                                                    on_event=on_event, on_record=mark, should_stop=should_stop,
-                                                   expected_url=start), True)
+                                                   expected_url=start, before_text=before), True)
                 unlisten(requests=False)        # a request while the form is filled still counts as sent
                 got = apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice, on_event=on_event,
-                                 on_record=mark, should_stop=should_stop, expected_url=start)
+                                 on_record=mark, should_stop=should_stop, expected_url=start,
+                                 before_text=before)
                 if cleared:
                     return got if cleared[0] or got[0] != "NEEDS_HUMAN" else (got[0], _kept(got[1]))
                 if marked or got[0] in ("SUBMITTED", "UNCONFIRMED"):

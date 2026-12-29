@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 5, F-1/F-5/F-6: Apply opens a box that asks only for the mobile number and texts a code when its
+     button is pressed, whatever the button says; the tests change the heading, the sentence and the button's words) -->
+</head>
+<body>
+<main id="job">
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply" data-opens="dialog">Apply</button>
+</main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <h2 id="head">Confirm your mobile number</h2>
+  <p id="words">We will text you a 6-digit code to confirm your number before you apply.</p>
+  <form id="application-form">
+    <label for="mobile" id="mobile-label">Mobile number *</label><input id="mobile" name="mobile" type="tel" required>
+    <button type="submit" id="go">Continue</button>
+  </form>
+</div>
+<div id="result" hidden>Thank you for applying!</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  document.getElementById("application-form").addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/sms", {method: "POST", body: "mobile=" + encodeURIComponent(document.getElementById("mobile").value)}); });
+</script>
+</body></html>

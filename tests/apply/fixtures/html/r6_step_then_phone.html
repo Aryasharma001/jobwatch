@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 5, F-1: step 1 asks for name and email, Next only shows step 2 in the page; step 2 asks only
+     for the mobile number and its Continue texts a code) -->
+</head>
+<body>
+<main id="job">
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru, India.</p>
+  <form id="application-form">
+    <section id="step-1" data-step>
+      <label for="first_name">First name *</label><input id="first_name" name="first_name" required>
+      <label for="email">Email *</label><input id="email" name="email" type="email" required>
+      <button type="button" id="next-1" data-next="step-2">Next</button>
+    </section>
+    <section id="step-2" data-step hidden>
+      <h2>Mobile number</h2>
+      <p>We will send you a code by SMS to confirm it.</p>
+      <label for="mobile">Mobile number *</label><input id="mobile" name="mobile" type="tel" required>
+      <button type="button" id="go">Continue</button>
+    </section>
+  </form>
+</main>
+<script>
+  document.getElementById("next-1").addEventListener("click", () => {
+    document.getElementById("step-1").hidden = true; document.getElementById("step-2").hidden = false; });
+  document.getElementById("go").addEventListener("click", () => {
+    fetch("/__api/sms", {method: "POST", body: "mobile=" + encodeURIComponent(document.getElementById("mobile").value)}); });
+</script>
+</body></html>

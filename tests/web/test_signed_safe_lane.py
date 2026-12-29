@@ -268,7 +268,7 @@ class TenantFamilies(Wiring):
         for i in range(3):
             self.job(i + 1, site="host:big.example", company="Firm %d" % i)
         self.assertEqual(engine.session_alerts(self.store, force=True), ["host:big.example"])
-        self.assertEqual([a["title"] for a in feed()], ["Sign in to big.example"])
+        self.assertEqual([a["title"] for a in feed()], ["Let jobwatch apply on big.example"])     # review 5, F-10
 
 
 class Stopping(Wiring):

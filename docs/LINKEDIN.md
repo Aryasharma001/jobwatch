@@ -9,15 +9,15 @@ working as before. Code: `src/jobwatch/apply/linkedin.py` (one page), `src/jobwa
 
 **Nothing here has been run against the real LinkedIn site.** Every selector and every piece of page wording below is UNVERIFIED:
 it was taken from public open-source projects or assumed, and the tests check jobwatch's logic against a fake page built from
-the same assumptions. Watch the first real runs yourself. In Review mode jobwatch fills the LinkedIn job links you add and you
-press Submit in its window; the LinkedIn search (item 10) runs only in Auto mode, so the first night with searches is an Auto
+the same assumptions. Watch the first real runs yourself. In Review mode jobwatch fills the first step of the LinkedIn job links
+you add, presses nothing more, and you finish the steps and press Submit in its window; the LinkedIn search (item 11) runs only in Auto mode, so the first night with searches is an Auto
 night: set a low LinkedIn daily limit for it and compare every result with LinkedIn's own "My jobs" page in the morning.
 
 ## Settings (Settings, LinkedIn)
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `linkedin_apply` | 0 (off) | Off: LinkedIn stays alert only, exactly as before (links are explained, never fetched or opened). On: pasted LinkedIn job links are stored and applied to in the LinkedIn lane, and in Auto mode LinkedIn is searched for your roles (item 10). The same switch as LinkedIn's row under Settings, Signed-in sites. |
+| `linkedin_apply` | 0 (off) | Off: LinkedIn stays alert only, exactly as before (links are explained, never fetched or opened). On: pasted LinkedIn job links are stored and applied to in the LinkedIn lane, and in Auto mode LinkedIn is searched for your roles (item 11). The same switch as LinkedIn's row under Settings, Signed-in sites. |
 | `linkedin_max_per_day` | 15 (0-50) | LinkedIn applications per day (filled, submitted or maybe submitted). The global daily cap counts them too. 0 holds every LinkedIn job until it is raised (the hold says so). |
 | `linkedin_paused_until` | 0 | Set by jobwatch for 6 hours after LinkedIn shows any security check. |
 
@@ -42,7 +42,8 @@ and never reads a mailbox.
 2. **Lane.** One thread, one window, one job at a time, first come first served (`LinkedInLane.submit(priority=True)` puts a
    job first). The unattended and assist lanes of the apply queue hand LinkedIn jobs to it (`ApplyWorker._do`) and never wait
    for it. As in the apply queue, Submit is pressed only for a job sent with `auto_submit` (jobwatch's own Auto-mode jobs; a job
-   jobwatch sends in Review mode, or one you start yourself without it, is filled and waits), and the fit and company rules
+   jobwatch sends in Review mode, or one you start yourself without it, has its first step filled and waits), and the fit and
+   company rules
    below apply only to jobs jobwatch queued itself (`origin="auto"`). Each job runs in its own thread under the apply queue's
    time limit (`apply_job_timeout_s`); while a filled form only waits for the person the limit becomes the wait
    (`HUMAN_WAIT_S`) plus a minute. A job that does not end within 30 s of being told to stop is abandoned: it is recorded as
@@ -70,7 +71,8 @@ and never reads a mailbox.
 4. **Signed out** (sign-in or authwall address, a password field, a "Sign in" button, or sign-in wording in the title, headings
    or alerts; never a heading that holds the job's own title): NEEDS_HUMAN "Sign in to LinkedIn in jobwatch's window (Settings, LinkedIn, Sign in to LinkedIn), then press Try
    again". LinkedIn is then recorded as signed out (`sessions.note_signed_out`) and one notification asks you to sign in again
-   (once per sign-out, docs/SESSIONS.md). There is no Try again button: in Auto mode such a job goes back to LinkedIn's lane by
+   (once per sign-out, docs/SESSIONS.md), and every LinkedIn job waits (QUEUED, "jobwatch's LinkedIn window is not signed in")
+   until you signed in again. There is no Try again button: in Auto mode such a job goes back to LinkedIn's lane by
    itself once you signed in again (`sessionlane.resume_parked`), as a job parked by a security check does once the pause
    ended; in Review mode it stays on Needs you.
 5. **Security check** (CAPTCHA, checkpoint address, security check, verification code, unusual activity, restricted account, too
@@ -97,7 +99,8 @@ and never reads a mailbox.
 7. **Steps** (at most 12). Each step: untick "Follow <company>", read the step's questions, answer every one with the same
    resolver as every other form (`resolver.build_plan`; legal, EEO, work authorisation, pay, consent and attestation questions
    follow its rules and are never guessed), upload the resume only when a file is asked and `resume_path` is set, read each value
-   back, then press Next, Review or Submit by role and name. A question is required when the page marks it so in any way
+   back, then (Auto mode only) press Next, Review or Submit by role and name, each press right after the Submit marker
+   (`on_record("submitting")`; a refused marker presses nothing). A question is required when the page marks it so in any way
    (required attribute, `aria-required`, a trailing `*`, "(required)" or a "- required" style marker after punctuation; a word
    that belongs to the question, as in "Is visa sponsorship required", is kept and does not make it required); a required
    field still blank after filling (a select left on "Select an option", "Choose", "Please select...", "Select..." or "--" counts as blank) stops the run
@@ -108,7 +111,9 @@ and never reads a mailbox.
    jobs faster" or "50%", is never clicked. A required
    question nobody can answer: nothing is submitted, the
    dialog is closed and LinkedIn's Discard is confirmed, the job is NEEDS_HUMAN `missing: <label>; <label> [<categories>]` and
-   the questions are recorded (kind and options) for Needs you, so answering them sends the job again. A step that does not
+   the questions are recorded (kind and options) for Needs you, so answering them sends the job again: when no form request
+   went out since the first marker the run says so (`"nothing_sent"`) and the job counts as never pressed; after one it counts as
+   possibly sent and its note says a step was sent. A step that does not
    move on, an unknown dialog or no recognisable button: NEEDS_HUMAN, discarded. Every exit with an application started
    closes what shows and confirms Discard, except a security check (nothing more is touched there) and Review mode's wait for
    the person (below).
@@ -116,17 +121,24 @@ and never reads a mailbox.
    only after that click, only once the filled Easy Apply dialog's step buttons are gone (a sentence inside the still open
    form never counts), and only from a dialog, alert or toast region (`confirmation`), never from the page body or the
    description; no confirmation there means UNCONFIRMED, and any failure after the click is UNCONFIRMED (maybe sent, never
-   retried). Otherwise (Review) the person presses Submit in that window: SUBMITTED only when the filled dialog has gone AND a
+   retried). After a Next or Review press a stop or an error is UNCONFIRMED too ("a step of the LinkedIn application was
+   pressed"). Otherwise (Review) jobwatch fills the first step only and presses no Next, Review or Submit; the person finishes
+   the steps and presses Submit in that window: SUBMITTED only when the filled dialog has gone AND a
    confirmation shows in such a region; the dialog gone without one is UNCONFIRMED; still open when the wait ends is FILLED,
    and the window then closes without sending it (the note says jobwatch sent nothing: check My jobs on LinkedIn, then apply
    again or apply yourself). The filled form is never discarded: not when the wait ends and not when jobwatch stops while
    waiting (FILLED, "jobwatch was stopped while it waited for you"); what LinkedIn keeps of the draft is up to LinkedIn.
-9. **Pacing.** A random 60-180 s gap only after a real Submit click; the LinkedIn daily cap (every LinkedIn job with a
+9. **The first automatic application is a test** (the probe of docs/SESSIONS.md, key "linkedin"). The lane runs one job at a
+   time, so it runs alone. When it ends UNCONFIRMED, NEEDS_HUMAN or ERROR after a press (a question on a later step whose Next
+   sent a request included), LinkedIn is handed over: its jobs are filled for you and left to you ("ready for you: jobwatch's
+   first application on LinkedIn could not be confirmed ...") until you turn LinkedIn applying on again; Last night says so.
+   A press that sent nothing (`"nothing_sent"`) decides nothing.
+10. **Pacing.** A random 60-180 s gap only after a real Submit click; the LinkedIn daily cap (every LinkedIn job with a
    filled, submitted or maybe submitted row this cap day counts once, whatever its latest row says now; the cap day starts with
    your applying hours when they cross midnight, as for every other count) and the global daily cap hold jobs as QUEUED; never
    headless.
 
-10. **Search** (docs/SESSIONS.md, Search). While LinkedIn applying is on, the window is signed in and not paused, Auto mode is
+11. **Search** (docs/SESSIONS.md, Search). While LinkedIn applying is on, the window is signed in and not paused, Auto mode is
    on and the applying hours are open (practice mode too), jobwatch opens your own LinkedIn searches in LinkedIn's window:
    `https://www.linkedin.com/jobs/search/?keywords=<your role words>&location=<your place>&f_TPR=r86400` (at most 4
    searches, one page each, at least 20 s apart, at most 10 minutes; at most 4 runs a day, 6 hours apart unless you press
@@ -194,8 +206,9 @@ does not stop it.
 
 The fake page answers `get_by_role`, `locator` and `evaluate` the way the code asks; it does not run the questions script
 (`_QUESTIONS_JS`) or the job script (`_JOB_JS`) in a browser, so those two scripts, every selector, the dialog structure, the
-order of steps, LinkedIn's Discard prompt, the external Apply redirect format (`/redir/redirect?url=`) and the confirmation
-wording are untested against LinkedIn. What the tests do prove (the fake page puts the job description in the body, as
+order of steps, LinkedIn's Discard prompt, the external Apply redirect format (`/redir/redirect?url=`), whether Next or Review
+sends a request (if it does, a question on a later step hands LinkedIn over at its probe) and the confirmation wording are
+untested against LinkedIn. What the tests do prove (the fake page puts the job description in the body, as
 LinkedIn does, so the tests show description words never stop, close, pause or confirm anything): links are parsed and refused as described, nothing opens while
 the setting is off, a sign-in page and every security check stop before anything is filled, an unanswerable question discards
 and reaches Needs you with its kind and options, answers finish the job, the step limit and unknown pages stop safely, failures

@@ -40,9 +40,15 @@ point could not be tried on a real Windows laptop yet, it says so.
      roles in that window (at most 4 runs a day per site, 6 hours apart; "Search now" on the row starts one at once) and
      applies, one job at a time per site and on at most three sites at once besides LinkedIn, to the jobs that pass your
      location, level and role filters, in every fit tier. Submit is pressed only when every required question is answered.
-     Your daily limit counts these applications too. On every signed-in site the first application by itself is a test (no
-     signed-in page of any site was seen in testing): when the site does not confirm it, jobwatch from then on fills there
-     and leaves the last step to you. In Review mode it fills the first page only and presses nothing. A security check stops that site at once and pauses it for 6 hours; nothing is solved.
+     Your daily limit counts these applications too. On every signed-in site, LinkedIn included, the first application by
+     itself is a test (no signed-in page of any site was seen in testing): when the site does not confirm it, jobwatch from
+     then on fills there and leaves the last step to you, until you turn the site on again or, on a site other than
+     LinkedIn, apply to one there yourself in its window.
+     In Review mode it fills the first page only and presses nothing on the form (on LinkedIn only the Easy Apply button that
+     opens it). Whenever a form is left to you, the site's window stays
+     open for 15 minutes for you to finish it and press Submit there; that site's next job waits meanwhile, so a night of
+     forms left to you on one site goes slowly. A security check stops that site at once and pauses it for 6 hours; nothing
+     is solved.
      A window found signed out holds that site's jobs and asks you to sign in again; once you signed in (or a pause ended),
      the jobs it had set aside for that go back in line by themselves.
    * **Being asked.** The first time Auto mode runs, jobwatch invites you once to each of the seven boards (a notification

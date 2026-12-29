@@ -141,7 +141,9 @@ class RunTests(RunBase):
         r = self.run_site(site)
         self.assertEqual((r.status, r.note), ("SUBMITTED", li.SENT_NOTE))
         self.assertTrue(site.submitted)
-        self.assertEqual(self.kinds(), ["opened", "answers", "submitting", "confirmation"])
+        # the marker before every Easy Apply control (review 5, F-2): Next, Next, Review, then Submit
+        self.assertEqual(self.kinds(), ["opened", "submitting", "submitting", "submitting", "answers", "submitting",
+                                        "confirmation"])
         self.assertEqual(dict(site.filled)["first"], "Test")
         self.assertEqual(dict(site.filled)["auth"], "Yes")
         self.assertEqual(site.visits, [URL])

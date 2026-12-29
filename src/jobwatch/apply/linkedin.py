@@ -17,6 +17,11 @@ Rules (covered by tests/apply/test_linkedin.py, every page there is a scripted f
 * Every question in every step is answered by apply.resolver (build_plan) exactly as on the other vendors. A required question it
   cannot answer: the dialog is closed, LinkedIn's Discard is confirmed, and the questions are recorded for Needs you.
 * At most MAX_STEPS steps; a step that does not move on, an unknown dialog or no recognisable button ends the run safely.
+* Review mode (no submit) fills the first step and presses no Easy Apply control (no Next, Review or Submit); the person
+  finishes it in the window. Auto mode writes the "submitting" record before every press of Next, Review or Submit; a refused
+  record presses nothing. After a step was pressed a stop or an error is UNCONFIRMED (STEP_STOPPED_NOTE) and a later stop for
+  the person says a step was sent, except a stop for a question with no form request since the first record: the
+  "nothing_sent" record follows (nothing reached LinkedIn).
 * After jobwatch's Submit click success is read only from a dialog, alert or toast region (SENT_RE), never from the page body or
   the job description; otherwise the result is UNCONFIRMED, and any exception after the click is UNCONFIRMED too (maybe sent,
   never retried). In Review mode SUBMITTED needs the filled dialog gone and such a confirmation; else FILLED or UNCONFIRMED.
@@ -124,17 +129,23 @@ NO_BUTTON_NOTE = ("missing: the LinkedIn page shows no Easy Apply or Apply butto
                   "yourself [needs review]")
 SENT_NOTE = "submitted with LinkedIn Easy Apply"
 UNSEEN_NOTE = "Submit was clicked on LinkedIn but no confirmation was seen: check My jobs on LinkedIn before applying again"
-WAITING_NOTE = ("filled on LinkedIn, but jobwatch did not see Submit pressed in its LinkedIn window within %d minutes and then "
-                "closed the window, so jobwatch sent nothing: check My jobs on LinkedIn; if it is not there, apply again or apply on "
-                "LinkedIn yourself" % (HUMAN_WAIT_S // 60))
+WAITING_NOTE = ("jobwatch filled the first step on LinkedIn and pressed nothing, but it did not see the application sent from its "
+                "LinkedIn window within %d minutes and then closed the window, so jobwatch sent nothing: check My jobs on "
+                "LinkedIn; if it is not there, apply again or apply on LinkedIn yourself" % (HUMAN_WAIT_S // 60))
+READY_ALERT = ("READY: jobwatch filled the first step of the LinkedIn application and pressed nothing. Finish it in jobwatch's "
+               "LinkedIn window and press Submit yourself.")
+STEP_MARKER_NOTE = ("missing: the application log could not be written before LinkedIn's '{button}' button, so it was not "
+                    "pressed; open the posting and apply yourself [needs review]")
+STEP_STOPPED_NOTE = ("a step of the LinkedIn application was pressed, then jobwatch stopped before a confirmation showed: check "
+                     "My jobs on LinkedIn before applying again")
 CLOSED_BY_YOU_NOTE = ("the LinkedIn Easy Apply window was closed without a confirmation jobwatch could read: check My jobs on "
                       "LinkedIn")
 NO_LINK_NOTE = ("missing: the LinkedIn Apply button does not say where it leads, so jobwatch did not click it; open the posting "
                 "and apply yourself [needs review]")
 OFF_NOTE = ("LinkedIn applying is off (Settings, LinkedIn): apply on LinkedIn yourself")
-STOPPED_WAITING_NOTE = ("filled on LinkedIn, then jobwatch was stopped while it waited for you to press Submit and closed its "
-                        "LinkedIn window, so jobwatch sent nothing: check My jobs on LinkedIn; if it is not there, apply again or "
-                        "apply on LinkedIn yourself")
+STOPPED_WAITING_NOTE = ("jobwatch filled the first step on LinkedIn, then it was stopped while it waited for you to finish and "
+                        "closed its LinkedIn window, so jobwatch sent nothing: check My jobs on LinkedIn; if it is not there, "
+                        "apply again or apply on LinkedIn yourself")
 NO_COMPANY_NOTE = ("missing: jobwatch could not read the company from the LinkedIn page, so it did not apply by itself; open "
                    "the posting and apply yourself [needs review]")
 MOVED_NOTE = ("missing: LinkedIn left the job page you added after Easy Apply was pressed, so jobwatch stopped; open the posting "
@@ -221,8 +232,12 @@ def save_settings(store, *, linkedin_apply: Any = None, linkedin_max_per_day: An
         if not lo <= n <= hi:
             raise ValueError(f"LinkedIn applications per day must be between {lo} and {hi}.")
         new[SETTING_CAP] = n
+    was_on = enabled(store)
     store.set_setting(SETTING_ON, new[SETTING_ON])
     store.set_setting(SETTING_CAP, new[SETTING_CAP])
+    if new[SETTING_ON] and not was_on:      # turned on again: LinkedIn's next automatic application is its probe again
+        from . import siteflows
+        siteflows.probe_reset(store, SOURCE)
     return settings(store)
 
 
@@ -727,8 +742,9 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, submit: bool, profile_d
         should_stop: Optional[Callable[[], bool]] = None,
         check_job: Optional[Callable[[Dict[str, str], str], Optional[Tuple[str, str]]]] = None,
         sync_playwright=None) -> Result:
-    """One LinkedIn job in jobwatch's own visible LinkedIn window. submit: click Submit when every required answer is known
-    (else fill and wait for the person to submit). check_job(details read from the page, page text): the lane's re-check of the
+    """One LinkedIn job in jobwatch's own visible LinkedIn window. submit: walk the steps and click Submit when every required
+    answer is known, each press after its "submitting" record (else fill the first step, press nothing and wait for the person
+    to finish it). check_job(details read from the page, page text): the lane's re-check of the
     job once it is read; a (status, note) answer ends the run with it. Never raises."""
     url = str(job.get("url") or "")
     link = parse_job_link(url)
@@ -779,8 +795,10 @@ def _on_job_page(page, job_id: str) -> bool:
 
 
 def _browse(ctx, job, url, answers, submit, on_event, on_record, should_stop, check_job) -> Result:
-    clicked = [False]
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    sent = runner._Watch(lambda addr: True, "")      # every form request from the run's first marker on
+    sent.current = page
+    run = {"clicked": False, "stepped": False, "sent": sent}    # Submit pressed; an Easy Apply step pressed
     job_id = parse_job_link(url).job_id
     try:
         runner._check_stop(should_stop)
@@ -831,22 +849,26 @@ def _browse(ctx, job, url, answers, submit, on_event, on_record, should_stop, ch
             if d is not None:
                 discard(page, d)
             return Result("NEEDS_HUMAN", MOVED_NOTE)
-        return _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked)
+        return _steps(page, job, answers, submit, on_event, on_record, should_stop, run)
     except _StoppedWaiting:
         on_event("warn", "stopped waiting for you: jobwatch's LinkedIn window closes without sending the form")
         return Result("FILLED", STOPPED_WAITING_NOTE)
     except runner._Stopped:
-        if clicked[0]:
+        if run["clicked"]:
             return Result("UNCONFIRMED", "Submit was clicked on LinkedIn, then the run was stopped before a confirmation showed: "
                                          "check My jobs on LinkedIn")
+        if run["stepped"]:
+            return Result("UNCONFIRMED", STEP_STOPPED_NOTE)
         on_event("warn", runner.STOPPED_NOTE)
         d, _other = easy_apply_dialog(page, str(job.get("company") or ""))
         if d is not None:
             discard(page, d)
         return Result("ERROR", runner.STOPPED_NOTE)
     except Exception as e:
-        if clicked[0]:
+        if run["clicked"]:
             return Result("UNCONFIRMED", runner.SUBMIT_MAYBE_SENT_NOTE)
+        if run["stepped"]:
+            return Result("UNCONFIRMED", STEP_STOPPED_NOTE)
         try:
             d, _other = easy_apply_dialog(page, str(job.get("company") or ""))
             if d is not None:
@@ -854,6 +876,8 @@ def _browse(ctx, job, url, answers, submit, on_event, on_record, should_stop, ch
         except Exception:
             pass
         return Result("ERROR", f"{type(e).__name__}: {str(e)[:200]}")
+    finally:
+        runner._listen(page, sent._request, False)
 
 
 def _park(page, dialog, note: str, on_event) -> Result:
@@ -867,9 +891,37 @@ def _missing_rows(plan) -> List[Dict[str, Any]]:
     return [dict(record.missing_row(q.label, plan.why.get(q.label, "")), **_asked(q)) for q in plan.missing]
 
 
-def _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked) -> Result:
+def _kept(run: Dict[str, Any], note: str, asks: bool = False, page=None, on_record=None) -> str:
+    """A stop after an Easy Apply step was pressed (Submit not yet): the note says a step was sent (generic.STEP_KEPT), except
+    a stop for a question (`asks`) with no form request since the first marker: nothing was sent, the "nothing_sent" record."""
+    if not run["stepped"] or run["clicked"]:
+        return note
+    if asks and not run["sent"].posts:
+        runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "form"})
+        return note
+    from . import generic
+    return generic._kept(note)
+
+
+def _mark(page, run: Dict[str, Any], on_record, final: bool = False) -> bool:
+    """The "submitting" record right before a press of an Easy Apply control (Next, Review or Submit); False: not stored, so
+    nothing may be pressed. The request watch starts at the first one."""
+    from . import generic
+    url = str(getattr(page, "url", "") or "")
+    data = {"url": url, "final": True} if final else {"url": url, "final": False, "note": generic.PRESSED_CONTROL_NOTE}
+    if not runner._emit(on_record, "submitting", data):
+        return False
+    if not run["sent"].form_url:
+        run["sent"].arm(url)
+    return True
+
+
+def _steps(page, job, answers, submit, on_event, on_record, should_stop, run) -> Result:
     rows: List[Dict[str, Any]] = []
     company, titles = str(job.get("company") or ""), _titles(job)
+
+    def park(dialog, note: str, asks: bool = False) -> Result:
+        return _park(page, dialog, _kept(run, note, asks, page, on_record), on_event)
     for step in range(1, MAX_STEPS + 1):
         runner._check_stop(should_stop)
         if _state(page, titles) == "challenge":
@@ -880,7 +932,7 @@ def _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked
             why = "a LinkedIn window that is not Easy Apply is showing" if other else "the Easy Apply window did not open"
             if step > 1:        # an application was started: close what shows and confirm Discard, nothing half-done is kept
                 discard(page, None)
-            return Result("NEEDS_HUMAN", f"missing: {why}; open the posting and apply yourself [needs review]")
+            return Result("NEEDS_HUMAN", _kept(run, f"missing: {why}; open the posting and apply yourself [needs review]"))
         untick_follow(dialog, on_event)
         entries = read_questions(dialog)
         by_key = {str(e.get("key")): e for e in entries}
@@ -890,7 +942,7 @@ def _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked
             cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))
             runner._emit(on_record, "answers", rows + record.fill_rows(plan.fills) + _missing_rows(plan))
             on_event("alert", f"{len(plan.missing)} required LinkedIn question(s) need your answer: {labels}")
-            return _park(page, dialog, f"missing: {labels} [{cats}]", on_event)
+            return park(dialog, f"missing: {labels} [{cats}]", asks=True)
         results: Dict[str, str] = {}
         failed: List[str] = []
         for f in sorted(plan.fills, key=lambda x: 0 if x.kind == "file" else 1):
@@ -906,21 +958,30 @@ def _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked
         rows += record.fill_rows(plan.fills, results)
         if failed:
             runner._emit(on_record, "answers", rows)
-            return _park(page, dialog, f"missing: {'; '.join(failed)} [unfilled field]", on_event)
+            return park(dialog, f"missing: {'; '.join(failed)} [unfilled field]")
         blank = [e["label"][:45] for e in read_questions(dialog) if e.get("required") and not _has_value(e)]
         if blank:
             runner._emit(on_record, "answers", rows)
-            return _park(page, dialog, f"missing: {'; '.join(blank)} (required, still empty) [unfilled field]", on_event)
+            return park(dialog, f"missing: {'; '.join(blank)} (required, still empty) [unfilled field]")
         which, btn = _step_button(dialog)
         if which is None:
             runner._emit(on_record, "answers", rows)
-            return _park(page, dialog, "missing: the Easy Apply step shows no Next, Review or Submit button jobwatch "
-                                       "recognises; open the posting and apply yourself [needs review]", on_event)
+            return park(dialog, "missing: the Easy Apply step shows no Next, Review or Submit button jobwatch recognises; open "
+                                "the posting and apply yourself [needs review]")
         on_event("info", f"LinkedIn step {step}: {len(plan.fills)} answer(s) filled")
+        if not submit:          # Review mode: the first step is filled and nothing is pressed; the rest is the person's
+            runner._emit(on_record, "answers", rows)
+            return _wait_for_you(page, on_event, on_record, should_stop, company)
         if which == "submit":
             runner._emit(on_record, "answers", rows)
-            return _submit(page, dialog, btn, submit, on_event, on_record, should_stop, clicked, company, titles)
+            return _submit(page, dialog, btn, on_event, on_record, should_stop, run, company, titles)
+        name = {"next": "Next", "review": "Review"}[which]
         keys, before = [str(e.get("key")) for e in entries], _text(dialog)
+        runner._check_stop(should_stop)
+        if not _mark(page, run, on_record):       # a step may send the application too: the marker comes first
+            runner._emit(on_record, "answers", rows)
+            return park(dialog, STEP_MARKER_NOTE.format(button=name))
+        run["stepped"] = True
         btn.click(timeout=runner.ACTION_TIMEOUT_MS)
         page.wait_for_timeout(SETTLE_MS)
         after_dialog, _other = easy_apply_dialog(page, company)
@@ -930,12 +991,12 @@ def _steps(page, job, answers, submit, on_event, on_record, should_stop, clicked
             same = [str(e.get("key")) for e in read_questions(after_dialog)] == keys
             if same and (err or after == before):
                 runner._emit(on_record, "answers", rows)
-                return _park(page, after_dialog, "missing: LinkedIn did not move on to the next step"
-                             + (f" ({err})" if err else "") + "; open the posting and apply yourself [needs review]", on_event)
+                return park(after_dialog, "missing: LinkedIn did not move on to the next step" + (f" ({err})" if err else "")
+                            + "; open the posting and apply yourself [needs review]")
     dialog, _other = easy_apply_dialog(page, company)
     runner._emit(on_record, "answers", rows)
-    return _park(page, dialog, f"missing: Easy Apply still had steps after {MAX_STEPS}; open the posting and apply yourself "
-                               "[needs review]", on_event)
+    return park(dialog, f"missing: Easy Apply still had steps after {MAX_STEPS}; open the posting and apply yourself "
+                        "[needs review]")
 
 
 def _record_confirmation(page, on_record, text: str) -> None:
@@ -948,36 +1009,39 @@ def _step_shows(page, company: str = "") -> bool:
     return d is not None and _step_button(d)[0] is not None
 
 
-def _submit(page, dialog, btn, submit, on_event, on_record, should_stop, clicked, company: str = "",
+def _wait_for_you(page, on_event, on_record, should_stop, company: str = "") -> Result:
+    """Review mode: jobwatch filled the first step and pressed nothing; the person goes on and presses Submit in the window.
+    SUBMITTED only when the filled dialog is gone AND LinkedIn's confirmation shows in a dialog, alert or toast; the dialog
+    gone without one is UNCONFIRMED; otherwise the job is filled and waits. A stop while waiting leaves the form as it is
+    (never Discard)."""
+    on_event("alert", READY_ALERT)
+    runner._emit(on_record, "waiting", {"seconds": HUMAN_WAIT_S})
+    end, gone = time.monotonic() + HUMAN_WAIT_S, False
+    while time.monotonic() < end:
+        if should_stop is not None and should_stop():
+            raise _StoppedWaiting()
+        if runner._body(page) is None:
+            break
+        gone = not _step_shows(page, company)
+        if gone:
+            conf = _confirmation(page)
+            if conf:
+                _record_confirmation(page, on_record, conf)
+                return Result("SUBMITTED", "submitted by you on LinkedIn")
+        page.wait_for_timeout(POLL_MS)
+    return Result("UNCONFIRMED", CLOSED_BY_YOU_NOTE) if gone else Result("FILLED", WAITING_NOTE)
+
+
+def _submit(page, dialog, btn, on_event, on_record, should_stop, run, company: str = "",
             titles: Tuple[str, ...] = ()) -> Result:
-    if not submit:
-        # Review mode: the person presses Submit. SUBMITTED only when the filled dialog is gone AND LinkedIn's confirmation shows
-        # in a dialog, alert or toast; the dialog gone without one is UNCONFIRMED; otherwise the job is filled and waits. A stop
-        # while waiting leaves the form as it is (never Discard).
-        on_event("alert", "READY: the LinkedIn application is filled. Check it in jobwatch's LinkedIn window and press Submit.")
-        runner._emit(on_record, "waiting", {"seconds": HUMAN_WAIT_S})
-        end, gone = time.monotonic() + HUMAN_WAIT_S, False
-        while time.monotonic() < end:
-            if should_stop is not None and should_stop():
-                raise _StoppedWaiting()
-            if runner._body(page) is None:
-                break
-            gone = not _step_shows(page, company)
-            if gone:
-                conf = _confirmation(page)
-                if conf:
-                    _record_confirmation(page, on_record, conf)
-                    return Result("SUBMITTED", "submitted by you on LinkedIn")
-            page.wait_for_timeout(POLL_MS)
-        return Result("UNCONFIRMED", CLOSED_BY_YOU_NOTE) if gone else Result("FILLED", WAITING_NOTE)
     if _state(page, titles) == "challenge":
         return Result("NEEDS_HUMAN", CHALLENGE_NOTE, pause=True)
     runner._check_stop(should_stop)
-    if not runner._emit(on_record, "submitting", {"url": getattr(page, "url", "") or ""}):
-        return _park(page, dialog, "missing: the application log could not be written before Submit, so Submit was not clicked "
-                                   "[needs review]", on_event)
+    if not _mark(page, run, on_record, final=True):
+        return _park(page, dialog, _kept(run, "missing: the application log could not be written before Submit, so Submit "
+                                              "was not clicked [needs review]"), on_event)
     on_event("info", "every required LinkedIn answer is known and filled; pressing Submit")
-    clicked[0] = True
+    run["clicked"] = True
     try:
         btn.click(timeout=runner.ACTION_TIMEOUT_MS, no_wait_after=True)
     except Exception as e:

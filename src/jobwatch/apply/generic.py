@@ -11,17 +11,20 @@ an iCIMS or Workday tenant after the owner signed in. docs/SESSIONS.md ("Generic
 * `apply_page(...)`: sign-in page or challenge -> NEEDS_HUMAN; plan with resolver.build_plan; anything missing -> NEEDS_HUMAN
   "missing: <labels> [<categories>]"; fill with the runner's helpers (runner._fill_all: find_control, fill_one, the upload rules);
   the page must stay on the job's own site (`expected_url`, else the page it started on); a sign-in box (a password field, or
-  an email, username, phone or code box with sign-in words) is a sign-in page and nothing is typed or pressed there. Practice
-  and Review mode fill the page that shows and press nothing of the form (any press may send it): FILLED. Auto mode: a code
-  or verification control in the form ("Send OTP", "Get code", "Verify phone") is the owner's step (VERIFY_NOTE, nothing
-  pressed); else the final control (an allow-list of Submit phrasings without a code word) or a Next / Continue / Review step
-  (never Back, Cancel, Save draft, Withdraw, Sign out, "Apply to similar", never a control that leaves for other jobs), each
-  press right after the "submitting" record; Submit only with nothing missing, every field verified, no required control
-  empty and no challenge showing, pressed once; SUBMITTED only on a confirmation that followed a form request. A NEEDS_HUMAN
-  after a step was pressed says so (STEP_KEPT).
+  an email, username, phone or code box with sign-in words) is a sign-in page and nothing is typed or pressed there. A box that
+  asks only for a phone, an email or a code and speaks of sending a code or confirming the number (_verify_shape, whatever its
+  button says) is the owner's verification step in every mode: VERIFY_NOTE, nothing typed or pressed, no sign-out, no pause.
+  Practice and Review mode fill the page that shows and press nothing of the form (any press may send it): FILLED. Auto mode:
+  a code or verification control in the form ("Send OTP", "Get code", "Verify phone") is the owner's step (VERIFY_NOTE,
+  nothing pressed); else the final control (an allow-list of Submit phrasings without a code word) or a Next / Continue /
+  Review step (never Back, Cancel, Save draft, Withdraw, Sign out, "Apply to similar", never a control that leaves for other
+  jobs), each press right after the "submitting" record; Submit only with nothing missing, every field verified, no required
+  control empty and no challenge showing, pressed once; SUBMITTED only on a confirmation that followed a form request. A
+  NEEDS_HUMAN after a step was pressed says so (STEP_KEPT), except a stop for a question or a code step with no form request
+  since the first marker: nothing was sent, the plain note and the "nothing_sent" record.
 * `one_click(...)`: the site applies with the profile stored on it when Apply is pressed: that press is the Submit. A press
-  after which only a form or a sign-in box showed and no form request went out sent nothing: the "nothing_sent" record says
-  so (the lane then treats the marker as no press).
+  after which only a form, a verification step or a sign-in box showed and no form request went out sent nothing: the
+  "nothing_sent" record says so (the lane then treats the marker as no press).
 """
 from __future__ import annotations
 
@@ -67,6 +70,7 @@ STEP_MARKER_NOTE = ("missing: the application log could not be written before '{
                     "form and finish it yourself [needs review]")
 VERIFY_NOTE = ("missing: the form asks to send a code to your phone or email ('{button}'); only you may ask for it and enter it "
                "[code]")
+PRESSED_CONTROL_NOTE = "jobwatch pressed a control that could send this application"   # a marker before a press other than Submit
 FILLED_NOTE = "filled, not submitted"
 FIRST_PAGE_NOTE = "filled the first page; the next steps and Submit are yours"
 SENT_NOTE = "submitted on the site and the site confirmed it"
@@ -92,10 +96,38 @@ _FINAL_RE = re.compile(
     r"^\s*(?:apply(?:\s+now|\s+(?:for|to) this (?:job|position|role))?|(?:finish|complete)\s+(?:my |your |the )?application)"
     r"\s*[!.]?\s*$", re.I)
 _CODE_WORDS_RE = re.compile(r"\b(?:codes?|otp|pin|passcode|one[- ]time|verif\w*|resend)\b", re.I)
-# A code or verification control: the owner's step, never pressed ("Send OTP", "Get code", "Resend", "Verify phone", "Text me").
-_VERIFY_RE = re.compile(r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin)|verification code|security code|resend|"
-                        r"re-send|(?:send|get|request|email|text|sms)\s+(?:me\s+)?(?:(?:a|an|the|my|new)\s+)*(?:code|otp|pin|link)|"
-                        r"(?:submit|enter|confirm)\s+(?:the\s+)?code|verif(?:y|ication)|text me|call me)\b", re.I)
+# A code or verification control: the owner's step, never pressed ("Send OTP", "Get code", "Resend", "Verify phone"). A code
+# noun, or verify / confirm / validate applied to a phone, number, email or code; "Verify", "Resend", "Text me" and "Call me"
+# only as the whole name ("E-Verify", "How we verify employment history", "Email me a link", "Text me updates" are none).
+_VERIFY_RE = re.compile(
+    r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin)|(?:verification|security|confirmation|sms|\d+[- ]?digit) "
+    r"code)\b|"
+    r"\b(?:send|get|request|resend|re-send|email|text|sms|generate)\s+(?:me\s+)?(?:(?:a|an|the|my|your|new|another)\s+)*"
+    r"(?:\d+[- ]?digit\s+)?(?:codes?|otp|pin|passcode|sms|(?:verification|confirmation) (?:link|e-?mail|message))\b|"
+    r"\b(?:submit|enter|confirm|verify|validate)\s+(?:the\s+|your\s+|my\s+)?code\b|"
+    r"\b(?:verify|confirm|validate)\s+(?:your\s+|my\s+|the\s+|this\s+)?(?:mobile\s+|phone\s+|cell\s+)?"
+    r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|e-?mail|number)\s+verification\b|"
+    r"^\s*(?:verify|resend|re-send|text me|call me|validate)\s*[!.]?\s*$", re.I)
+# What a verification step says (the words of a box that asks only for a phone, an email or a code; _verify_shape).
+_VERIFY_STEP_RE = re.compile(
+    r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin)|sms|text message)\b|"
+    r"\b(?:verification|security|confirmation|one[- ]time|\d+[- ]?digit)\s+code\b|"
+    r"\b(?:send|sends|sent|text|texts|texted|email|emails|emailed|receive|get|enter|type)\s+(?:you\s+|me\s+)?"
+    r"(?:(?:a|an|the|your|this|new)\s+)?(?:\d+[- ]?digit\s+)?codes?\b|\bcodes?\b[^.]{0,20}?\b(?:sent|send|texted|emailed)\b|"
+    r"\b(?:verify|verifying|verification of)\s+(?:your\s+|my\s+|the\s+|this\s+)?(?:mobile\s+|phone\s+|cell\s+)?"
+    r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|cell|number|e-?mail)\s+(?:number\s+|address\s+)?verification\b|"
+    r"\bconfirm(?:ed|ing)?\s+(?:your\s+|my\s+|the\s+|this\s+|a\s+)?(?:mobile\s+|phone\s+|cell\s+)?(?:number|phone|mobile)\b",
+    re.I)
+# A "code" that is no one-time code: postal, dialling, promotion and similar codes, a code of conduct.
+_BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
+                             r"discount|voucher|invite|invitation|access|source|tracking|reference|employee|tax|currency|"
+                             r"language|dress)[\s-]*codes?\b|\bpincodes?\b|\bcodes? of conduct\b", re.I)
+# Words only a sign-in or create-account box says: such a box is the sign-in rules' (_login_shape), never a verification step.
+_SIGNIN_WORDS_RE = re.compile(r"\b(?:sign ?in|sign ?up|log ?in|login|register|registration|create (?:an |your |a )?account|"
+                              r"passwords?|account|user ?name|welcome back|magic link)\b", re.I)
+_CONTACT_FIELD_RE = re.compile(r"e-?mail|phone|mobile|(?<![a-z])(?:cell|tel)(?![a-z])", re.I)
+_CODE_FIELD_RE = re.compile(r"(?<![a-z])(?:otp|code|passcode|pin)(?![a-z])", re.I)
+_DIAL_FIELD_RE = re.compile(r"country|dial|calling|prefix|area code", re.I)
 _STEP_RE = re.compile(r"^\s*(next|continue|next step|review|review (my |your |the )?application|save (and|&) (continue|next)|"
                       r"proceed)\b", re.I)
 # A control with one of these words sends the form ("Continue to apply", "Send OTP"): never a step.
@@ -140,8 +172,10 @@ _AREA_JS = r"""() => {
     if (p.matches(H)) heads.push(t); else for (const h of p.querySelectorAll(H)) heads.push(clean(h.innerText || h.textContent));
     text = t + ' ' + text;
   }
+  const shown = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width >= 2 && r.height >= 2 && st.visibility !== 'hidden' && st.display !== 'none'; };
   const buttons = Array.from(box.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]'))
-    .map((b) => clean(b.innerText || b.value || b.getAttribute('aria-label'))).filter(Boolean).slice(0, 20);
+    .filter(shown).map((b) => clean(b.innerText || b.value || b.getAttribute('aria-label'))).filter(Boolean).slice(0, 20);
   return { heads: heads.filter(Boolean).map((h) => h.slice(0, 200)).slice(0, 12), text: text.slice(0, 3000), buttons };
 }"""
 _LOGIN_HEAD_RE = re.compile(r"^\s*(?:candidate |applicant )?(?:sign ?in|log ?in|login|sign ?up|register|create (?:an |your |a )?"
@@ -451,25 +485,90 @@ def _login_shape(heads: List[str], text: str, buttons: List[str], fields: List[T
     return bool(_LOGIN_WORDS_RE.search(" ".join([text] + heads + buttons)))
 
 
-def _login_dialog(page) -> bool:
-    """A dialog showing a password field or a sign-in or create-account box (_login_shape), whatever the scan made of it (a
-    username-only box is no application field, so the scan finds no form there)."""
+def _boxes(page) -> List[Tuple[List[str], str, List[str], List[Dict[str, Any]], List[Tuple[str, str]]]]:
+    """Every dialog showing (_DIALOGS_JS): (heads, text, buttons, raw fields, (kind, words) of each field)."""
     try:
         boxes = page.evaluate(_DIALOGS_JS)
     except Exception:
-        return False
+        return []
+    out = []
     for box in boxes if isinstance(boxes, list) else []:
         if not isinstance(box, dict):
             continue
         fields = [f for f in box.get("fields") or [] if isinstance(f, dict)]
-        if any(str(f.get("type")) == "password" for f in fields):
-            return True
         kinds = [("text" if str(f.get("type")) in ("text", "email", "tel", "input", "") else str(f.get("type")),
                   " ".join(str(f.get(k) or "") for k in ("label", "name", "auto"))) for f in fields]
-        if fields and _login_shape([str(h) for h in box.get("heads") or []], str(box.get("text") or ""),
-                                   [str(b) for b in box.get("buttons") or []], kinds):
+        out.append(([str(h) for h in box.get("heads") or []], str(box.get("text") or ""),
+                    [str(b) for b in box.get("buttons") or []], fields, kinds))
+    return out
+
+
+def _login_dialog(page) -> bool:
+    """A dialog showing a password field or a sign-in or create-account box (_login_shape), whatever the scan made of it (a
+    username-only box is no application field, so the scan finds no form there)."""
+    for heads, text, buttons, fields, kinds in _boxes(page):
+        if any(str(f.get("type")) == "password" for f in fields):
+            return True
+        if fields and _login_shape(heads, text, buttons, kinds):
             return True
     return False
+
+
+def _verify_shape(heads: List[str], text: str, buttons: List[str], fields: List[Tuple[str, str]], any_code: bool = True) -> bool:
+    """The words and fields of one box -> the owner's verification step: at most three fields, each a phone, an email or a
+    code field (a country or dialling code beside them), and words about a code, an OTP, a one-time password, an SMS or text
+    message, or verifying or confirming the number or email (_VERIFY_STEP_RE). Never a box with sign-in words (the sign-in
+    rules decide those), a job alert or newsletter box, or one with a postal or other ordinary code field. Without
+    `any_code` a code field alone is not enough: the box must ask for the phone or email the code goes to."""
+    words = _BENIGN_CODE_RE.sub(" ", " ".join(list(heads) + [text] + list(buttons)))
+    if not fields or len(fields) > 3 or any(_NOT_LOGIN_RE.search(h) for h in heads) or _NOT_LOGIN_RE.search(text) \
+            or _SIGNIN_WORDS_RE.search(words):
+        return False
+    contact = code = 0
+    for kind, w in fields:
+        if kind == "text" and _CONTACT_FIELD_RE.search(w):
+            contact += 1
+        elif kind in ("text", "select") and _DIAL_FIELD_RE.search(w):
+            continue
+        elif kind == "text" and not _BENIGN_CODE_RE.search(w) and _CODE_FIELD_RE.search(w):
+            code += 1
+        else:
+            return False
+    if not contact and not (code and any_code):
+        return False
+    return bool(_VERIFY_STEP_RE.search(words))
+
+
+def _verify_word(heads: List[str], buttons: List[str]) -> str:
+    """What VERIFY_NOTE names for a verification step: the button that would send the code, else its heading."""
+    shown = [b for b in buttons if b and not _NEVER_RE.search(b)]
+    pick = next((b for b in shown if _STEP_RE.search(b) or _FINAL_RE.search(b) or _VERIFY_RE.search(b)), "")
+    return (pick or (shown[0] if shown else "") or next((h for h in reversed(heads) if h), "") or "Continue")[:80]
+
+
+def _verify_box(page, form: Form, any_code: bool = True) -> str:
+    """The form area (its dialog, else the form and the headings right above it) is the owner's verification step
+    (_verify_shape): the words VERIFY_NOTE names, else ""."""
+    if not form:
+        return ""
+    try:
+        area = page.evaluate(_AREA_JS)
+    except Exception:
+        area = None
+    area = area if isinstance(area, dict) else {}
+    heads = [str(h) for h in area.get("heads") or [] if isinstance(h, str) and h]
+    buttons = [str(b) for b in area.get("buttons") or [] if isinstance(b, str) and b]
+    fields = [(q.kind, " ".join([q.label, q.name, str((q.hints or {}).get("autocomplete") or "")])) for q in form]
+    return _verify_word(heads, buttons) if _verify_shape(heads, str(area.get("text") or ""), buttons, fields, any_code) else ""
+
+
+def _verify_dialog(page) -> str:
+    """A dialog showing that is the owner's verification step (_verify_shape, a code field alone counts): the words
+    VERIFY_NOTE names, else ""."""
+    for heads, text, buttons, _fields, kinds in _boxes(page):
+        if _verify_shape(heads, text, buttons, kinds):
+            return _verify_word(heads, buttons)
+    return ""
 
 
 def titled(text: Any, title: Any) -> bool:
@@ -628,12 +727,14 @@ def _quiet(level: str, message: str) -> None:
     pass
 
 
-def _marker(on_record, url: str) -> bool:
-    """The "submitting" record, right before the one press: False (returned or raised) means it was not stored."""
+def _marker(on_record, url: str, final: bool = False) -> bool:
+    """The "submitting" record, right before the one press (`final`: the form's Submit; any other press carries
+    PRESSED_CONTROL_NOTE): False (returned or raised) means it was not stored."""
     if on_record is None:
         return True
+    data = {"url": url, "final": True} if final else {"url": url, "final": False, "note": PRESSED_CONTROL_NOTE}
     try:
-        return on_record("submitting", {"url": url}) is not False
+        return on_record("submitting", data) is not False
     except Exception:
         return False
 
@@ -659,7 +760,9 @@ def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, pr
     def nav(frame) -> None:
         watch._nav(page, frame)
     _listen(page, "framenavigated", nav, True)
-    state = {"pressed": False, "stepped": False}
+    sent = runner._Watch(lambda addr: True, "")       # every form request from the run's first marker on
+    sent.current = page
+    state = {"pressed": False, "stepped": False, "sent": sent}
     try:
         return _apply(page, job, answers or {}, watch, state, bool(auto_submit) and not practice, bool(practice), on_event,
                       on_record, should_stop, max(1, int(max_steps)))
@@ -684,6 +787,7 @@ def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, pr
     finally:
         _listen(page, "framenavigated", nav, False)
         _listen(page, "request", watch._request, False)
+        _listen(page, "request", sent._request, False)
 
 
 def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_event, on_record, should_stop,
@@ -700,10 +804,15 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             emitted[0] = True
             runner._emit(on_record, "answers", list(rows))
 
-    def finish(status: str, note: str) -> Tuple[str, str]:
+    def finish(status: str, note: str, asks: bool = False) -> Tuple[str, str]:
+        """`asks`: the run stops for the owner (a question, a code step). After a step was pressed with no form request since
+        the first marker, nothing was sent: the plain note and the "nothing_sent" record; else the note says a step was sent."""
         flush()
         if status == "NEEDS_HUMAN" and state["stepped"] and not state["pressed"]:
-            note = _kept(note)
+            if asks and not state["sent"].posts:
+                runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "form"})
+            else:
+                note = _kept(note)
         return status, note
 
     def guard() -> None:
@@ -721,11 +830,21 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         runner._settle(page)
         text = runner._body(page) or ""
         blocked = _blocked(page, text)
-        if blocked:
+        if blocked and blocked[1] != CODE_NOTE:
             on_event("warn", f"the page shows a check only you may pass: left for you ({blocked[1]})")
             return finish(*blocked)
         form = scan(page)
-        if _signed_out(form, text) or _login_box(page, form):
+        out = _signed_out(form, text)
+        # A box that asks only for a phone, an email or a code and speaks of sending a code is the owner's step: nothing is
+        # typed or pressed there (a code box alone counts only after a step of this run was pressed).
+        word = "" if out else _verify_box(page, form, any_code=state["stepped"])
+        if word:
+            on_event("warn", f"the form asks to send a code to your phone or email ('{word}'): left for you, nothing was typed")
+            return finish("NEEDS_HUMAN", VERIFY_NOTE.format(button=word), asks=True)
+        if blocked:
+            on_event("warn", f"the page shows a check only you may pass: left for you ({blocked[1]})")
+            return finish(*blocked)
+        if out or _login_box(page, form):
             host = runner._hostname(getattr(page, "url", "") or "") or "the site"
             on_event("warn", f"{host} shows a sign-in page: left for you, nothing was typed")
             return finish("NEEDS_HUMAN", SIGNED_OUT_NOTE.format(host=host))
@@ -749,7 +868,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
                 cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))
                 rows += record.fill_rows(plan.fills) + [record.missing_row(q.label, plan.why.get(q.label, "")) for q in plan.missing]
                 on_event("alert", f"{len(plan.missing)} required question(s) need your answer: {labels}")
-                return finish("NEEDS_HUMAN", f"missing: {labels} [{cats}]")
+                return finish("NEEDS_HUMAN", f"missing: {labels} [{cats}]", asks=True)
             host = runner._hostname(getattr(page, "url", "") or "")
             places = [f for f in plan.fills if (f.context or {}).get("city")]
             for f in places:
@@ -795,7 +914,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         word = _verify_control(scope, title)
         if word:
             on_event("warn", f"the form asks to send a code ('{word}'): left for you, nothing was pressed")
-            return finish("NEEDS_HUMAN", VERIFY_NOTE.format(button=word))
+            return finish("NEEDS_HUMAN", VERIFY_NOTE.format(button=word), asks=True)
         btn, name = _final_button(scope, any_word=scoped, title=title)
         if btn is not None:
             return _submit(page, scope, btn, name, watch, state, on_event, on_record, should_stop, finish, flush, guard)
@@ -812,6 +931,8 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         if not _marker(on_record, str(getattr(page, "url", "") or "")):      # a step may send the form too
             on_event("warn", f"the application log could not be written before '{name}': left for you, not pressed")
             return finish("NEEDS_HUMAN", STEP_MARKER_NOTE.format(button=name))
+        if not state["sent"].form_url:
+            state["sent"].arm(str(getattr(page, "url", "") or ""))
         state["stepped"] = True
         on_event("info", f"step {step}: pressing '{name}'")
         try:
@@ -842,7 +963,7 @@ def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, shou
     guard()
     start_url = str(getattr(page, "url", "") or "")
     flush()
-    if not _marker(on_record, start_url):
+    if not _marker(on_record, start_url, final=True):
         on_event("warn", "the application log could not be written before Submit: left for you, not submitted")
         return finish("NEEDS_HUMAN", MARKER_NOTE)
     watch.arm(start_url)
@@ -1059,6 +1180,14 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
             text = runner._body(here)
             if text is None:
                 break
+            form = None
+            word = "" if watch.left else _verify_dialog(here)
+            if not word and not watch.left:
+                form = scan(here)
+                word = _verify_box(here, form)
+            if word:        # the press showed a step that sends a code: the owner's, before any check or sign-in rule
+                on_event("warn", f"pressing Apply showed a step that sends a code ('{word}'): left for you, nothing was typed")
+                return unsent(("NEEDS_HUMAN", VERIFY_NOTE.format(button=word)), "form")
             blocked = _blocked(here, text)
             if blocked:
                 return _after_press(blocked, bool(watch.posts))
@@ -1068,7 +1197,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                 host = runner._hostname(getattr(here, "url", "") or "") or "the site"
                 on_event("warn", f"pressing Apply showed a sign-in box on {host}: left for you, nothing was typed")
                 return unsent(("NEEDS_HUMAN", SIGNED_OUT_NOTE.format(host=host)), "sign-in")
-            form = scan(here)
+            form = form if form is not None else scan(here)
             if form.meta.get("application") or form.meta.get("password"):
                 if _signed_out(form, text) or _login_box(here, form):
                     host = runner._hostname(getattr(here, "url", "") or "") or "the site"
@@ -1077,21 +1206,30 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                 if job is None:
                     return unsent(("NEEDS_HUMAN", FORM_OPENED_NOTE), "form")
                 on_event("info", "pressing Apply opened a form: filling it")
-                if watch.posts:
-                    unlisten()
-                    return _after_press(apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice,
-                                                   on_event=on_event, on_record=on_record, should_stop=should_stop,
-                                                   expected_url=start), True)
                 marked: List[bool] = []
+                cleared: List[bool] = []
 
                 def mark(kind: str, data: Any) -> Any:
+                    # apply_page's "nothing_sent" covers the presses since its own first marker; this run's first press was
+                    # Apply, so it stands only while no form request went out since that press
+                    if kind == "nothing_sent":
+                        cleared.append(not watch.posts)
+                        if watch.posts:
+                            return None
                     got = on_record(kind, data) if on_record is not None else None
                     if kind == "submitting" and got is not False:
                         marked.append(True)
                     return got
+                if watch.posts:
+                    unlisten()
+                    return _after_press(apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice,
+                                                   on_event=on_event, on_record=mark, should_stop=should_stop,
+                                                   expected_url=start), True)
                 unlisten(requests=False)        # a request while the form is filled still counts as sent
                 got = apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice, on_event=on_event,
                                  on_record=mark, should_stop=should_stop, expected_url=start)
+                if cleared:
+                    return got if cleared[0] or got[0] != "NEEDS_HUMAN" else (got[0], _kept(got[1]))
                 if marked or got[0] in ("SUBMITTED", "UNCONFIRMED"):
                     return got                  # it pressed a step or Submit after its own marker: its outcome stands
                 return unsent(got, "form")

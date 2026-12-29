@@ -233,7 +233,7 @@ def signed_out_note(key: str) -> str:
     if key == _li.SOURCE:
         return _li.SIGNED_OUT_NOTE
     host = str(key)[5:] if str(key).startswith("host:") else ""
-    if host.endswith((".myworkdayjobs.com", ".icims.com")) or host == "icims.com":
+    if host.endswith((".myworkdayjobs.com", ".myworkdaysite.com", ".icims.com")) or host == "icims.com":
         try:
             from .apply import siteflows
             return siteflows.TENANT_SIGNIN_NOTE.format(host=host)
@@ -369,12 +369,11 @@ def accept(store, key: str) -> Dict[str, Any]:
     if key == _li.SOURCE:
         _li.save_settings(store, linkedin_apply="1")
     d = _update(store, key, state="on")
-    if key != _li.SOURCE:
-        try:
-            from .apply import siteflows
-            siteflows.probe_reset(store, key)
-        except Exception:
-            pass
+    try:
+        from .apply import siteflows
+        siteflows.probe_reset(store, key)
+    except Exception:
+        pass
     return d
 
 
@@ -673,8 +672,31 @@ def ask_due(store, key: str, now: Optional[float] = None) -> bool:
     return False
 
 
+def sign_in_hint(key: str) -> str:
+    """siteflows.sign_in_hint: HOST_OPENS_NOTE for a `host:` site that is no Workday or iCIMS tenant (nobody knows whether it
+    asks for a sign-in), "" for the boards and those tenants (and when it cannot be told)."""
+    try:
+        from .apply import siteflows
+        return str(siteflows.sign_in_hint(key) or "")
+    except Exception:
+        return ""
+
+
+def host_line(label: str, n: int) -> str:
+    """What a site with a sign_in_hint says instead of asking for a sign-in (its alert, its card line, its Settings row)."""
+    return ("jobwatch applies to %d %s on %s in its own window; sign in there if it asks you to."
+            % (n, "job" if n == 1 else "jobs", label))
+
+
+def alert_title(key: str, again: bool = False) -> str:
+    label = label_of(key)
+    return f"Let jobwatch apply on {label}" if sign_in_hint(key) and not again else f"Sign in to {label}"
+
+
 def alert_text(key: str, jobs: int, again: bool = False) -> str:
     label, n = label_of(key), max(0, int(jobs))
+    if sign_in_hint(key) and not again:
+        return " ".join(p for p in (host_line(label, n), terms_note(key)) if p)
     waits = f"1 job waits on {label}." if n == 1 else f"{n} jobs wait on {label}."
     lead = f"jobwatch's {label} window is not signed in any more." if again else ""
     tail = f"Sign in there once in jobwatch's {label} window and jobwatch applies to {'it' if n == 1 else 'them'} for you."
@@ -692,6 +714,10 @@ def family_text(family: str, items) -> str:
     total = sum(max(0, int(n)) for _k, n in items)
     names = ", ".join(label_of(k) for k, _n in items)
     waits = "1 job waits" if total == 1 else f"{total} jobs wait"
+    if items and all(sign_in_hint(k) for k, _n in items):
+        return (f"{waits} on {family} sites: {names}. jobwatch applies to them in its own window for each (Settings, Signed-in "
+                f"sites); sign in there if one asks you to. A {family} site may ask you to create that employer's account "
+                "there yourself.")
     return (f"{waits} on {family} sites: {names}. Sign in to each once in jobwatch's own window for it (Settings, Signed-in "
             f"sites) and jobwatch applies to them for you; a {family} site may ask you to create that employer's account "
             "there yourself.")
@@ -770,9 +796,8 @@ def invite(store, key: str, os_level: bool = True) -> dict:
 def alert(store, key: str, jobs: int, again: bool = False) -> dict:
     """The site's one notification (in-app feed always; the OS popup follows notify's quiet mode), then mark_asked. Actions in
     the UI: "Sign in and let jobwatch apply" (accept and sessionlane.LANES.sign_in) and "Not this site" (dismiss)."""
-    label = label_of(key)
-    entry = notify.notify(f"Sign in to {label}", alert_text(key, jobs, again), True, f"Sign in to {label}.", link=LINK,
-                          kind="session")
+    label, title = label_of(key), alert_title(key, again)
+    entry = notify.notify(title, alert_text(key, jobs, again), True, f"{title}.", link=LINK, kind="session")
     try:
         mark_asked(store, key)
         store.log_event("info", f"asked you to sign in to {label}: {int(jobs)} job(s) wait there")
@@ -793,9 +818,7 @@ def note_signed_out(store, key: str, waiting: int = 1) -> None:
 
 # ------------------------------------------------------------------------------------------------------- the rows
 def _probe_state(store, key: str) -> str:
-    """siteflows.probe_state: "due", "passed" or "handover" ("" when it cannot be read)."""
-    if key == _li.SOURCE:
-        return ""
+    """siteflows.probe_state: "due", "passed" or "handover" (LinkedIn's lane reads it too; "" when it cannot be read)."""
     try:
         from .apply import siteflows
         return str(siteflows.probe_state(store, key))

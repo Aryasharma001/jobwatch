@@ -183,24 +183,67 @@ Fixed in this round, as the code reads at the end of it. Applier and site flows:
 or a one-time password is never pressed, and "send" or "apply" alone no longer marks a final button; in practice and Review
 mode jobwatch fills the first page of a form only and never presses any form control (no Next, Continue, Save and continue or
 Submit); in Auto mode the Submit marker is written before the first press of any form control, so a press that sends is
-recorded and counted; a press that opened a form or a question keeps the job in Needs you with the question instead of
-counting it as sent, and does not count as a probe; a run's second marker no longer counts its own job at the daily limit;
-a step that asks for e-mail and phone is no sign-in box, and a site is marked signed out only from page-level signs; the first
-automatic application on every signed-in site is a probe (the four boards that were taken as known from signed-out pages
-included); a job pasted while its board was off is queued when the board is turned on. Lanes: a window that stopped answering
+recorded and counted (review 5 found both untrue for LinkedIn Easy Apply, which pressed its steps in Review mode and wrote no
+marker before them in Auto, and for Workday's "Apply Manually" choice; see iteration 6); a press that opened a form or a
+question keeps the job in Needs you with the question instead of counting it as sent, and does not count as a probe (review 5:
+only when no same-site form request at all followed the press and the opened box named no code); a run's second marker no
+longer counts its own job at the daily limit; a step that asks for e-mail and phone is no sign-in box, and a site is marked
+signed out only from page-level signs (review 5: a phone-verification dialog with sign-in words still signed the site out);
+the first automatic application on every signed-in site is a probe (the four boards that were taken as known from signed-out
+pages included; review 5: not LinkedIn, which had no probe until iteration 6); a job pasted while its board was off is queued
+when the board is turned on. Lanes: a window that stopped answering
 shows the row state "window stopped answering; restart jobwatch to free it". UI and docs: a job parked because its site's
 window was signed out (or a tenant account step) shows that site's own sign-in action (Sign in, I'm signed in while its window is
 open, or Sign in and let jobwatch apply when the site was turned off since) and says that Auto mode resumes it once signed in;
 a job parked for a security check says when the pause ends and offers no button, and a security-check or code step on a job
-jobwatch cannot reopen names Open posting and Mark applied instead of "reopen and click Submit"; the card, the notification
-and the row of a `host:` site whose sign-in need is unknown say "jobwatch applies to N jobs on <host> in its own window; sign in
-there if it asks you to" (Workday and iCIMS employers keep their account-step wording); the Auto queue chip counts the unattended
+jobwatch cannot reopen names Open posting and Mark applied instead of "reopen and click Submit"; the card and the row of a
+`host:` site whose sign-in need is unknown say "jobwatch applies to N jobs on <host> in its own window; sign in there if it
+asks you to" (Workday and iCIMS employers keep their account-step wording; review 5: its notification still said "Sign in
+there once" until iteration 6); the Auto queue chip counts the unattended
 pool against its own limit of 50 and the signed-in sites' lanes are a separate figure; a job page of an alert-only site says why
 it is alert only (Atlassian, SmartRecruiters and the other vendors) and, when its apply address is on an iCIMS site, which site
 it belongs to; a job of a board that is on or asks to be signed in to no longer reads "jobwatch cannot fill this site"; the
 README, OVERNIGHT, SESSIONS, SOURCES (Atlassian row) and this file match.
 
 Also in this round: the apply pool's own Submit marker takes the same cap lock as the lanes, so the pool and a lane can no longer both use the day's last place; a press that sent nothing uses no daily-limit place, does not count as Submit already clicked (the job can be applied to after the owner answers its question) and reads as "not sent" in the job's log; a host that is not on reads "N jobs wait on <host>. Turn it on and jobwatch applies to them in its own window"; and a sign-in box that shows on the job's own site still trips the lane's watch. Status at the end of the round (2026-12-29): the full suites pass on both interpreters (4,368 tests each) and the Node tests 358 of 358; every finding of the fourth review was reproduced first and has a test that fails without its fix (mutation-checked).
+
+### Iteration 6 (2026-12-29): fifth review (confirmation) and its fixes
+
+The confirmation review of the iteration 5 round (commit 0917955) re-ran the fourth review's scripts and ran the real lane in the
+isolated headless browser against local fixtures only. It confirmed the fix of the "Send OTP" P0 and of most P1s, and found
+three P1: a phone-confirmation step whose button says only "Continue" or "Next" was pressed in Auto mode, so the site would text
+the owner a code (F-1); LinkedIn Easy Apply pressed its steps in Review mode, wrote no marker before them in Auto mode and had no
+probe (F-2); a step the page renders without sending anything, followed by a question, was counted as possibly sent, took a
+daily-limit place and handed the whole site over (F-3). P2: any same-site request after a press counted as sent (F-4); a
+phone-verification dialog signed the whole site out (F-5); a dialog that only mentions a code after the press paused the site
+(F-6); verification words matched "E-Verify" and similar text (F-7); the job's log said "Submit was clicked" right before
+"nothing reached the site" (F-8); a fill left to the owner on a signed-in site (Review mode, a site handed over) closed its
+window at once, so "the next steps and Submit are yours" had no form behind it (F-9); a host site's notification still said
+"Sign in there once" (F-10); the residuals of P0-5 (a count on a frozen page), N-9 (the pool's pick next to extension jobs),
+N-10 (LinkedIn did not hold while signed out) and N-12 (Tonight's 6 against site lines adding to 5); and false lines in the
+README, OVERNIGHT, SESSIONS and this file.
+
+Fixed in this round, as the code reads at the end of it. Applier and site flows: a box that asks only for a phone, an e-mail or
+a code and speaks of sending a code or confirming the number is the owner's verification step in every mode, whatever its
+button says: nothing is typed or pressed there, and it neither signs the site out nor pauses it; a step pressed with no form
+request since the run's first marker, followed by a question or a code step, sent nothing (no daily-limit place, no probe);
+LinkedIn Easy Apply fills the first step and presses nothing in Review mode, writes the marker before every step in Auto mode,
+has its probe like every other signed-in site (a handed-over LinkedIn is filled for you until LinkedIn applying is turned on
+again) and holds its jobs while its window is signed out; Workday's "Apply Manually" is not pressed in practice, Review or a
+hand-over; the verification words no longer match "E-Verify", "Email me a link" or "Text me updates". Lanes: a form left to
+the owner keeps its site's window open for 15 minutes, with the "Ready to submit" notification when it opens and the site's
+next job held meanwhile; the owner's own Submit there counts only after a form request and the site's confirmation ("submitted
+by you"), never as jobwatch's and never as a probe, and on a handed-over site it makes the next automatic application a test
+again; no window waits on a run whose Submit the lane refused (so a Submit of yours there is never lost); a count on a frozen
+search or sign-in-check page ends within the page time limit; the apply pool's pick counts the jobs waiting for the browser
+extension as its marker does, so no form is filled only to be refused. UI and docs: a host site whose sign-in need is unknown
+gets "Let jobwatch apply on <host>: jobwatch applies to N jobs on <host> in its own window; sign in there if it asks you to"
+as its notification, from the same rule as its card and row (`siteflows.sign_in_hint`); the marker's log line reads "jobwatch
+pressed a control that could send this application", and a run that stops after a step (not Submit) no longer says "Submit was
+clicked"; Tonight names the ready jobs of a paused or signed-out site, so its
+numbers add up; LinkedIn's Settings row shows its hand-over; the README, OVERNIGHT, SESSIONS and this file match.
+
+Also in this round: the lane trusts the flow's verdict for a verification step, so a code heading after it no longer pauses the whole site, and Workday tenants on myworkdaysite.com park with the tenant sign-in note. Test isolation: during one test run of this round, three LinkedIn sign-in tests reached the real signed-in check, which opens LinkedIn's home page, so a headless browser probably sent one plain GET to linkedin.com (nothing typed, pressed or signed in; earlier full runs may have done the same since iteration 5). Those tests now use fakes, and the suite cannot reach the network any more: Python sockets connect to loopback addresses only and every browser jobwatch opens aborts other hosts while JOBWATCH_OFFLINE=1 (set by the test package; the live tests, JOBWATCH_LIVE=1, are the one exception). Status at the end of the round (2026-12-29): the full suites pass on both interpreters with that guard (4,449 tests each) and the Node tests 358 of 358.
 
 ## 6. Open items by criterion
 
@@ -214,8 +257,12 @@ Also in this round: the apply pool's own Submit marker takes the same cap lock a
 * M6: Settings, Where jobwatch applies, still has a Workday vendor row that says jobwatch opens no form on this site beside a
   Workday employer that is turned on under Applies in your signed-in session (`sites.py`); a site's offline hold shows on its
   row only while a job is queued there; Needs you, the job pages, the card, the lanes' queue numbers and the parking notes were
-  corrected in iteration 5 (below).
-* M9: the review of the iteration 5 fixes has not been run.
+  corrected in iteration 5 (below). A form left to the owner holds its site's window for up to 15 minutes, so on a
+  handed-over site a night of such forms goes one every 15 minutes or so; the job page says "waits for jobwatch's window"
+  while its window waits for the owner.
+* M9: the review of the iteration 6 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
+  (a fake: Indian mobile numbers never start with 1) and the Atlassian company name in the Atlassian adapter's own tests
+  (tests/sources/test_atlassian.py, which reads that employer's public postings); other tests use Acme Corp.
 
 ## 7. Not doing, on purpose
 

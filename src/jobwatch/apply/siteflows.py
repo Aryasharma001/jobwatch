@@ -30,10 +30,12 @@ window to the application, which the generic applier (apply/generic.py) fills.
   record follows (a sign-in box: signed out); one that led to a posting on a vendor jobwatch fills: Result.external too.
 * Any page the job's address, a GET or a press landed on that is a posting of a vendor jobwatch fills (`vendor_url`):
   Result.external with that address.
-* Workday tenants: the Apply link (<posting>/apply) by GET, then "Apply Manually" (a navigation choice; never "Autofill with
-  Resume", which uploads the resume before jobwatch has read the form, never "Use My Last Application", which carries over
-  answers the owner did not give for this job), then the wizard with generic's step words (Save and Continue, Next, Review)
-  and its final Submit. A sign-in or create-account page: signed out (the owner signs in or creates that tenant's account).
+* Workday tenants (myworkdayjobs.com and myworkdaysite.com): the Apply link (<posting>/apply) by GET, then in Auto mode "Apply
+  Manually" (a navigation choice; never "Autofill with Resume", which uploads the resume before jobwatch has read the form,
+  never "Use My Last Application", which carries over answers the owner did not give for this job), then the wizard with
+  generic's step words (Save and Continue, Next, Review) and its final Submit; practice, review and a hand-over stop at that
+  start page and press nothing (FILLED CHOICE_YOURS_NOTE). A sign-in or create-account page: signed out (the owner signs in
+  or creates that tenant's account).
 * iCIMS tenants: the Apply link by GET (a same-site frame holding the form is opened by GET too); a DNS or connection failure on
   an icims.com host is OFFLINE_NOTE (ERROR, nothing pressed), never a failed application; a sign-in page: signed out.
 * UNVERIFIED: the boards whose job pages could not be seen at all (bot walls): only the generic rules apply there.
@@ -72,6 +74,8 @@ TENANT_SIGNIN_NOTE = ("{host} asks you to sign in or to create your account for 
                       "tries this job again by itself. jobwatch never creates accounts and never types or stores passwords.")
 CHOICE_NOTE = ("missing: the Workday 'Apply Manually' choice could not be pressed, so nothing was filled; open the posting and "
                "apply yourself [needs review]")
+CHOICE_YOURS_NOTE = ("ready for you: the Workday application starts with its 'Apply Manually' choice; jobwatch pressed nothing, "
+                     "so that choice and the form are yours")
 OTHER_JOB_NOTE = ("missing: the site showed a different job at this job's address, so nothing was filled or pressed; open the "
                   "posting and apply yourself [needs review]")
 CHANGED_NOTE = generic.CHANGED_NOTE
@@ -232,12 +236,13 @@ _DETAILS_JS = r"""(css) => {
 
 
 def flow_for(site: str) -> Flow:
-    """FLOWS[site]; a Workday or iCIMS tenant (`host:` key) is "workday" / "icims"; anything else GENERIC."""
+    """FLOWS[site]; a Workday (myworkdayjobs.com, myworkdaysite.com) or iCIMS tenant (`host:` key) is "workday" / "icims";
+    anything else GENERIC."""
     f = FLOWS.get(str(site or ""))
     if f is not None:
         return f
     host = str(site)[5:] if str(site or "").startswith("host:") else ""
-    if host.endswith(".myworkdayjobs.com"):
+    if host.endswith((".myworkdayjobs.com", ".myworkdaysite.com")):
         return FLOWS["workday"]
     if host == "icims.com" or host.endswith(".icims.com"):
         return FLOWS["icims"]
@@ -535,7 +540,7 @@ def unverified(site: str) -> bool:
 def probe_state(store, key: str) -> str:
     """"due" (the site's next automatic application is its probe), "passed" (its probe was confirmed), "handover" (its probe
     ended unconfirmed or needing you after a press: jobwatch fills and leaves the last step to you there). Every site, the
-    seven boards included: no site's signed-in apply flow was ever seen."""
+    seven boards included (LinkedIn's own lane reads key "linkedin"): no site's signed-in apply flow was ever seen."""
     try:
         raw = store.get_setting(PROBE_PREFIX + str(key), {}) or {}
     except Exception:
@@ -810,6 +815,9 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
             if not on_site(here, expected, site):
                 return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
     choice = _manual(page) if flow.key == "workday" and not _password(page) else None
+    if choice is not None and not submit:       # practice, review and a hand-over press nothing, not even this choice
+        on_event("info", "Workday shows its start page: choosing Apply Manually and the form are left for you")
+        return Result("FILLED", f"{generic._practice_note()}; {CHOICE_YOURS_NOTE}" if practice else CHOICE_YOURS_NOTE)
     if choice is not None:
         runner._check_stop(should_stop)
         on_event("info", "choosing Apply Manually (jobwatch reads and answers every question itself)")

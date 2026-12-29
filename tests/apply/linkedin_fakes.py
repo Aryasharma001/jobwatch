@@ -8,6 +8,7 @@ records its arguments so tests can check the window is visible and uses jobwatch
 from __future__ import annotations
 
 import re
+import types
 from contextlib import contextmanager
 from typing import List, Optional
 
@@ -144,6 +145,17 @@ class FakePage:
     def __init__(self, site: "FakeLinkedIn", url: str = "about:blank"):
         self.site, self.url, self.closed = site, url, False
         self.keyboard = FakeKeyboard(site)
+        self.listeners: dict = {}
+
+    def on(self, event, fn):
+        self.listeners.setdefault(event, []).append(fn)
+
+    def remove_listener(self, event, fn):
+        self.listeners[event] = [f for f in self.listeners.get(event, []) if f is not fn]
+
+    def emit(self, event, payload) -> None:
+        for fn in list(self.listeners.get(event, [])):
+            fn(payload)
 
     def goto(self, url, wait_until=None, timeout=None):
         self.site.visits.append(url)
@@ -205,7 +217,8 @@ class FakeLinkedIn:
     A control: {"id", "label", "kind": text | textarea | select | radio | checkbox | file, "options", "required", "value",
     "checked"}. The job description is part of the page body (as on LinkedIn) but not of its headings, alerts or top card.
     other_dialog: "share" (a dialog without buttons) or "upsell" (a dialog with a Continue button). human_submit: the person
-    presses Submit while jobwatch waits (Review mode). on_tick(site): called on every page wait. The job's own Easy Apply or Apply
+    goes through the steps and presses Submit while jobwatch waits (Review mode). on_tick(site): called on every page wait.
+    posts_on_next: Next and Review send a form request (by default they send none). The job's own Easy Apply or Apply
     button sits in its top card (top_card=False: no top card); decoy=True adds an "Easy Apply" link to another job elsewhere on
     the page; navigates=True: pressing Easy Apply moves to another job's page and opens a dialog there. dialog_extra: text the
     open Easy Apply dialog also shows. upsell_text, upsell_at_step: the upsell's wording, and a step from which it covers the
@@ -215,7 +228,7 @@ class FakeLinkedIn:
                  closed=False, applied=False, after_submit="sent", submit_raises=False, other_dialog=False, no_buttons=False,
                  always_stuck=False, challenge_at_step: Optional[int] = None, crash_after_submit=False, human_submit=False,
                  on_tick=None, top_card=True, decoy=False, navigates=False, dialog_extra="", upsell_text="",
-                 upsell_at_step: Optional[int] = None):
+                 upsell_at_step: Optional[int] = None, posts_on_next=False):
         self.job = dict(job or {"title": "Software Engineer", "company": "Acme Corp", "location": "Bengaluru, India",
                                 "description": "Build backend services in Python."})
         self.steps = [dict(s, questions=[_control(q) for q in s.get("questions", [])]) for s in (steps or [])]
@@ -228,6 +241,7 @@ class FakeLinkedIn:
         self.waits_on_submit = 0
         self.top_card, self.decoy, self.navigates, self.dialog_extra = top_card, decoy, navigates, dialog_extra
         self.upsell_text, self.upsell_at_step, self.decoy_clicked = upsell_text, upsell_at_step, False
+        self.posts_on_next = posts_on_next
         self.other_dialog = "share" if other_dialog is True else other_dialog
         self.step, self.dialog_open, self.confirm_open, self.error = 0, False, False, ""
         self.submitted = self.discarded = self.window_closed = False
@@ -271,10 +285,13 @@ class FakeLinkedIn:
         if self.on_tick is not None:
             self.on_tick(self)
         s = self.cur()
-        if self.human_submit and s is not None and s["button"] == "submit" and not self.submitted:
+        if self.human_submit and s is not None and not self.submitted:
             self.waits_on_submit += 1
             if self.waits_on_submit >= 2:       # after jobwatch's own settle wait, while it waits for the person
-                self.do_submit()
+                if s["button"] == "submit":
+                    self.do_submit()
+                else:                           # the person answers the step and goes on
+                    self.step, self.waits_on_submit = self.step + 1, 0
 
     # ---- what shows
     def cur(self) -> Optional[dict]:
@@ -368,6 +385,9 @@ class FakeLinkedIn:
             return
         self.error = ""
         self.step += 1
+        if self.posts_on_next:                  # the step's answers go out with a request
+            self.ctx.pages[0].emit("request", types.SimpleNamespace(method="POST", resource_type="fetch",
+                                                                    url="https://www.linkedin.com/jobs/easy-apply/step"))
 
     def do_submit(self):
         if self.submit_raises:

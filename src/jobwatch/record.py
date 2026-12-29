@@ -27,6 +27,9 @@ MAX_ROWS = 80
 NO_CONFIRMATION = "no confirmation seen"
 NOTHING_SENT = "nothing was sent: "        # sessionlane.NOTHING_SENT_NOTE: the press after a Submit marker sent nothing
 NOT_SENT_TEXT = "nothing reached the site"
+MARKER_NOTE = ("Submit was clicked but jobwatch stopped before the result was seen: check the employer's confirmation "
+               "email before applying again")       # applyqueue.SUBMIT_CLICKED_NOTE: the row written right before a press
+PRESSED_TEXT = "jobwatch pressed a control that could send this application"    # apply.generic.PRESSED_CONTROL_NOTE
 _STATUS_KIND = {"QUEUED": "queued", "NEEDS_HUMAN": "needs_you", "FILLED": "filled", "SUBMITTED": "submitted",
                 "UNCONFIRMED": "unconfirmed", "ERROR": "failed", "NO_BROWSER": "failed", "SKIPPED": "skipped",
                 "NOT_INTERESTED": "not_interested"}
@@ -67,7 +70,11 @@ def status_kind(status: str, note: str = "") -> str:
 
 
 def status_text(status: str, note: str = "") -> str:
+    """The log line of one application row. The Submit marker's row (MARKER_NOTE) is written before the press, so it says
+    only that a control that could send was pressed (PRESSED_TEXT); the next line says what followed."""
     note = clean(note)
+    if status == "UNCONFIRMED" and note == MARKER_NOTE:
+        return PRESSED_TEXT
     if status == "UNCONFIRMED":
         return NO_CONFIRMATION + (f": {note}" if note else "")
     if status == "ERROR" and note.startswith(NOTHING_SENT):

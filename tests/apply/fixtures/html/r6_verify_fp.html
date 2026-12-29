@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 5, F-7: an ordinary application form whose words say verify, E-Verify, email me a link and
+     text me updates; none of them is a code or verification control) -->
+</head>
+<body>
+<main id="job">
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru, India.</p>
+  <form id="application-form">
+    <label for="first_name">First name *</label><input id="first_name" name="first_name" required>
+    <label for="last_name">Last name *</label><input id="last_name" name="last_name" required>
+    <label for="email">Email *</label><input id="email" name="email" type="email" required>
+    <p>We run a background check on new hires. <a href="/policy" id="how">How we verify employment history</a></p>
+    <p>This employer participates in <a href="/e-verify" id="everify">E-Verify</a>.</p>
+    <a href="/later" id="later" role="button">Email me a link to apply later</a>
+    <button type="button" id="texts">Text me updates</button>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+  <div id="result" hidden>Thank you for applying!</div>
+</main>
+<script>
+  document.getElementById("application-form").addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/apply", {method: "POST", body: new FormData(e.target)}).then(() => {
+      e.target.hidden = true; document.getElementById("result").hidden = false; }); });
+</script>
+</body></html>

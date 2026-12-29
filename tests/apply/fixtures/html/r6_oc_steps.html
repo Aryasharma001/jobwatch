@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 5, F-3: Apply opens a two-step form; Next only shows step 2 in the page and sends nothing;
+     step 2 asks a question jobwatch cannot answer) -->
+</head>
+<body>
+<main id="job">
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply" data-opens="dialog">Apply</button>
+</main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <form id="application-form">
+    <section id="step-1" data-step>
+      <p>Step 1 of 2: your contact details.</p>
+      <label for="email">Email *</label><input id="email" name="email" type="email" required>
+      <label for="phone">Phone *</label><input id="phone" name="phone" type="tel" required>
+      <button type="button" id="next-1" data-next="step-2">Next</button>
+    </section>
+    <section id="step-2" data-step hidden>
+      <label for="why">Why do you want to work at Acme Corp? *</label><textarea id="why" name="why" required></textarea>
+      <button type="submit" id="submit-app">Submit application</button>
+    </section>
+  </form>
+</div>
+<div id="result" hidden>Thank you for applying!</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  const form = document.getElementById("application-form");
+  document.getElementById("next-1").addEventListener("click", () => {
+    document.getElementById("step-1").hidden = true; document.getElementById("step-2").hidden = false; });
+  form.addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/apply", {method: "POST", body: new FormData(form)}).then(() => {
+      document.getElementById("dialog").hidden = true; document.getElementById("result").hidden = false; }); });
+</script>
+</body></html>

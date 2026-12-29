@@ -399,13 +399,13 @@ class Workday(Flows):
         self.assertEqual(self.kinds(), ["submitting", "submitting", "answers", "submitting", "confirmation"])
         self.assertEqual((self.value("legalName--firstName"), self.value("email")), ("Test", "test@example.com"))
 
-    def test_practice_fills_the_first_page_and_never_presses_save_and_continue(self):
-        # Workday's "Save and Continue" saves a draft application in your account on the tenant (safety review 3, P2-7):
-        # practice stops at the first page.
+    def test_practice_presses_nothing_not_even_apply_manually(self):
+        # Workday's "Save and Continue" saves a draft application in your account on the tenant (safety review 3, P2-7), and
+        # since review 5 (F-11, 2026-12-29) practice and review press no control at all: they stop at the start page.
         self.open("siteflows_workday_job.html", WD_JOB, self.ROUTES)
-        self.assertEqual(self.flow(WD_SITE, practice=True), ("FILLED", engine.PRACTICE_NOTE, "", False, False))
-        self.assertEqual((self.page.clicks, self.page.submits), (["Apply Manually"], 0))
-        self.assertEqual(self.value("legalName--firstName"), "Test")
+        self.assertEqual(self.flow(WD_SITE, practice=True),
+                         ("FILLED", f"{engine.PRACTICE_NOTE}; {siteflows.CHOICE_YOURS_NOTE}", "", False, False))
+        self.assertEqual((self.page.clicks, self.page.submits, self.page.goto_calls), ([], 0, [WD_JOB + "/apply"]))
 
     def test_a_create_account_page_is_signed_out_and_nothing_is_typed(self):
         self.open("siteflows_workday_job.html", WD_JOB,

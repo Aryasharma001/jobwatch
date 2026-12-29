@@ -190,13 +190,12 @@ def waiting(vm: SessionsVM) -> bool:
 
 
 def unknown_need(key: str) -> bool:
-    """A `host:` site that is no tenant of a vendor whose account step is known: nobody knows yet whether it asks for a sign-in."""
-    return key.startswith("host:") and not core.family_of(key)
+    """A `host:` site that is no Workday or iCIMS tenant (sessions.sign_in_hint): nobody knows yet whether it asks for a
+    sign-in."""
+    return bool(core.sign_in_hint(key))
 
 
-def host_line(label: str, n: int) -> str:
-    return ("jobwatch applies to %d %s on %s in its own window; sign in there if it asks you to."
-            % (n, "job" if n == 1 else "jobs", label))
+host_line = core.host_line
 
 
 def off_host_line(label: str, n: int) -> str:

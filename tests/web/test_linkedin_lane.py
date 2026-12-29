@@ -6,7 +6,7 @@ import threading
 import time
 from unittest import mock
 
-from jobwatch import engine, linkedinlane, sites
+from jobwatch import engine, linkedinlane, sessionlane, sites
 from jobwatch.apply import linkedin as li
 from jobwatch.apply.answers import default_answers
 from jobwatch.ext import questions as asked_questions
@@ -26,6 +26,10 @@ def full_answers(**over):
     return a
 
 
+def _no_window(profile_dir):
+    raise sessionlane.NoBrowser("the tests open no real window")
+
+
 class LaneBase(Base):
     """A fresh LinkedInLane in place of linkedinlane.LANE, waits that never sleep, Auto mode."""
 
@@ -39,6 +43,11 @@ class LaneBase(Base):
         p = mock.patch.object(linkedinlane, "LANE", self.lane)
         p.start()
         self.addCleanup(p.stop)
+        # the check after the sign-in window closed (sessionlane.record_sign_in) never opens a real window or a real site
+        for name, fake in (("checker", lambda *a, **k: ""), ("opener", _no_window)):
+            q = mock.patch.object(sessionlane.LANES, name, fake)
+            q.start()
+            self.addCleanup(q.stop)
         for name, value in (("SETTLE_MS", 0), ("POLL_MS", 0), ("SUBMIT_WAIT_S", 0.3), ("HUMAN_WAIT_S", 0.3)):
             q = mock.patch.object(li, name, value)
             q.start()

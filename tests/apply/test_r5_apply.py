@@ -126,10 +126,24 @@ class Steps(FakeCase):
             self.assertEqual(_apply(self, on_record=on_record), ("NEEDS_HUMAN", note))
             self.assertEqual((self.page.clicks, self.page.submits), (clicks, 0))
 
-    def test_a_question_after_a_step_says_the_step_was_sent(self):
+    def test_a_question_after_a_step_that_sent_nothing_says_nothing_was_sent(self):
+        # review 5, F-3 (2026-12-29): the page only re-rendered on Next and no form request went out since the marker
         self.page = _RendersOnNext("r5_contact_step.html", self.clock)
         status, note = _apply(self, answers=self.answers(first_name=""))
         self.assertEqual(status, "NEEDS_HUMAN")
+        self.assertTrue(note.startswith("missing: First name [") and generic.STEP_KEPT not in note, note)
+        self.assertEqual((self.page.clicks, self.kinds()), (["next-1"], ["submitting", "answers", "nothing_sent"]))
+
+    def test_a_question_after_a_step_that_sent_a_request_says_the_step_was_sent(self):
+        self.page = _RendersOnNext("r5_contact_step.html", self.clock)
+        real = self.page._click
+
+        def click(n):
+            if n.attrs.get("id") == "next-1":
+                self.page.emit("request", types.SimpleNamespace(method="POST", url=self.page.url, resource_type="fetch"))
+            return real(n)
+        self.page._click = click
+        status, note = _apply(self, answers=self.answers(first_name=""))
         self.assertTrue(note.startswith("missing: First name (" + generic.STEP_KEPT + ") ["), note)
         self.assertEqual((self.page.clicks, self.kinds()), (["next-1"], ["submitting", "answers"]))
 
@@ -171,13 +185,20 @@ class ContactStep(FakeCase):
         self.assertEqual(self.kinds(), ["submitting", "answers", "submitting", "confirmation"])
 
     def test_the_same_box_with_sign_in_words_is_a_sign_in_box_and_nothing_is_typed(self):
-        for words in ("Sign in to continue.", "We send you a one-time code.", "Enter your account email."):
+        for words in ("Sign in to continue.", "Sign in: we send you a one-time code.", "Enter your account email."):
             with self.subTest(words=words):
                 self.records.clear()
                 self.fake("r5_contact_step.html")
                 self.page.by_id("intro").children = [words]
                 self.assertEqual(_apply(self), ("NEEDS_HUMAN", generic.SIGNED_OUT_NOTE.format(host="local")))
                 self.assertEqual((self.page.by_id("email").value, self.page.clicks, self.kinds()), ("", [], []))
+
+    def test_the_same_box_that_only_speaks_of_a_code_is_the_owner_s_verification_step(self):
+        # review 5, F-5 (2026-12-29): no sign-in word, so the site is not signed out; nothing is typed or pressed either
+        self.fake("r5_contact_step.html")
+        self.page.by_id("intro").children = ["We send you a one-time code."]
+        self.assertEqual(_apply(self), ("NEEDS_HUMAN", generic.VERIFY_NOTE.format(button="Next")))
+        self.assertEqual((self.page.by_id("email").value, self.page.clicks, self.kinds()), ("", [], []))
 
 
 # ----------------------------------------------------------------------------------- N-3, N-7, D4, D7: what a press sent
@@ -286,7 +307,8 @@ class _R5Pages(_Pages):
 
 
 @unittest.skipUnless(ENABLED, "set JOBWATCH_BROWSER=1 and install playwright to run real-browser tests")
-class Browser(HomeTestCase):
+class BrowserBase(HomeTestCase):
+    """The local page server, the isolated browser and the helpers of the real-browser tests (no tests of its own)."""
     ROUTES = {"/apply/otp": "r5_otp_in_form.html", "/apply/contact": "r5_contact_step.html", "/step": "signed_safe_step_submit.html",
               "/jobs/9002-backend-engineer": "r5_oc_question.html", "/jobs/9101-backend-engineer": "r5_applied_tab.html",
               "/jobs/6001-backend-engineer": "signed_safe_otp_modal.html"}
@@ -372,6 +394,8 @@ class Browser(HomeTestCase):
         return siteflows.run(page, _job(page.url), self.answers(), site=SITE, auto_submit=True, on_event=self.on_event,
                              on_record=self.on_record, should_stop=None)
 
+
+class Browser(BrowserBase):
     def test_n1_a_send_otp_or_resend_code_control_is_never_pressed(self):
         self.assertEqual(self.apply("/apply/otp"), ("NEEDS_HUMAN", generic.VERIFY_NOTE.format(button="Send OTP")))
         self.assertEqual((self.posted(), self.kinds()), ([], ["answers"]))

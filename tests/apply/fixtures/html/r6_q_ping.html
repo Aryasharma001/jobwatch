@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 5, F-4: Apply sends a POST, then shows a form with a question; jobwatch cannot tell a read from
+     an application sent with the stored profile, so the job stays possibly sent) -->
+</head>
+<body>
+<main id="job">
+  <h1>Backend Engineer</h1>
+  <p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply" data-opens="dialog">Apply</button>
+</main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <form id="application-form">
+    <label for="first_name">First name *</label><input id="first_name" name="first_name" required>
+    <label for="why">Why do you want to work at Acme Corp? *</label><textarea id="why" name="why" required></textarea>
+    <button type="submit" id="submit-app">Submit application</button>
+  </form>
+</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => {
+    fetch("/graphql", {method: "POST", body: '{"query":"applicationForm"}'}).then(() => {
+      document.getElementById("dialog").hidden = false; }); });
+</script>
+</body></html>

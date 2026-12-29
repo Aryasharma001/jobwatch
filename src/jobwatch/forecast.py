@@ -218,12 +218,14 @@ def _signed_in(store, profile, mode: str, seconds: float, run_s: float, now: dat
 
 def _signed_in_sentence(site: Dict[str, Any], when: str) -> str:
     label = site["label"]
+    n = int(site["ready"])      # counted in the first sentence's ready jobs too
+    held = f"; {_plural(n, 'job')} ready there {'waits' if n == 1 else 'wait'} for that" if n else ""
     if site["paused_until"]:
         return (f"{label} showed a security check: nothing goes out there until "
-                f"{datetime.fromtimestamp(site['paused_until']):%H:%M}.")
+                f"{datetime.fromtimestamp(site['paused_until']):%H:%M}{held}.")
     if site["signed_out"]:
         return (f"jobwatch's {label} window is signed out: nothing goes out there until you sign in again (Settings, "
-                "Signed-in sites).")
+                f"Signed-in sites){held}.")
     lane = f" and {site['in_flight']} waiting or running" if site["in_flight"] else ""
     return (f"{label}, where jobwatch applies in your signed-in session: {_plural(site['ready'], 'job')} ready{lane}; its own "
             f"daily limit leaves {site['left']} of {site['cap']}, so up to {site['expected']} can go out there {when}.")

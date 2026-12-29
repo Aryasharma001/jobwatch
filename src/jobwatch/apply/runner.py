@@ -1049,11 +1049,34 @@ def launch_browser(pw, headless: bool, profile_dir: Optional[str] = None):
         elif channel:
             kw["channel"] = channel
         try:
-            return pw.chromium.launch_persistent_context(user_dir, **kw)
+            ctx = pw.chromium.launch_persistent_context(user_dir, **kw)
         except Exception as e:
             last = e
+            continue
+        _offline_guard(ctx)
+        return ctx
     raise RuntimeError(f"could not start Chrome/Chromium ({str(last)[:160]}). Close any other jobwatch browser window, install "
                        f"Chrome, or run: python -m playwright install chromium")
+
+
+OFFLINE_ENV = "JOBWATCH_OFFLINE"      # "1" (the test suite sets it): every browser jobwatch opens reaches 127.0.0.1/localhost only
+_LOOPBACK = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def _offline_route(route) -> None:
+    url = str(route.request.url or "")
+    host = (urlsplit(url).hostname or "").lower() if url.startswith(("http:", "https:", "ws:", "wss:")) else ""
+    if not host or host in _LOOPBACK or host.startswith("127."):
+        route.continue_()
+    else:
+        route.abort("namenotresolved")
+
+
+def _offline_guard(ctx) -> None:
+    """With JOBWATCH_OFFLINE=1, abort every request of the context to a host other than the loopback addresses, as an unknown
+    name: a test can never reach a real site, even through a code path nobody faked."""
+    if os.environ.get(OFFLINE_ENV) == "1" and hasattr(ctx, "route"):
+        ctx.route("**/*", _offline_route)
 
 
 def _still_on_form(page) -> bool:

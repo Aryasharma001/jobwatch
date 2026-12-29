@@ -5,11 +5,17 @@ for it.
 One thread, one visible window on jobwatch's own LinkedIn browser profile (paths.linkedin_profile_dir, where the person signed
 in themselves), one job at a time, first come first served. It never waits for a person in Auto mode: a sign-in page, a question
 nobody can answer, an unknown page or a security check ends the job as NEEDS_HUMAN at once and the lane goes on with the next
-one. A security check also pauses the whole lane for apply.linkedin.PAUSE_S. Review mode fills the steps and waits for the person
-to press Submit in that window.
+one. A security check also pauses the whole lane for apply.linkedin.PAUSE_S. Review mode fills the first step, presses nothing
+and waits for the person to finish it and press Submit in that window.
+
+The probe (apply/siteflows.py, key "linkedin"), as on every signed-in site: LinkedIn's first automatic application is a test
+(the lane runs one job at a time, so nothing else runs meanwhile); when it ends UNCONFIRMED, NEEDS_HUMAN or ERROR after a
+press, LinkedIn is handed over: its jobs are filled for you (siteflows.HANDOVER_NOTE) until LinkedIn applying is turned on again
+(apply.linkedin.save_settings resets it). A press whose "nothing_sent" record followed is none (sessionlane.NOTHING_SENT_NOTE).
 
 Pacing: a random GAP_S gap only after an application that was really submitted, a LinkedIn-only daily cap
-(`linkedin_max_per_day`) on top of the global daily cap, never headless. While a cap or the pause holds, jobs stay QUEUED.
+(`linkedin_max_per_day`) on top of the global daily cap, never headless. While a cap, the pause or a sign-out
+(SIGNED_OUT_REASON) holds, jobs stay QUEUED.
 
 How jobs get here: add_link (a pasted LinkedIn job link, queued while applying is on; also each new job the site search finds
 in the owner's own LinkedIn search results, sessionlane.search_run), `submit`, which applyqueue.ApplyWorker calls for a
@@ -51,6 +57,8 @@ CAP_OFF_REASON = ("LinkedIn's daily limit is set to 0 (Settings, LinkedIn), so w
 GLOBAL_CAP_REASON = "daily cap reached, resumes at midnight"
 GLOBAL_CAP_NIGHT = "daily cap reached since {since:%H:%M}, resumes at {at:%H:%M}"     # applying hours that run past midnight
 SIGNIN_REASON = "jobwatch's LinkedIn window is open for you to sign in"
+SIGNED_OUT_REASON = ("jobwatch's LinkedIn window is not signed in: LinkedIn jobs wait until you sign in there (Settings, LinkedIn, "
+                     "Sign in to LinkedIn)")
 QUEUED_NOTE = "waiting for jobwatch's LinkedIn window"
 PRACTICE_REASON = "practice mode is on: LinkedIn jobs of Auto mode wait until it is off (LinkedIn applications have no practice run)"
 TIMEOUT_NOTE = "stopped: the LinkedIn job took longer than %d s (Settings, apply time limit); jobwatch tries it again later"
@@ -183,6 +191,11 @@ def _aq():
 def _sessions():
     from . import sessions
     return sessions
+
+
+def _flows():
+    from .apply import siteflows
+    return siteflows
 
 
 def _stale_note() -> str:
@@ -506,6 +519,12 @@ class LinkedInLane:
                 return SIGNIN_REASON
             if self._search is not None:
                 return SEARCH_REASON.format(label=self.label)
+        try:
+            out = _sessions().is_signed_out(store, _li.SOURCE)
+        except Exception:
+            out = False
+        if out:
+            return SIGNED_OUT_REASON
         cap = _li.max_per_day(store)
         if cap <= 0:
             return CAP_OFF_REASON
@@ -665,6 +684,11 @@ class LinkedInLane:
                     raise SubmitRefused(UNSENT_WHY.get(why, why))
                 proof[kind] = data
                 return
+            if kind == "nothing_sent":      # the run: its presses after the marker sent nothing (no form request went out)
+                if proof.pop("submitting", None) is not None:
+                    from . import sessionlane
+                    store.set_application(job_id, "ERROR", sessionlane.NOTHING_SENT_NOTE)    # right after the marker
+                return
             proof[kind] = data
             if kind == "submitting":
                 store.set_application(job_id, "UNCONFIRMED", aq.SUBMIT_CLICKED_NOTE)
@@ -680,6 +704,14 @@ class LinkedInLane:
         submit, auto = bool(auto_submit), origin == "auto"     # as ApplyWorker: a job you started is yours to decide
         if submit and auto and (eng.auto_mode(profile) != "auto" or eng.practice_on(store)):
             submit = False      # Auto mode's job after a switch to Review or Off, or with practice on: filled, never sent
+        hold = ""               # LinkedIn's first automatic application was not confirmed: filled, the rest is yours
+        flows = _flows()
+        if submit and not flows.may_submit(store, LANE_KEY):
+            submit, hold = False, flows.HANDOVER_NOTE.format(label=self.label)
+            on_event("info", hold)
+        elif submit and flows.probe_due(store, LANE_KEY):
+            on_event("info", f"jobwatch's first application on {self.label} by itself: it checks how this one ends before it "
+                             "sends another there")
         held: Dict[str, bool] = {}
 
         def check_job(details: Dict[str, str], text: str):
@@ -744,9 +776,13 @@ class LinkedInLane:
                 return False
             self._external(store, job, result.external, profile, origin, auto_submit, stopped)
             return False
-        clicked = "submitting" in proof
+        clicked = "submitting" in proof     # a marker the run's "nothing_sent" record cleared is no press
+        cut = bool(refused) and clicked     # a later marker was refused: Submit was not pressed after an earlier press
         if clicked and status in ("ERROR", "NO_BROWSER"):
             status, note = "UNCONFIRMED", aq.SUBMIT_CLICKED_NOTE
+        if cut and status in ("NEEDS_HUMAN", "UNCONFIRMED"):
+            from . import sessionlane
+            note = sessionlane.PRESSED_UNSENT_NOTE.format(label=self.label, why=UNSENT_WHY.get(refused["why"], refused["why"]))
         if status == "ERROR" and not clicked and not _li.enabled(store) and not aq._rejected(store, job_id):
             status, note = "SKIPPED", f"{_li.OFF_NOTE}: {job.get('url') or ''}".rstrip(": ")
         elif status == "ERROR" and timed_out.is_set():
@@ -755,6 +791,10 @@ class LinkedInLane:
             return False
         if status not in FINAL_APP_STATUSES and aq._rejected(store, job_id):
             return False
+        if hold and status == "FILLED":
+            note = hold
+        if submit:
+            self._probe(store, status, clicked and not cut)
         if "answers" in proof:
             aq._log_answers(store, job_id, lambda: proof["answers"])
         store.set_application(job_id, status, note or "")
@@ -767,10 +807,28 @@ class LinkedInLane:
         aq._notify_outcome(job, job_id, status, note)
         return clicked and status in ("SUBMITTED", "UNCONFIRMED")
 
+    def _probe(self, store, status: str, pressed: bool) -> None:
+        """Report an automatic LinkedIn run that could submit to LinkedIn's probe (siteflows.probe_result, key "linkedin"; once
+        per run) and log what it decided, as every signed-in site's lane does: its first automatic application, and the
+        switch to filling for you when it was not confirmed. Never raises."""
+        try:
+            flows = _flows()
+            due = pressed and flows.probe_due(store, LANE_KEY)
+            now = flows.probe_result(store, LANE_KEY, status, pressed=bool(pressed))
+            if due:
+                from . import sessionlane
+                store.log_event("info", f"First automatic application on {self.label}: check Last night")
+                if now == "handover":
+                    store.log_event("warn", sessionlane.HANDOVER_EVENT.format(label=self.label))
+        except Exception:
+            pass
+
     def _hung(self, store, job_id: int, proof: dict, limit: float, thread: threading.Thread, run: dict) -> bool:
         with self._cond:
             run["abandoned"] = True
             clicked = "submitting" in proof
+        if clicked:
+            self._probe(store, "UNCONFIRMED", True)
         try:
             store.log_event("warn", f"LinkedIn job {job_id}: the window stopped answering; restart jobwatch to free jobwatch's "
                                     "LinkedIn window (LinkedIn jobs wait until then)")

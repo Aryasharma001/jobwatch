@@ -62,7 +62,9 @@ class Noise(Wiring):
         self.assertEqual([p["key"] for p in sessions.pending(self.store, every=True)],
                          ["naukri", "host:big.example", "host:two.example", "host:one.example"])
         self.assertEqual(sorted(engine.session_alerts(self.store, force=True)), ["host:big.example", "naukri"])
-        self.assertEqual(sorted(a["title"] for a in session_alerts(self.store)), ["Sign in to Naukri", "Sign in to big.example"])
+        # review 5, F-10: a host whose sign-in need is unknown is not told to sign in (sessions.sign_in_hint)
+        self.assertEqual(sorted(a["title"] for a in session_alerts(self.store)), ["Let jobwatch apply on big.example",
+                                                                                "Sign in to Naukri"])
         self.assertEqual([p.key for p in sessions_routes.pending_vm(self.store)], ["naukri", "host:big.example"])
         self.assertNotIn("host:one.example", [r["key"] for r in sessions.rows(self.store)])     # /api/status stays cheap
         rows = {r.key: r for r in sessions_routes.state_vm(self.store).rows}

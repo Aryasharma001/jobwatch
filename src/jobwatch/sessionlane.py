@@ -28,6 +28,13 @@ click, taken from the pacing settings apply_gap_min..apply_gap_max) with its own
   confirmed press is SUBMITTED with SENT_PREFIX (jobwatch's own, engine.JOBWATCH_SUBMIT_NOTES). The flow's "nothing_sent"
   record (after the press only a form or a sign-in box showed and no form request went out) makes that press none: the
   NOTHING_SENT_NOTE row right after the marker (maybe_sent), no probe, and an external result is routed.
+* A fill left to the owner (FILLED outside practice: Review mode, a site handed over after its probe, a page jobwatch was not
+  sure of): the window stays open up to OWNER_WAIT_S for the owner to check it and press Submit there (wait_for_owner;
+  jobwatch presses nothing meanwhile). The site's lane holds its next job (OWNER_WAIT_REASON) and the owner is told at once.
+  The owner's own Submit counts by the person-completed rule (a form request, then the site's confirmation): SUBMITTED
+  BY_YOU_NOTE, never jobwatch's own (no SENT_PREFIX, no probe decided; a handed-over site is due for a probe again). The
+  window closed by the owner, the time limit or a stop leaves the job FILLED, its note saying so. No window waits on a run
+  whose Submit the lane refused, held, abandoned or stopped (the "waiting" record is refused).
 * Parked jobs: a sign-out (the tenant account step included) or a security check parks the job with parked_notes;
   resume_parked sends them back once the owner signed in again or the pause ended (Auto mode), never a job that may have been
   sent (maybe_sent). After a press that may have sent, a sign-in page parks nothing (PRESSED_SIGNIN_NOTE; the site is marked
@@ -43,8 +50,9 @@ click, taken from the pacing settings apply_gap_min..apply_gap_max) with its own
   (engine.apply_tick -> Lanes.schedule_searches; search_now for the Settings button), at most SEARCH_MAX_S each. Found jobs
   are stored and scored; Auto mode's candidate selection queues them by its own rules (LinkedIn: linkedinlane.add_link).
   A visible CAPTCHA or Turnstile box is a security check everywhere here (visible_check); a passive Turnstile is not. A page
-  whose own thread does not answer within ANSWER_MS (answering, and every evaluate and title call through _Timed's
-  wait_for_function; page.set_default_timeout for the rest) ends the run; a run still going after search_limit_s is given
+  whose own thread does not answer within ANSWER_MS (answering, and every evaluate and title call and the check before every
+  locator count through _Timed's wait_for_function; page.set_default_timeout for the rest) ends the run (the sign-in check
+  reads its page the same way); a run still going after search_limit_s is given
   up on by its watchdog: its window's claim is released and the lane holds while that thread is alive (only that site's
   lane; its Settings row says so, sessions.STUCK_TEXT, and a warning is logged).
 
@@ -132,6 +140,22 @@ NOTHING_SENT_NOTE = ("nothing was sent: after the press only a form or a sign-in
                      "(jobwatch counts it as no press)")     # written right after the run's marker (maybe_sent reads it)
 HUNG_EVENT = ("{label} job {job}: the window stopped answering; restart jobwatch to free jobwatch's {label} window ({label} jobs "
               "wait until then)")
+OWNER_WAIT_S = _runner.HUMAN_WAIT_S     # a fill left to the owner keeps its window open this long (wait_for_owner)
+BY_YOU_NOTE = "submitted by you"        # apply.learned.BY_HAND_NOTES: the owner pressed Submit in jobwatch's window
+OWNER_WAIT_REASON = ("jobwatch's {label} window shows a filled application for you to check and submit yourself until {at} "
+                     "(or until you close that window); the next {label} job starts after that")
+OWNER_READY_EVENT = "READY: the {label} application is filled. Check it in jobwatch's {label} window and press Submit yourself."
+_FINISH = "if you sent it, mark it applied; if not, open the posting and finish it yourself"
+OWNER_CLOSED_NOTE = ". You closed jobwatch's {label} window before {label} showed a confirmation: " + _FINISH
+OWNER_TIMEOUT_NOTE = (". jobwatch kept its {label} window open for you for {minutes} minutes, saw no confirmation and closed it: "
+                      + _FINISH)
+OWNER_STOPPED_NOTE = (". Applying stopped (or this job was cancelled) while jobwatch's {label} window waited for you, so jobwatch "
+                      "closed it: " + _FINISH)
+OWNER_LOST_NOTE = ". jobwatch could not read its {label} window any more while it waited for you and closed it: " + _FINISH
+STEP_STOPPED_NOTE = (_record.PRESSED_TEXT + " on {label} (a step, not Submit), then the run stopped before the result was "
+                     "seen: check the job on {label} and your e-mail before applying again")
+PROBE_AGAIN_EVENT = ("You applied to a {label} job yourself in jobwatch's window: {label}'s next automatic application is a test "
+                     "again")
 
 SENT_PREFIX = "auto-submitted in jobwatch's {label} window: "     # engine.JOBWATCH_SUBMIT_NOTES: a press jobwatch made itself
 SEARCH_EVERY_S = 6 * 3600       # between two search runs of one site that jobwatch starts by itself
@@ -238,6 +262,8 @@ def claims(store, job: Optional[Dict[str, Any]]) -> bool:
 def _count(page, selector: str) -> int:
     try:
         return int(page.locator(selector).count())
+    except _Frozen:
+        raise
     except Exception:
         return 0
 
@@ -247,6 +273,8 @@ def _sign_in_buttons(page) -> int:
     for role in ("link", "button"):
         try:
             n += int(page.get_by_role(role, name=SIGN_IN_NAME_RE).count())
+        except _Frozen:
+            raise
         except Exception:
             continue
     return n
@@ -332,6 +360,15 @@ def open_window(profile_dir: str):
                 pass
 
 
+def _is_verify_note(note: Any) -> bool:
+    """generic.is_verify_note (imported here, not at the top: generic imports runner, which this module also uses)."""
+    try:
+        from .apply import generic
+        return generic.is_verify_note(note)
+    except Exception:
+        return False
+
+
 def default_flow(page, job, answers, **kw) -> Result:
     """apply/siteflows.run when that module exists, else NEEDS_HUMAN NO_FLOW_NOTE."""
     if importlib.util.find_spec(__package__ + ".apply.siteflows") is None:
@@ -403,19 +440,20 @@ def record_sign_in(store, site: str, profile_dir: str, page_url: str = "", mgr: 
 def check_signed_in(opener, profile_dir: str, site: str, url: str) -> str:
     """Open `url` (the site's home address) once in its window and read it: "signed_in" when no sign-in wall, password field or
     "Sign in" control shows (and a known board's signed-in marker shows, when its search adapter has one), "signed_out",
-    "challenge", or "" when it could not be read."""
+    "challenge", or "" when it could not be read (also a page whose own thread does not answer within ANSWER_MS: _Timed)."""
     try:
         with opener(profile_dir) as ctx:
             page = _first_page(ctx)
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(SETTLE_MS)
-            st, _text = read_state(page, site)
+            timed = _Timed(page, ANSWER_MS)
+            st, _text = read_state(timed, site)
             if st:
                 return st
             want = _markers(site).get("signed_in", ())
-            if want and not any(_count(page, sel) for sel in want):
+            if want and not any(_count(timed, sel) for sel in want):
                 return "signed_out"
-            return "signed_in"
+            return "" if timed.frozen else "signed_in"
     except Exception:
         return ""
 
@@ -462,7 +500,7 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, site: str, address: str
     closed posting or "already applied", else hand the page to `flow` with the address it was opened at (`expected_url`) and
     `store` (the flow reads the site's probe state there). After a press only the flow may say the site asked for a sign-in
     (nothing was sent then); a sign-in page the lane reads after a press marks the site signed out and the job keeps its
-    outcome. Never raises."""
+    outcome. A FILLED outside practice then waits in the open window for the owner (wait_for_owner). Never raises."""
     label = sessions.label_of(site)
     if should_stop is not None and should_stop():
         return Result("ERROR", _runner.STOPPED_NOTE)
@@ -479,8 +517,11 @@ def run(job: Dict[str, Any], answers: Dict[str, Any], *, site: str, address: str
     try:
         with opener(profile_dir) as ctx:
             page = _first_page(ctx)
-            return _browse(page, job, answers, site, label, address, auto_submit, practice, flow, on_event, record, watch,
-                           check_job, store)
+            got = _browse(page, job, answers, site, label, address, auto_submit, practice, flow, on_event, record, watch,
+                          check_job, store)
+            if got.status == "FILLED" and not practice:
+                got = wait_for_owner(page, got, label=label, on_event=on_event, on_record=record, should_stop=should_stop)
+            return got
     except NoBrowser as e:
         on_event("warn", str(e))
         return Result("NO_BROWSER", str(e))
@@ -506,6 +547,46 @@ def _landed(page, job, address: str, site: str) -> Optional[Result]:
     except (ImportError, AttributeError):
         return None
     return None
+
+
+def _owner_note(note: str, tail: str) -> str:
+    return (note or "").rstrip(". ") + tail
+
+
+def wait_for_owner(page, got: Result, *, label: str, on_event: Callable[[str, str], None],
+                   on_record: Optional[Callable[[str, Any], None]] = None, should_stop: Optional[Callable[[], bool]] = None,
+                   seconds: Optional[float] = None) -> Result:
+    """A fill left to the owner (Review mode, a site handed over after its probe, any other FILLED outside practice): the
+    window stays open up to `seconds` (OWNER_WAIT_S; the "waiting" record tells the lane, which holds the site's next job) for
+    the owner to check the form and press Submit there. jobwatch presses nothing and types nothing meanwhile. The owner's
+    own Submit counts by the person-completed rule (runner.wait_for_outcome with an armed watch: a form request seen, then
+    the site's confirmation): SUBMITTED BY_YOU_NOTE with the "confirmation" record. Else FILLED, its note saying the window
+    was closed by the owner, by the time limit or by a stop. A page whose text cannot be read now leaves `got` as it is."""
+    seconds = OWNER_WAIT_S if seconds is None else float(seconds)
+    before = _runner._body(page)
+    if before is None or seconds <= 0 or not _runner._emit(on_record, "waiting", {"seconds": seconds}):
+        return got                          # nothing to wait on, or the lane lets no window wait on this run
+    start = str(getattr(page, "url", "") or "")
+    watch = _runner._Watch(lambda _url: True, "")
+    watch.attach(page)
+    watch.arm(start)
+    try:
+        on_event("alert", OWNER_READY_EVENT.format(label=label))
+        outcome = _runner.wait_for_outcome(page, seconds, on_event, start, "", bool(_runner.SUCCESS_RE.search(before)),
+                                           should_stop=should_stop, watch=watch)
+    except _runner._Stopped:
+        return got._replace(note=_owner_note(got.note, OWNER_STOPPED_NOTE.format(label=label)))
+    except Exception:
+        return got._replace(note=_owner_note(got.note, OWNER_LOST_NOTE.format(label=label)))
+    finally:
+        _runner._listen(page, watch._request, False)
+    if outcome == "success":
+        _runner._confirmed(page, on_record, start, by_you=True, posted=bool(watch.posts))
+        on_event("info", f"you submitted the {label} application in jobwatch's window and {label} confirmed it")
+        return Result("SUBMITTED", BY_YOU_NOTE)
+    if outcome == "closed":
+        return got._replace(note=_owner_note(got.note, OWNER_CLOSED_NOTE.format(label=label)))
+    return got._replace(note=_owner_note(got.note, OWNER_TIMEOUT_NOTE.format(label=label, minutes=int(round(seconds / 60)))))
 
 
 def _browse(page, job, answers, site, label, address, auto_submit, practice, flow, on_event, on_record, watch,
@@ -569,6 +650,8 @@ def _browse(page, job, answers, site, label, address, auto_submit, practice, flo
         return got
     if not watch.here():        # the flow went to another host (Result.external, a moved page): its page is not this site's
         return got
+    if _is_verify_note(got.note):   # the flow read a code or verification box as this job's own step: no site pause, no sign-out
+        return got
     try:
         st, _text = read_state(page, site, titles)
     except Exception:
@@ -581,11 +664,28 @@ def _browse(page, job, answers, site, label, address, auto_submit, practice, flo
 
 
 # ------------------------------------------------------------------------------------------------------- the search
+class _TimedLoc:
+    """A locator of a _Timed page: count() (Playwright gives it no time limit) first asks the page's thread with a timed call,
+    so a frozen page raises _Frozen instead of holding the count; nth, first, inner_text and the rest are the locator's own
+    (those take a time limit)."""
+
+    def __init__(self, timed: "_Timed", loc):
+        self._timed, self._loc = timed, loc
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._loc, name)
+
+    def count(self) -> int:
+        self._timed._call("() => 1")
+        return self._loc.count()
+
+
 class _Timed:
     """A result page whose evaluate and title calls have a time limit of their own: they go through page.wait_for_function
-    (Playwright enforces its timeout even when the page's thread is frozen; evaluate and title have none). When it runs out,
-    `frozen` is set and _Frozen is raised, at once for every later call. Every other attribute is the page's own; a page
-    without wait_for_function (the test fakes) is asked directly."""
+    (Playwright enforces its timeout even when the page's thread is frozen; evaluate and title have none), and so does the
+    check before every locator count (_TimedLoc). When it runs out, `frozen` is set and _Frozen is raised, at once for every
+    later call. Every other attribute is the page's own; a page without wait_for_function (the test fakes) is asked
+    directly."""
 
     def __init__(self, page, timeout_ms: int):
         self._page, self._ms, self.frozen = page, max(1, int(timeout_ms)), False
@@ -622,6 +722,12 @@ class _Timed:
     def title(self) -> str:
         got, timed = self._call("() => document.title")
         return str(got or "") if timed else self._page.title()
+
+    def locator(self, selector: str, **kw: Any) -> _TimedLoc:
+        return _TimedLoc(self, self._page.locator(selector, **kw))
+
+    def get_by_role(self, role: str, **kw: Any) -> _TimedLoc:
+        return _TimedLoc(self, self._page.get_by_role(role, **kw))
 
 
 def search_state(page, key: str, requested: str = "", status: int = 0) -> str:
@@ -889,7 +995,11 @@ def search_run(store, key: str, profile, *, opener: Callable, profile_dir: str, 
                     break
                 added = take(got)
                 for _press in range(_ss.MORE_PRESSES if a.more_button else 0):
-                    if not _count(page, a.more_button):
+                    try:
+                        more_shown = _count(_Timed(page, limit_ms()), a.more_button)
+                    except _Frozen:
+                        return frozen()
+                    if not more_shown:
                         break
                     why = ready()
                     if why:
@@ -1164,11 +1274,16 @@ class SessionLane(_lil.LinkedInLane):
         checked = {"done": not sessions.placeholder(job) and not eng.undecided(job)}     # Submit waits for check_job
         held: Dict[str, bool] = {}
         refused: Dict[str, str] = {}
+        owner: Dict[str, str] = {}      # "hold": the hold text while the window waits for the owner (wait_for_owner)
 
         def stopped() -> bool:
             return stop.is_set() or aq._rejected(store, job_id) or not sessions.is_on(store, site) or sessions.paused(store, site)
 
         def on_record(kind, data):
+            if kind == "waiting" and (run_state["abandoned"] or refused or held or stopped()):
+                # no window waits for the owner on a run whose Submit the lane refused (the job goes back to waiting, so a
+                # Submit of yours there would be lost), that was held, abandoned or stopped: runner._emit answers False
+                raise SubmitRefused("the window does not wait for you on this run")
             if run_state["abandoned"] and kind != "submitting":
                 return
             if kind == "opened":
@@ -1178,6 +1293,9 @@ class SessionLane(_lil.LinkedInLane):
             if kind == "waiting":       # only the person is awaited now: the time limit makes room for them
                 seconds = float((data or {}).get("seconds") or _runner.HUMAN_WAIT_S)
                 deadline["at"] = max(deadline["at"], time.monotonic() + seconds + WAIT_MARGIN_S)
+                with self._cond:        # the site's next job waits for the owner too
+                    owner["hold"] = self._hold = self._fmt(OWNER_WAIT_REASON, at=_hhmm(time.time() + seconds))
+                aq._notify_outcome(job, job_id, "FILLED", "")
                 return
             if kind == "submitting":
                 again = "submitting" in proof      # a control of this application was pressed after an earlier marker
@@ -1229,17 +1347,22 @@ class SessionLane(_lil.LinkedInLane):
         t = threading.Thread(target=work, name=("jobwatch-job-" + site)[:60], daemon=True)
         t.start()
         grace_end = None
-        while True:
-            t.join(0.05)
-            if not t.is_alive():
-                break
-            now = time.monotonic()
-            if grace_end is None and now >= deadline["at"]:
-                timed_out.set()
-                stop.set()
-                grace_end = now + self.grace_s
-            elif grace_end is not None and now >= grace_end:
-                return self._hung(store, job_id, proof, limit, t, run_state)
+        try:
+            while True:
+                t.join(0.05)
+                if not t.is_alive():
+                    break
+                now = time.monotonic()
+                if grace_end is None and now >= deadline["at"]:
+                    timed_out.set()
+                    stop.set()
+                    grace_end = now + self.grace_s
+                elif grace_end is not None and now >= grace_end:
+                    return self._hung(store, job_id, proof, limit, t, run_state)
+        finally:
+            with self._cond:
+                if owner.get("hold") and self._hold == owner["hold"]:
+                    self._hold = ""
         if "error" in box:
             raise box["error"]
         result = box["result"]
@@ -1283,7 +1406,9 @@ class SessionLane(_lil.LinkedInLane):
         # flow's "nothing_sent" record cleared is no press at all (`clicked` is False): parked, routed and probed as none.
         cut = (_lil.UNSENT_WHY.get(refused.get("why", ""), refused.get("why", "")) or refused.get("after", "")) if clicked else ""
         if clicked and status in ("ERROR", "NO_BROWSER"):
-            status, note = "UNCONFIRMED", aq.SUBMIT_CLICKED_NOTE
+            last = proof.get("submitting")
+            final = not isinstance(last, dict) or last.get("final") is not False     # the flow's own marker data
+            status, note = "UNCONFIRMED", aq.SUBMIT_CLICKED_NOTE if final else self._fmt(STEP_STOPPED_NOTE)
         if cut and status in ("NEEDS_HUMAN", "UNCONFIRMED"):
             note = self._fmt(PRESSED_UNSENT_NOTE, why=cut)
         if status == "ERROR" and not clicked and not sessions.is_on(store, site) and not aq._rejected(store, job_id):
@@ -1297,9 +1422,12 @@ class SessionLane(_lil.LinkedInLane):
         if practice and status == "FILLED":
             note = eng.PRACTICE_NOTE
             eng.practice_written(store)
+        by_you = status == "SUBMITTED" and note == BY_YOU_NOTE      # the owner's own Submit in the window (wait_for_owner)
         if submit and not practice:
-            self._probe(store, status, clicked and not cut)
-        if status == "SUBMITTED" and clicked:
+            self._probe(store, status, clicked and not cut and not by_you)
+        if by_you:
+            self._probe_again(store)
+        if status == "SUBMITTED" and clicked and not by_you:
             note = self._fmt(SENT_PREFIX) + (note or "")
         said = note
         if status == "NEEDS_HUMAN" and (result.signed_out or result.pause) and not cut:   # parked: resume_parked finds these
@@ -1320,7 +1448,7 @@ class SessionLane(_lil.LinkedInLane):
             from . import notify
             notify.notify(f"Practice run: {job.get('company', '')}", f"{job.get('title', '')}: filled, nothing was sent.", False,
                           link=f"/job/{job_id}", job_id=job_id, kind="apply")
-        else:
+        elif not (status == "FILLED" and owner.get("hold")):     # told when its window opened for the owner
             aq._notify_outcome(job, job_id, status, note)
         return clicked and status in ("SUBMITTED", "UNCONFIRMED")
 
@@ -1352,6 +1480,17 @@ class SessionLane(_lil.LinkedInLane):
             store.log_event("info", f"First automatic application on {self.label}: check Last night")
             if now == "handover":
                 store.log_event("warn", self._fmt(HANDOVER_EVENT))
+        except Exception:
+            pass
+
+    def _probe_again(self, store) -> None:
+        """The owner applied to one there themselves (BY_YOU_NOTE): a site handed over after its probe (siteflows.HANDOVER_NOTE,
+        "until you apply to one there yourself") is due for a probe again (siteflows.probe_reset). Never raises."""
+        try:
+            from .apply import siteflows
+            if siteflows.probe_state(store, self.site) == "handover":
+                siteflows.probe_reset(store, self.site)
+                store.log_event("info", self._fmt(PROBE_AGAIN_EVENT))
         except Exception:
             pass
 

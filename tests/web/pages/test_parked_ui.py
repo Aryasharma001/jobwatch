@@ -145,7 +145,7 @@ class AlertJobPage(SessionsBase):
         return body
 
     def test_an_atlassian_job_says_why_it_is_alert_only(self):
-        j = mk_job(1, "Software Engineer", source="atlassian", token="atlassian", company="Atlassian")
+        j = mk_job(1, "Software Engineer", source="atlassian", token="atlassian", company="Acme Corp")
         j.url = j.apply_url = "https://www.atlassian.com/company/careers/details/1"
         body = self.page(j)
         self.assertIn("sends applications to an iCIMS site, which requires an account to apply", body)
@@ -156,7 +156,7 @@ class AlertJobPage(SessionsBase):
         self.assertIn("behind DataDome bot protection", self.page(j))
 
     def test_an_atlassian_job_with_an_icims_address_names_the_site_it_belongs_to(self):
-        j = mk_job(3, "Software Engineer", source="atlassian", token="atlassian", company="Atlassian")
+        j = mk_job(3, "Software Engineer", source="atlassian", token="atlassian", company="Acme Corp")
         j.url = "https://www.atlassian.com/company/careers/details/3"
         j.apply_url = "https://acme.icims.com/jobs/3/software-engineer/job"
         body = self.page(j)

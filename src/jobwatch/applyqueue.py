@@ -577,7 +577,7 @@ class ApplyWorker:
         probe. `only_answered`: the pool is full, so only a job you just answered may use the extra places."""
         store = self._heap[0][-1][0]
         eng = _engine()
-        if eng.daily_cap_reached(store, self._running(UNATTENDED)):
+        if eng.daily_cap_reached(store, self._running(UNATTENDED) + self._ext_unmarked_locked(store)):
             return None, _cap_reason(store)
         if closed:
             return None, closed
@@ -610,6 +610,17 @@ class ApplyWorker:
         if breaker and breaker["fails"] >= BREAKER_FAILS:
             breaker["probe"] = pick[-1][1]
         return pick, ""
+
+    def _ext_unmarked_locked(self, store) -> int:
+        """The jobs waiting for the browser extension that hold a place of the daily cap before any Submit marker of theirs, as
+        the Submit marker counts them (linkedinlane.pool_unmarked; the running unattended jobs are counted by the caller). Reads
+        the store only, never this queue's status (its lock is held). 0 when it cannot be read: the marker still refuses."""
+        eng = _engine()
+        running = {sl.get("job_id") for sl in self._slots.values() if sl["lane"] == UNATTENDED}
+        try:
+            return sum(1 for i in {int(x) for x in eng.ext_waiting_ids(store)} - running if not eng.submit_clicked(store, i))
+        except Exception:
+            return 0
 
     def _paused_locked(self, vendor: str, now: float) -> bool:
         """The vendor's breaker is open (its pause has not ended) or its one probe job is still running."""

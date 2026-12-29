@@ -92,7 +92,8 @@ class GenericFake(FakePage):
                 heads += [_norm_ws(h.visible_text()) for h in [prev, *prev.find(lambda x: x.tag in heading)] if h.tag in heading]
                 text = _norm_ws(prev.visible_text()) + " " + text
         buttons = [_norm_ws(b.visible_text()) or b.attrs.get("value", "") for b in box.find(
-            lambda x: x.tag == "button" or (x.tag == "input" and x.attrs.get("type") in ("submit", "button")))]
+            lambda x: x.tag == "button" or (x.tag == "input" and x.attrs.get("type") in ("submit", "button")))
+            if not self._concealed(b)]
         return {"heads": [h for h in heads if h], "text": text, "buttons": [b for b in buttons if b]}
 
     def _concealed(self, n) -> bool:

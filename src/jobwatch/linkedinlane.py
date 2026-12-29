@@ -798,7 +798,7 @@ class LinkedInLane:
         if status not in FINAL_APP_STATUSES and aq._rejected(store, job_id):
             return False
         if hold and status == "FILLED":     # the hand-over first, then how the window's wait for you ended
-            note = hold + (". " + note[:1].upper() + note[1:] if note else "")
+            note = hold + (". " + (note if note.startswith("jobwatch") else note[:1].upper() + note[1:]) if note else "")
         if submit:
             self._probe(store, status, clicked and not cut)
         if "answers" in proof:

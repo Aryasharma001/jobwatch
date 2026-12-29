@@ -1,0 +1,25 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 7, N1: the last step of an ordinary application says it e-mails a confirmation link) --></head>
+<body><main id="job"><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <button type="button" id="open-apply">Apply</button></main>
+<div id="dialog" role="dialog" aria-label="Apply to Acme Corp" hidden>
+  <p id="lead">Step 1 of 2: your name.</p>
+  <form id="application-form">
+    <label for="first_name">First name *</label><input id="first_name" name="first_name" required>
+    <label for="last_name">Last name *</label><input id="last_name" name="last_name" required>
+    <button type="button" id="next">Next</button>
+  </form>
+</div>
+<div id="result" hidden>Thank you for applying! Your application was submitted.</div>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => { document.getElementById("dialog").hidden = false; });
+  const form = document.getElementById("application-form");
+  document.getElementById("next").addEventListener("click", () => {
+    document.getElementById("lead").textContent = "Step 2 of 2: contact details. After you submit we will email you a confirmation link.";
+    form.innerHTML = '<label for="email">Email *</label><input id="email" name="email" type="email" required>' +
+      '<label for="phone">Phone *</label><input id="phone" name="phone" type="tel" required>' +
+      '<button type="submit" id="go">Submit application</button>'; });
+  form.addEventListener("submit", (e) => { e.preventDefault();
+    fetch("/__api/apply", {method: "POST", body: new FormData(form)}).then(() => {
+      document.getElementById("dialog").hidden = true; document.getElementById("result").hidden = false; }); });
+</script></body></html>

@@ -273,6 +273,33 @@ fills (P2-2's second shape), F-4, and review 6's P3 notes. Status at the end of 
 both interpreters (4,465 tests each; one Playwright run had a page-screenshot timeout while the Mac went into idle sleep, and the
 test and then the whole suite passed again with sleep held off) and the Node tests 358 of 358.
 
+### Iteration 8 (2026-12-29): seventh review (confirmation) and its fixes
+
+The confirmation review of the iteration 7 round (commit 29413b4) re-ran review 6's harness and its own new fixtures on a copy of
+the code in the isolated headless browser against local pages only. It confirmed P1-1, P1-2, P2-4, P2-6 and P2-7 fixed and
+found no P0 or P1, so by the loop's rule the MVP was complete for what can be checked without the owner's laptop. It found P2
+items worth fixing before a real night: a posting whose description says "security code", "verification code", "unusual
+activity" or "too many requests" paused its signed-in site for 6 hours, and again after every pause (N3, older than round 7);
+round 7's link wording, alert-word override and checkbox allowance made some ordinary last steps ("after you submit we will
+email you a confirmation link", Submit application) and a newsletter box into verification steps, so those jobs were never
+submitted (N1, a regression of round 7); the owner's own Submit on this job read as another job's when the site then showed
+/jobs/thank-you or this job's form at /jobs/apply?jobId= (N2); a step sent to a telemetry-looking address of the site itself
+(/applicant-tracking/...) read as "nothing sent" (N4); "validate your number" and "call you with a code" beside alert words
+were pressed (N5); and several doc lines said more than the code does.
+
+Fixed in this round (docs/SESSIONS.md, "Decisions made while fixing confirmation review 7"): the bare code-step names and the
+security words are read only where a site shows a check, never from a description; the link words, confirming the number and
+"Confirm your email" are soft words that never count beside the final control, checkboxes or alert words; a page is another
+job only when its address names a different job id; a same-site telemetry-looking request means a press may have sent
+something (never "nothing sent", never a confirmation); N5's wordings are strong words. Each has a test that fails without its
+fix (mutation-checked, 10 of 10); review 7's own lane scenarios, rerun on a copy of this round's code in the isolated browser
+on local pages only, now submit the description and last-step jobs, record the owner's Submit as submitted by you and keep the
+applicant-tracking step as sent. Also: the posting-gone queue test no longer depends on which of two jobs the pool starts
+first. Left as known limits: an ordinary contact step with Next that says "please confirm your phone number" or speaks of text
+messages (P2-3, safe direction), a step's request to another registrable site (P2-2's second shape), a newsletter slide-in
+beside a one-click Apply (UNCONFIRMED, not applied again), and the review's P3 notes. Status at the end of the round
+(2026-12-29): the full suites pass on both interpreters (4,484 tests each) and the Node tests 358 of 358.
+
 ## 6. Open items by criterion
 
 * M1: Windows-only behaviour (keep-awake, lock file, port reuse, junctions) is tested through fakes only; jobwatch does not start by
@@ -288,7 +315,7 @@ test and then the whole suite passed again with sleep held off) and the Node tes
   corrected in iteration 5 (below). A form left to the owner holds its site's window for up to 15 minutes, so on a
   handed-over site a night of such forms goes one every 15 minutes or so; the job page says "waits for jobwatch's window"
   while its window waits for the owner.
-* M9: the review of the iteration 6 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
+* M9: the review of the iteration 8 fixes has not been run. Decided, kept as they are: the test phone number "+911234567890"
   (a fake: Indian mobile numbers never start with 1) and the Atlassian company name in the Atlassian adapter's own tests
   (tests/sources/test_atlassian.py, which reads that employer's public postings); other tests use Acme Corp.
 

@@ -896,7 +896,7 @@ def _kept(run: Dict[str, Any], note: str, asks: bool = False, page=None, on_reco
     a stop for a question (`asks`) with no form request since the first marker: nothing was sent, the "nothing_sent" record."""
     if not run["stepped"] or run["clicked"]:
         return note
-    if asks and not run["sent"].posts:
+    if asks and not run["sent"].sent():
         runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "form"})
         return note
     from . import generic

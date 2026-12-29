@@ -716,7 +716,9 @@ the page after the site flow pressed the job's own Apply control.
    - A visible password field is a marker (`meta["password"]`): the page is a sign-in page.
 2. **Stop before touching anything** on a sign-in page (a password field, or "sign in to apply" wording without a file input):
    Needs you, `missing: <host> shows a sign-in page; ... [login]`. A CAPTCHA or human check (`runner._gate`) is Needs you
-   `[captcha]`, an emailed code `[code]`, "unusual activity" or "too many requests" `[captcha]`. A page without any form presses
+   `[captcha]`, an emailed code `[code]`, "unusual activity" or "too many requests" `[captcha]` (the bare words "security code"
+   or "verification code" and the security words only where a site shows a check: title, headings, alerts, dialogs, field
+   labels or a short page without the job's title, `runner._check_text`; never a posting's description). A page without any form presses
    nothing (Needs you, `[needs review]`); a closed posting or "already applied" is Skipped.
 3. **Plan** with `resolver.build_plan(job, answers, questions=...)`. Anything missing stops the run before anything is typed:
    `missing: <labels> [<categories>]`, the runner's grammar, so Needs you groups it.

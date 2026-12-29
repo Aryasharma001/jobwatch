@@ -553,10 +553,11 @@ def _landed(page, job, address: str, site: str) -> Optional[Result]:
 
 
 def _same_job(url: str, job, address: str, site: str) -> bool:
-    """Is the page at `url` this job's, or one whose job jobwatch cannot read (siteflows.same_job is not False)?"""
+    """Is the page at `url` this job's, or one that names no other job of the site (siteflows.names_other_job: a confirmation
+    page such as /jobs/thank-you, or this job's form at /jobs/apply?jobId=<its id>)?"""
     try:
         from .apply import siteflows
-        return siteflows.same_job(url, address, site, siteflows.own_keys(job, address, site)) is not False
+        return not siteflows.names_other_job(url, address, site, siteflows.own_keys(job, address, site))
     except Exception:
         return True
 

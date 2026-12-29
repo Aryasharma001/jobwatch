@@ -72,7 +72,21 @@ SUCCESS_RE = re.compile(r"thank you for (applying|your application|submitting)|a
 CONFIRM_URL_RE = {"lever": re.compile(r"lever\.co/[^?#]+/thanks/?(?:[?#]|$)", re.I),
                   "greenhouse": re.compile(r"/confirmation\b", re.I)}
 GENERIC_CONFIRM_URL_RE = re.compile(r"/confirmation\b|/thank[-_]?you\b|/submitted/?(?:[?#]|$)|/thanks/?(?:[?#]|$)|/success/?(?:[?#]|$)", re.I)
-CODE_RE = re.compile(r"security code|verification code|enter the code|code (we|was) (just )?sent", re.I)
+# A code step's own words, read anywhere on the page ("Enter the code", "the code we sent", "we emailed you a security code").
+CODE_RE = re.compile(
+    r"\benter\s+(?:the|your|a|this)\s+(?:[\w-]+\s+){0,3}?code\b(?!\s+(?:review|reviews|freeze|base|quality))|"
+    r"\bcode\s+(?:(?:we|that we|was|has been|that was|is being)\s+)?(?:just\s+)?(?:sent|e-?mailed|texted)\s+(?:to|you)\b|"
+    r"\bcode\s+(?:we|that we|was|has been|that was)\s+(?:just\s+)?(?:sent|e-?mailed|texted)\b|"
+    r"\b(?:sent|e-?mailed|texted)\s+(?:you\s+|to\s+you\s+)?(?:a|an|the|your)\s+(?:new\s+)?"
+    r"(?:\d+[- ]?(?:digit|character)\s+|one[- ]time\s+)?"
+    r"(?:security\s+|verification\s+|confirmation\s+)?code\b", re.I)
+# The bare name of a code step ("Security code", "Verification code"): read only where a site shows a check (_check_text), never
+# from a posting's description ("security code reviews", "OTP and verification code delivery").
+CODE_NAME_RE = re.compile(r"\b(?:security|verification) code\b(?!\s+(?:review|scan|analy|audit|quality|deliver|generat|practice|"
+                          r"standard|path|base|signing|smell))", re.I)
+# A page at most this long that does not show the job's title is only a check: all of its text counts (_check_text).
+CHECK_PAGE_MAX = 1500
+_CHECK_PART_MAX = 300
 CHALLENGE_RE = re.compile(r"verify you are human|select all images|complete the captcha|i.m not a robot|are you a robot|"
                           r"checking if the site connection is secure", re.I)
 ALREADY_RE = re.compile(r"you.ve already (applied|submitted)|already applied (to|for) this", re.I)
@@ -717,8 +731,51 @@ def _body(page) -> Optional[str]:
         return None
 
 
-def _gate(page, text: str) -> Optional[str]:
-    """'challenge' | 'code' | None for what is blocking on the page right now."""
+_CHECK_TEXT_JS = """() => {
+  const out = [];
+  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+  const add = (t) => { t = String(t || "").replace(/\\s+/g, " ").trim(); if (t) out.push(t); };
+  add(document.title);
+  const sel = 'h1, h2, [role="alert"], [role="alertdialog"], [role="status"], [aria-live="polite"], [aria-live="assertive"], ' +
+              '[role="dialog"], dialog[open], [aria-modal="true"], [role="dialog"] h3, dialog[open] h3';
+  for (const el of document.querySelectorAll(sel)) if (shown(el)) add(el.innerText);
+  for (const el of document.querySelectorAll("input, textarea, select")) {
+    if (el.type === "hidden" || !shown(el)) continue;
+    add(el.getAttribute("aria-label")); add(el.getAttribute("placeholder"));
+    for (const l of el.labels || []) add(l.innerText);
+  }
+  return out.slice(0, 300);
+}"""
+
+
+def _titles_of(job: Any) -> Tuple[str, ...]:
+    t = str((job.get("title") if isinstance(job, dict) else getattr(job, "title", "")) or "").strip()
+    return (t,) if t else ()
+
+
+def _check_text(page, text: str, titles: Tuple[str, ...] = ()) -> str:
+    """Where a site shows a security or code check: the page title, its h1 and h2 headings, alert, status and live regions,
+    dialogs and the labels of the fields showing (short parts only, none holding the job's title), and all of `text` when it is
+    at most CHECK_PAGE_MAX long and does not show the job's title (a page that is only the check). Never a posting's
+    description."""
+    own = [n for n in (_norm(t) for t in titles) if len(n) >= 3]
+    parts: List[str] = []
+    if len(text or "") <= CHECK_PAGE_MAX and not any(n in _norm(text) for n in own):
+        parts.append(text or "")
+    try:
+        got = page.evaluate(_CHECK_TEXT_JS)
+    except Exception:
+        got = None
+    for p in got if isinstance(got, list) else []:
+        p = re.sub(r"\s+", " ", p if isinstance(p, str) else "").strip()
+        if p and len(p) <= _CHECK_PART_MAX and not any(n in _norm(p) for n in own):
+            parts.append(p)
+    return "\n".join(parts)
+
+
+def _gate(page, text: str, titles: Tuple[str, ...] = ()) -> Optional[str]:
+    """'challenge' | 'code' | None for what is blocking on the page right now. A code step's own words (CODE_RE) count anywhere
+    on the page; the bare name of one (CODE_NAME_RE) only where a site shows a check (_check_text, `titles` the job's)."""
     if CHALLENGE_RE.search(text):
         return "challenge"
     for js in (_CAPTCHA_JS, _TURNSTILE_JS):
@@ -727,7 +784,7 @@ def _gate(page, text: str) -> Optional[str]:
                 return "challenge"
         except Exception:
             pass
-    if CODE_RE.search(text):
+    if CODE_RE.search(text) or (CODE_NAME_RE.search(text) and CODE_NAME_RE.search(_check_text(page, text, titles))):
         return "code"
     return None
 
@@ -780,7 +837,8 @@ def _succeeded(page, text: str, start_url: str, source: str = "", start_text_hit
 def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None], start_url: str = "", source: str = "",
                      start_text_hit: bool = False, stop_on_gate: bool = False,
                      should_stop: Optional[Callable[[], bool]] = None, start_text: str = "",
-                     seen: Optional[Dict[str, Any]] = None, watch: Optional[_Watch] = None) -> str:
+                     seen: Optional[Dict[str, Any]] = None, watch: Optional[_Watch] = None,
+                     titles: Tuple[str, ...] = ()) -> str:
     """Poll until the application is confirmed ("success"), the window is closed ("closed") or time runs out ("timeout").
     A CAPTCHA/security-code step alerts the human once and extends the wait to the full human window; with stop_on_gate
     (unattended runs) it returns "challenge" / "code" at once instead, and "errors" when the page shows a form error that was not
@@ -802,7 +860,7 @@ def wait_for_outcome(page, seconds: float, on_event: Callable[[str, str], None],
             if note:
                 on_event("info", f"the application went through: {note}")
             return "success"
-        g = _gate(page, text)
+        g = _gate(page, text, titles)
         if g and seen is not None:
             seen["check"] = seen.get("check") or g
         if g and stop_on_gate:
@@ -1097,9 +1155,10 @@ def _listen(page, fn, on: bool) -> None:
 
 
 # Background traffic a page sends on its own (analytics, error reports, CAPTCHA reloads, logging); never a form submission.
-# Read from the host (a word starting a label or after a hyphen: api.segment.io, www.google-analytics.com) and from the path as
-# a whole word (/g/collect, /v1/track, /tracking, /trackEvent); never from the query or fragment, so ?src=tracking on a form's
-# own address does not hide it.
+# Read from the host (a label or a part after a hyphen that starts with one of the words: api.segment.io,
+# www.google-analytics.com, also collective.example) and from the path as a whole word (/g/collect, /v1/track, /tracking,
+# /trackEvent); never from the query or fragment, so ?src=tracking on a form's own address does not hide it. Such a request to
+# the site itself still means a press may have sent something (_Watch.maybe, _Watch.sent()).
 _TELEMETRY_WORDS = r"analytics|collect|beacon|sentry|segment|hotjar|recaptcha|gtag|stats|track|logging"
 _TELEMETRY_RE = re.compile(r"(?<![a-z])(%s)" % _TELEMETRY_WORDS, re.I)
 _TELEMETRY_PATH_RE = re.compile(r"(?:^|[/._-])(?:%s)(?:s|er|ers|ing|ings|ed|or|ors)?(?=$|[/._-]|(?-i:[A-Z0-9]))"
@@ -1115,37 +1174,42 @@ def _telemetry(url: str) -> bool:
     return bool(_TELEMETRY_RE.search(parts.hostname or "") or _TELEMETRY_PATH_RE.search(parts.path or ""))
 
 
-def _form_post(request, page_url: str) -> bool:
+def _form_post(request, page_url: str, telemetry: bool = False) -> bool:
     """Could this request be the form going out: POST / PUT / PATCH as a document, xhr or fetch, to the page's own site or a
-    vendor whose forms jobwatch fills, and not to a telemetry address. Beacons, pings and other resource types never count."""
+    vendor whose forms jobwatch fills, and not to a telemetry address (with `telemetry`, one counts too). Beacons, pings and
+    other resource types never count."""
     from .. import sites
     url = str(getattr(request, "url", "") or "")
     if str(getattr(request, "method", "") or "").upper() not in ("POST", "PUT", "PATCH") \
-            or str(getattr(request, "resource_type", "") or "") not in ("document", "xhr", "fetch") or _telemetry(url):
+            or str(getattr(request, "resource_type", "") or "") not in ("document", "xhr", "fetch") \
+            or (not telemetry and _telemetry(url)):
         return False
     h, t = _hostname(page_url), _hostname(url)
     return bool(t) and ((bool(h) and _registrable(h) == _registrable(t))
                         or any(t == d or t.endswith("." + d) for ds in sites.EXTENSION_HOSTS.values() for d in ds))
 
 
-def _submission(request, form_url: str, source: str) -> bool:
+def _submission(request, form_url: str, source: str, telemetry: bool = False) -> bool:
     """_form_post to the form's site, or a request of the same kind to the job's own vendor (VENDOR_DOMAINS)."""
-    if _form_post(request, form_url):
+    if _form_post(request, form_url, telemetry):
         return True
     there = str(getattr(request, "url", "") or "")
-    return _tenant(_hostname(there), VENDOR_DOMAINS.get(source, ())) is not None and _form_post(request, there)
+    return _tenant(_hostname(there), VENDOR_DOMAINS.get(source, ())) is not None and _form_post(request, there, telemetry)
 
 
 class _Watch:
     """One run's watch on the page it fills (attach: the page it switched to). A main-frame navigation to an address `ok` refuses
     sets `left` at once; once armed (a person completes the form), every request that may be the form going out (_submission)
-    is kept with the navigation count and the time it was seen, so a confirmation can be told to have come after it."""
+    is kept with the navigation count and the time it was seen, so a confirmation can be told to have come after it. A request
+    of that kind to a telemetry-looking address of the same site is kept apart (`maybe`): it never confirms anything, but
+    with it the press may have sent something (sent())."""
 
     def __init__(self, ok: Callable[[str], bool], source: str):
         self.ok, self.source = ok, source
         self.left = ""
         self.navs = 0
         self.posts: List[Tuple[int, float]] = []
+        self.maybe: List[Tuple[int, float]] = []
         self.form_url = ""
         self.current = None
 
@@ -1171,8 +1235,14 @@ class _Watch:
         try:
             if self.form_url and _submission(request, self.form_url, self.source):
                 self.posts.append((self.navs, time.monotonic()))
+            elif self.form_url and _submission(request, self.form_url, self.source, telemetry=True):
+                self.maybe.append((self.navs, time.monotonic()))
         except Exception:
             pass
+
+    def sent(self) -> bool:
+        """May a press have sent something: a form request, or one of that kind to a telemetry-looking address of the site."""
+        return bool(self.posts or self.maybe)
 
     def arm(self, form_url: str) -> None:
         self.form_url = str(form_url or "") or "about:blank"
@@ -1876,7 +1946,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     return "NEEDS_HUMAN", f"{msg}; screenshot: {shot}"
                 watch.arm(getattr(page, "url", "") or url)
                 outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                           should_stop=should_stop, seen=seen, watch=watch)
+                                           should_stop=should_stop, seen=seen, watch=watch,
+                                           titles=_titles_of(job))
                 if outcome == "success":
                     _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
@@ -1935,7 +2006,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     _listen(page, on_request, False)
                 try:
                     outcome = wait_for_outcome(page, SUBMIT_WAIT_S, on_event, start_url, source, start_text_hit,
-                                               stop_on_gate=unattended, should_stop=should_stop, start_text=before)
+                                               stop_on_gate=unattended, should_stop=should_stop, start_text=before,
+                                               titles=_titles_of(job))
                 except _Stopped:        # Submit was clicked: an ERROR here would be retried and could apply twice
                     on_event("warn", "stopped by the apply watchdog after clicking Submit, before a confirmation showed")
                     return "UNCONFIRMED", ("submitted, then stopped by the apply watchdog before a confirmation page showed; "
@@ -1961,7 +2033,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     on_event("warn", "an emailed security code step showed after Submit: left for you")
                     return "NEEDS_HUMAN", ("missing: an emailed security code step showed after Submit; open the posting and "
                                            "finish the application yourself [code]")
-                if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "")):
+                if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "", _titles_of(job))):
                     return "NEEDS_HUMAN", f"submit not confirmed: the form (or a code / CAPTCHA step) is still showing; check the browser/screenshot: {shot}"
                 on_event("alert", "Submitted, but no confirmation page was detected. Check your email and the screenshot.")
                 return "UNCONFIRMED", f"submitted but no confirmation page was detected; screenshot: {shot}"
@@ -1974,7 +2046,8 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
             watch.arm(getattr(page, "url", "") or url)
             outcome = wait_for_outcome(page, HUMAN_WAIT_S, on_event, start_url, source, start_text_hit,
-                                       should_stop=should_stop, seen=seen, watch=watch)
+                                       should_stop=should_stop, seen=seen, watch=watch,
+                                       titles=_titles_of(job))
             if outcome == "success":
                 _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return "SUBMITTED", "submitted by you"

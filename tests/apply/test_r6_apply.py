@@ -203,9 +203,16 @@ class StepsThatSentNothing(FakeCase):
 
     def test_telemetry_after_the_next_is_no_form_request(self):
         self.page = _Sends("r6_spa_question.html", self.clock)
-        self.page.sends, self.page.to = ("next-1",), "http://local/analytics/collect"
+        self.page.sends, self.page.to = ("next-1",), "https://www.google-analytics.com/g/collect"
         self.assertNotIn(generic.STEP_KEPT, _apply(self)[1])
         self.assertEqual(self.kinds(), ["submitting", "answers", "nothing_sent"])
+
+    def test_a_telemetry_looking_request_to_the_site_itself_may_have_sent_the_step(self):
+        # round 8 (review 7 N4): a real step can go to /applicant-tracking/... or /trackApplication on the site itself
+        self.page = _Sends("r6_spa_question.html", self.clock)
+        self.page.sends, self.page.to = ("next-1",), "http://local/analytics/collect"
+        self.assertIn(generic.STEP_KEPT, _apply(self)[1])
+        self.assertNotIn("nothing_sent", self.kinds())
 
     def test_other_stops_after_a_step_still_say_the_step_was_sent(self):
         self.fake("generic_wizard.html")

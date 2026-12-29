@@ -39,7 +39,7 @@ Your data is in `~/.jobwatch` (override with `JOBWATCH_HOME`).
 ## How applying works
 
 - **Off:** alerts only.
-- **Review:** it fills the form and stops. You read it and click Submit. On a signed-in site (below), LinkedIn included, it fills the first page only and presses nothing on the form, not even Next (on LinkedIn it presses only the Easy Apply button that opens the form); that site's window then stays open for 15 minutes for you to finish the form and press Submit there (its next job waits meanwhile), and a Submit the site confirms is recorded as submitted by you.
+- **Review:** it fills the form and stops. You read it and click Submit. On a signed-in site (below), LinkedIn included, it fills the first page only and presses nothing on the form, not even Next (on LinkedIn it presses only the Easy Apply button that opens the form); that site's window then stays open for 15 minutes for you to finish the form and press Submit there (its next job waits meanwhile), and a Submit the site confirms is recorded as submitted by you (unless that window went to another job of the site first).
 - **Auto:** it also submits, but only when every required question is answered.
 - **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself. An optional limit also skips postings older than the number of days you choose.
 - Unanswered questions go to **Needs you**. You answer once and it remembers.

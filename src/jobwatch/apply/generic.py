@@ -109,22 +109,33 @@ _VERIFY_RE = re.compile(
     r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|e-?mail|number)\s+verification\b|"
     r"^\s*(?:verify|resend|re-send|text me|call me|validate)\s*[!.]?\s*$", re.I)
 # What a verification step says (the words of a box that asks only for a phone, an email or a code; _verify_shape). The
-# strong words name a code, a verification link or verifying the number or email; they hold even where the box also speaks of
-# updates, alerts or interest (_NOT_LOGIN_RE), which a job alert or newsletter box says but never with a code. A bare "SMS" or
-# "text message" counts only without those words.
+# strong words name a code or verifying the number or email; they hold even where the box also speaks of updates, alerts or
+# interest (_NOT_LOGIN_RE), which a job alert or newsletter box says but never with a code. The soft words (a link that
+# confirms the email, confirming the number) count only in a box without those words, without checkboxes and without the
+# application's final control: an application's last step says them too ("we will email you a confirmation link", "please
+# confirm your phone number so the recruiter can reach you"), and a newsletter box sends "a link to confirm your subscription".
+# A bare "SMS" or "text message" counts only without the alert words.
 _VERIFY_STRONG_RE = re.compile(
     r"\b(?:otp|passcode|one[- ]time (?:code|password|passcode|pin))\b|"
     r"\b(?:verification|security|confirmation|one[- ]time|\d+[- ]?digit)\s+code\b|"
     r"\b(?:send|sends|sent|text|texts|texted|email|emails|emailed|receive|get|enter|type)\s+(?:you\s+|me\s+)?"
     r"(?:(?:a|an|the|your|this|new)\s+)?(?:\d+[- ]?digit\s+)?codes?\b|\bcodes?\b[^.]{0,20}?\b(?:sent|send|texted|emailed)\b|"
-    r"\b(?:verify|verifying|verification of)\s+(?:your\s+|my\s+|the\s+|this\s+)?(?:mobile\s+|phone\s+|cell\s+)?"
-    r"(?:phone|mobile|cell|number|e-?mail)\b|\b(?:phone|mobile|cell|number|e-?mail)\s+(?:number\s+|address\s+)?verification\b|"
+    r"\bcalls?\s+(?:you\s+|me\s+)?with\s+(?:a|an|the|your)\s+(?:\d+[- ]?digit\s+)?code\b|"
+    r"\bcodes?\s+by\s+(?:a\s+)?(?:phone\s+)?call\b|"
+    r"\b(?:verify|verifying|validate|validating|verification of|validation of)\s+(?:your\s+|my\s+|the\s+|this\s+)?"
+    r"(?:mobile\s+|phone\s+|cell\s+)?(?:phone|mobile|cell|number|e-?mail)\b|"
+    r"\b(?:phone|mobile|cell|number|e-?mail)\s+(?:number\s+|address\s+)?(?:verification|validation)\b|"
+    r"\b(?:number|phone|mobile|e-?mail(?:\s+address)?|it)\s+is\s+(?:really\s+)?yours\b",
+    re.I)
+_VERIFY_SOFT_RE = re.compile(
     r"\bconfirm(?:ed|ing)?\s+(?:your\s+|my\s+|the\s+|this\s+|a\s+)?(?:mobile\s+|phone\s+|cell\s+)?(?:number|phone|mobile)\b|"
-    r"\b(?:verification|confirmation)\s+link\b|\blink\s+to\s+(?:confirm|verify|validate)\b|"
-    r"\b(?:send|sends|sent|email|emails|emailed)\s+(?:you\s+|me\s+)?(?:a|an|the)\s+(?:confirmation\s+|verification\s+)?link\b",
+    r"\b(?:verification|confirmation)\s+link\b|"
+    r"\blink\s+to\s+(?:confirm|verify|validate)\b(?!\s+(?:your\s+|the\s+|my\s+)?(?:subscription|sign[- ]?up|preferences)\b)|"
+    r"\b(?:send|sends|sent|email|emails|emailed)\s+(?:you\s+|me\s+)?(?:a|an|the)\s+(?:confirmation\s+|verification\s+)?link\b"
+    r"(?!\s+to\s+(?:confirm|verify|validate)\s+(?:your\s+|the\s+|my\s+)?(?:subscription|sign[- ]?up|preferences)\b)",
     re.I)
 _VERIFY_STEP_RE = re.compile(r"\b(?:sms|text message)\b|" + _VERIFY_STRONG_RE.pattern, re.I)
-# A heading that asks to confirm the email address (the box then sends a link or a code to it).
+# A heading that asks to confirm the email address (the box then sends a link or a code to it): a soft word.
 _CONFIRM_MAIL_HEAD_RE = re.compile(r"^\s*(?:please\s+)?confirm\s+(?:your\s+)?e-?mail(?:\s+address)?\s*[!.]?\s*$", re.I)
 # A "code" that is no one-time code: postal, dialling, promotion and similar codes, a code of conduct.
 _BENIGN_CODE_RE = re.compile(r"\b(?:zip|postal|post|pin|area|country|dial(?:ling)?|calling|promo(?:tion(?:al)?)?|referral|coupon|"
@@ -448,13 +459,15 @@ def _listen(page, event: str, fn, on: bool) -> None:
         pass
 
 
-def _blocked(page, text: str) -> Optional[Tuple[str, str]]:
-    g = runner._gate(page, text)
+def _blocked(page, text: str, titles: Tuple[str, ...] = ()) -> Optional[Tuple[str, str]]:
+    """A CAPTCHA, a code step or a security check on the page (runner._gate; the security words only where a site shows a
+    check, runner._check_text with the job's `titles`, never in a posting's description)."""
+    g = runner._gate(page, text, titles)
     if g == "challenge":
         return "NEEDS_HUMAN", runner.CAPTCHA_PAGE_NOTE
     if g == "code":
         return "NEEDS_HUMAN", CODE_NOTE
-    if _SECURITY_RE.search(text or ""):
+    if _SECURITY_RE.search(text or "") and _SECURITY_RE.search(runner._check_text(page, text or "", titles)):
         return "NEEDS_HUMAN", SECURITY_NOTE
     return None
 
@@ -525,13 +538,16 @@ def _login_dialog(page) -> bool:
 def _verify_shape(heads: List[str], text: str, buttons: List[str], fields: List[Tuple[str, str]], any_code: bool = True) -> bool:
     """The words and fields of one box -> the owner's verification step: at most three fields, each a phone, an email or a
     code field (a country or dialling code beside them), and words about a code, an OTP, a one-time password, an SMS or text
-    message, a verification link, or verifying or confirming the number or email (_VERIFY_STEP_RE), or a heading asking to
-    confirm the email. Never a box with sign-in words (the sign-in rules decide those), a box headed as a job alert or
+    message, or verifying the number or email (_VERIFY_STEP_RE), or the soft words (_VERIFY_SOFT_RE: a verification link,
+    confirming the number, a heading asking to confirm the email) in a box without checkboxes and without the application's
+    final control (_FINAL_RE). Never a box with sign-in words (the sign-in rules decide those), a box headed as a job alert or
     newsletter box, or one with a postal or other ordinary code field. A box whose text also speaks of updates, alerts or
     interest counts only with the strong words (_VERIFY_STRONG_RE), and only those may hold consent checkboxes too. Without
     `any_code` a code field alone is not enough: the box must ask for the phone or email the code goes to."""
     words = _BENIGN_CODE_RE.sub(" ", " ".join(list(heads) + [text] + list(buttons)))
-    strong = bool(_VERIFY_STRONG_RE.search(words)) or any(_CONFIRM_MAIL_HEAD_RE.match(h) for h in heads)
+    strong = bool(_VERIFY_STRONG_RE.search(words))
+    soft = not any(_FINAL_RE.search(b) for b in buttons) and \
+        (bool(_VERIFY_SOFT_RE.search(words)) or any(_CONFIRM_MAIL_HEAD_RE.match(h) for h in heads))
     if not fields or len(fields) > 4 or any(_NOT_LOGIN_RE.search(h) for h in heads) \
             or (_NOT_LOGIN_RE.search(text) and not strong) or _SIGNIN_WORDS_RE.search(words):
         return False
@@ -551,7 +567,7 @@ def _verify_shape(heads: List[str], text: str, buttons: List[str], fields: List[
         return False
     if len(fields) - boxes > 3:
         return False
-    return strong or bool(_VERIFY_STEP_RE.search(words))
+    return strong or soft or bool(_VERIFY_STEP_RE.search(words))
 
 
 def _verify_word(heads: List[str], buttons: List[str]) -> str:
@@ -824,7 +840,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         the first marker, nothing was sent: the plain note and the "nothing_sent" record; else the note says a step was sent."""
         flush()
         if status == "NEEDS_HUMAN" and state["stepped"] and not state["pressed"]:
-            if asks and not state["sent"].posts:
+            if asks and not state["sent"].sent():
                 runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "form"})
             else:
                 note = _kept(note)
@@ -844,7 +860,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
         guard()
         runner._settle(page)
         text = runner._body(page) or ""
-        blocked = _blocked(page, text)
+        blocked = _blocked(page, text, runner._titles_of(job))
         if blocked and blocked[1] != CODE_NOTE:
             on_event("warn", f"the page shows a check only you may pass: left for you ({blocked[1]})")
             return finish(*blocked)
@@ -906,7 +922,7 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             guard()
             form = scan(page)
         text = runner._body(page) or ""
-        blocked = _blocked(page, text)
+        blocked = _blocked(page, text, runner._titles_of(job))
         if blocked:
             on_event("warn", f"a check showed while filling: left for you ({blocked[1]})")
             return finish(*blocked)
@@ -932,7 +948,8 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
             return finish("NEEDS_HUMAN", VERIFY_NOTE.format(button=word), asks=True)
         btn, name = _final_button(scope, any_word=scoped, title=title)
         if btn is not None:
-            return _submit(page, scope, btn, name, watch, state, on_event, on_record, should_stop, finish, flush, guard)
+            return _submit(page, scope, btn, name, watch, state, on_event, on_record, should_stop, finish, flush, guard,
+                           runner._titles_of(job))
         nxt, name = _step_button(scope, title)
         if nxt is None:
             return finish("NEEDS_HUMAN", NO_CONTROL_NOTE if form or filled_any else NO_FORM_NOTE)
@@ -965,13 +982,13 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
 
 
 def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, should_stop, finish, flush,
-            guard) -> Tuple[str, str]:
+            guard, titles: Tuple[str, ...] = ()) -> Tuple[str, str]:
     blank = runner._empty_required(scope, [], before_submit=True)
     if blank:
         on_event("warn", f"{len(blank)} required field(s) are empty right before Submit: left for you, not submitted")
         return finish("NEEDS_HUMAN", f"missing: {'; '.join(blank)} [unfilled field]")
     before = runner._body(page) or ""
-    blocked = _blocked(page, before)
+    blocked = _blocked(page, before, titles)
     if blocked:
         return finish(*blocked)
     runner._check_stop(should_stop)
@@ -991,14 +1008,15 @@ def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, shou
             moved = (getattr(page, "url", "") or "") != start_url
         except Exception:
             moved = True
-        if watch.posts or moved or not _shows(btn):
+        if watch.sent() or moved or not _shows(btn):
             on_event("warn", f"pressing '{name}' failed ({type(e).__name__}) after the form may have been sent")
             return finish("UNCONFIRMED", runner.SUBMIT_MAYBE_SENT_NOTE)
         on_event("warn", f"pressing '{name}' failed ({type(e).__name__}) and nothing was sent: left for you")
         return finish("NEEDS_HUMAN", runner.SUBMIT_NOT_CLICKED_NOTE)
     try:
         outcome = runner.wait_for_outcome(page, runner.SUBMIT_WAIT_S, on_event, start_url, "", bool(runner.SUCCESS_RE.search(before)),
-                                          stop_on_gate=True, should_stop=should_stop, start_text=before, watch=watch)
+                                          stop_on_gate=True, should_stop=should_stop, start_text=before, watch=watch,
+                                          titles=titles)
     except runner._Stopped:
         return finish("UNCONFIRMED", STOPPED_AFTER_NOTE)
     if outcome == "success":
@@ -1015,7 +1033,7 @@ def _submit(page, scope, btn, name: str, watch, state, on_event, on_record, shou
         shown = m.group(0) if m else "a form error"
         on_event("warn", f"the form shows an error after Submit ({shown}): left for you, not pressed again")
         return finish("NEEDS_HUMAN", f"submit not confirmed: the form shows an error after Submit ({shown}); check the site")
-    if outcome != "closed" and (_shows(btn) or runner._gate(page, runner._body(page) or "")):
+    if outcome != "closed" and (_shows(btn) or runner._gate(page, runner._body(page) or "", titles)):
         return finish("NEEDS_HUMAN", "submit not confirmed: the form is still showing; check the site")
     on_event("alert", "Submitted, but no confirmation was seen. Check the site before applying again.")
     return finish("UNCONFIRMED", UNSEEN_NOTE)
@@ -1095,7 +1113,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
     to with no form request. Never raises."""
     on_event = on_event or _quiet
     try:
-        blocked = _blocked(page, runner._body(page) or "")
+        blocked = _blocked(page, runner._body(page) or "", runner._titles_of(job))
     except Exception:
         blocked = None
     if blocked:
@@ -1130,7 +1148,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
             _listen(here, "request", watch._request, False)
 
     def moved(where: str, there: str) -> Tuple[str, str]:
-        if watch.posts:
+        if watch.sent():
             return "UNCONFIRMED", runner.SUBMIT_MAYBE_SENT_NOTE
         if seen is not None:
             seen["left"] = there
@@ -1138,7 +1156,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
 
     def unsent(got: Tuple[str, str], why: str) -> Tuple[str, str]:
         """Only a form or a sign-in box showed after the press: with no form request seen, the press sent nothing."""
-        if watch.posts:
+        if watch.sent():
             return _after_press(got, True)
         runner._emit(on_record, "nothing_sent", {"url": str(getattr(here, "url", "") or ""), "why": why})
         return got
@@ -1151,7 +1169,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
         if not _usable(button, title):
             return "NEEDS_HUMAN", NOT_PRESSED_NOTE
         before = runner._body(page) or ""
-        blocked = _blocked(page, before)
+        blocked = _blocked(page, before, runner._titles_of(job))
         if blocked:
             return blocked
         if same is not None and not same():
@@ -1175,7 +1193,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
         try:
             (handle if handle is not None else button).click(timeout=runner.ACTION_TIMEOUT_MS, no_wait_after=True)
         except Exception as e:
-            if watch.posts or (getattr(page, "url", "") or "") != url:
+            if watch.sent() or (getattr(page, "url", "") or "") != url:
                 return "UNCONFIRMED", runner.SUBMIT_MAYBE_SENT_NOTE
             on_event("warn", f"pressing Apply failed ({type(e).__name__}) and nothing was sent")
             return "NEEDS_HUMAN", NOT_PRESSED_NOTE
@@ -1196,9 +1214,9 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
             if text is None:
                 break
             form = None
-            blocked = _blocked(here, text)
+            blocked = _blocked(here, text, runner._titles_of(job))
             if blocked and blocked[1] != CODE_NOTE:     # a CAPTCHA or security check first, as in apply_page: the site pauses
-                return _after_press(blocked, bool(watch.posts))
+                return _after_press(blocked, watch.sent())
             word = "" if watch.left else _verify_dialog(here)
             if not word and not watch.left:
                 form = scan(here)
@@ -1207,7 +1225,7 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                 on_event("warn", f"pressing Apply showed a step that sends a code ('{word}'): left for you, nothing was typed")
                 return unsent(("NEEDS_HUMAN", VERIFY_NOTE.format(button=word)), "form")
             if blocked:
-                return _after_press(blocked, bool(watch.posts))
+                return _after_press(blocked, watch.sent())
             if watch.left:
                 return moved(runner._hostname(watch.left) or watch.left[:80], watch.left)
             if _login_dialog(here):
@@ -1230,14 +1248,14 @@ def one_click(page, button, *, auto_submit: bool, practice: bool, on_record: Opt
                     # apply_page's "nothing_sent" covers the presses since its own first marker; this run's first press was
                     # Apply, so it stands only while no form request went out since that press
                     if kind == "nothing_sent":
-                        cleared.append(not watch.posts)
-                        if watch.posts:
+                        cleared.append(not watch.sent())
+                        if watch.sent():
                             return None
                     got = on_record(kind, data) if on_record is not None else None
                     if kind == "submitting" and got is not False:
                         marked.append(True)
                     return got
-                if watch.posts:
+                if watch.sent():
                     unlisten()
                     return _after_press(apply_page(here, job, answers or {}, auto_submit=auto_submit, practice=practice,
                                                    on_event=on_event, on_record=mark, should_stop=should_stop,

@@ -46,7 +46,7 @@ class PostingGoneQueueTests(QueueBase):
 
         def plan(job, answers):
             calls.append(job["id"])
-            if len(calls) == 1:
+            if job["id"] == a:          # by id, not by call order: the pool may start either job first
                 raise PostingGone("gone")
             return type("P", (), {"fills": [], "missing": [], "questions": []})()
         a, b = self.strong(1, "Acme Corp"), self.strong(2, "Globex")

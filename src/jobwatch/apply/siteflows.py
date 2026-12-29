@@ -407,6 +407,37 @@ def same_job(url: str, start: str, site: str, own: Set[str]) -> Optional[bool]:
     return _canon(key, mine) == "self"
 
 
+def _ids(key: str) -> Set[str]:
+    """The job ids an address key names: an "id:" key itself, else the last 5+ digit number of its path and the numbers of
+    its id parameters (?jobId=90001)."""
+    if key.startswith("id:"):
+        return {key}
+    if not key.startswith("path:"):
+        return set()
+    path, _, query = key[5:].partition("?")
+    n = _number(path)
+    out = {n[0]} if n else set()
+    for pair in query.split("&"):
+        out.update(_ID_RE.findall(pair.partition("=")[2]))
+    return out
+
+
+def names_other_job(url: str, start: str, site: str, own: Set[str]) -> bool:
+    """Does the page at `url` name another job of the site: its address names a job id (_ids) and none of this job's ids of
+    the same kind. A job-like path without an id ("/jobs/thank-you") or with this job's id in a parameter names no other
+    job; nor does any address while this job's id of that kind is unknown."""
+    key = _job_key(url, start, site)
+    if not key or _canon(key, own) == "self":
+        return False
+    kind = key.partition(":")[0]
+    theirs = _ids(key)
+    mine: Set[str] = set()
+    for o in own:
+        if o.partition(":")[0] == kind:
+            mine |= _ids(o)
+    return bool(theirs) and bool(mine) and not (theirs & mine)
+
+
 def _link(c: Dict[str, Any]) -> str:
     raw, href = str(c.get("raw_href") or "").strip(), str(c.get("href") or "")
     if c.get("tag") != "a" or not raw or raw.startswith("#") or raw.lower().startswith("javascript:"):
@@ -682,7 +713,7 @@ def _run(page, job, answers, site, submit, practice, on_event, on_record, should
         hold = UNREAD_NOTE
     job.update({k: details[k] for k in ("title", "company", "location") if details[k]})
     runner._check_stop(should_stop)
-    blocked = generic._blocked(page, runner._body(page) or "")
+    blocked = generic._blocked(page, runner._body(page) or "", titles)
     if blocked:
         return _result(blocked[0], blocked[1], site)
     title = details["title"] or known
@@ -799,7 +830,7 @@ def _application(page, job, answers, flow: Flow, titles, *, submit, practice, on
     here = str(getattr(page, "url", "") or "")
     if not on_site(here, expected, site):
         return _to_vendor(here, on_event) if vendor_url(here) else _moved(page, on_event)
-    blocked = generic._blocked(page, runner._body(page) or "")
+    blocked = generic._blocked(page, runner._body(page) or "", titles)
     if blocked:
         return _result(blocked[0], blocked[1], site)
     if flow.key == "icims":
@@ -884,11 +915,11 @@ def _press(page, c: Dict[str, Any], job, answers, *, submit, practice, on_event,
                                          seen=seen)
     finally:
         runner._listen(page, sent._request, False)
-    there = vendor_url(seen.get("left", "")) if status == "NEEDS_HUMAN" and not sent.posts else ""
+    there = vendor_url(seen.get("left", "")) if status == "NEEDS_HUMAN" and not sent.sent() else ""
     if there:
         runner._emit(on_record, "nothing_sent", {"url": there, "why": "vendor"})
         return _to_vendor(there, on_event, EXTERNAL_NOTE)
-    if submit and status == "UNCONFIRMED" and not sent.posts and _password(page):
+    if submit and status == "UNCONFIRMED" and not sent.sent() and _password(page):
         on_event("warn", "pressing Apply showed a sign-in box and nothing was sent: left for you")
         runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "sign-in"})
         return Result("NEEDS_HUMAN", signed_out_note(site), signed_out=True)

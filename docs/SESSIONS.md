@@ -17,10 +17,13 @@ This document is binding for every module below. Change it first when the design
   never creates an account and never reads a mailbox. Sign-in, one-time codes and CAPTCHAs on the sign-in page are the owner's.
 * A CAPTCHA, security check, "unusual activity" or rate-limit page, and a one-time code the site asks for before jobwatch
   pressed anything in the run, stops that site at once: the job is NEEDS_HUMAN, the site pauses for `PAUSE_S` (6 h) and says
-  so; a CAPTCHA or Turnstile box that shows beside a verification step pauses it too. A code or verification step inside the
-  job's own application (Site flows, Verification steps) is that job's step: NEEDS_HUMAN, no pause. Nothing is solved or
-  bypassed. No stealth: no user-agent or
-  webdriver changes, no simulated human input, no fingerprint tricks.
+  so; a CAPTCHA or Turnstile box that shows beside a verification step pauses it too. The security and code words are read
+  where a site shows a check (the page title, headings, alert and status regions, dialogs, field labels, or a short page that
+  does not show the job's title), and a code step's own words ("enter the code", "the code we sent") anywhere; never from a
+  posting's description, so a job that asks for "security code reviews" or fraud work on "unusual activity" is applied to. A
+  code or verification step inside the job's own application (Site flows, Verification steps) is that job's step:
+  NEEDS_HUMAN, no pause. Nothing is solved or bypassed. No stealth: no user-agent or webdriver changes, no simulated human
+  input, no fingerprint tricks.
 * jobwatch's anonymous HTTP client keeps refusing these sites (`net.py` and `sources._common.OFF_LIMITS` stay as they are): the
   only way jobwatch touches them is the owner's signed-in browser window, after the owner accepted that site's notification.
 * Submit only when every required question is answered and filled; the Submit marker is written before the click; SUBMITTED
@@ -29,9 +32,12 @@ This document is binding for every module below. Change it first when the design
   Submit; on LinkedIn no Easy Apply step; on Workday not even "Apply Manually"); in Auto mode the marker is written before
   every press of a form control, LinkedIn's Easy Apply steps included. A button that sends a code, a verification link or a
   one-time password is never pressed in any mode, nor is any button of a box that asks only for a phone, an e-mail or a code
-  and speaks of sending a code or a verification link or of verifying or confirming the number or e-mail (also beside words
-  about updates or alerts), whatever that button says. Real sites' verification wordings were never seen: a box that names
-  none of these is filled and pressed as an ordinary step. A form left to the owner stays open in
+  and speaks of sending, texting or calling with a code or of verifying or validating the number or e-mail (also beside
+  words about updates or alerts), whatever that button says. A verification link, confirming the number and a heading
+  asking to confirm the e-mail count the same way only in a box without such words, without checkboxes and without the
+  application's final control: an application's last step and a newsletter box say them too. Real sites' verification
+  wordings were never seen: a box that names none of these, or says them only in those other boxes, is filled and pressed
+  as an ordinary step. A form left to the owner stays open in
   the site's window for 15 minutes; jobwatch presses nothing there. Applying hours, the global daily cap, the per-site daily
   cap, the company cooldown and duplicate checks apply.
 * The terms of LinkedIn, Indeed, Naukri, Glassdoor, Instahyre, Wellfound and Cutshort restrict automation; the notification and the
@@ -222,16 +228,22 @@ read; then Auto leaves the last step to the owner: FILLED `UNREAD_NOTE`), then:
   pauses).
 * **Verification steps.** A box (the form area or a dialog) whose visible fields are at most three phone, email or code fields
   (a country or dialling code beside them) and whose words speak of a code, an OTP, a one-time password, an SMS or text
-  message, a verification or confirmation link, or of verifying or confirming the number or email (or whose heading is
-  "Confirm your email"), is the owner's step whatever its button says ("Continue", "Next"): VERIFY_NOTE naming that button,
-  nothing typed (not even the number) and nothing pressed, in every mode. Sign-in words (sign in, log in, account, password,
-  user name, magic link) leave the box to the sign-in rules; boxes headed as a job alert, newsletter or talent pool box and
-  boxes with a postal or other ordinary code field are no verification step. A box whose text also speaks of updates, alerts,
-  a newsletter, a talent pool or interest is one only with the strong words (`generic._VERIFY_STRONG_RE`: a code, a one-time password, a verification link, or
-  verifying or confirming the number or email; a bare "SMS" or "text message" is not enough there), and only then may it also
-  hold consent checkboxes. In the safe direction some ordinary contact steps read as verification steps too ("Please confirm
-  your phone number so the recruiter can reach you"): the job goes to Needs you with nothing typed. Before jobwatch pressed anything in the run a
-  box with a code field only is the site's own code check (`generic.CODE_NOTE`, the site pauses), as before.
+  message, sending, texting or calling with a code, or verifying or validating the number or email ("make sure this number is
+  yours" too) is the owner's step whatever its button says ("Continue", "Next", even "Submit application"): VERIFY_NOTE naming
+  that button, nothing typed (not even the number) and nothing pressed, in every mode. The soft words, a verification or
+  confirmation link, a link to confirm or verify (never "your subscription"), confirming the number and a heading "Confirm
+  your email" (`generic._VERIFY_SOFT_RE`), count only in a box without the application's final control (`generic._FINAL_RE`:
+  "Submit application", "Apply"), without checkboxes and without the alert words below, because an application's last step
+  ("after you submit we will email you a confirmation link", "please confirm your phone number so the recruiter can reach
+  you") and a double opt-in newsletter box say them too. Sign-in words (sign in, log in, account, password, user name, magic
+  link) leave the box to the sign-in rules; boxes headed as a job alert, newsletter or talent pool box and boxes with a postal
+  or other ordinary code field are no verification step. A box whose text also speaks of updates, alerts, a newsletter, a
+  talent pool or interest is one only with the strong words (`generic._VERIFY_STRONG_RE`: the code words and verifying or
+  validating the number or email above; a bare "SMS" or "text message" is not enough there), and only then may it also hold
+  consent checkboxes. Known limit, safe direction: an ordinary contact step with Next or Continue that says "please confirm
+  your phone number" or speaks of text messages still reads as a verification step; the job goes to Needs you with nothing
+  typed, and Needs you cannot reopen such a step, so the owner applies to it by hand. Before jobwatch pressed anything in the
+  run a box with a code field only is the site's own code check (`generic.CODE_NOTE`, the site pauses), as before.
 * `sign_in_hint(site)`: for a `host:` site that is no Workday or iCIMS tenant, whose sign-in need is unknown,
   `HOST_OPENS_NOTE` ("jobwatch opens <host> in its own window; sign in there if it asks you to"); "" for the boards and the
   tenants.
@@ -651,3 +663,40 @@ tests/web/test_r6_linkedin.py.
 * Left as they are: P2-3 (some contact steps read as verification steps: safe direction, nothing typed), F-4 (a POST while the
   form opens), and the P3 notes of review 6 (a one-click marker's "a step, not Submit" wording after an error, the Ready
   notification for a one-click Review page, the test guard not covering WebSockets or DNS).
+
+## Decisions made while fixing confirmation review 7 (generic.py, runner.py, siteflows.py, sessionlane.py; 2026-12-29)
+
+Each has a test in tests/apply/test_r8_apply.py (fixtures `r8_*.html`) or tests/web/test_r8_lane.py, and each test fails
+without its fix (mutation-checked).
+
+* **N3, a posting's description is no check.** The bare name of a code step ("security code", "verification code",
+  `runner.CODE_NAME_RE`, never "security code reviews" and the like) and the security words ("unusual activity", "too many
+  requests") count only in `runner._check_text`: the page title, h1 and h2 headings, alert, status and live regions, dialogs
+  and the labels of the fields showing (short parts, none holding the job's title), and the whole page only when it is at
+  most `runner.CHECK_PAGE_MAX` (1,500) characters long and does not show the job's title. A code step's own words ("enter
+  the code", "the code we sent", "we emailed you a security code", `runner.CODE_RE`) and CAPTCHA wording and frames are read
+  on the whole page as before. So a job whose description speaks of verification codes or unusual activity is applied to,
+  and its site no longer pauses for 6 hours after every pause. Known limit: a security notice shown only as plain text in a
+  long page, outside headings, alerts and dialogs, is not read before the press (the CAPTCHA checks still are).
+* **N1, the soft words (supersedes P2-1's list).** A verification link, a link to confirm or verify, confirming the number
+  and a "Confirm your email" heading make a verification step only in a box without the application's final control,
+  without checkboxes and without the job-alert words; "a link to confirm your subscription" never does. The code words keep
+  holding beside the final control, checkboxes and the alert words. An application's last step that says "we will email you
+  a confirmation link" is submitted again, as before round 7.
+* **N5, more code words.** "Validate your mobile number", "call you with a code", "a code by phone call" and "make sure this
+  number is yours" are strong verification words.
+* **N4, telemetry-looking requests (supersedes P2-2's known limit for the site's own addresses).** A POST, PUT or PATCH to the
+  site itself whose address looks like telemetry (`/applicant-tracking/...`, `/trackApplication`, `/analytics/collect`) is
+  kept apart (`runner._Watch.maybe`): it never confirms an application, but after it a press may have sent something
+  (`_Watch.sent()`), so the run never records "nothing sent" and the job is not applied to again by itself. Telemetry on
+  other sites (an analytics provider) still counts as nothing. A step's request to another registrable site that is no
+  vendor jobwatch fills is still not seen (the known limit of P2-2 stands for that shape: the step itself can be posted again
+  after the owner answers; the site gets one Submit only).
+* **N2, another job (supersedes P2-5's rule).** `siteflows.names_other_job`: a page names another job only when its address
+  names a job id (the site's own id, or the last 5+ digit number of a job path or an id parameter) and none of this job's ids
+  of that kind. A confirmation page under a job path that names no id (`/jobs/thank-you`) and this job's own form at
+  `/jobs/apply?jobId=<its id>` are this job's: the owner's Submit there is SUBMITTED, "submitted by you". When unsure the
+  rule leans to "another job", which records FILLED (never applied to again by itself).
+* Left as they are: the review's P3 notes (a text-only challenge beside a verification note, "Press noted" after a crash and
+  "Apply again anyway"), and a newsletter slide-in beside a one-click Apply, which reads as a form after the press: the run is
+  UNCONFIRMED (the press is counted; the job is not applied to again by itself).

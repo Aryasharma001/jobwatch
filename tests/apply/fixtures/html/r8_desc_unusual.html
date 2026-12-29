@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Backend Engineer - Acme jobs</title>
+<!-- SYNTHETIC (confirmation review 7, N3: a posting whose description speaks of unusual activity, with a one-click Apply) --></head>
+<body><main id="job"><h1>Backend Engineer</h1><p>Acme Corp, Bengaluru, India.</p>
+  <section><h2>About the role</h2><p>You will build systems that detect unusual activity in payments. Python, Go and PostgreSQL.</p></section>
+  <button type="button" id="open-apply">Apply</button>
+  <p id="result" role="status" hidden>Thank you for applying! Your application was submitted.</p></main>
+<script>
+  document.getElementById("open-apply").addEventListener("click", () => {
+    fetch("/__api/apply", {method: "POST", body: "one-click"}).then(() => { document.getElementById("result").hidden = false; }); });
+</script></body></html>

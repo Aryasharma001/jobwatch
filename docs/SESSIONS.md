@@ -692,11 +692,13 @@ without its fix (mutation-checked).
   other sites (an analytics provider) still counts as nothing. A step's request to another registrable site that is no
   vendor jobwatch fills is still not seen (the known limit of P2-2 stands for that shape: the step itself can be posted again
   after the owner answers; the site gets one Submit only).
-* **N2, another job (supersedes P2-5's rule).** `siteflows.names_other_job`: a page names another job only when its address
-  names a job id (the site's own id, or the last 5+ digit number of a job path or an id parameter) and none of this job's ids
-  of that kind. A confirmation page under a job path that names no id (`/jobs/thank-you`) and this job's own form at
-  `/jobs/apply?jobId=<its id>` are this job's: the owner's Submit there is SUBMITTED, "submitted by you". When unsure the
-  rule leans to "another job", which records FILLED (never applied to again by itself).
+* **N2, another job (supersedes P2-5's rule).** `siteflows.names_other_job`: a page names another job when its job address
+  is not this job's and either names a job id (the site's own id, or the last 5+ digit number of a job path or an id
+  parameter) that is none of this job's, or names no id and is no confirmation address (`runner.GENERIC_CONFIRM_URL_RE`:
+  /thank-you, /confirmation, /submitted, /thanks, /success). So a confirmation page under a job path (`/jobs/thank-you`) and
+  this job's own form at `/jobs/apply?jobId=<its id>` are this job's (the owner's Submit there is SUBMITTED, "submitted by
+  you"), and `/jobs/data-engineer-globex` on a site without job numbers is another job. When unsure the rule leans to
+  "another job", which records FILLED (never applied to again by itself).
 * Left as they are: the review's P3 notes (a text-only challenge beside a verification note, "Press noted" after a crash and
   "Apply again anyway"), and a newsletter slide-in beside a one-click Apply, which reads as a form after the press: the run is
   UNCONFIRMED (the press is counted; the job is not applied to again by itself).

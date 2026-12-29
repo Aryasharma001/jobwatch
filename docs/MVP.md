@@ -290,15 +290,17 @@ were pressed (N5); and several doc lines said more than the code does.
 Fixed in this round (docs/SESSIONS.md, "Decisions made while fixing confirmation review 7"): the bare code-step names and the
 security words are read only where a site shows a check, never from a description; the link words, confirming the number and
 "Confirm your email" are soft words that never count beside the final control, checkboxes or alert words; a page is another
-job only when its address names a different job id; a same-site telemetry-looking request means a press may have sent
+job when its address names a different job id, or a different job path without an id that is no confirmation page; a same-site telemetry-looking request means a press may have sent
 something (never "nothing sent", never a confirmation); N5's wordings are strong words. Each has a test that fails without its
-fix (mutation-checked, 10 of 10); review 7's own lane scenarios, rerun on a copy of this round's code in the isolated browser
+fix (mutation-checked, 11 of 11); review 7's own lane scenarios, rerun on a copy of this round's code in the isolated browser
 on local pages only, now submit the description and last-step jobs, record the owner's Submit as submitted by you and keep the
 applicant-tracking step as sent. Also: the posting-gone queue test no longer depends on which of two jobs the pool starts
 first. Left as known limits: an ordinary contact step with Next that says "please confirm your phone number" or speaks of text
 messages (P2-3, safe direction), a step's request to another registrable site (P2-2's second shape), a newsletter slide-in
 beside a one-click Apply (UNCONFIRMED, not applied again), and the review's P3 notes. Status at the end of the round
-(2026-12-29): the full suites pass on both interpreters (4,484 tests each) and the Node tests 358 of 358.
+(2026-12-29): the full suites pass on both interpreters (4,486 tests each) and the Node tests 358 of 358. One plain-
+interpreter run of this round ended with the interpreter itself crashing (SIGSEGV, around the not-interested route tests)
+and the rerun passed; that crash is followed up below.
 
 ## 6. Open items by criterion
 

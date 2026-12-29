@@ -153,9 +153,19 @@ class AnotherJob(unittest.TestCase):
                            ("https://careers.acme.example/jobs/90001-backend-engineer/apply", False),
                            ("https://careers.acme.example/confirmation", False),
                            ("https://careers.acme.example/jobs/90002-data-engineer", True),
-                           ("https://careers.acme.example/jobs/apply?jobId=90002", True)):
+                           ("https://careers.acme.example/jobs/apply?jobId=90002", True),
+                           ("https://careers.acme.example/jobs/application/submitted", False),
+                           ("https://careers.acme.example/jobs/data-engineer-globex", True)):          # no id: another job
             with self.subTest(url=url):
                 self.assertEqual(siteflows.names_other_job(url, self.START, "acme", own), other)
+
+
+    def test_n2_on_a_site_without_job_numbers_another_job_s_page_still_is_another_job(self):
+        start = "https://careers.acme.example/jobs/backend-engineer-acme"
+        own = siteflows.own_keys({"url": start}, start, "acme")
+        self.assertTrue(siteflows.names_other_job("https://careers.acme.example/jobs/data-engineer-globex", start, "acme", own))
+        self.assertFalse(siteflows.names_other_job(start + "/apply", start, "acme", own))
+        self.assertFalse(siteflows.names_other_job("https://careers.acme.example/jobs/thanks", start, "acme", own))
 
 
 # --------------------------------------------------------------------------------------------------- the real browser

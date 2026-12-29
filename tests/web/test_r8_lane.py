@@ -41,6 +41,12 @@ class OwnerWindowOnPathKeyedJobs(_r7.OwnerWindowElsewhere):
         self.assertTrue(note.startswith(REVIEW_NOTE), note)
         self.assertIn(sessionlane.OWNER_ELSEWHERE_NOTE.format(label="Naukri"), note)
 
+    def test_another_job_without_an_id_still_is_another_job(self):
+        jid = self.start()
+        self.navigate("https://www.naukri.com/jobs/data-engineer-globex")
+        self.owner_submits()
+        self.assertEqual(self.app(jid)[0], "FILLED")
+
     # the inherited tests use Naukri's own job addresses; they run in test_r7_lane
     test_a_confirmation_after_the_window_showed_another_job_is_not_this_job_s = None
     test_a_confirmation_page_of_this_job_still_counts = None

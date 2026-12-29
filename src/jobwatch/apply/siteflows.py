@@ -423,19 +423,24 @@ def _ids(key: str) -> Set[str]:
 
 
 def names_other_job(url: str, start: str, site: str, own: Set[str]) -> bool:
-    """Does the page at `url` name another job of the site: its address names a job id (_ids) and none of this job's ids of
-    the same kind. A job-like path without an id ("/jobs/thank-you") or with this job's id in a parameter names no other
-    job; nor does any address while this job's id of that kind is unknown."""
+    """Does the page at `url` name another job of the site: a job address (_job_key) that is not this job's, whose ids (_ids)
+    are none of this job's, or, naming no id, that is no confirmation address (runner.GENERIC_CONFIRM_URL_RE: /thank-you,
+    /confirmation, /submitted). So "/jobs/thank-you" and this job's form at "/jobs/apply?jobId=<its id>" name no other job,
+    and "/jobs/data-engineer-globex" does. Never while this job has no key of that kind."""
     key = _job_key(url, start, site)
     if not key or _canon(key, own) == "self":
         return False
     kind = key.partition(":")[0]
+    same = [o for o in own if o.partition(":")[0] == kind]
+    if not same:
+        return False
     theirs = _ids(key)
     mine: Set[str] = set()
-    for o in own:
-        if o.partition(":")[0] == kind:
-            mine |= _ids(o)
-    return bool(theirs) and bool(mine) and not (theirs & mine)
+    for o in same:
+        mine |= _ids(o)
+    if theirs:
+        return not (theirs & mine)
+    return not runner.GENERIC_CONFIRM_URL_RE.search(runner.urlsplit_path(url))
 
 
 def _link(c: Dict[str, Any]) -> str:

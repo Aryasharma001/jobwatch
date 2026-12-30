@@ -12,10 +12,11 @@ from ..ui.components import link_button
 from ..ui.html import Markup, el, tpl
 
 RUNNER_CODES = ("no_browser", "extension")          # queue_blockers codes that are about what fills the forms
-WARN_CODES = ("off", "checklist", "no_browser", "daily_cap", "needs_full", "extension", "questions")
+WARN_CODES = ("off", "setup", "checklist", "no_browser", "daily_cap", "needs_full", "extension", "questions")
 EXT_HREF = "/settings#extension"
 # blocker code -> (label, href) of the next action; a page leaves out an action that points at itself
-ACTIONS = {"off": ("Choose Review or Auto", "/profile#applying"), "checklist": ("Finish the checklist", "/start"),
+ACTIONS = {"off": ("Choose Review or Auto", "/profile#applying"), "setup": ("Finish Setup", "/setup"),
+           "checklist": ("Finish the checklist", "/start"),
            "no_browser": ("Browser extension settings", EXT_HREF), "extension": ("Browser extension settings", EXT_HREF),
            "daily_cap": ("Change the daily cap", "/settings#pacing"), "window": ("Change the applying hours", "/settings#pacing"),
            "needs_full": ("Open Needs you", "/needs-you"), "questions": ("Open Needs you", "/needs-you")}

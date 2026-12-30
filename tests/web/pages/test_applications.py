@@ -45,7 +45,7 @@ class ApplicationsPreviewTest(unittest.TestCase):
 
     def test_every_filter_page_is_clean_and_equals_the_legacy_result(self):
         for status in ("",) + tuple(APP_STATUSES):
-            path = "/applications" + ("?status=" + status if status else "")
+            path = "/applications?status=" + status
             s, _h, body = self.p.get(path)
             self.assertEqual(s, 200, path)
             assert_clean_page(body)
@@ -76,7 +76,7 @@ class ApplicationsPreviewTest(unittest.TestCase):
         self.assertIn('<tr class="is-attention">', body)
 
     def test_csv_button_and_endpoint(self):
-        body = self.p.get("/applications")[2]
+        body = self.p.get("/applications?status=")[2]
         self.assertIn('href="/applications.csv"', body)
         self.assertIn("Download CSV", body)
         s, h, csv_body = self.p.get("/applications.csv")
@@ -86,7 +86,7 @@ class ApplicationsPreviewTest(unittest.TestCase):
         self.assertTrue(csv_body.lstrip("﻿").startswith("time,company,title"))
 
     def test_unknown_or_hostile_status_is_ignored(self):
-        everything = table_job_ids(self.p.get("/applications")[2])
+        everything = table_job_ids(self.p.get("/applications?status=")[2])
         for q in ("bogus", "%3Cscript%3Ealert(1)%3C%2Fscript%3E"):
             s, _h, body = self.p.get("/applications?status=" + q)
             self.assertEqual(s, 200)
@@ -94,21 +94,21 @@ class ApplicationsPreviewTest(unittest.TestCase):
             self.assertNotIn("<script>alert(1)", body)
 
     def test_the_awkward_dummy_rows_stay_escaped(self):
-        body = self.p.get("/applications")[2]
+        body = self.p.get("/applications?status=")[2]
         assert_no_injection(body, expect_amp=False)
 
     def test_lane_stamps_show_the_verdict_of_the_job(self):
-        body = self.p.get("/applications")[2]
+        body = self.p.get("/applications?status=")[2]
         self.assertTrue(any(w in body for w in ("You click Submit", ">Auto<", "Apply yourself")))
 
     def test_every_class_used_is_styled(self):
-        assert_classes_styled(self, self.p.get("/applications")[2])
+        assert_classes_styled(self, self.p.get("/applications?status=")[2])
 
 
 class ApplicationsOtherScenariosTest(unittest.TestCase):
     def test_empty_scenario_shows_the_empty_state_and_empty_filters_offer_all(self):
         with Preview("empty") as p:
-            body = p.get("/applications")[2]
+            body = p.get("/applications?status=")[2]
             assert_clean_page(body)
             self.assertIn("No applications yet.", body)
             self.assertIn("Download CSV", body)
@@ -117,11 +117,11 @@ class ApplicationsOtherScenariosTest(unittest.TestCase):
             filtered = p.get("/applications?status=SUBMITTED")[2]
             assert_clean_page(filtered)
             self.assertIn("No applications with the status Submitted.", filtered)
-            self.assertIn('href="/applications"', filtered)
+            self.assertIn('href="/applications?status="', filtered)
 
     def test_fresh_scenario_renders(self):
         with Preview("fresh") as p:
-            s, _h, body = p.get("/applications")
+            s, _h, body = p.get("/applications?status=")
             self.assertEqual(s, 200)
             assert_clean_page(body)
 
@@ -176,7 +176,7 @@ class ApplicationsRoutesTest(WebBase):
         old = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 20 * 86400))
         with self.store._tx() as db:
             db.execute("UPDATE applications SET time=? WHERE job_id=?", (old, d))
-        body = self.get("/applications")[2]
+        body = self.get("/applications?status=")[2]
         # counts.today_counts: the cap day (today here, all-day hours); SUBMITTED and UNCONFIRMED both count as applied
         self.assertIn('Today: <strong class="fig">3</strong> applied', body)
         self.assertIn('<strong class="fig">0</strong> sent and confirmed by the site, <strong class="fig">2</strong> marked as '
@@ -197,13 +197,13 @@ class ApplicationsRoutesTest(WebBase):
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_verdict(jid, "alert", "cannot fill this site")
         self.store.set_application(jid, "ERROR", "boom")
-        body = self.get("/applications")[2]
+        body = self.get("/applications?status=")[2]
         self.assertIn('<span class="stamp stamp--signal" title="cannot fill this site">Apply yourself</span>', body)
 
     def test_hostile_strings_in_every_field_stay_escaped(self):
         jid = self.add_job(1, hostile("title"), company=hostile("co"), location=hostile("loc"))
         self.store.set_application(jid, "UNCONFIRMED", hostile("note"))
-        body = self.get("/applications")[2]
+        body = self.get("/applications?status=")[2]
         assert_clean_page(body)
         assert_no_injection(body)
         self.assertNotIn(HOSTILE, body)
@@ -220,7 +220,7 @@ class ApplicationsRoutesTest(WebBase):
         self.assertEqual(self.post("/applications")[0], 404)
 
 
-CHIP = re.compile(r'href="/applications(?:\?status=(\w+))?" class="chip chip--link"(?: aria-current="true")?><span>[^<]+</span>'
+CHIP = re.compile(r'href="/applications\?status=(\w*)" class="chip chip--link"(?: aria-current="true")?><span>[^<]+</span>'
                   r'<span class="chip__count">(\d+)</span>')
 
 
@@ -241,7 +241,7 @@ class ApplicationsPagesTest(WebBase):
     def test_a_hundred_to_a_page_newest_first_and_the_chips_count_every_row(self):
         self.assertEqual(view.PER_PAGE, 100)
         newest = list(reversed(self.many(180) + self.many(50, "NEEDS_HUMAN", start=181)))
-        first = self.get("/applications")[2]
+        first = self.get("/applications?status=")[2]
         assert_clean_page(first)
         assert_classes_styled(self, first)
         self.assertEqual(table_job_ids(first), newest[:100])
@@ -249,24 +249,24 @@ class ApplicationsPagesTest(WebBase):
         self.assertEqual((chips[""], chips["SUBMITTED"], chips["NEEDS_HUMAN"]), (230, 180, 50))
         nav = pager_of(first)
         self.assertIn("page 1 of 3", nav)
-        self.assertIn('href="/applications?page=2"', nav)
+        self.assertIn('href="/applications?status=&amp;page=2"', nav)
         self.assertNotIn("Previous page", nav)
-        second = self.get("/applications?page=2")[2]
+        second = self.get("/applications?status=&page=2")[2]
         self.assertEqual(table_job_ids(second), newest[100:200])
         self.assertEqual({k or "": int(n) for k, n in CHIP.findall(second)}, chips)
         nav = pager_of(second)
-        self.assertIn('href="/applications"', nav)
-        self.assertIn('href="/applications?page=3"', nav)
-        last = self.get("/applications?page=3")[2]
+        self.assertIn('href="/applications?status="', nav)
+        self.assertIn('href="/applications?status=&amp;page=3"', nav)
+        last = self.get("/applications?status=&page=3")[2]
         self.assertEqual(table_job_ids(last), newest[200:])
         self.assertNotIn("Next page", pager_of(last))
         for past in ("4", "99", "100000000000"):
-            status, _, body = self.get("/applications?page=" + past)
+            status, _, body = self.get("/applications?status=&page=" + past)
             self.assertEqual(status, 200, past)
             self.assertEqual(table_job_ids(body), newest[200:], past)
             self.assertIn("page 3 of 3", pager_of(body), past)
         for odd in ("abc", "0", "-2", "", "1.5"):
-            self.assertEqual(table_job_ids(self.get("/applications?page=" + odd)[2]), newest[:100], odd)
+            self.assertEqual(table_job_ids(self.get("/applications?status=&page=" + odd)[2]), newest[:100], odd)
 
     def test_the_status_filter_is_kept_with_the_page_and_the_row_actions_return_to_it(self):
         newest = list(reversed(self.many(150, "NEEDS_HUMAN")))
@@ -284,14 +284,14 @@ class ApplicationsPagesTest(WebBase):
         self.assertIn('name="next" value="/applications?status=NEEDS_HUMAN"', first)
 
     def test_one_page_has_no_pager_and_a_page_number_on_an_empty_list_is_no_error(self):
-        status, _, body = self.get("/applications?page=4")
+        status, _, body = self.get("/applications?status=&page=4")
         self.assertEqual(status, 200)
         self.assertIn("No applications yet.", body)
         self.assertEqual(pager_of(body), "")
         self.many(100)
-        self.assertEqual(pager_of(self.get("/applications")[2]), "")
+        self.assertEqual(pager_of(self.get("/applications?status=")[2]), "")
         self.many(1, start=101)
-        self.assertIn("page 1 of 2", pager_of(self.get("/applications")[2]))
+        self.assertIn("page 1 of 2", pager_of(self.get("/applications?status=")[2]))
 
     def test_the_csv_stays_complete(self):
         self.many(130)

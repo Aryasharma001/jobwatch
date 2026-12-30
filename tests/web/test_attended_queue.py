@@ -88,8 +88,8 @@ class NeedsCapTest(Base):
         from jobwatch.ai import answer
         engine.save_profile(Profile(current_title="Engineer", auto_apply=True, auto_submit=False))
         ids = [self.add_job(i, "Backend Engineer", token="t%d" % i) for i in (1, 2)]
-        for jid in ids:
-            self.store.set_application(jid, "NEEDS_HUMAN", BEFORE)
+        for jid in ids:                 # a question of the inbox (a question only its own job has would be Manual)
+            self.store.set_application(jid, "NEEDS_HUMAN", "missing: Notice period [question]")
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 2), mock.patch.object(engine, "setup_checklist", lambda: []):
             with mock.patch.object(answer, "pending_ids", lambda store: set()):
                 self.assertEqual(engine._needs_count(self.store), 2)

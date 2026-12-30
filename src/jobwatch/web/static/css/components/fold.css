@@ -1,0 +1,28 @@
+/* Fold: a quiet group that keeps the rarely used part of a page closed (Today's Everything else, Settings' Advanced), and the
+   Copy answers block (a button with the text beside it). */
+@layer components {
+  .fold { margin-block-start: var(--s-8); border-block: 1px solid var(--rule-strong); }
+
+  .fold__summary {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-3);
+    min-block-size: var(--target);
+    padding-block: var(--s-4);
+    list-style: none;
+    cursor: pointer;
+
+    &::-webkit-details-marker { display: none; }
+    & > .icon { flex: none; align-self: center; transition: rotate var(--dur) var(--ease); }
+    &:hover .fold__title { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+  }
+
+  .fold[open] > .fold__summary > .icon { rotate: 90deg; }
+  .fold__text { display: grid; gap: var(--s-1); min-inline-size: 0; }
+  .fold__title { font-family: var(--font-display); font-size: var(--t-l); font-weight: 560; letter-spacing: -.01em; }
+  .fold__note { max-inline-size: var(--prose); color: var(--ink-2); font-size: var(--t-s); }
+  .fold__body { padding-block-end: var(--s-6); }
+
+  .copy { display: grid; gap: var(--s-2); justify-items: start; margin-block-end: var(--s-5); }
+  .copy__text { inline-size: min(100%, 40rem); font-family: var(--font-mono); font-size: var(--t-s); }
+}

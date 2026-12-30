@@ -100,9 +100,9 @@ class WelcomeTests(Fakes, WebBase):
         self.assertIn("every 20 minutes", body)
         self.assertIn("every 3 hours", body)
 
-    def test_nav_links_how_it_works_everywhere(self):
-        for path in ("/", "/jobs", "/welcome"):
-            self.assertIn('<a href="/welcome"', self.get(path)[2].replace(' class="active"', ""), path)
+    def test_how_it_works_is_one_click_from_settings(self):
+        self.assertIn('<a href="/welcome"', self.get("/settings")[2])
+        self.assertEqual(self.get("/welcome")[0], 200)
 
 
 class OnboardingTests(Fakes, WebBase):

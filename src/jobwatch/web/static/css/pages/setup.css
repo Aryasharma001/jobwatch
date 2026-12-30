@@ -1,0 +1,7 @@
+/* Setup (/setup) and the record of a sent application (/applications/<id>/proof). */
+@layer pages {
+  .setup__form { display: grid; gap: var(--s-5); margin-block: var(--s-5); }
+  .setup__commands { display: grid; gap: var(--s-1); padding-inline-start: var(--s-5); font-size: var(--t-s); }
+  .proof__shot { max-inline-size: min(100%, 48rem); border: 1px solid var(--rule); }
+  .proof__desc { max-block-size: 24rem; overflow: auto; white-space: pre-wrap; font-size: var(--t-s); }
+}

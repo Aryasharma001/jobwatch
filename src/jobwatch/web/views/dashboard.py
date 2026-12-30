@@ -387,9 +387,14 @@ def status_card(vm: DashboardVM) -> Optional[Markup]:
 
 
 def render(ctx: Ctx, vm: DashboardVM) -> Markup:
+    return document(ctx, "Dashboard", body(ctx, vm), active="/", heading=False)
+
+
+def body(ctx: Ctx, vm: DashboardVM, heading: bool = True) -> Markup:
+    """Every block of the dashboard (Today shows them folded under its own page head, heading=False)."""
     today = datetime.fromtimestamp(vm.now).strftime("%A %d %B")
     check = post_form(ctx, "/settings/check-now", "Check now", "/", size="md", icon_name="refresh", palette="Check for new jobs now")
-    head = page_head("Dashboard", eyebrow=today, actions=[check])
+    head = page_head("Dashboard", eyebrow=today, actions=[check]) if heading else None
     net = notice(Markup("Network problem: ") + vm.network_problem, "warn") if vm.network_problem else None
     alerts = section("Recent alerts", alert_feed(list(vm.alerts)), id="dash-alerts", eyebrow="Newest first")
     pipeline = section("Pipeline", funnel(list(vm.funnel)), id="dash-funnel") if vm.funnel else None
@@ -402,7 +407,6 @@ def render(ctx: Ctx, vm: DashboardVM) -> Markup:
     night = (el("div", _night(vm.night), _tonight.card(vm.tonight, id="dash-tonight", ctx=ctx, next_url="/") if vm.tonight else None,
                 class_="dash-night")
              if vm.night or vm.tonight else None)
-    body = join([head, _setup(vm.setup), net, _ai.out_banner(vm.ai_out), status_card(vm), _sessions.card(ctx, vm.sessions, "/"),
+    return join([head, _setup(vm.setup), net, _ai.out_banner(vm.ai_out), status_card(vm), _sessions.card(ctx, vm.sessions, "/"),
                  _practice(vm.practice),
                  _briefing(vm), night, _needs(ctx, vm), _stats(vm), grid, foot])
-    return document(ctx, "Dashboard", body, active="/", heading=False)

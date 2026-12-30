@@ -139,6 +139,7 @@ class StartModeFlow(WebBase):
         self.assertIn("Review mode is on", self.page_flash())
 
     def test_auto_kicks_applying(self):
+        self.complete_setup()                 # Auto mode is refused until Setup is complete
         with mock.patch.object(engine, "kick_auto_apply", create=True,
                                return_value={"queued": 0, "reason": "Finish your checklist first: Phone number.",
                                              "started": False}) as kick:

@@ -91,6 +91,7 @@ class Profile:
     domains: List[str] = field(default_factory=list)          # keys of domains.DOMAINS; filled automatically, user may edit
     domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"
     domains_auto: bool = True            # re-infer domains after each sweep / profile change
+    stack_words: List[str] = field(default_factory=list)   # 3-8 skills from Setup; Auto needs one in the job text (matching)
 
     def asdict(self):
         return asdict(self)

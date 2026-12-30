@@ -16,7 +16,7 @@ from ...apply import answers as answers_mod
 from ...apply import pay, places, resolver, resume_infer, workauth
 from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS
 from .. import app as webapp
-from . import _shared
+from . import _mvp, _shared
 from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
 from ..views import _once
 from ..views import profile as profile_view
@@ -144,6 +144,9 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
     if "past_employers" in req.form:
         profile.past_employers = [x[:80] for x in split_list(req.f("past_employers"))][:20]
     mode = req.f("auto_mode", "off")
+    refused = _mvp.auto_refused(app.store, engine.load_profile(), app._answers()) if mode == "auto" else ""
+    if refused:                         # Auto only once Setup is complete: Review instead, and say why
+        mode = "review"
     engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
     profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, MAX_APPLY_PER_DAY))
     profile.auto_min_score = int(to_float(req.f("auto_min_score", str(profile.auto_min_score)), profile.auto_min_score,
@@ -217,6 +220,8 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
         app.scheduler.run_now("watch")
         app.scheduler.run_now("market")
     kicked = kick_apply(app, profile, "profile saved")
+    if refused:
+        warn += " " + refused
     app.flash(("You are all set. The first market sweep has started; this page shows its progress." if onboarding else "Saved.")
               + warn + kicked, "warn" if warn else "ok")
     return redirect(back)

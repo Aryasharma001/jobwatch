@@ -33,7 +33,8 @@ EVERYTHING = "your profile, answers, job list and applications, settings, site s
 STARTS_EMPTY = "jobwatch starts empty and does not know which jobs were applied to before"
 SENT_STATUSES = ("SUBMITTED", "UNCONFIRMED")
 KEPT_SETTINGS = (SUPPRESSED_KEY,)
-COPIED = (("jobs", "id"), ("applications", "job_id"), ("apply_attempts", "job_id"), ("application_events", "job_id"))
+COPIED = (("jobs", "id"), ("applications", "job_id"), ("apply_attempts", "job_id"), ("application_events", "job_id"),
+          ("proofs", "job_id"))
 BUSY_TEXT = "Close jobwatch and its browser windows, then try again."
 _DB_FILES = ("", "-wal", "-shm", "-journal")
 

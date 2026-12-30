@@ -17,6 +17,7 @@ from ..routing import Req, Resp, redirect
 from ...queuesets import QueueSets
 from ..ui.components import AlertItem, FunnelStep
 from ..views import _limits, _tonight
+from ..views._mvp import note_text
 from ..views import dashboard as view
 from ..views import jobs as jobs_view
 from . import _shared, overnight
@@ -235,7 +236,7 @@ def build(app: Any, profile: Any) -> view.DashboardVM:
         checks=_safe(lambda: len(sitting.human_jobs(store, app.applyable, ai=ai)["open"]), 0) if sets.needs_you_ids else 0,
         checks_on=_safe(lambda: (sitting.state(store) or {}).get("current") is not None, False),
         needs=tuple(view.NeedItem(_int(r.get("job_id")), str(r.get("title") or ""), str(r.get("company") or ""),
-                                  str(r.get("note") or "")) for r in needs_rows[:3]),
+                                  note_text(r.get("note"))) for r in needs_rows[:3]),
         new_strong_today=_int((stats.get("new_today_by_tier") or {}).get("strong")),
         submitted_week=week[0], confirmed_week=week[1],
         found_per_day=found_per_day(store),
@@ -271,4 +272,4 @@ def dashboard(app: Any, req: Req) -> Resp:
     return Resp(200, view.render(ctx, vm), headers=NO_STORE)
 
 
-ROUTES = [("GET", "/", dashboard)]
+ROUTES = [("GET", "/dashboard", dashboard)]        # the full dashboard; Today (/) folds it

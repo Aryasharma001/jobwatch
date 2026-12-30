@@ -363,6 +363,10 @@ class HardMismatchMatrix(Base):
     def setUp(self):
         super().setUp()
         engine.matching = lambda: real_matching
+        for name, value in (("auto_refusal", lambda job, profile: ""), ("_auto_scope_args", engine._scope_args)):
+            auto_ok = mock.patch.object(engine, name, value)      # Auto's own rules (matching.auto_ok): test_mvp_flow
+            auto_ok.start()
+            self.addCleanup(auto_ok.stop)
         self.cases = []
         for i, (label, title, location, desc, change, code) in enumerate(HARD_CASES + tuple(c + (None,) for c in SOFT_CASES), 1):
             profile = scoped("all", **dict(FILTERS, **change))
@@ -414,6 +418,10 @@ class OnlyWhatPassesYourFiltersIsQueued(QueueBase):
     def setUp(self):
         super().setUp()
         engine.matching = lambda: real_matching
+        for name, value in (("auto_refusal", lambda job, profile: ""), ("_auto_scope_args", engine._scope_args)):
+            auto_ok = mock.patch.object(engine, name, value)      # Auto's own rules (matching.auto_ok): test_mvp_flow
+            auto_ok.start()
+            self.addCleanup(auto_ok.stop)
         self.store.set_setting("apply_workers", 1)
         self.profile = scoped("all", **FILTERS)
         engine.save_profile(self.profile)

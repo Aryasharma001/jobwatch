@@ -166,6 +166,9 @@ class Base(unittest.TestCase):
         browser = mock.patch.object(engine, "browser_missing", return_value=False)
         browser.start()
         self.addCleanup(browser.stop)
+        setup = mock.patch.object(engine, "setup_gap", lambda store, profile, answers=None: [])    # Setup's gate: test_mvp_flow
+        setup.start()
+        self.addCleanup(setup.stop)
         engine.APPLY.wait_idle(5)
 
     def tearDown(self):
@@ -180,6 +183,22 @@ class Base(unittest.TestCase):
         else:
             os.environ["JOBWATCH_HOME"] = self._old_home
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def complete_setup(self):
+        """Every fact Setup asks for, so Auto mode may be switched on (web/routes/_mvp.setup_missing)."""
+        resume = os.path.join(self.tmp, "resume-test.pdf")
+        with open(resume, "wb") as f:
+            f.write(b"%PDF-1.4 test resume\n")
+        self.apply.answers.update(first_name="Test", last_name="User", email="test@example.com", phone="+1 555 0100",
+                                  resume_path=resume, authorized_to_work=True, needs_sponsorship=False, notice_days="30",
+                                  current_ctc="18 LPA", expected_ctc="24 LPA", willing_to_relocate=True,
+                                  available_from="2027-02-01", willing_onsite=True)
+        from jobwatch.web.routes import _mvp
+        p = engine.load_profile()
+        if not (p.families or p.current_title):
+            p.current_title = "Backend Engineer"
+        _mvp.set_stack_words(self.store, p, ["Go", "Postgres", "Kafka"])
+        engine.save_profile(p)
 
     def add_job(self, i, title, **kw):
         j = mk_job(i, title, **kw)

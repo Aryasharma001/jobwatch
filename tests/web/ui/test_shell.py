@@ -71,12 +71,15 @@ class ShellTest(unittest.TestCase):
     def test_active_nav(self):
         out = page()
         self.assertEqual(out.count('aria-current="page"'), 1)
-        self.assertIn('href="/jobs" class="rail__link" title="Jobs" aria-current="page"', out)
-        for path, href in (("/", "/"), ("/jobs?tier=all", "/jobs"), ("/job/12", "/jobs"), ("/needs-you", "/needs-you"),
-                           ("/applications.csv", ""), ("/settings/pacing", "/settings"), ("/start", "/"), ("/nope", "")):
+        self.assertIn('href="/matches" class="rail__link" title="Matches" aria-current="page"', out)
+        self.assertEqual([href for href, *_rest in shell.NAV], ["/", "/matches", "/applications", "/settings"])
+        for path, href in (("/", "/"), ("/jobs?tier=all", "/matches"), ("/job/12", "/matches"), ("/needs-you", "/applications"),
+                           ("/applications.csv", ""), ("/settings/pacing", "/settings"), ("/start", "/"), ("/nope", ""),
+                           ("/dashboard", "/"), ("/setup", "/settings"), ("/last-night", "/")):
             self.assertEqual(shell.active_href(path), href, path)
-        extra = shell.document(Ctx(path="/settings"), "Settings", Markup(""))
-        self.assertIn("rail__link rail__link--more is-current", extra)
+        extra = shell.document(Ctx(path="/search"), "Search", Markup(""), active="/search")
+        self.assertIn('href="/matches" class="rail__link" title="Matches" aria-current="page"', extra)
+        self.assertNotIn("rail__link--more", extra, "four places, no More menu")
 
     def test_heading_flag(self):
         self.assertEqual(lint(shell.document(Ctx(), "T", Markup(""), heading=False)).count("expected exactly one <h1>, found 0"), 1)

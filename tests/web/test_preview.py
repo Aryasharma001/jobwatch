@@ -153,7 +153,7 @@ class Scenarios(unittest.TestCase):
         with Preview("fresh") as p:
             self.assertFalse(engine.profile_exists())
             s, h, _ = fetch(p.port, "/")
-            self.assertEqual((s, h["location"]), (303, "/welcome"))
+            self.assertEqual((s, h["location"]), (303, "/setup"))
             self.assertEqual(p.get("/welcome")[0], 200)
             self.assertEqual(p.get("/onboarding")[0], 200)
 

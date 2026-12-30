@@ -547,6 +547,7 @@ class AnsweredWhenClosed(AnsweredBase):
         self.assertEqual((res["queued"], ext_queue.list(self.store)), ([self.jid], [self.jid]))
 
     def test_a_linkedin_job_is_not_submitted_and_the_minute_tick_tries_again_when_the_hours_open(self):
+        __import__("jobwatch.sessionlane", fromlist=["x"]).set_auto(self.store, True)     # opt-in (Settings, Advanced)
         with mock.patch.object(engine, "_li_claims", return_value=True), mock.patch.object(engine, "ext_route", return_value=""), \
                 mock.patch.object(engine.APPLY, "submit", return_value=True) as submit:
             res = engine.requeue_answered(self.store, [(self.jid, [])])

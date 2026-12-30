@@ -17,7 +17,7 @@ from ..views import onboarding as onboarding_view
 from ..views import start as start_view
 from ..views import welcome as welcome_view
 from ..views._profile_fields import answers_form, profile_form
-from . import overnight
+from . import _mvp, overnight
 from .dashboard import practice_now, split_practice
 from .profile import NO_STORE, kick_apply, resume_state, save_profile_form
 
@@ -96,6 +96,10 @@ def start_mode(app: Any, req: Req) -> Resp:
         app.flash("Pick Off, Review or Auto.", "warn")
         return redirect("/start")
     profile = engine.load_profile()
+    refused = _mvp.auto_refused(app.store, profile, app._answers()) if mode == "auto" else ""
+    if refused:
+        app.flash(refused, "warn")
+        return redirect(req.f("next", "/start"))
     engine.set_auto_mode(profile, mode)
     engine.save_profile(profile)
     app.flash(MODE_FLASH[mode] + kick_apply(app, profile, "mode changed on the start page"), "ok")

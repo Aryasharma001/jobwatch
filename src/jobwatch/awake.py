@@ -60,3 +60,20 @@ def period(store: Any, when: Optional[datetime] = None) -> str:
     when = when or datetime.now()
     day = when.date() - timedelta(days=1) if start > end and when.hour < end else when.date()
     return "%s@%d" % (day.isoformat(), start)
+
+
+FOLLOW_UP_KEY = "awake_follow_up"
+
+
+def follow_up_on(store: Any) -> bool:
+    """The owner turned on (Settings, Advanced) the awake-hours window for Greenhouse's emailed code: off by default.
+    Never raises."""
+    try:
+        return store.get_setting(FOLLOW_UP_KEY, False) is True
+    except Exception:
+        return False
+
+
+def set_follow_up(store: Any, on: bool) -> bool:
+    store.set_setting(FOLLOW_UP_KEY, bool(on))
+    return bool(on)

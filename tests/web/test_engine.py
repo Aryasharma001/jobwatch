@@ -92,10 +92,12 @@ class WatchCycleTests(Base):
         self.assertEqual(res.strong, 1)        # job 2 became strong after its description; job 3 became 'other'
         self.assertEqual(res.stretch, 0)
 
-    def test_no_description_fetch_during_baseline(self):
+    def test_baseline_reads_descriptions_only_on_applyable_boards(self):
+        self.store.add_company(Company("Globex", "lever", "beta"))
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "NEEDDESC Backend")]
+        self.src.boards[("lever", "beta")] = [mk_job(2, "NEEDDESC Backend", source="lever", token="beta", company="Globex")]
         engine.run_watch_cycle(self.store, self.profile)
-        self.assertEqual(self.src.desc_calls, [])
+        self.assertEqual(self.src.desc_calls, ["greenhouse:acme:1"])
 
     def test_empty_board_still_counts_as_baselined(self):
         self.src.boards[("greenhouse", "acme")] = []
@@ -178,7 +180,7 @@ class AutoApplyTests(Base):
         self.assertLessEqual(res.queued_apply, 2)
         self.assertLessEqual(len(self.apply.runs), 2)
 
-    def test_missing_answers_queue_needs_human_with_loud_alert(self):
+    def test_missing_answers_queue_needs_human_quietly(self):
         self.apply.missing = [Q("Notice period?")]
         notify.clear_feed()
         self.cycle([mk_job(1, "Backend Engineer")])
@@ -186,7 +188,7 @@ class AutoApplyTests(Base):
         job = self.store.list_jobs(q="Backend")[0]
         self.assertEqual(self.store.get_job(job["id"])["app_status"], "NEEDS_HUMAN")
         loud = [a for a in notify.alerts_since(0) if a["loud"] and a["kind"] == "needs"]
-        self.assertEqual(len(loud), 1)
+        self.assertEqual(len(loud), 0)                  # MVP flow: it waits in the inbox (or Manual), no alert, no attempt
 
     def test_apply_exception_becomes_error_status_and_worker_survives(self):
         def boom(*a, **k):
@@ -965,8 +967,8 @@ class WorkerOutcomeTests(Round3bBase):
         self.assertEqual(row["app_status"], "NEEDS_HUMAN")
         self.assertTrue(row["app_note"].startswith("missing: Why do you want to work here? ["), row["app_note"])
         self.assertEqual(row["apply_verdict"], "assist")
-        needs = [a for a in notify.alerts_since(0) if a["kind"] == "needs"]
-        self.assertIn("unknown question", needs[0]["message"])
+        self.assertIn("unknown question", row["app_note"])
+        self.assertEqual([a for a in notify.alerts_since(0) if a["kind"] == "needs"], [])     # parked quietly (MVP flow)
 
     def test_plan_categories_are_used(self):
         plan = SimpleNamespace(missing=[Q("a"), Q("b")], why={"a": "essay", "b": "code"})

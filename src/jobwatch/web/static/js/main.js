@@ -4,6 +4,7 @@
    Lifecycle: DOMContentLoaded -> init; "jw:swap" (enhance.js) -> re-init the per-page bits; "pagehide" -> stop timers and the event stream;
    "pageshow" with event.persisted (back/forward cache) -> start live updates again. */
 
+import { initCopy } from "./modules/copy.js";
 import { initEnhance } from "./modules/enhance.js";
 import { initForms, stopForms } from "./modules/forms.js";
 import { initKeys } from "./modules/keys.js";
@@ -13,6 +14,7 @@ import { initProgress } from "./modules/progress.js";
 import { $, lightDismiss, openDialog } from "./modules/dom.js";
 import { cycleTheme, initTheme, syncThemeToggle } from "./modules/theme.js";
 import { initSound, setSoundEnabled, soundEnabled, syncSoundButton } from "./modules/sound.js";
+import { initUpload } from "./modules/upload.js";
 
 function builtins() {
   return [
@@ -28,6 +30,8 @@ function init() {
   initEnhance();
   initProgress({ onLeave: leaveLive });
   initForms();
+  initCopy();
+  initUpload();
   initKeys({ onPalette: togglePalette });
   initPalette(builtins());
   lightDismiss($("#shortcuts"));

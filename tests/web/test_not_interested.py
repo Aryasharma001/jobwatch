@@ -285,7 +285,7 @@ class RouteTests(QueueBase, WebBase):
         self.assertEqual(self.app.counts()["needs_you"], 3)
         self.not_interested(ids[0])
         self.assertEqual(self.app.counts()["needs_you"], 2)
-        body = self.get("/applications")[2]
+        body = self.get("/applications?status=")[2]
         chips = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', body))
         self.assertEqual((chips["All"], chips["Needs you"], chips["Not interested"]), ("2", "2", "1"))
         listed = self.get("/applications?status=NOT_INTERESTED")[2]
@@ -399,7 +399,7 @@ class PageTests(QueueBase, WebBase):
         action = 'action="/job/%d/not-interested"' % self.ids["NEEDS_HUMAN"]
         self.assertIn(action, body)
         self.assertIn('name="next" value="/applications?status=NEEDS_HUMAN"', self.row(body, self.ids["NEEDS_HUMAN"]))
-        everything = self.get("/applications")[2]
+        everything = self.get("/applications?status=")[2]
         for status in ("NEEDS_HUMAN", "QUEUED", "ERROR"):
             self.assertIn('action="/job/%d/not-interested"' % self.ids[status], self.row(everything, self.ids[status]), status)
         for status in ("SUBMITTED", "UNCONFIRMED"):
@@ -407,7 +407,7 @@ class PageTests(QueueBase, WebBase):
 
     def test_company_button_carries_a_confirmation_on_every_text_surface(self):
         jid = self.ids["NEEDS_HUMAN"]
-        for path in ("/applications", f"/job/{jid}", "/needs-you"):
+        for path in ("/applications?status=", f"/job/{jid}", "/needs-you"):
             body = self.get(path)[2]
             self.assertRegex(body, r'name="company" value="1"[^>]*>(?:(?!</form>).)*data-confirm="Stop applying to Acme Corp', msg=path)
         wire = self.get("/jobs?tier=all")[2]
@@ -425,7 +425,7 @@ class PageTests(QueueBase, WebBase):
     def test_the_not_interested_chip_lists_the_row_with_a_restore_and_all_leaves_it_out(self):
         jid = self.ids["NEEDS_HUMAN"]
         self.post(f"/job/{jid}/not-interested", {"next": "/applications"})
-        everything = self.get("/applications")[2]
+        everything = self.get("/applications?status=")[2]
         self.assertNotIn(f'href="/job/{jid}"', everything.split('class="ledger-wrap"', 1)[1])
         chips = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', everything))
         self.assertEqual((chips["All"], chips["Not interested"], chips["Needs you"]), ("4", "1", "0"))
@@ -435,11 +435,13 @@ class PageTests(QueueBase, WebBase):
         self.assertNotIn(f'action="/job/{jid}/not-interested"', listed)
         self.assertIn('name="next" value="/applications?status=NOT_INTERESTED"', listed)
         self.post(f"/job/{jid}/not-interested/undo", {"next": "/applications"})
-        again = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', self.get("/applications")[2]))
+        again = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>',
+                                self.get("/applications?status=")[2]))
         self.assertEqual((again["All"], again["Not interested"], again["Needs you"]), ("5", "0", "1"))
 
     def test_the_dashboard_funnel_ignores_not_interested(self):
-        step = lambda body: re.search(r'<a href="/applications">Queued</a><span class="funnel__count">(\d+)</span>', body).group(1)
+        step = lambda body: re.search(r'<a href="/applications">Queued</a><span class="funnel__count">(\d+)</span>',
+                                      body).group(1)
         self.assertEqual(step(self.get("/")[2]), "3")                       # needs you, submitted, not confirmed (the queued row is stalled)
         self.post(f"/job/{self.ids['QUEUED']}/not-interested", {})
         self.post(f"/job/{self.ids['NEEDS_HUMAN']}/not-interested", {})

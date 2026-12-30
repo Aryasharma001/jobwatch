@@ -46,10 +46,10 @@ class PageTests(WebBase):
         self.assertEqual(self.get("/nope")[0], 404)
         self.assertEqual(self.get("/job/99999")[0], 404)
 
-    def test_dashboard_redirects_to_welcome_until_profile_exists(self):
+    def test_today_redirects_to_setup_until_profile_exists(self):
         paths.profile_path().unlink()
         status, headers, _ = self.get("/")
-        self.assertEqual((status, headers["Location"]), (303, "/welcome"))
+        self.assertEqual((status, headers["Location"]), (303, "/setup"))
         self.assertEqual(self.get("/welcome")[0], 200)
 
     def test_html_pages_have_security_headers_and_only_own_script(self):
@@ -288,7 +288,7 @@ class PageTests(WebBase):
         self.post(f"/job/{jid}/applied", {})
         j = self.store.get_job(jid)
         self.assertEqual((j["state"], j["app_status"]), ("applied_manually", "SUBMITTED"))
-        self.assertIn("Backend Engineer", self.get("/applications")[2])
+        self.assertIn("Backend Engineer", self.get("/applications?status=")[2])
 
     def test_assisted_apply_runs_for_applyable_and_refuses_alert_only(self):
         self.seed()
@@ -340,14 +340,15 @@ class PageTests(WebBase):
     def test_needs_you_empty_state_and_dismissed_jobs_hidden(self):
         self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
         jid = self.add_job(1, "Backend Engineer")
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        self.store.set_application(jid, "NEEDS_HUMAN", "a CAPTCHA page")       # waits for you: the badge counts it
         self.assertRegex(self.get("/jobs")[2], r'<span class="count" data-needs-count>1</span>')
         self.store.set_job_state(jid, "dismissed")
         self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
         self.assertRegex(self.get("/jobs")[2], r"<span class=\"count\" data-needs-count hidden>0</span>")
         self.assertEqual(json.loads(self.get("/api/status")[2])["counts"]["needs_you"], 0)
-        self.assertRegex(self.get("/applications")[2], r"<span>All</span><span class=\"chip__count\">0<")
-        self.assertRegex(self.get("/applications")[2], r"status=NEEDS_HUMAN[^>]*><span>Needs you</span><span class=\"chip__count\">0<")
+        self.assertRegex(self.get("/applications?status=")[2], r"<span>All</span><span class=\"chip__count\">0<")
+        self.assertRegex(self.get("/applications?status=")[2],
+                         r"status=NEEDS_HUMAN[^>]*><span>Needs you</span><span class=\"chip__count\">0<")
 
     def test_needs_you_reports_unreadable_form(self):
         jid = self.add_job(1, "Backend Engineer")
@@ -362,7 +363,7 @@ class PageTests(WebBase):
 
     def test_needs_badge_in_nav(self):
         jid = self.add_job(1, "Backend Engineer")
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
+        self.store.set_application(jid, "NEEDS_HUMAN", "a CAPTCHA page")       # Waiting for you: the badge counts it
         _, _, body = self.get("/jobs")
         self.assertRegex(body, r'<span class="count" data-needs-count>1</span>')    # the rail badge live.js keeps fresh
 
@@ -370,7 +371,7 @@ class PageTests(WebBase):
     def test_applications_tracker_and_csv(self):
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_application(jid, "SUBMITTED", "done")
-        _, _, body = self.get("/applications")
+        _, _, body = self.get("/applications?status=")
         self.assertIn("Backend Engineer", body)
         self.assertIn("Download CSV", body)
         self.assertNotIn("Backend Engineer", self.get("/applications?status=NEEDS_HUMAN")[2].split("<table")[-1])
@@ -437,6 +438,7 @@ class PageTests(WebBase):
         self.assertNotIn("%PDF", self.get("/profile")[2])    # contents are never read
 
     def test_profile_validation_and_tristate_answers(self):
+        self.complete_setup()                 # Auto mode is refused until Setup is complete
         before = engine.load_profile().yoe
         for bad in ("abc", "-1", "99"):
             s, headers, _ = self.post("/profile", {"yoe": bad})

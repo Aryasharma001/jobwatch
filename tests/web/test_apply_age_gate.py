@@ -599,6 +599,7 @@ class ParkedJobs(QuestionQueueBase):
         fresh = self.parked(2, "Globex", 3)
         self.apply.answers["rules"] = [dict(self.NIGHT_RULE)]
         engine.update_profile(lambda p: setattr(p, "max_posting_age_days", 30))
+        __import__("jobwatch.sessionlane", fromlist=["x"]).set_auto(self.store, True)     # opt-in (Settings, Advanced)
         with mock.patch.object(engine, "_li_claims", return_value=True):
             self.assertEqual(engine.unpark_answered(self.store), [fresh])
         self.assertEqual(self.status_of(old), "NEEDS_HUMAN")

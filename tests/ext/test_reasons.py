@@ -391,10 +391,12 @@ class ServerQueue(QueueBase):
         self.assertEqual((row["completed"], row["reasons"]), (0, ["captcha"]))
 
     def test_missing_questions_before_the_browser_opens(self):
-        (row,) = self.attempts(missing=[Q("What is the favourite colour of your pet?")])
-        self.assertEqual(row["reasons"], ["missing_required:unknown question"])
-        self.assertEqual(row["questions"], ["What is the favourite colour of your pet?"])
+        # only complete forms are attempted: an incomplete one is parked for you, no browser and no attempt row
+        self.assertEqual(self.attempts(missing=[Q("What is the favourite colour of your pet?")]), [])
         self.assertEqual(self.rec.calls, [])
+        (latest,) = self.store.latest_applications()
+        self.assertEqual(latest["status"], "NEEDS_HUMAN")
+        self.assertTrue(latest["note"].startswith("missing: What is the favourite colour of your pet?"), latest["note"])
 
     def test_an_error_is_recorded_as_other(self):
         (row,) = self.attempts(("ERROR", "ValueError: boom"))

@@ -45,6 +45,9 @@ class GuardBase(QueueBase):
         super().setUp()
         self.match = matching
         engine.save_profile(mine())
+        auto_ok = mock.patch.object(engine, "auto_refusal", lambda job, profile: "")    # Auto's own rules: test_mvp_flow
+        auto_ok.start()
+        self.addCleanup(auto_ok.stop)
         self.fetches = []
         self.answer = (200, URL, "<p>Apply</p>")
         self._probe = net.probe
@@ -337,6 +340,9 @@ class ExtensionPlan(PlanBase):
     def setUp(self):
         super().setUp()
         self.match = matching
+        auto_ok = mock.patch.object(engine, "auto_refusal", lambda job, profile: "")    # Auto's own rules: test_mvp_flow
+        auto_ok.start()
+        self.addCleanup(auto_ok.stop)
         p = mine()
         engine.set_auto_mode(p, "auto")
         engine.save_profile(p)

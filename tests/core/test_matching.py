@@ -272,8 +272,8 @@ class TestTiers(unittest.TestCase):
         self.assertEqual(score(job("SDE 1", desc=" "), p).tier, "strong")
         self.assertEqual(score(job("Software Engineer I", desc=" "), p).tier, "strong")
         self.assertEqual(score(job("Associate Software Engineer", desc=" "), p).tier, "strong")
-        self.assertEqual(score(job("Graduate Software Engineer", desc=" "), p).tier, "strong")
-        self.assertEqual(score(job("New Grad Software Engineer", desc=" "), p).tier, "strong")
+        self.assertEqual(score(job("Graduate Software Engineer", desc=" "), prof(yoe=1)).tier, "strong")  # 2+ yrs: too junior
+        self.assertEqual(score(job("New Grad Software Engineer", desc=" "), prof(yoe=1)).tier, "strong")
         self.assertEqual(score(job("Software Engineer II", desc=" "), p).tier, "stretch")  # mid level, 2 yrs
         self.assertEqual(score(job("Software Engineer III", desc=" "), p).tier, "other")
         self.assertEqual(score(job("Software Engineer IV", desc=" "), p).tier, "other")

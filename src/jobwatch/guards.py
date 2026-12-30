@@ -43,10 +43,14 @@ LOCATION, EXCLUDED_WORD, SENIORITY, ROLE, TIER = ("location_mismatch", "excluded
                                                   "tier_dropped")
 SCORE, SUPPRESSED, COOLDOWN, POSTING_CLOSED = "score_below_min", "company_suppressed", "company_cooldown", "posting_closed"
 TOO_OLD = "posting_too_old"
+AUTO_WAIT, AUTO_REFUSED = "auto_waits_description", "auto_refused"     # engine.auto_refusal at take time (Auto mode)
+SETUP_WAIT = "setup_incomplete"         # engine.setup_gap at take time (Auto mode): back to waiting until Setup is complete
+SETUP_HOLD = "setup_incomplete_answered"    # the same for a job you answered: it keeps its answered row (engine.ANSWERED_NOTE)
 CHECK_FAILED = "check_failed"
 CHECK_FAILED_NOTE = "could not re-check this job before applying, left for later"
 STATUS_FOR = {LOCATION: "SKIPPED", EXCLUDED_WORD: "SKIPPED", SENIORITY: "SKIPPED", ROLE: "SKIPPED", TIER: "SKIPPED",
               SCORE: "SKIPPED", SUPPRESSED: "SKIPPED", COOLDOWN: "NEEDS_HUMAN", POSTING_CLOSED: "SKIPPED", TOO_OLD: "SKIPPED",
+              AUTO_WAIT: "ERROR", AUTO_REFUSED: "SKIPPED", SETUP_WAIT: "ERROR", SETUP_HOLD: "NEEDS_HUMAN",
               CHECK_FAILED: "ERROR"}
 _STATE_CODES = {"dismissed": (NOT_INTERESTED, "you marked this job not interested"),
                 "applied_manually": (APPLIED_BY_HAND, "you already applied to this job yourself")}
@@ -202,6 +206,34 @@ def _fit(job: Dict[str, Any], profile: Profile, store: Any, now: float) -> Verdi
     return Verdict(False, TIER, f"outside what you apply to automatically ({first or fit.tier})")
 
 
+def _setup(profile: Profile, store: Any, answered: bool = False) -> Verdict:
+    """Auto mode applies only once Setup is complete (engine.setup_gap): a job queued before goes back to waiting, no attempt
+    (db.STALE_QUEUED_NOTE: the queueing pass takes it again once Setup is complete); a job you answered keeps its answered row
+    (engine.ANSWERED_NOTE, no alert: the queueing pass sends it as answered once Setup is complete)."""
+    from . import engine
+    from .db import STALE_QUEUED_NOTE
+    if engine.auto_mode(profile) != "auto" or not engine.setup_gap(store, profile):
+        return OK
+    return Verdict(False, SETUP_HOLD, engine.ANSWERED_NOTE) if answered else Verdict(False, SETUP_WAIT, STALE_QUEUED_NOTE)
+
+
+def _auto(job: Dict[str, Any], profile: Profile, store: Any) -> Verdict:
+    """In Auto mode only what matching.auto_ok accepts (engine.auto_refusal): a job whose description is not read yet goes back
+    to waiting, no attempt (db.STALE_QUEUED_NOTE; it is not queued again before its description is read); any other refusal
+    ends it Manual (SKIPPED, the reason): yours to apply to. The signed-in sites' lanes (LinkedIn's too) keep their own wider
+    rules: they run unattended only when the owner turned them on (sessionlane.auto_on) and read the job on its own page."""
+    from . import engine
+    from .db import STALE_QUEUED_NOTE
+    if engine.auto_mode(profile) != "auto" or engine._li_claims(store, job):
+        return OK
+    why = engine.auto_refusal(job, profile)
+    if not why:
+        return OK
+    if why == engine.AUTO_DESC_WAIT:
+        return Verdict(False, AUTO_WAIT, STALE_QUEUED_NOTE)
+    return Verdict(False, AUTO_REFUSED, engine.manual_note("not for Auto: " + why))
+
+
 def _company(job: Dict[str, Any], store: Any) -> Verdict:
     from . import engine
     try:
@@ -242,8 +274,9 @@ def recheck(job: Dict[str, Any], profile: Profile, answers: Optional[Dict[str, A
         if not v.ok:
             return v
         if store is not None and (auto or answered):
-            checks = ((lambda: _fit(job, profile, store, now), lambda: _company(job, store)) if auto
-                      else (lambda: answered_block(job, profile, store),))
+            checks = ((lambda: _setup(profile, store), lambda: _fit(job, profile, store, now), lambda: _auto(job, profile, store),
+                       lambda: _company(job, store)) if auto
+                      else (lambda: _setup(profile, store, True), lambda: answered_block(job, profile, store)))
             for check in checks:
                 v = check()
                 if not v.ok:

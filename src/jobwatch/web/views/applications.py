@@ -67,9 +67,12 @@ class ApplicationsVM:
 
 
 def list_url(status: str = "", page: int = 1) -> str:
-    """/applications with the status filter and the page (page 1 and no filter are left out)."""
-    q = {k: v for k, v in (("status", status), ("page", page if page > 1 else "")) if v}
-    return "/applications?" + urlencode(q) if q else "/applications"
+    """/applications?status=<filter> with the page (page 1 left out): always with status=, so the list by status stays the list
+    by status (a bare /applications shows the buckets)."""
+    q = {"status": status}
+    if page > 1:
+        q["page"] = page
+    return "/applications?" + urlencode(q)
 
 
 def _fit(r: AppRow) -> Union[Markup, str]:
@@ -124,7 +127,7 @@ COLUMNS = (Column("Company"), Column("Role"), Column("Status"), Column("Lane"), 
 def _filters(vm: ApplicationsVM) -> Markup:
     counts = vm.counts
     total = sum(int(n) for s, n in counts.items() if s != NOT_INTERESTED)
-    items: List[ChipLink] = [ChipLink("/applications", "All", current=not vm.status, count=total)]
+    items: List[ChipLink] = [ChipLink("/applications?status=", "All", current=not vm.status, count=total)]
     for status, label in STATUS_LABELS.items():
         items.append(ChipLink("/applications?status=" + status, label, current=status == vm.status, count=int(counts.get(status, 0))))
     return chip_bar(items, "Filter by status")
@@ -148,7 +151,7 @@ def _empty(vm: ApplicationsVM) -> Markup:
     if vm.status:
         label = STATUS_LABELS.get(vm.status, vm.status)
         return empty("No applications with the status %s." % label, "Pick another status, or look at all of them.",
-                     link_button("/applications", "Show all applications"))
+                     link_button("/applications?status=", "Show all applications"))
     return empty("No applications yet.", "Use Assisted apply on a job, or Mark applied after applying by hand, and they are "
                                           "tracked here.", link_button("/jobs", "Browse jobs"))
 

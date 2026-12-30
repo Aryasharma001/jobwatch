@@ -45,6 +45,7 @@ class LaneBase(Base):
         self.lanes.checker = lambda opener, profile_dir, site, url: "signed_in"
         self.apply.answers = full_answers()
         self.mode("auto")
+        sessionlane.set_auto(self.store, True)      # the owner turned on unattended runs on signed-in sites (off by default)
 
     def tearDown(self):
         self.lanes.stop(5)

@@ -101,7 +101,7 @@ export function countsView(status) {
   const c = status?.counts ?? {};
   const n = (v) => String(Number.isFinite(Number(v)) ? Number(v) : 0);
   return {
-    needs: Number(c.needs_you) || 0,
+    needs: Number(c.waiting ?? c.needs_you) || 0,     // the Applications badge: Waiting for you (older servers: needs_you)
     values: {
       new_today: n(c.new_today), strong_total: n(c.strong_total), needs_you: n(c.needs_you), total: n(c.total),
       applied: `${n(c.applied_today)}/${n(c.cap)}`,

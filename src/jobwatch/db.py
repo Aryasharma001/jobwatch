@@ -52,6 +52,9 @@ _TABLES = [
     """CREATE TABLE IF NOT EXISTS application_events(
         id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
         time TEXT NOT NULL, via TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '{}')""",
+    """CREATE TABLE IF NOT EXISTS proofs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        time TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}')""",
     "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, level TEXT NOT NULL, "
     "message TEXT NOT NULL)",
@@ -87,6 +90,7 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_apps_time ON applications(time)",
     "CREATE INDEX IF NOT EXISTS ix_attempts_time ON apply_attempts(time)",
     "CREATE INDEX IF NOT EXISTS ix_appevents_job ON application_events(job_id, id)",
+    "CREATE INDEX IF NOT EXISTS ix_proofs_job ON proofs(job_id, id)",
 ]
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
@@ -1077,6 +1081,29 @@ class Store:
         with self._lock:
             return self._conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {_WAITING_WHERE}").fetchone()[0]
 
+    def fits_without_description(self, sources, limit: Optional[int] = None, *, skip_keys=()) -> List[Dict[str, Any]]:
+        """Strong and stretch rows of `sources` with no description yet, not dismissed or applied to by hand and with no
+        application (or one released unstarted, STALE_QUEUED_NOTE: Auto sends a job back to wait for its description), newest
+        first, at most `limit` of them; rows whose key is in `skip_keys` are left out while reading."""
+        names = [s for s in (sources or ()) if s]
+        if not names or (limit is not None and int(limit) <= 0):
+            return []
+        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE tier IN ('strong','stretch') AND description IS NULL "
+               "AND state NOT IN ('dismissed','applied_manually') "
+               "AND (app_status = '' OR (app_status = 'ERROR' AND app_note = ?)) "
+               "AND source IN (%s) ORDER BY sort_date DESC, id DESC" % ",".join("?" * len(names)))
+        skip, out = set(skip_keys or ()), []
+        with self._lock:
+            cur = self._conn.execute(sql, [STALE_QUEUED_NOTE] + names)
+            for r in cur:
+                if r["key"] in skip:
+                    continue
+                out.append(self._row(r))
+                if limit is not None and len(out) >= int(limit):
+                    break
+            cur.close()
+        return out
+
     def job_id_for_key(self, key: str) -> Optional[int]:
         with self._lock:
             r = self._conn.execute("SELECT id FROM jobs WHERE key=?", (key,)).fetchone()
@@ -1298,6 +1325,33 @@ class Store:
             except ValueError:
                 d["data"] = {}
             out.append(d)
+        return out
+
+    def add_proof(self, job_id: int, status: str, data: Dict[str, Any]) -> int:
+        """One permanent record of a sent application, built by proof.py (record.py's privacy rule applies). Never pruned: it
+        leaves only with its job. -> its id."""
+        blob = json.dumps(data or {}, ensure_ascii=False, separators=(",", ":"))
+        with self._tx() as db:
+            return int(db.execute("INSERT INTO proofs(job_id, time, status, data) VALUES(?,?,?,?)",
+                                  (int(job_id), _now(), str(status), blob)).lastrowid)
+
+    def proofs_for(self, job_ids) -> Dict[int, Dict[str, Any]]:
+        """{job id: its newest proof {id, job_id, time, status, data}} for these ids."""
+        ids = sorted({int(i) for i in job_ids or ()})
+        out: Dict[int, Dict[str, Any]] = {}
+        for at in range(0, len(ids), 500):
+            part = ids[at:at + 500]
+            with self._lock:
+                rows = self._conn.execute("SELECT id, job_id, time, status, data FROM proofs WHERE id IN (SELECT MAX(id) FROM "
+                                          "proofs WHERE job_id IN (%s) GROUP BY job_id)" % ",".join("?" * len(part)),
+                                          part).fetchall()
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["data"] = json.loads(d["data"])
+                except ValueError:
+                    d["data"] = {}
+                out[int(d["job_id"])] = d
         return out
 
     def started_since(self, since: str) -> List[Dict[str, Any]]:

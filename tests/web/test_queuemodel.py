@@ -30,6 +30,9 @@ def human(store, jid, note="2 question(s)"):
     store.set_application(jid, "NEEDS_HUMAN", note)
 
 
+ASKED = "missing: Notice period [question]"     # a question of the inbox: the job waits for you (not Manual)
+
+
 class SeedMixin:
     def seed(self, i, company=None, **kw):
         return seed_job(self.store, self.match, i, company or f"Company {i}", **kw)
@@ -167,8 +170,8 @@ class CapacityTests(QueueBase):
     def test_refill_after_dismiss_frees_needs_room(self):
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 2):
             n1, n2 = (self.strong(i, f"Held {i}") for i in (1, 2))
-            human(self.store, n1)
-            human(self.store, n2)
+            human(self.store, n1, ASKED)
+            human(self.store, n2, ASKED)
             waiting = self.strong(3, "Waiting Co")
             self.store.set_verdict(waiting, "assist", "the form has an essay question")
             p = self.auto_profile()
@@ -184,7 +187,7 @@ class CapacityTests(QueueBase):
     def test_needs_lane_capped_at_50(self):
         self.assertEqual(engine.NEEDS_QUEUE_CAP, 50)
         for i in range(50):
-            human(self.store, self.strong(i, f"Held {i}"))
+            human(self.store, self.strong(i, f"Held {i}"), ASKED)
         extra = self.strong(99, "Extra Co")
         self.store.set_verdict(extra, "assist", "the form has an essay question")
         r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
@@ -195,7 +198,7 @@ class CapacityTests(QueueBase):
 
     def test_a_full_needs_lane_does_not_hold_back_jobs_that_need_nobody(self):
         for i in range(50):
-            human(self.store, self.strong(i, f"Held {i}"))
+            human(self.store, self.strong(i, f"Held {i}"), ASKED)
         ready = self.strong(98, "Ready Co")
         held = self.strong(99, "Essay Co", score=85)
         self.store.set_verdict(held, "assist", "the form has an essay question")
@@ -206,7 +209,7 @@ class CapacityTests(QueueBase):
 
     def test_review_mode_is_held_back_by_a_full_needs_lane(self):
         for i in range(50):
-            human(self.store, self.strong(i, f"Held {i}"))
+            human(self.store, self.strong(i, f"Held {i}"), ASKED)
         extra = self.strong(99, "Extra Co")
         r = engine.kick_auto_apply(self.store, self.auto_profile(mode="review"), wait=None)
         self.assertEqual(r["queued"], 0)
@@ -230,16 +233,18 @@ class CapacityTests(QueueBase):
         self.assertIn("will be tried again within", r["reason"])
         self.assertNotIn("No new strong matches", r["reason"])
 
-    def test_assist_verdicts_stop_at_the_needs_cap(self):
+    def test_assist_verdicts_are_manual_and_take_no_needs_room(self):
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 3):
             ids = [self.strong(i, f"Form {i}", score=95 - i) for i in range(6)]
             for jid in ids:
                 self.store.set_verdict(jid, "assist", "the form has an essay question")
             r = engine.kick_auto_apply(self.store, self.auto_profile(), wait=None)
             self.assertEqual(r["queued"], 0)
-            self.assertEqual([self.status_of(j) for j in ids], ["NEEDS_HUMAN"] * 3 + [""] * 3)
-            self.assertEqual(self.rec.calls, [])
-            self.assertEqual(len(queue_sets(self.store).needs_you_ids), 3)
+            self.assertIn("6 job(s) are Manual", r["reason"])
+            self.assertEqual([self.status_of(j) for j in ids], ["NEEDS_HUMAN"] * 6)        # MVP flow: Manual from the start
+            self.assertTrue(all(self.store.get_job(j)["app_note"].startswith(engine.MANUAL_PREFIX) for j in ids))
+            self.assertEqual(self.rec.calls, [])                                            # no browser, no attempt
+            self.assertEqual(engine._needs_count(self.store), 0)
 
     def test_lanes_counted_separately(self):
         self.store.set_setting("apply_workers", 2)
@@ -412,7 +417,8 @@ class StatusReasonTests(QueueBase):
         self.assertTrue(re.match(r"\d{4}-\d\d-\d\dT00:00:00$", b["resume_at"]), b["resume_at"])
         self.assertEqual(self.blockers(self.auto_profile(cap=9)), None)
         with mock.patch.object(engine, "NEEDS_QUEUE_CAP", 1):
-            human(self.store, self.strong(20, "Held Co"))
+            human(self.store, self.strong(20, "Held Co"), "missing: a CAPTCHA / human verification page is showing (only a "
+                  "person may solve it) [captcha]")         # a check at the form: it waits for you (not Manual)
             self.assertEqual(self.blockers(self.auto_profile(cap=9, mode="review"))["code"], "needs_full")
             self.assertIsNone(self.blockers(self.auto_profile(cap=9)))
         self.store.set_setting(engine.LAST_KICK_KEY, {"reason": "No new strong matches that can be applied to automatically yet."})
@@ -456,6 +462,12 @@ def table_rows(body):
     return tbody.count("<tr")
 
 
+def waiting_chip(body):
+    m = re.search(r'bucket=waiting" class="chip chip--link"[^>]*><span>Waiting for you</span>'
+                  r'<span class="chip__count">(\d+)<', body)
+    return int(m.group(1)) if m else None
+
+
 def badge(body):
     m = re.search(r"<span class=\"count\" data-needs-count(?: hidden)?>(\d+)</span>", body)
     return int(m.group(1)) if m else 0
@@ -488,14 +500,14 @@ class OneNeedsYouSetTests(SurfaceBase):
         self.assertIn("Nothing needs you.", self.get("/needs-you")[2])
         self.store.set_application(self.seed(9, title="Backend Developer"), "SUBMITTED", "done")
         jid = self.seed(1, title="Backend Engineer")
-        human(self.store, jid, "x")
+        human(self.store, jid, "a CAPTCHA page")          # waits for you at the form: Waiting for you, so the badge counts it
         self.assertEqual(badge(self.get("/jobs")[2]), 1)
-        self.assertEqual(chip_count(self.get("/applications")[2], "NEEDS_HUMAN"), 1)
+        self.assertEqual(chip_count(self.get("/applications?status=")[2], "NEEDS_HUMAN"), 1)
         self.store.set_job_state(jid, "dismissed")
         body = self.get("/needs-you")[2]
         self.assertIn("Nothing needs you.", body)
         self.assertEqual(badge(self.get("/jobs")[2]), 0)
-        apps = self.get("/applications")[2]
+        apps = self.get("/applications?status=")[2]
         self.assertEqual(chip_count(apps, "NEEDS_HUMAN"), 0)
         self.assertEqual(self.get("/api/status")[2].count('"needs_you": 0') + self.get("/api/status")[2].count('"needs_you":0'), 1)
         self.assertEqual(table_rows(self.get("/applications?status=NEEDS_HUMAN")[2]), 0)
@@ -508,13 +520,14 @@ class OneNeedsYouSetTests(SurfaceBase):
         want = [self.ids[95], self.ids[90], self.ids[80]]
         sets = queue_sets(self.store)
         self.assertEqual(list(sets.needs_you_ids), want)
-        self.assertEqual(badge(self.get("/jobs")[2]), 3)
+        self.assertEqual(badge(self.get("/jobs")[2]), waiting_chip(self.get("/applications")[2]),
+                         "the badge is the Waiting for you chip")
         status = self.get("/api/status")[2]
         self.assertRegex(status, r'"needs_you":\s*3')
         needs = self.get("/needs-you")[2]
         self.assertEqual([int(i) for i in re.findall(r'id="need-(\d+)"', needs)], want)
         self.assertIn('<strong class="fig fig--signal">3</strong> of 50', needs)
-        self.assertEqual(chip_count(self.get("/applications")[2], "NEEDS_HUMAN"), 3)
+        self.assertEqual(chip_count(self.get("/applications?status=")[2], "NEEDS_HUMAN"), 3)
         self.assertEqual(table_rows(self.get("/applications?status=NEEDS_HUMAN")[2]), 3)
         self.assertIn('<strong class="fig fig--signal">3</strong> of 50', self.get("/")[2])
         self.assertEqual(engine.apply_stats(self.store)["needs_you"], 3)
@@ -525,7 +538,7 @@ class OneNeedsYouSetTests(SurfaceBase):
 
     def test_chip_equals_list_length_for_every_status(self):
         self.mixed()
-        apps = self.get("/applications")[2]
+        apps = self.get("/applications?status=")[2]
         sets = queue_sets(self.store)
         self.assertEqual(sets.total, 6)
         seen = 0
@@ -542,7 +555,7 @@ class OneNeedsYouSetTests(SurfaceBase):
 
     def test_stalled_rows_are_not_queued(self):
         self.mixed()
-        apps = self.get("/applications")[2]
+        apps = self.get("/applications?status=")[2]
         self.assertEqual((chip_count(apps, "QUEUED"), chip_count(apps, "STALLED")), (0, 1))
         self.assertEqual(table_rows(self.get("/applications?status=QUEUED")[2]), 0)
         stalled = self.get("/applications?status=STALLED")[2]

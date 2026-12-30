@@ -82,7 +82,8 @@ class App:
         except Exception:
             last = 0
         c = Ctx(token=self.token, path=path, last_alert_id=last, status=st, asset=self.assets.url)
-        c.needs_count = (st.get("counts") or {}).get("needs_you", 0)
+        counts = st.get("counts") or {}
+        c.needs_count = counts.get("waiting", counts.get("needs_you", 0))    # the badge on Applications: Waiting for you
         if fl:
             c.flash, c.flash_kind = fl[0], fl[1]
             c.flash_undo = fl[2] if len(fl) > 2 else None
@@ -104,6 +105,11 @@ class App:
         except Exception:
             needs = queued = running = 0
         try:
+            from .routes import _mvp, _shared
+            waiting = _mvp.waiting_count(self.store, sets, _shared.fresh_plans(self))     # the pages' inbox: one memo
+        except Exception:
+            waiting = needs
+        try:
             done = engine.applied_today(self.store)
         except Exception:
             done = 0
@@ -113,7 +119,7 @@ class App:
             cap = 0
         nt = s.get("new_today_by_tier") or {}
         return {"new_today": nt.get("strong", 0) + nt.get("stretch", 0), "strong_total": by_tier.get("strong", 0), "total": s.get("total", 0),
-                "needs_you": needs, "queued": queued, "running": running, "applied_today": done, "cap": cap}
+                "needs_you": needs, "waiting": waiting, "queued": queued, "running": running, "applied_today": done, "cap": cap}
 
     def market_registry_size(self):
         if self.market_size is None:

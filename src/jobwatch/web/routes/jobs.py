@@ -20,6 +20,7 @@ from ...models import FAMILIES, NOT_INTERESTED_REASONS
 from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import _again
+from ..views._mvp import note_text
 from ..views import job_detail as detail_view
 from ..views import jobs as jobs_view
 from . import _shared
@@ -128,13 +129,14 @@ def timeline(store: Any, job: Mapping[str, Any]) -> Tuple[detail_view.TimelineEn
     from ...applyqueue import SUBMIT_CLICKED_NOTE
     try:
         rows = store.application_history(int(job["id"]))
-        return tuple(detail_view.TimelineEntry(str(r.get("time") or ""), str(r.get("status") or ""), str(r.get("note") or ""),
+        return tuple(detail_view.TimelineEntry(str(r.get("time") or ""), str(r.get("status") or ""), note_text(r.get("note")),
                                                past_marker=i > 0 and r.get("status") == "UNCONFIRMED"
                                                and r.get("note") == SUBMIT_CLICKED_NOTE)
                      for i, r in enumerate(rows))
     except Exception:
         if job.get("app_status"):
-            return (detail_view.TimelineEntry(str(job.get("app_time") or ""), str(job["app_status"]), str(job.get("app_note") or "")),)
+            return (detail_view.TimelineEntry(str(job.get("app_time") or ""), str(job["app_status"]),
+                                              note_text(job.get("app_note"))),)
         return ()
 
 
@@ -145,7 +147,7 @@ def application_log(store: Any, job: Mapping[str, Any]) -> Tuple[Tuple[detail_vi
     except Exception:
         return (), ()
     log = tuple(detail_view.LogEntry(str(e.get("time") or ""), str(e.get("via") or ""), str(e.get("kind") or ""),
-                                     str(e.get("text") or ""), str((e.get("data") or {}).get("url") or "")
+                                     note_text(e.get("text")), str((e.get("data") or {}).get("url") or "")
                                      if e.get("kind") == "confirmation" else "") for e in events)
     sent: Tuple[detail_view.SentRow, ...] = ()
     for e in reversed(events):
@@ -208,6 +210,8 @@ def job_action(app: Any, req: Req, jid_s: str, action: str) -> Resp:
     elif action == "applied":
         app.store.set_job_state(jid, "applied_manually")
         app.store.set_application(jid, "SUBMITTED", "marked as applied by you", via="you")
+        from ... import proof
+        proof.capture(app.store, jid)
         app.flash("Marked as applied. It is in your Applications tracker.")
         engine.APPLY.request_refill(app.store)
     elif action == "apply":

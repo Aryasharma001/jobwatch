@@ -178,7 +178,8 @@ class UnusualTitleTests(Base):
         res = engine.run_watch_cycle(self.store, Profile())
         self.assertEqual((res.new, res.stretch), (1, 1))
         engine.run_market_sweep(self.store, Profile())
-        self.assertEqual(self.src.desc_calls, ["greenhouse:acme:2"])
+        # job 1: read on its board's first scan
+        self.assertEqual(self.src.desc_calls, ["greenhouse:acme:1", "greenhouse:acme:2"])
         self.assertEqual(len(notify.alerts_since(0)), 1)
 
     def test_first_scan_fetches_unusual_titles_but_never_excluded_ones(self):

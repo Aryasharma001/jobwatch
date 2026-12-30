@@ -10,8 +10,8 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-AREAS = ("dashboard", "jobs", "needs", "applications", "companies", "profile", "settings", "onboarding", "search", "ext",
-         "overnight", "sessions", "ai", "ai_answers")
+AREAS = ("today", "setup", "matches", "dashboard", "jobs", "needs", "applications", "companies", "profile", "settings",
+         "onboarding", "search", "ext", "overnight", "sessions", "ai", "ai_answers")
 
 
 def register(app: Any) -> None:

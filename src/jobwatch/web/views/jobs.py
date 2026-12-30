@@ -22,6 +22,7 @@ from ..ui.components.stamps import VERDICT_LABELS
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
+from ._mvp import note_text
 
 FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "Frontend", "fde": "Forward deployed / solutions engineer",
                  "ml": "Machine learning / AI", "data": "Data engineering", "devops": "DevOps / SRE / platform",
@@ -116,7 +117,7 @@ def job_row(d: Mapping[str, object], mine: Mapping[str, str], applyable: bool = 
                   location=_text(d.get("location")), source=_text(d.get("source")), score=_score(d.get("score")),
                   tier=_text(d.get("tier")) or "other", first_seen=_text(d.get("first_seen")), posted=_text(d.get("posted")),
                   state=_text(d.get("state")), verdict=_text(d.get("apply_verdict")), verdict_reason=_text(d.get("apply_reason")),
-                  app_status=_text(d.get("app_status")), app_note=_text(d.get("app_note")),
+                  app_status=_text(d.get("app_status")), app_note=note_text(_text(d.get("app_note"))),
                   url=_text(d.get("url") or d.get("apply_url")), applyable=bool(applyable), level=_text(d.get("level")),
                   families=tuple(_text(f) for f in (d.get("families") or ()) if f), remote=bool(d.get("remote")),
                   required_yoe=yoe if isinstance(yoe, int) and not isinstance(yoe, bool) else None, salary=_text(d.get("salary")),

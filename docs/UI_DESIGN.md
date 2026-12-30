@@ -66,7 +66,7 @@ Focus: `outline:2px solid var(--signal); outline-offset:2px` on `:focus-visible`
 .stage          header.page-head (eyebrow, h1 serif, lede, actions) then main content, max-width 72rem, prose 62ch
 ```
 Responsive with container/media queries: below 1000px the rail is icon-only (64px, labels visible as tooltips via `title`);
-below 700px it becomes a bottom bar with the five main destinations and a "More" popover. Jobs page is master-detail at 1100px+
+below 700px it becomes a bottom bar with the four places. Jobs page is master-detail at 1100px+
 (list 2fr | detail 3fr, detail sticky); below that the detail is its own page. All of it works with a keyboard and at 200% zoom.
 
 ## 4. Signature components (class names are binding; css lives in `static/css/components/`)
@@ -120,6 +120,28 @@ below 700px it becomes a bottom bar with the five main destinations and a "More"
   Draw them custom, consistent, no third-party icon pack.
 
 ## 5. Pages (same URLs and fields as today; content and structure redesigned)
+
+**The four places and Setup (MVP v2).** The menu (`ui/shell.NAV`) holds Today `/`, Matches `/matches`, Applications
+`/applications` and Settings `/settings`; every other page keeps its URL, is listed under Settings, Advanced, Other pages
+(`shell.MORE_PAGES`) and highlights the place it belongs to (`shell.ALIASES`). Calm: few words, one primary action per place.
+* **Setup** `/setup` (a first run lands here): 1 Your browser (status, Check again; Fix shows the exact commands and sizes, then
+  Install runs them in the background with progress and a plain result), 2 Your resume (file in base64 through
+  `modules/upload.js`, or a typed path; read with `apply.resume_infer`, the facts it found fill empty fields with a note), 3 What
+  you look for (roles, 3-8 stack words, years, places, remote), 4 What forms ask (the India facts, each with a format example). A
+  new profile starts in Review; Auto is refused everywhere until `routes/_mvp.setup_missing` is empty.
+* **Today** `/`: page head with the morning line "Sent N (proof) · N need you · N ready to finish", three linked stats, the mode
+  line with one primary action (Switch to Auto, Finish Setup to use Auto, or Resume) and Pause, the daily limit, today's top
+  matches with their tags, the funnel line, and the old dashboard folded under "Everything else" (`details.fold`; `/dashboard`
+  shows it whole).
+* **Matches** `/matches`: ranked list, 20 a page; each item has its fit, one tag (`views/_mvp.tag`), the checkable facts
+  (`matching.explain`), Not for me and Not this company. "Needs N answers" uses only plans already read (no form fetch).
+* **Applications** `/applications`: chips for the five buckets (`engine.bucket` with the inbox's job ids), each count the length
+  of its list; Waiting for you = the inbox groups ("Answer 1, unlock N"), the checks and the forms ready to finish; Manual has
+  Open, Copy answers (`button[data-copy]`) and I applied (POST `/job/<id>/applied`); Applied links to `/applications/<id>/proof`
+  (`proof.record`), whose screenshot is `/applications/<id>/proof.jpg` (by file name, from the sent folder only). The list by
+  status is `?status=`. The menu badge, Today's two counts and the Waiting chip are one number (`routes/_mvp.waiting_count`,
+  fed to the live status as `counts.waiting`).
+* **Settings**: Basics (mode, daily limit, Pause) first, then everything else in the "Advanced" fold.
 
 Welcome (editorial landing, 4 numbered ledger steps, honest limits, one CTA), Onboarding (ruled sections with a sticky progress
 index), Start (live ledger of the first sweep, checklist, Auto toggle), Dashboard (briefing, needs-you strip, four stats with
@@ -378,7 +400,10 @@ fallback where an inline style is not allowed), `<script src="/static/js/theme-b
 `<script type="module" src=ctx.asset("js/main.js")>`. Skip link first in `<body>`: `<a class="skip" href="#main">Skip to content</a>`.
 
 Hooks (attributes JS relies on; CSS never styles by these ids):
-* `nav.rail` with links `a[href]` (`aria-current="page"` on the active one), count badges `[data-needs-count]` (hidden when 0).
+* `nav.rail` with links `a[href]` (`aria-current="page"` on the active one), the count badge `[data-needs-count]` on Applications
+  (Waiting for you: `counts.waiting`, falling back to `counts.needs_you`; hidden when 0).
+* `button[data-copy]` copies the textarea beside it (`modules/copy.js`); `input[type=file][data-upload]` fills its form's
+  `resume_b64` and `resume_name` (`modules/upload.js`, files up to 700 KB).
 * `[data-live]` block with `[data-live-dot]`, `[data-live-text]`, `[data-countdown]` and state class; initial text rendered server-side from `ctx.status`.
 * `main#main[data-region="main"]` is the swap target; `#toasts` is an `aria-live="polite"` region; `#sound-bar` banner (hidden by default).
 * Toggles: `[data-theme-toggle]` (cycles auto, light, dark; its label reads "Theme: System|Light|Dark" so it never reads as the apply mode), `[data-sound-toggle]`, `[data-sound-test]`.

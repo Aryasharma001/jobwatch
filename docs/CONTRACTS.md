@@ -114,7 +114,10 @@ SQLite with WAL, thread-safe (one connection per call or a lock): the web server
   after `=` or `:`, one character never; `_private_values` adds "first last".
 - paths.py: `sweep_screenshots(keep, now, folder)` (not in `keep` and older than 3 days go; then oldest first until 500 MB, kept
   ones last; nothing younger than 1 h), `sweep_temp_profiles(now, skip, tmp_dir)` (only `jobwatch-run-*` folders directly in the
-  system temp folder, newest entry older than 1 h, never a symlink or junction). Never raise.
+  system temp folder, newest entry older than 1 h, never a symlink or junction). Never raise. `screenshots/sent/`
+  (`sent_screenshots_dir()`, one screenshot per sent application, see "Proof of each sent application") is never looked into by
+  sweep_screenshots; `sweep_sent_screenshots(now, folder)` deletes its files after SENT_SCREENSHOT_DAYS (60), then the oldest
+  above 2 GB (small JPEGs only), nothing younger than 1 h.
 - apply/runner.py: `housekeeping(store=None)` runs both (screenshots kept for every job whose latest row is NEEDS_HUMAN,
   UNCONFIRMED, ERROR, NO_BROWSER or QUEUED: the job's own `screenshot_path` name, the stored screenshot and every
   `screenshot: <path>.png` its note names, a path with spaces included); `maybe_housekeeping(store=None)` starts it in a thread at most hourly and
@@ -170,6 +173,25 @@ Semantics: **show the whole market, rank by fit.** Every software/engineering op
 `score` 0-100 is monotone with tier then closeness (family match, level distance, years gap, posted recency). Port the proven
 rules from `legacy/jobwatch_v2.py::classify` (level tables, YOE regex, India city synonyms, "Remote - Brazil" must NOT pass,
 "member of technical staff" is not "staff", SDET/QA is its own family). Must handle India synonyms (Bengaluru/Bangalore etc.).
+
+Ranking (MVP v2):
+```python
+def stack_hits(text, words) -> list[str]          # the words found, alias-aware (apply.resume_infer.SKILLS):
+                                                  # Go ~ Golang, Postgres ~ PostgreSQL
+def auto_ok(job, profile, *, fit=None, now=None) -> tuple[bool, str]   # job: models.Job or a stored row (its stored tier is
+                                                                       # used)
+def explain(job, profile, *, now=None) -> list[str]   # ["found: Go, Postgres", "asks 3-5 years, you have 4", "Bengaluru",
+                                                      # "posted 2 days ago"]
+STACK_WORDS_LIMITS = (3, 8); AUTO_MAX_AGE_DAYS = 21
+```
+* `Profile.stack_words` (3-8, from Setup). With stack words the place inside a tier band is the share of them found in the title
+  and description, so lists sorted by score then posting time read: tier, stack hits, newest. Without them, closeness as above.
+* `auto_ok` is the Auto gate: strong only (stretch too when `auto_scope == "stretch"`; the default "all" counts as strong only),
+  a description, a stated location (or the remote flag), posted at most 21 days ago (a stored row without a date: first seen),
+  and at least one stack word in the job text. The reason names the first check that failed. Engine checks still apply on top.
+* Years: "N+ years of/with/building/in ..." counts without the word "experience"; a "we ..." sentence that asks for someone
+  ("We are looking for an engineer with 2+ years") is a requirement, not company history. A title with new grad, graduate,
+  fresher or campus is too junior (hard) from 2 years of experience.
 
 ## sources/ (sources agent)
 ```python
@@ -247,7 +269,8 @@ def run_market_sweep(store, profile, *, on_event=...) -> CycleResult            
 # Rules: first scan of a company is a baseline (store everything, no alerts). After that every NEW job with tier strong/stretch
 # triggers notify (strong = loud + may auto-apply when profile.auto_apply and source applyable and daily cap not hit;
 # stretch = soft). Source errors are logged and never abort the cycle. Descriptions are fetched lazily only for jobs whose fit
-# needs them (fit.needs_description), then re-scored.
+# needs them (fit.needs_description), strong first, then re-scored; a first scan of an applyable board reads them for its strong
+# and stretch jobs, and the market sweep backfills stored strong/stretch rows still without one (Store.fits_without_description).
 # notify.py : notify(title, message, loud: bool, speak: str = "")  -> Windows beeps + always-on-top popup, macOS afplay+osascript+say,
 #             Linux notify-send; never raises. Plus an in-memory alert feed the browser UI polls (SSE or /api/alerts) and plays a sound.
 # scheduler.py : background thread running watch cycles every profile.interval_minutes (+/-30s jitter) and market sweeps on their
@@ -264,10 +287,10 @@ def run_market_sweep(store, profile, *, on_event=...) -> CycleResult            
 #            is not opened and jobwatch starts empty (no jobs, settings, sign-ins or keys). keep_history: browser/,
 #            linkedin-browser/, site-browsers/, screenshots/ and ai.json also stay (HISTORY_STAY), and a new jobwatch.db (Store())
 #            gets, by ATTACH of the moved file (only read), every job with an application row SUBMITTED, UNCONFIRMED or FILLED
-#            (a practice fill excepted) or state applied_manually, with its applications, apply_attempts and application_events
-#            rows, ids unchanged, columns both sides have, plus the suppressed-companies setting; each table's AUTOINCREMENT
-#            counter starts past the old database's highest id. No other settings, companies or events. An OSError while moving
-#            or an sqlite3 error while copying removes the new database files and moves everything back.
+#            (a practice fill excepted) or state applied_manually, with its applications, apply_attempts, application_events
+#            and proofs rows, ids unchanged, columns both sides have, plus the suppressed-companies setting; each table's
+#            AUTOINCREMENT counter starts past the old database's highest id. No other settings, companies or events. An OSError
+#            while moving or an sqlite3 error while copying removes the new database files and moves everything back.
 ```
 Web UI (stdlib `http.server.ThreadingHTTPServer` + HTML built in Python with `html.escape` everywhere + small vanilla JS in
 web/static; no build step, no CDN, works offline): pages
@@ -1416,7 +1439,8 @@ result. An `answer_summary` is written just before the status event it belongs t
 `answer_summary` data is `{"rows": [row, ...]}`, at most 80 rows, built only by `record.answer_row`/`record.missing_row`:
 `{label, source (profile|saved rule|resume|page hint|needs you|...), basis, answer, filled, verified (true|false|null), sensitive}`.
 A `confirmation` event keeps the first 300 characters of the confirmation wording as `text` and `data.url` as host + path (no query
-string, fragment or credentials); an unconfirmed submission is logged as `unconfirmed` with text "no confirmation seen".
+string, fragment or credentials), plus `data.screenshot` (a file name in screenshots/sent) when `runner._confirmed` took one; an
+unconfirmed submission is logged as `unconfirmed` with text "no confirmation seen".
 
 Privacy rule (record.py is the only place that applies it): the record is local and holds no password, token or resume text. For a
 question about demographics, disability, veteran status, work authorisation, sponsorship, pay, consent or a credential
@@ -1429,6 +1453,42 @@ Job detail headline (`views/job_detail.headline`, same words as `STATUS_LABELS`)
 `confirmation` event after the newest `submitted` event), "Submitted, no confirmation seen" (UNCONFIRMED, or SUBMITTED without one),
 "Not submitted: needs you", "Not submitted: <status label in lower case>" (+ the note for error, skipped and no browser), "Not
 applied yet". A SUBMITTED job with no log at all (recorded before v7) says so instead of claiming a confirmation.
+
+## Proof of each sent application (proof.py; MVP v2 workstream D)
+The application log is pruned (above); the proof is not. Table `proofs(id, job_id -> jobs ON DELETE CASCADE, time, status, data
+JSON)`, index `(job_id, id)`, `CREATE IF NOT EXISTS` (no schema bump; nothing back-filled). `Store.add_proof(job_id, status,
+data) -> id`, `Store.proofs_for(job_ids) -> {job_id: newest {id, job_id, time, status, data}}`.
+```
+proof.capture(store, job_id) -> id | None   # never raises; None unless the newest application row is SUBMITTED or UNCONFIRMED;
+                                            # the same application twice (same status and row time) -> the same id
+proof.record(store, job_id) -> dict         # {} for a job never sent
+proof.recent(store, bucket, limit=50, offset=0) -> [record + {job_id, bucket, apply_again: False}]   # newest sent first
+```
+Called right after the run's last status row and its `confirmation` event, wherever a run ends SUBMITTED or UNCONFIRMED:
+`applyqueue` (server runs), `linkedinlane`, `sessionlane`, `ext/outcome.record` (extension results: `submitted`, also when it is
+recorded as UNCONFIRMED) and `web/routes/jobs.job_action` "applied" (marked as applied by you). A record (built from the job, the
+newest application row and the log) holds: `job_id, title, company, location, url, source, description_snapshot` (the job's
+description then, at most 20000 characters), `resume_name, resume_sha256` (only when the answers say a resume file was uploaded;
+the hash only while the file jobwatch would send for this job, `answers_for_job` + `ext.files.checked_path`, is the one named
+there, else the name alone), `answers` (the filled rows of the newest `answer_summary` between the run's last earlier status event
+and its final one, so an earlier run's answers never join: `{label, answer ("" when sensitive), source: "your facts" | "saved
+answer" | "AI" | "you typed", detail (the row's basis: for AI the quote it rests on), sensitive, verified, edit: "/ai-answers" for
+AI, "/profile#rules" for a saved answer, else ""}`), `confirmation, confirmation_url` (the `confirmation` event after the final
+status event, "" when none), `status, note, via (server | extension | you), sent_at` (that row's time), `screenshot` (a file name
+in screenshots/sent while the file is kept, else ""; the page serves it from paths.sent_screenshots_dir()), and `recorded` (False:
+built now from what the log still holds, for an application sent before records were written; nothing is stored then). Privacy:
+the rows are the log's, so record.py's rule holds; no resume content, path or folder name is stored or returned (a note's
+"screenshot: <path>" reads "screenshot taken").
+Screenshot: `runner._confirmed` (every confirmation in jobwatch's own browsers: runner, generic, signed-in sites) saves one
+viewport JPEG at quality 50 as screenshots/sent/<YYYYMMDD-HHMMSS>-<sha1(url)[:8]>.jpg and passes its name as
+`confirmation.screenshot`; `applyqueue._log_confirmation` keeps it in the event. An UNCONFIRMED end with its page still open
+(`runner._unconfirmed`: the runner's own and generic.py's `finish`) takes the same small picture and emits a "sent_screenshot"
+record; the lanes pass its name to `capture(store, job_id, shot)`. A full-page screenshot is never kept for the record: where no
+small picture was taken (the watchdog's stop, the LinkedIn lane, the extension, marked by you) the record has none.
+capture runs `paths.sweep_sent_screenshots`.
+Buckets: `engine.bucket(row)` when it exists, else SUBMITTED -> "applied", UNCONFIRMED -> "sent_unconfirmed"; any other bucket
+gives []. A sent application is never offered for applying again (`apply_again` False; engine.submit_clicked guards the queue).
+`--new-profile --keep-history` copies proofs with their jobs; a plain `--new-profile` moves the database and screenshots away.
 
 ## Submit-time re-check (`guards.py`)
 `recheck(job, profile, answers, now, fetch_live=None, *, store=None, auto=False, live=True, page_text="") -> Verdict(ok, code, reason)`.

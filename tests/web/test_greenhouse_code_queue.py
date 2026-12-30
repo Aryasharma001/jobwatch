@@ -88,9 +88,12 @@ class GreenhouseQueueTest(QueueBase):
         self.assertEqual((self.calls[-1]["auto_submit"], self.calls[-1]["code_wait"]), (False, False))
 
     def test_an_unattended_run_holds_the_code_step_only_awake_and_visible(self):
+        from jobwatch import awake as _awake
         notify.clear_feed()
-        for i, (awake, headless, want) in enumerate(((True, 0, True), (False, 0, False)), 1):
-            with self.subTest(awake=awake, headless=headless):
+        for i, (awake, opted, headless, want) in enumerate(((True, True, 0, True), (False, True, 0, False),
+                                                             (True, False, 0, False)), 1):     # the follow-up is opt-in
+            with self.subTest(awake=awake, opted=opted, headless=headless):
+                _awake.set_follow_up(self.store, opted)
                 self.store.set_setting("apply_headless", headless)
                 jid = self.add_job(i, "Backend Engineer", token="u%d" % i)
                 with mock.patch("jobwatch.awake.now", lambda store, when=None, a=awake: a), \
@@ -145,6 +148,7 @@ class FollowUpTest(QueueBase):
 
     def setUp(self):
         super().setUp()
+        __import__("jobwatch.awake", fromlist=["x"]).set_follow_up(self.store, True)    # opt-in (Settings, Advanced)
         for target, name, value in ((__import__("jobwatch.awake", fromlist=["x"]), "now", lambda store, when=None: True),
                                     (engine.APPLY, "sleep", lambda seconds: None)):
             p = mock.patch.object(target, name, value)
@@ -233,6 +237,7 @@ class Review8QueueTest(QueueBase):
 
     def test_a_follow_up_checks_mode_hours_and_awake_again_when_it_starts(self):
         from jobwatch.applyqueue import FOLLOW_UP
+        __import__("jobwatch.awake", fromlist=["x"]).set_follow_up(self.store, True)
         cases = (("asleep", mock.patch("jobwatch.awake.now", lambda store, when=None: False)),
                  ("review mode", mock.patch.object(engine, "auto_mode", lambda profile: "review")),
                  ("applying hours closed", mock.patch.object(engine, "apply_window_open", lambda store, when=None: False)),

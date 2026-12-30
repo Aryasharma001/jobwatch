@@ -14,6 +14,7 @@ components/figures.css
 components/tally.css
 components/feedback.css
 components/progress.css
+components/fold.css
 components/disclosure.css
 components/dialog.css
 components/field.css
@@ -31,5 +32,8 @@ pages/onboarding.css
 pages/profile.css
 pages/settings.css
 pages/overnight.css
+pages/today.css
+pages/matches.css
+pages/setup.css
 utilities.css
 print.css

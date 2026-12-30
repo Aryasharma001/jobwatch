@@ -847,6 +847,8 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
                 runner._emit(on_record, "nothing_sent", {"url": str(getattr(page, "url", "") or ""), "why": "form"})
             else:
                 note = _kept(note)
+        if status == "UNCONFIRMED":
+            return runner._unconfirmed(page, on_record, note)       # its small picture for the record (proof.py)
         return status, note
 
     def guard() -> None:

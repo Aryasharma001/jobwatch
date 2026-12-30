@@ -123,6 +123,7 @@ class OnboardingFlow(WebBase):
         self.assertIn("between 0 and 60", self.page_flash())
 
     def test_auto_mode_kicks_applying_on_save(self):
+        self.complete_setup()                 # Auto mode is refused until Setup is complete
         with mock.patch.object(engine, "kick_auto_apply", create=True,
                                return_value={"queued": 2, "reason": "Queued 2 job(s).", "started": True}) as kick:
             self.post("/onboarding", dict(self.FORM, auto_mode="auto"))

@@ -1343,7 +1343,7 @@ def gh_wait(page, job: Any, watch: "_Watch", on_event, on_record, start_url: str
         _confirmed(page, on_record, start_url, by_you=True, posted=True)
         return "SUBMITTED", "submitted by you"
     if watch.total() > base:
-        return "UNCONFIRMED", BY_YOU_SENT_NOTE
+        return _unconfirmed(page, on_record, BY_YOU_SENT_NOTE)
     return "NEEDS_HUMAN", GH_CODE_NOTE
 
 
@@ -1362,7 +1362,7 @@ def _left_to_person(page, job: Any, watch: "_Watch", on_event, on_record, start_
         _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=True)
         return "SUBMITTED", "submitted by you"
     if watch.total() > base:
-        return "UNCONFIRMED", BY_YOU_SENT_NOTE
+        return _unconfirmed(page, on_record, BY_YOU_SENT_NOTE)
     return unsent
 
 
@@ -1615,7 +1615,33 @@ def _confirmed(page, on_record, start_url: str = "", by_you: bool = False, seen:
     if by_you:
         data.update(start_url=start_url, form_gone=not _still_on_form(page), check=str((seen or {}).get("check") or ""),
                     posted=bool(posted))
+    name = _sent_shot(page)
+    if name:
+        data["screenshot"] = name
     _emit(on_record, "confirmation", data)
+
+
+def _sent_shot(page) -> str:
+    """One small picture (viewport JPEG, quality 50) of a sent application's page in screenshots/sent for its record (proof.py
+    keeps it 60 days) -> its file name, "" when there is no page or it could not be taken."""
+    if page is None:
+        return ""
+    try:
+        url = str(getattr(page, "url", "") or "")
+        name = "%s-%s.jpg" % (time.strftime("%Y%m%d-%H%M%S"), hashlib.sha1(url.encode()).hexdigest()[:8])
+        page.screenshot(path=str(paths.sent_screenshots_dir() / name), type="jpeg", quality=50, timeout=5000)
+        return name
+    except Exception:
+        return ""
+
+
+def _unconfirmed(page, on_record, note: str) -> Tuple[str, str]:
+    """An UNCONFIRMED end of a run whose page is still open: its small picture goes to the lane as a "sent_screenshot"
+    record (proof.capture), then ("UNCONFIRMED", note)."""
+    name = _sent_shot(page) if on_record is not None else ""
+    if name:
+        _emit(on_record, "sent_screenshot", {"screenshot": name})
+    return "UNCONFIRMED", note
 
 
 def _planned(el, fills: List[Fill]) -> bool:
@@ -2158,7 +2184,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if outcome == "success":
                     _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 elif watch.sent_form():
-                    return "UNCONFIRMED", BY_YOU_SENT_NOTE
+                    return _unconfirmed(page, on_record, BY_YOU_SENT_NOTE)
                 return ("SUBMITTED", "finished by hand") if outcome == "success" else ("NEEDS_HUMAN", f"{msg}; screenshot: {shot}")
 
             if auto_submit and not plan.missing and not failed:
@@ -2217,7 +2243,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                     what = "timed out" if "timeout" in type(e).__name__.lower() else "failed (%s)" % type(e).__name__
                     if sent or moved or not _still_on_form(page):
                         on_event("warn", f"the Submit click {what} after the form may have been sent: check before applying again")
-                        return "UNCONFIRMED", SUBMIT_MAYBE_SENT_NOTE
+                        return _unconfirmed(page, on_record, SUBMIT_MAYBE_SENT_NOTE)
                     on_event("warn", f"the Submit click {what} and nothing was sent; the form is still showing: left for you, "
                                      "not submitted")
                     return "NEEDS_HUMAN", SUBMIT_NOT_CLICKED_NOTE
@@ -2279,7 +2305,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 if outcome != "closed" and (_still_on_form(page) or _gate(page, _body(page) or "", _titles_of(job), before)):
                     return "NEEDS_HUMAN", f"submit not confirmed: the form (or a code / CAPTCHA step) is still showing; check the browser/screenshot: {shot}"
                 on_event("alert", "Submitted, but no confirmation page was detected. Check your email and the screenshot.")
-                return "UNCONFIRMED", f"submitted but no confirmation page was detected; screenshot: {shot}"
+                return _unconfirmed(page, on_record, f"submitted but no confirmation page was detected; screenshot: {shot}")
 
             if unattended:
                 on_event("info", f"the form is filled but not submitted{why}")
@@ -2295,7 +2321,7 @@ def _browse(job, plan: Plan, sync_playwright, auto_submit: bool, on_event, headl
                 _confirmed(page, on_record, start_url, by_you=True, seen=seen, posted=bool(watch.posts))
                 return "SUBMITTED", "submitted by you"
             if watch.sent_form():
-                return "UNCONFIRMED", BY_YOU_SENT_NOTE
+                return _unconfirmed(page, on_record, BY_YOU_SENT_NOTE)
             return "FILLED", f"filled, not submitted{why}; screenshot: {shot}"
         except _Moved as gone:
             return gone.args[0]

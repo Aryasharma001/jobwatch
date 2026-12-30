@@ -13,7 +13,25 @@ Needs Python 3.9+. Nothing to install, no build step.
 python run.py          # Windows: py run.py
 ```
 
-Works from any folder. It opens http://127.0.0.1:8765. A landing page (`/welcome`, "How it works") explains the steps; a short wizard asks about your role, experience and where you have worked; then a guided first run (`/start`) shows the first market sweep and what to do next.
+Works from any folder. It opens http://127.0.0.1:8765. The first time, that is **Setup**, one page in four parts:
+
+1. **Your browser**: jobwatch checks it can fill forms here. If not, Fix first says exactly what it would install (Playwright for
+   Python, about 40 MB, and its Chromium, about 150 MB, only when there is no Chrome) and installs only after you press Install.
+2. **Your resume**: choose the file (PDF or Word, under 700 KB) or type its path. jobwatch reads it on this computer and fills in
+   what it found below for you to check.
+3. **What you look for**: the roles, 3 to 8 stack words (Auto applies only to jobs that name one), your years and where you want
+   to work.
+4. **What forms ask**: name, email, phone, work authorisation, sponsorship, notice period, current and expected CTC, relocation,
+   start date and on-site work, each with an example of how to write it. jobwatch never guesses these.
+
+Then four places, in the menu: **Today** (what was sent, what needs you, what is ready for your Submit, today's top matches,
+Pause, Switch to Auto, the daily limit), **Matches** (every strong and stretch job, best first, with the facts it was ranked on
+and one tag: Auto apply, Needs N answers or Manual; Not for me, Not this company), **Applications** (five places an application
+ends: Applied with proof, Sent with no confirmation seen, Waiting for you, Manual with Open, Copy answers and I applied
+(recorded, never sent again), Failed with the reason) and **Settings** (mode, daily limit and Pause first; everything else
+under Advanced). Every other page (Needs you, All
+jobs, Companies, Last night, Before tonight, Search, Profile & answers, the full dashboard, How it works) is listed under
+Settings, Advanced, Other pages; their addresses still work.
 
 Leave it running. It checks your watchlist every 15 minutes and sweeps the wider market every 2 hours.
 
@@ -76,11 +94,14 @@ AI answers. How to get a free key, what is sent, the limits and how to remove AI
 
 ## How applying works
 
+- **A new profile starts in Review.** Switch to Auto is on Today, and Auto is refused until Setup is complete (it says what is
+  missing). Pause (Today or Settings) stops applying at once; jobwatch keeps finding jobs, and Resume carries on.
 - **Off:** alerts only.
 - **Review:** it fills the form and stops. You read it and click Submit. On a signed-in site (below), LinkedIn included, it fills the first page only and presses nothing on the form, not even Next (on LinkedIn it presses only the Easy Apply button that opens the form); that site's window then stays open for 15 minutes for you to finish the form and press Submit there (its next job waits meanwhile), and a Submit the site confirms is recorded as submitted by you (unless that window went to another job of the site first).
 - **Auto:** it also submits, but only when every required question is answered.
 - **Which jobs to apply to automatically** (Profile): strong fits only, strong and stretch fits, or every software job that passes your location, level and role filters, best fit first. A job that breaks those filters is never applied to by itself; you can still apply to it yourself. An optional limit also skips postings older than the number of days you choose.
-- Unanswered questions go to **Needs you**. You answer once and it remembers.
+- Unanswered questions go to **Applications, Waiting for you** ("Answer 1, unlock N": the questions that unlock the most jobs
+  first) and to **Needs you**. You answer once and it remembers. The count on Applications in the menu is the same number.
 - **Your resume** (Profile) is read on this computer only. What jobwatch reads there is a suggestion you confirm under
   Settings, Resume suggestions; nothing from it fills a form by itself unless you tick "Use answers from my resume without
   asking me" there (off by default: a resume can be misread, for example a skill you only want to learn).

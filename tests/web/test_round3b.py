@@ -235,9 +235,12 @@ class UnconfirmedTests(WebBase):
     def test_unconfirmed_is_labelled_with_what_to_check(self):
         jid = self.add_job(1, "Backend Engineer")
         self.store.set_application(jid, "UNCONFIRMED", "no confirmation page seen")
-        _, _, body = self.get("/applications")
+        _, _, body = self.get("/applications?status=")
         self.assertIn("Not confirmed", body)
         self.assertIn("check the confirmation email or the employer", body.replace("Check", "check"))
+        _, _, body = self.get("/applications?bucket=sent_unconfirmed")
+        self.assertIn("check your email or the employer's site", body.replace("&#x27;", "'").replace("&#39;", "'"))
+        self.assertIn('href="/job/%d"' % jid, body)
         _, _, body = self.get("/applications?status=UNCONFIRMED")
         self.assertIn("no confirmation page seen", body)
         self.assertIn("Check the confirmation email", self.get(f"/job/{jid}")[2])

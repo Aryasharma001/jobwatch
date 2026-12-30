@@ -25,6 +25,7 @@ from ...ext import reasons
 from ...queuesets import QueueSets
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import _again
+from ..views._mvp import note_text
 from ..views import needs as view
 from . import _shared
 from . import sessions as sessions_routes
@@ -105,7 +106,7 @@ def _item(app: Any, job: dict, questions: list, err: Any, ext: Any, rows: Any = 
                              _consent(q["label"], q["options"])) for i, q in enumerate(questions))
     return view.NeedItem(job_id=int(job["id"]), title=str(job.get("title") or ""), company=str(job.get("company") or ""),
                          location=str(job.get("location") or ""), tier=str(job.get("tier") or ""), score=job.get("score"),
-                         note=str(job.get("app_note") or ""), reason=str(job.get("apply_reason") or ""),
+                         note=note_text(job.get("app_note")), reason=str(job.get("apply_reason") or ""),
                          verdict=str(job.get("apply_verdict") or ""), url=str(job.get("url") or job.get("apply_url") or ""), questions=qs, error=str(err or ""),
                          can_apply=app.applyable(job.get("source", "")), ext=ext, resend=_ext_job(job) and ext.paired,
                          clicked=engine.submit_clicked(app.store, int(job["id"])),

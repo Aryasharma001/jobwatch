@@ -1216,6 +1216,8 @@ class SessionLane(_lil.LinkedInLane):
         except Exception:
             return eng.PROFILE_UNREADABLE_TEXT
         try:
+            if eng.paused(store):
+                return eng.PAUSED_TEXT      # Pause holds what Auto mode sent, in every mode
             return eng.apply_window_text(store) if eng.auto_mode(profile) == "auto" else ""
         except Exception:
             return eng.WINDOW_CHECK_FAILED
@@ -1484,6 +1486,9 @@ class SessionLane(_lil.LinkedInLane):
             store.set_job_state(job_id, "dismissed")
         if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
             aq._log_confirmation(store, job_id, proof["confirmation"])
+        if status in ("SUBMITTED", "UNCONFIRMED"):
+            from . import proof as _proof
+            _proof.capture(store, job_id, (proof.get("sent_screenshot") or {}).get("screenshot", ""))
         if status != "SKIPPED":
             _reasons.run_attempt(store, job, status, said or "", None, submit)
         if practice and status == "FILLED":
@@ -1992,8 +1997,9 @@ class Lanes:
 
     def schedule_searches(self, store) -> List[str]:
         """The minute tick: start the search of every site that is on and due (search_reason, SEARCH_EVERY_S apart) whose lane
-        is idle. Reads settings and the profile only; a window opens only for a site that is due. -> the sites started."""
-        if self._stopping:
+        is idle, only while unattended applying on signed-in sites is on (auto_on, off by default). Reads settings and the
+        profile only; a window opens only for a site that is due. -> the sites started."""
+        if self._stopping or not auto_on(store):
             return []
         started = []
         try:
@@ -2017,6 +2023,23 @@ class Lanes:
 
 
 LANES = Lanes()
+
+# settings: unattended searches and applying on signed-in sites (LinkedIn included), off by default
+AUTO_KEY = "signed_in_auto"
+
+
+def auto_on(store) -> bool:
+    """The owner turned on (Settings, Advanced) jobwatch's own searches and unattended applying on the signed-in sites they
+    turned on; off by default, so those jobs are Manual. Never raises."""
+    try:
+        return store.get_setting(AUTO_KEY, False) is True
+    except Exception:
+        return False
+
+
+def set_auto(store, on: bool) -> bool:
+    store.set_setting(AUTO_KEY, bool(on))
+    return bool(on)
 
 
 def search_now(store, key: str) -> str:

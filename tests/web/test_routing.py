@@ -214,7 +214,7 @@ class PagesHaveNoInlineCode(WebBase):
 
 class AppContext(WebBase):
     def test_ctx_is_the_shared_ui_context(self):
-        self.store.set_application(self.add_job(1, "Backend Engineer"), "NEEDS_HUMAN", "missing: x")
+        self.store.set_application(self.add_job(1, "Backend Engineer"), "NEEDS_HUMAN", "a CAPTCHA page")   # Waiting for you
         self.app.flash("hello", "ok")
         c = self.app._ctx("/jobs")
         self.assertIsInstance(c, Ctx)

@@ -26,7 +26,7 @@ from ..ui.components import (Choice, Column, button, choices, csrf, empty, field
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join, tpl
 from ..ui.shell import document
-from . import _ai, _discovery, _ext, _limits, _linkedin, _resume, _sessions
+from . import _ai, _discovery, _ext, _limits, _linkedin, _mvp, _resume, _sessions
 
 TITLE = "Settings"
 EVENTS_SHOWN = 100            # recent events the page lists (the route reads this many)
@@ -124,6 +124,58 @@ class SettingsVM:
     limits: Optional[_limits.LimitsVM] = None         # the Limits summary; None leaves it out
     seen: Tuple[Tuple[str, str], ...] = ()            # (site, sentence) of every site whose confirmation you completed by hand
     sessions: _sessions.SessionsVM = _sessions.SessionsVM()   # the signed-in sites, one row per site
+    basic: Optional["BasicVM"] = None                          # the three settings shown first; None leaves the block out
+
+
+@dataclass(frozen=True)
+class BasicVM:
+    mode: str = "review"
+    cap: int = 10
+    paused: bool = False
+    refused: str = ""                 # why Auto cannot be chosen yet ("" when Setup is complete)
+    follow_up: bool = False           # awake.follow_up_on: the visible window for Greenhouse's emailed code
+    sessions_auto: bool = False       # sessionlane.auto_on: signed-in sites search and apply by themselves
+
+
+BASIC_MODES = (Choice("review", "Review", "jobwatch fills each form; you press Submit."),
+               Choice("auto", "Auto", "jobwatch submits when every required answer is known."),
+               Choice("off", "Off", "jobwatch only finds jobs and alerts you."))
+
+
+def basic(ctx: Ctx, b: BasicVM) -> Markup:
+    """Mode, daily limit and Pause: the settings most people ever change."""
+    form = el("form", csrf(ctx),
+              choices("How jobwatch applies", "auto_mode", BASIC_MODES, b.mode,
+                      hint=b.refused or "Auto is available once Setup is complete."),
+              field("max_apply_per_day", "Daily limit", str(b.cap), kind="number", min="0", max=str(MAX_APPLY_PER_DAY),
+                    hint="The most applications jobwatch sends in a day.", id="basic-max-apply"),
+              form_actions(button("Save", kind="primary", type_="submit")),
+              method="post", action="/settings/basic", class_="settings__form")
+    pause = (post_form(ctx, "/today/resume", "Resume", "/settings", kind="primary") if b.paused
+             else post_form(ctx, "/today/pause", "Pause", "/settings"))
+    return section("Basics", form, el("p", "Paused: nothing is sent until you resume. " if b.paused else
+                                      "Pause stops applying at once; jobwatch keeps finding jobs. ", pause, class_="note"),
+                   id="basic")
+
+
+def optin(ctx: Ctx, b: BasicVM) -> Markup:
+    """The two opt-in switches, both off until you turn them on."""
+    form = el("form", csrf(ctx), hidden("optin_form", "1"),
+              check("follow_up", "Open a visible window for Greenhouse's emailed code while I'm awake", b.follow_up,
+                    hint="During the hours you are usually awake, an application that stops at Greenhouse's emailed code "
+                         "opens in a window with a loud alert, so you can type the code. Off: it waits in Applications, "
+                         "Waiting for you."),
+              check("sessions_auto", "Let signed-in sites search and apply by themselves", b.sessions_auto,
+                    hint="On the signed-in sites you turned on, jobwatch searches and applies by itself within each site's daily "
+                         "limit. Off: their jobs are Manual, and you open them."),
+              form_actions(button("Save", type_="submit")), method="post", action="/settings/optin", class_="settings__form")
+    return section("Opt-in", form, id="optin")
+
+
+def other_pages() -> Markup:
+    from ..ui.shell import MORE_PAGES
+    return el("ul", [el("li", el("a", label, href=href), " ", el("span", what, class_="note"))
+                     for href, label, what in MORE_PAGES], class_="settings__pages")
 
 
 def _minutes(v: Any) -> str:
@@ -394,4 +446,9 @@ def render(ctx: Ctx, vm: SettingsVM) -> Markup:
     waiting = el("div", [parts[a] for a in first], class_="settings__waiting") if first else None
     groups = [_group(g, title, note, [parts[a] for a in anchors if a not in first]) for g, title, note, anchors in GROUPS]
     body = el("div", index(), el("div", _limits.summary(vm.limits), waiting, groups, class_="indexed__body"), class_="indexed")
-    return document(ctx, TITLE, join([head, body]), heading=False)
+    if vm.basic is None:
+        return document(ctx, TITLE, join([head, body]), heading=False)
+    more = _mvp.fold("Advanced", "Pacing, applying hours, AI answers, the extension, signed-in sites, alerts, diagnostics and "
+                     "every other page.", optin(ctx, vm.basic), section("Other pages", other_pages(), id="other-pages"), body,
+                     id="advanced", open_=bool(first))
+    return document(ctx, TITLE, join([head, basic(ctx, vm.basic), more]), heading=False)

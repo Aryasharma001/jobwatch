@@ -92,7 +92,7 @@ class SearchScenarios(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(headers.get("cache-control"), "no-store")
                 assert_ledger_page(self, body, sc + path)
-                self.assertIn('aria-current="page"', body.split('href="/search"', 1)[1][:80])
+                self.assertIn('aria-current="page"', body.split('href="/matches"', 1)[1][:80])     # Search is under Matches
 
     def test_link_outs_only_on_engine_hosts_in_a_new_tab(self):
         for (sc, path), (_s, _h, body) in self.pages.items():
@@ -306,7 +306,7 @@ class SearchRoutes(WebBase):
         pairing.redeem(self.store, pairing.mint_code(self.store), ORIGIN)
         body = self.get("/search")[2]
         self.assertIn("Send this results page", body)
-        self.assertTrue(re.search(r'href="/search"[^>]*aria-current="page"', body))
+        self.assertTrue(re.search(r'href="/matches"[^>]*aria-current="page"', body))
 
 
 if __name__ == "__main__":

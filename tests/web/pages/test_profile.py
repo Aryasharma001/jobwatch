@@ -193,6 +193,7 @@ class ProfileFlow(WebBase):
         self.assertEqual(self.apply.answers["preferred_work_mode"], ["remote", "hybrid"])          # short form leaves it alone
 
     def test_review_mode_does_not_kick_but_auto_does(self):
+        self.complete_setup()                 # Auto mode is refused until Setup is complete
         with mock.patch.object(engine, "kick_auto_apply", create=True, return_value={"queued": 1, "reason": "Queued 1 job(s).",
                                                                                       "started": True}) as kick:
             self.post("/profile", {"yoe": "3", "auto_mode": "review"})

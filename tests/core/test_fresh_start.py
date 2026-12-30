@@ -19,7 +19,7 @@ from jobwatch import cli, engine, fresh, instance
 from jobwatch.db import SUPPRESSED_KEY, Store
 from jobwatch.models import Company, Fit, Job
 
-APP_TABLES = ("applications", "apply_attempts", "application_events")
+APP_TABLES = ("applications", "apply_attempts", "application_events", "proofs")
 
 
 def rows(db: Path, sql: str, args=()) -> list:
@@ -68,6 +68,7 @@ class TempHome(unittest.TestCase):
         store.set_application(ids["submitted"], "SUBMITTED", "sent", screenshot="abc123.png")
         store.add_attempt(ids["submitted"], "server", "greenhouse", True, [], [], 5, 5, 8, 8)
         store.add_application_event(ids["submitted"], "server", "opened", "opened the application form")
+        store.add_proof(ids["submitted"], "SUBMITTED", {"title": "Backend Engineer submitted", "confirmation": "Thanks"})
         store.set_application(ids["unconfirmed"], "UNCONFIRMED", "Submit clicked")
         store.set_application(ids["unconfirmed"], "NEEDS_HUMAN", "the site asked a question after Submit")
         store.set_application(ids["filled"], "FILLED", "filled, you click Submit")
@@ -352,11 +353,13 @@ class Default(TempHome):
                      "screenshots/abc123.png", "ai.json", "profile.json", "answers.json", "logs/jobwatch.log"):
             self.assertTrue((backup / name).is_file(), name)
         self.assertEqual(rows(backup / "jobwatch.db", "SELECT * FROM jobs ORDER BY id"), old_jobs, "the old list is untouched")
+        self.assertEqual(len(rows(backup / "jobwatch.db", "SELECT id FROM proofs")), 1, "the records moved with the old list")
         self.assertFalse(engine.profile_exists())
         self.assertEqual(keys.load(), [])
         store = Store()
         try:
             self.assertEqual(store.count_jobs(), 0)
+            self.assertEqual(store.proofs_for(range(1, 20)), {})
             self.assertEqual(store.list_applications(), [])
             self.assertIsNone(store.get_setting(SUPPRESSED_KEY))
             self.assertIsNone(store.get_setting("welcome_seen"))

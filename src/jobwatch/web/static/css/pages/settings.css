@@ -34,6 +34,8 @@
 
   .settings__group { border-block-end: 1px solid var(--rule-strong); }
 
+  .settings__pages { display: grid; gap: var(--s-2); padding-inline-start: var(--s-5); }
+
   .settings__group:first-of-type { border-block-start: 1px solid var(--rule-strong); margin-block-start: var(--s-6); }
 
   .settings__group-summary {

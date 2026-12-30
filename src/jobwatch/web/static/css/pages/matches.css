@@ -1,0 +1,11 @@
+/* Matches (/matches): one block per job, best first: title, fit, tag, where, the facts it was ranked on,
+   the two ways to say no. */
+@layer pages {
+  .matches { display: grid; gap: var(--s-5); padding: 0; list-style: none; }
+  .match { display: grid; gap: var(--s-2); padding-block-end: var(--s-5); border-block-end: 1px solid var(--rule); }
+  .match__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); }
+  .match__title { font-family: var(--font-display); font-size: var(--t-l); }
+  .match__where { color: var(--ink-2); }
+  .match__facts { max-inline-size: var(--prose); font-size: var(--t-s); }
+  .match__actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+}

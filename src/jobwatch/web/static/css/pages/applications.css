@@ -80,4 +80,14 @@
 
     .apps .ledger td.num { white-space: normal; }
   }
+
+  /* by where they ended (views/buckets.py) */
+  .bucket { display: grid; gap: var(--s-4); padding: 0; list-style: none; }
+  .bucket__item { display: grid; gap: var(--s-1); padding-block-end: var(--s-4); border-block-end: 1px solid var(--rule); }
+  .bucket__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2) var(--s-3); }
+  .bucket__title { font-weight: 560; }
+  .bucket__meta, .bucket__why, .bucket__question { color: var(--ink-2); font-size: var(--t-s); }
+  .bucket__note { max-inline-size: var(--prose); font-size: var(--t-s); }
+  .bucket__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+  .bucket__unlock { font-weight: 560; }
 }

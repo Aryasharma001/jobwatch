@@ -149,7 +149,7 @@ class SamePeriodSameNumber(SyntheticNight):
         since = "since 22:00 on %s" % self.night0.strftime("%A")
         dash = text_of(main_of(self.get("/")[2]))
         self.assertIn("Applied %s: %d of 10" % (since, applied), dash)
-        apps = text_of(main_of(self.get("/applications")[2]))
+        apps = text_of(main_of(self.get("/applications?status=")[2]))
         self.assertIn("Since 22:00 on %s: %d applied, as the daily limit of 10 counts them (3 sent and confirmed by the site, "
                       "1 marked as applied by you, 2 sent but not confirmed)" % (self.night0.strftime("%A"), applied), apps)
         limits = text_of(section_of(main_of(self.get("/settings")[2]), "limits"))
@@ -220,6 +220,7 @@ class TonightCard(SyntheticNight):
         self.assertIn("About %d will stop on a question and need you." % f["expected_need_you"], card)
 
     def test_review_mode_offers_the_switch_to_auto_with_its_csrf(self):
+        self.complete_setup()                 # Auto mode is refused until Setup is complete
         p = engine.load_profile()
         engine.set_auto_mode(p, "review")
         engine.save_profile(p)
@@ -237,7 +238,7 @@ class TonightCard(SyntheticNight):
 
 class PracticeAndMarkedWords(SyntheticNight):
     def test_applications_rows(self):
-        body = main_of(self.get("/applications")[2])
+        body = main_of(self.get("/applications?status=")[2])
         practice = body.split('href="/job/%d"' % self.ids[6], 1)[1].split("</tr>", 1)[0]
         self.assertIn("Practice fill: nothing was sent.", practice)
         self.assertIn('href="/job/%d#jd-log"' % self.ids[6], practice)

@@ -1,7 +1,8 @@
 """Where user data lives. Override with JOBWATCH_HOME (tests must always set it to a temp dir). Owner: lead.
 
 Disk hygiene for a long unattended run: sweep_screenshots (old screenshots, folder size cap) and sweep_temp_profiles (throwaway
-browser profiles an unattended run could not remove). Both never raise; apply.runner.housekeeping runs them.
+browser profiles an unattended run could not remove). Both never raise; apply.runner.housekeeping runs them. The screenshot of
+each sent application lives in screenshots/sent for SENT_SCREENSHOT_DAYS (sweep_sent_screenshots, run by proof.capture).
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from typing import Dict, Iterable, Optional
 SCREENSHOT_KEEP_DAYS = 3                 # screenshots not in `keep` live this long
 SCREENSHOT_MAX_BYTES = 500 * 1024 * 1024
 SCREENSHOT_FRESH_S = 3600                # never deleted while this young (a run may still be writing or showing it)
+SENT_SCREENSHOT_DAYS = 60                # screenshots/sent/: one per sent application (proof.py), this long
+SENT_SCREENSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024    # small JPEGs: 60 days at a few hundred a day fit
 TEMP_PROFILE_PREFIX = "jobwatch-run-"    # tempfile.mkdtemp prefix of an unattended run's browser profile
 TEMP_PROFILE_MAX_AGE_S = 3600
 _REPARSE_POINT = 0x400                   # Windows: symlink or junction
@@ -58,6 +61,14 @@ def logs_dir() -> Path:
 
 def screenshots_dir() -> Path:
     d = home() / "screenshots"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def sent_screenshots_dir() -> Path:
+    """screenshots/sent: the one screenshot of each sent application (proof.py). sweep_screenshots never looks inside it;
+    sweep_sent_screenshots keeps each file SENT_SCREENSHOT_DAYS."""
+    d = screenshots_dir() / "sent"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -132,6 +143,40 @@ def sweep_screenshots(keep: Iterable[str] = (), now: Optional[float] = None, fol
                 total -= f[1]
                 out["deleted"] += 1
                 out["freed"] += f[1]
+        out["left"] = total
+    except Exception:
+        pass
+    return out
+
+
+def sweep_sent_screenshots(now: Optional[float] = None, folder: Optional[Path] = None,
+                           max_age_s: float = SENT_SCREENSHOT_DAYS * 86400,
+                           max_bytes: int = SENT_SCREENSHOT_MAX_BYTES) -> Dict[str, int]:
+    """Delete the plain files of screenshots/sent (or `folder`) older than max_age_s, then the oldest while the folder holds more
+    than max_bytes; nothing younger than SCREENSHOT_FRESH_S. -> {deleted, freed, left} (bytes). Never raises."""
+    out = {"deleted": 0, "freed": 0, "left": 0}
+    try:
+        d = Path(folder) if folder is not None else home() / "screenshots" / "sent"
+        if not d.is_dir():
+            return out
+        now = time.time() if now is None else float(now)
+        files = []
+        with os.scandir(d) as it:
+            for e in it:
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        st = e.stat(follow_symlinks=False)
+                        files.append((st.st_mtime, st.st_size, Path(e.path)))
+                except OSError:
+                    continue
+        files.sort()
+        total = sum(f[1] for f in files)
+        for mtime, size, p in files:
+            young = now - mtime < SCREENSHOT_FRESH_S
+            if not young and (now - mtime > max_age_s or total > max_bytes) and _gone(p):
+                total -= size
+                out["deleted"] += 1
+                out["freed"] += size
         out["left"] = total
     except Exception:
         pass

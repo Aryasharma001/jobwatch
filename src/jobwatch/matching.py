@@ -11,14 +11,18 @@ How a tier is decided (see `score`):
 Score is 0-100 and strictly banded by tier (strong 70-100, stretch 40-69, other 10-39, excluded 0); inside a band it grows with
 closeness (family, level, years, recency). Industry domains (domains.py) only matter when profile.domain_mode is prefer/focus
 and profile.domains is non-empty: prefer boosts closeness for matching jobs (never demotes); focus also turns a strong job whose
-domain signal lies outside the profile's domains into stretch. Standard library only.
+domain signal lies outside the profile's domains into stretch. With profile.stack_words the place inside the band is the share of
+those words found in the job text instead, so a list sorted by score and then posting time reads: tier, stack hits, newest.
+auto_ok is the Auto gate (strong, stretch when the owner opts in; a description, a stated location, posted at most
+AUTO_MAX_AGE_DAYS ago, one stack word found); explain lists the checkable facts behind a match. Standard library only.
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import domains as _domains
@@ -27,7 +31,8 @@ from .models import FAMILIES, Fit, Job, Profile
 
 __all__ = ["score", "job_domain_strengths", "parse_required_yoe", "title_level", "title_families", "is_engineering_title",
            "title_signal", "classify_by_description", "DescriptionVerdict", "WEAK_TECH_HINT_RX", "parse_posted",
-           "location_variants", "TIER_RANK", "hard_reason_gate", "has_hard_mismatch", "HARD_FIRST_REASON_LIKES"]
+           "location_variants", "TIER_RANK", "hard_reason_gate", "has_hard_mismatch", "HARD_FIRST_REASON_LIKES", "stack_hits",
+           "explain", "auto_ok", "STACK_WORDS_LIMITS", "AUTO_MAX_AGE_DAYS"]
 
 TIER_RANK = {"excluded": 0, "other": 1, "stretch": 2, "strong": 3}
 
@@ -79,6 +84,8 @@ _STAFF_RX = re.compile(r"\b(?:staff|principal|distinguished|fellow|architect|lea
 _SENIOR_RX = re.compile(r"\b(?:senior|sr|snr)\b", _I)
 _ENTRY_RX = re.compile(r"\b(?:junior|jr|associate|graduate|new grad|new graduate|entry[- ]level|entry|early career|early talent|"
                        r"fresher|college hire|campus|university grad|trainee)\b", _I)
+_NEW_GRAD_RX = re.compile(r"\b(?:new grad(?:uate)?s?|graduates?|freshers?|campus)\b", _I)
+NEW_GRAD_MAX_YOE = 2.0     # a new-graduate title is too junior from this many years of experience
 _LEVEL_NUM_RX = re.compile(r"\b(?:sde|sdet|swe|mts|software (?:development )?(?:engineer|developer)|engineer|developer|engineering|"
                            r"programmer)\s*[-–:]?\s*(iv|v|iii|ii|i|[1-6])\b", _I)
 _LEVEL_NUM = {"i": "entry", "1": "entry", "ii": "mid", "2": "mid", "iii": "senior", "3": "senior"}
@@ -347,10 +354,32 @@ _YOE_RX = re.compile(r"(?<![\w.,$/])" + _NUM + r"(?:\s*\(\d{1,2}\))?\s*(\+|plus)
                      r")?\s*(\+|plus)?\s*(?:(?:or more|and above|and up|and over)\s+)?(?:years?|yrs?)\b", _I)
 _EXPERIENCE_CTX_RX = re.compile(r"experience|experienced|\bexp\b|hands[- ]on|background|track record|worked|working", _I)
 # company-history phrases: "over 10 years in business", "founded 15 years ago", "we have 20 years of experience serving ..."
-_HISTORY_AFTER_RX = re.compile(r"^\W*(?:in business|of history|ago\b|in operation|of operations?|old\b|of (?:innovation|growth|excellence|"
-                               r"success|service)|and counting|in the making|of experience (?:serving|delivering|helping))", _I)
-_HISTORY_BEFORE_RX = re.compile(r"(?:\bwe(?:'ve| have| are| has)\b|\bcompany has\b|\bour company\b|for over|for more than|for the past|"
-                                r"for nearly|\bfounded\b|\bestablished\b|\bincorporated\b|\bsince\b)\W[^.;]{0,50}$", _I)
+_HISTORY_AFTER_RX = re.compile(r"^\W*(?:in business|of history|ago\b|in operation|of operations?|old\b|"
+                               r"of (?:innovation|growth|excellence|"
+                               r"success|service)|and counting|in the making|in a row|"
+                               r"of experience (?:serving|delivering|helping))", _I)
+_HISTORY_BEFORE_RX = re.compile(r"(?:\bwe(?:'ve| have| are| has)\b|\bcompany has\b|\bour company\b|for over|"
+                                r"for more than|for the past|"
+                                r"for nearly|\bfounded\b|\bestablished\b|\bincorporated\b|\bsince\b|"
+                                r"\bin business\b|\bbeen around\b)"
+                                r"\W[^.;]{0,50}$", _I)
+# a requirement without the word experience names a role or skill: "5+ years of backend development", "3+ years of Go"
+_TECH_NOUN = (r"development|engineering|programming|coding|software|code|back[- ]?end|front[- ]?end|full[- ]?stack|systems?|"
+              r"services?|apis?|applications?|platforms?|infrastructure|micro-?services?|databases?|distributed|cloud|web|mobile|"
+              r"devops|testing|automation|engineers?|developers?|production|python|java|golang|go|c\+\+|c#|rust|ruby|rails|php|"
+              r"scala|kotlin|swift|node(?:\.?js)?|react|typescript|javascript|sql|postgres\w*|mysql|mongodb|redis|kafka|aws|gcp|"
+              r"azure|kubernetes|docker|linux|spring|django|fastapi|flask|\.net|terraform|spark")
+_REQ_AFTER_RX = re.compile(r"^\s*['’]?\s*(?:of|in|with|building|developing|designing|writing|working|shipping|"
+                           r"programming|coding|"
+                           r"using|as an?|professional|relevant|hands)\b[^.;!?\n]{0,40}?(?<![\w+#.])(?:"
+                           + _TECH_NOUN + r")(?![\w+#])",
+                           _I)
+# a "we ..." sentence that asks for someone ("We are looking for an engineer with 2+ years") is a requirement, not history
+_SEEKING_RX = re.compile(r"\b(?:looking for|seeking|hiring|opening|needs?|wants?|someone|ideal|requires?|required|must)\b", _I)
+# years that are a benefit or a term, not experience: "vests over 4 years", "2 years of paid tuition", "a 2 years warranty"
+_TERM_RX = re.compile(r"\b(?:vest\w*|cliff|leave|tuition|contract\w*|warrant\w*|guarantee\w*|sabbatical)\b", _I)
+_NAMES_EXPERIENCE_RX = re.compile(r"^\W*(?:of\s+)?(?:\w+\s+){0,2}?(?:experience|exp)\b", _I)
+_SENTENCE_END_RX = re.compile(r"[.;!?\n]")
 _OPTIONAL_BEFORE_RX = re.compile(r"(?:preferred|nice to have|bonus|\bplus\b|ideally|desired|good to have)\W[^.;\n]{0,40}$", _I)
 _UPTO_BEFORE_RX = re.compile(r"(?:up ?to|less than|under|fewer than|max(?:imum)?(?: of)?)\s*$", _I)
 
@@ -361,9 +390,11 @@ def _to_int(s: str) -> int:
 
 def parse_required_yoe(text: str) -> Optional[Tuple[int, Optional[int]]]:
     """Years of experience a posting asks for: (min, max_or_None). '2+ years of experience' -> (2, None), '2-4 years' -> (2, 4),
-    'minimum of 5 years' -> (5, None). Ignores optional ('preferred') mentions and company-history phrases."""
+    'minimum of 5 years' -> (5, None). Ignores optional ('preferred') mentions, company-history phrases and terms such as vesting
+    or a warranty. The first mention in a sentence that names experience wins, else the first mention."""
     if not text:
         return None
+    first = None
     for m in _YOE_RX.finditer(text):
         lo = _to_int(m.group(1))
         if lo > 25:
@@ -372,16 +403,21 @@ def parse_required_yoe(text: str) -> Optional[Tuple[int, Optional[int]]]:
         before = text[max(0, m.start() - 70): m.start()]
         after = text[m.end(): m.end() + 45]
         ctx = text[max(0, m.start() - 100): m.end() + 100]
-        if not _EXPERIENCE_CTX_RX.search(ctx):
+        if not (_EXPERIENCE_CTX_RX.search(ctx) or _REQ_AFTER_RX.match(after)):
             continue
-        if _HISTORY_AFTER_RX.search(after) or _HISTORY_BEFORE_RX.search(before) or _OPTIONAL_BEFORE_RX.search(before):
+        clause_before, clause_after = _SENTENCE_END_RX.split(before)[-1], _SENTENCE_END_RX.split(after)[0]
+        history = _HISTORY_BEFORE_RX.search(before) and not _SEEKING_RX.search(clause_before)
+        if _HISTORY_AFTER_RX.search(after) or history or _OPTIONAL_BEFORE_RX.search(before):
             continue
-        if _UPTO_BEFORE_RX.search(before):
-            return 0, lo
-        if hi is not None and hi < lo:
-            hi = None
-        return lo, hi
-    return None
+        names = bool(_NAMES_EXPERIENCE_RX.match(after))
+        if not names and (_TERM_RX.search(clause_before[-30:]) or _TERM_RX.search(clause_after[:30])):
+            continue
+        found = (0, lo) if _UPTO_BEFORE_RX.search(before) else (lo, None if hi is not None and hi < lo else hi)
+        if names or _EXPERIENCE_CTX_RX.search(clause_before + clause_after):
+            return found
+        if first is None:
+            first = found
+    return first
 
 
 # ------------------------------------------------------------------------------------------------------------- location
@@ -626,7 +662,9 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
             good.append("internship (you allow interns)")
     elif level in _LEVEL_FIT:
         s_lo, s_hi, l_lo, l_hi = _LEVEL_FIT[level]
-        if s_lo <= yoe <= s_hi:
+        if level == "entry" and yoe >= NEW_GRAD_MAX_YOE and _NEW_GRAD_RX.search(title):
+            hard.append(f"too junior: new graduate role for {_fmt(yoe)} yrs")
+        elif s_lo <= yoe <= s_hi:
             good.append(f"level {level} fits")
         elif l_lo <= yoe <= l_hi:
             soft["seniority"] = f"level {level} is a stretch for {_fmt(yoe)} yrs"
@@ -679,9 +717,175 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
     closeness = 0.35 * fam_close + 0.25 * lvl_close + 0.20 * yrs_close + 0.20 * _recency(job.posted)
     if domain_fit > 0:
         closeness = min(1.0, closeness + DOMAIN_BOOST * domain_fit)
+    words = _stack_words(profile)
+    if words:
+        closeness = len(stack_hits(title + "\n" + _as_text(desc), words)) / len(words)
     floor, span = _BANDS[tier]
     final = floor + int(round(max(0.0, min(1.0, closeness)) * span))
 
     reasons = list(dict.fromkeys(hard + list(soft.values()) + good))
     return Fit(tier=tier, score=final, level=level, families=list(fams), required_yoe=req_lo, reasons=reasons,
                needs_description=(desc is None and not hard), domains=_domains.top_domains(dstr, 2))
+
+
+# ------------------------------------------------------------------------------------- stack words, the Auto gate, facts
+STACK_WORDS_LIMITS = (3, 8)      # how many stack words Setup asks for (Profile.stack_words)
+AUTO_MAX_AGE_DAYS = 21           # Auto takes postings at most this many days old
+# capitalised skill names that are also English words: "Go to market", "Go beyond", "Spring ahead"
+_NOT_A_SKILL_AFTER = r"(?!\s+(?:to|live|beyond|ahead|further|above|back|out|get)\b)"
+# one-letter names ("C", "R") count only in a list or after "in"/"with"/"of": not "Series C", "C-level", "R&D"
+_ONE_LETTER_BEFORE = ("^", "[,/(|;:]", r"[,/(|;:]\s", r"\band\s", r"\bor\s", r"\bin\s", r"\bwith\s", r"\bof\s")
+_ONE_LETTER_AFTER = r"(?![\w+#&-])(?=\s*(?:[,/)|;]|$|\.(?:\s|$)|\s+(?:and|or|programming|language|code)\b))"
+
+
+def _alias_pattern(alias: str, strict: bool) -> str:
+    body = re.escape(alias).replace("\\ ", r"\s*") + (r"(?!\s*(?i:native))" if alias.lower() == "react" else "")
+    if strict and len(alias) == 1:
+        return body + "(?:" + "|".join("(?<=" + b + body + ")" for b in _ONE_LETTER_BEFORE) + ")" + _ONE_LETTER_AFTER
+    head = r"(?<![\w+#.])"
+    if strict:
+        return head + body + r"(?![\w+#-]|\.\w)" + _NOT_A_SKILL_AFTER
+    tail = r"(?![\w+#])" if alias[-1] in "+#" else r"(?![\w+#]|\.\w)"
+    if alias != alias.lower():
+        return head + body + tail + _NOT_A_SKILL_AFTER
+    return head + "(?i:" + body + ")" + tail
+
+
+@functools.lru_cache(maxsize=256)
+def _stack_rx(word: str) -> "re.Pattern[str]":
+    """One stack word (lower case) -> its pattern: every alias of the resume skill it names (apply.resume_infer.SKILLS: lower-case
+    aliases anywhere, capitalised and list-only ones case-sensitively), else the word itself as a whole word, plural allowed."""
+    from .apply.resume_infer import SKILLS
+    for canon, (loose, strict) in SKILLS.items():
+        if word.replace(" ", "") in {a.lower().replace(" ", "") for a in (canon,) + loose + strict}:
+            pats = [_alias_pattern(a, False) for a in loose] + [_alias_pattern(a, True) for a in strict]
+            return re.compile("|".join(pats), re.M)
+    plural = "(?:s|es)?" if word[-1].isalpha() and len(word) > 2 else ""
+    return re.compile(r"(?<![\w+#.])(?i:" + re.escape(word).replace("\\ ", r"\s*") + plural + r")(?![\w+#]|\.\w)", re.M)
+
+
+def _clean_words(words: Any, cap: Optional[int] = None) -> List[str]:
+    out: List[str] = []
+    seen: Set[str] = set()
+    for w in words or []:
+        w = w.strip() if isinstance(w, str) else ""
+        if w and w.lower() not in seen:
+            seen.add(w.lower())
+            out.append(w)
+    return out[:cap] if cap else out
+
+
+def _stack_words(profile: Any) -> List[str]:
+    return _clean_words(getattr(profile, "stack_words", None), STACK_WORDS_LIMITS[1])
+
+
+def stack_hits(text: Any, words: Any) -> List[str]:
+    """The words (as given, in their order) found in `text`, alias-aware: "Go" is found in "Golang", "Postgres" in
+    "PostgreSQL"."""
+    t = _as_text(text)
+    if not t.strip():
+        return []
+    return [w for w in _clean_words(words) if _stack_rx(w.lower()).search(t)]
+
+
+def _field(job: Any, name: str) -> Any:
+    return job.get(name) if isinstance(job, dict) else getattr(job, name, None)
+
+
+def _as_job(job: Any) -> Job:
+    if isinstance(job, Job):
+        return job
+    g = lambda k: _field(job, k)  # noqa: E731
+    return Job(source=str(g("source") or ""), company=str(g("company") or ""), token=str(g("token") or ""),
+               id=str(g("job_id") or g("id") or ""), title=str(g("title") or ""), location=str(g("location") or ""),
+               posted=str(g("posted_ts") or g("posted") or ""), description=g("description"), remote=bool(g("remote")))
+
+
+def _job_text(job: Any) -> str:
+    return str(_field(job, "title") or "") + "\n" + _as_text(_field(job, "description"))
+
+
+def _age(job: Any, now: Optional[datetime]) -> Tuple[Optional[int], str]:
+    """(whole days since the posting, "posted"), else for a stored row (days since jobwatch first saw it, "first seen"), else
+    (None, "")."""
+    pt = posting_time.normalize(_field(job, "posted_ts") or _field(job, "posted") or "", now=now)
+    age = posting_time.age_days(pt, now)
+    if age is not None:
+        return int(math.floor(age)), "posted"
+    ts = posting_time.sort_key(pt, _field(job, "first_seen") or "")
+    if not ts:
+        return None, ""
+    return int(math.floor(max(0.0, ((now or datetime.now(timezone.utc)).timestamp() - ts) / 86400.0))), "first seen"
+
+
+def _tier_reasons(job: Any, profile: Profile, fit: Optional[Fit]) -> Tuple[str, List[str]]:
+    """A given fit, else a stored row's own tier and reasons, else the job scored now."""
+    if fit is None and not isinstance(job, Job) and _field(job, "tier"):
+        reasons = _field(job, "reasons")
+        return str(_field(job, "tier")), [str(r) for r in reasons] if isinstance(reasons, (list, tuple)) else []
+    f = fit if fit is not None else score(_as_job(job), profile)
+    return f.tier, list(f.reasons)
+
+
+def auto_ok(job: Any, profile: Profile, *, fit: Optional[Fit] = None, now: Optional[datetime] = None) -> Tuple[bool, str]:
+    """May Auto apply to this job (a models.Job or a stored row)? (True, "found: Go, Postgres") or (False, the first reason it
+    may not): a strong match (stretch too when profile.auto_scope is "stretch"; the default "all" counts as strong only), a
+    description, a stated location, posted at most AUTO_MAX_AGE_DAYS ago, and one of profile.stack_words in the job text. The
+    engine's own checks (score floor, excluded words, posting-age limit, company rules) still apply on top."""
+    tier, reasons = _tier_reasons(job, profile, fit)
+    first = reasons[0] if reasons else "not a software engineering role"
+    if tier == "excluded" or (tier == "other" and has_hard_mismatch(reasons)):
+        return False, "not a match: " + first
+    if not _as_text(_field(job, "description")).strip():
+        return False, "description not read yet"
+    if tier != "strong" and not (tier == "stretch" and getattr(profile, "auto_scope", "") == "stretch"):
+        return False, "stretch match (Auto takes strong matches only)" if tier == "stretch" else "weak match: " + first
+    if not (str(_field(job, "location") or "").strip() or _field(job, "remote")):
+        return False, "location not stated"
+    age, word = _age(job, now)
+    if age is None:
+        return False, "posting date unknown"
+    if age > AUTO_MAX_AGE_DAYS:
+        return False, f"{word} {age} days ago (Auto takes jobs up to {AUTO_MAX_AGE_DAYS} days old)"
+    words = _stack_words(profile)
+    if not words:
+        return False, "add your stack words in Setup"
+    hits = stack_hits(_job_text(job), words)
+    if not hits:
+        return False, "none of your stack words in the job text"
+    return True, "found: " + ", ".join(hits)
+
+
+def explain(job: Any, profile: Profile, *, now: Optional[datetime] = None) -> List[str]:
+    """Checkable facts about one job (a models.Job or a stored row) for the owner's profile, for example ["found: Go, Postgres",
+    "asks 3-5 years, you have 4", "Bengaluru", "posted 2 days ago"]; the stack line only when the profile has stack words and
+    the title level only when the title states one."""
+    out: List[str] = []
+    title, desc = str(_field(job, "title") or ""), _as_text(_field(job, "description"))
+    words = _stack_words(profile)
+    if words:
+        hits = stack_hits(title + "\n" + desc, words)
+        out.append("found: " + ", ".join(hits) if hits else "none of your stack words found")
+    req = parse_required_yoe(desc) if desc.strip() else None
+    try:
+        you = _fmt(float(getattr(profile, "yoe", 0) or 0))
+    except (TypeError, ValueError):
+        you = "0"
+    if req:
+        out.append(f"asks {req[0]}-{req[1]} years, you have {you}" if req[1] is not None
+                   else f"asks {req[0]}+ years, you have {you}")
+    else:
+        out.append("years not stated")
+    level = title_level(title)
+    if level:
+        out.append("title level: " + level)
+    loc = str(_field(job, "location") or "").strip()
+    out.append(loc[:60] if loc else ("Remote" if _field(job, "remote") else "location not stated"))
+    age, word = _age(job, now)
+    if age is None:
+        out.append("posting date unknown")
+    elif age == 0:
+        out.append(word + " today")
+    else:
+        out.append(f"{word} {age} day{'' if age == 1 else 's'} ago")
+    return out

@@ -811,6 +811,9 @@ class LinkedInLane:
             store.set_job_state(job_id, "dismissed")
         if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
             aq._log_confirmation(store, job_id, proof["confirmation"])
+        if status in ("SUBMITTED", "UNCONFIRMED"):
+            from . import proof as _proof
+            _proof.capture(store, job_id, (proof.get("sent_screenshot") or {}).get("screenshot", ""))
         if status != "SKIPPED":
             _reasons.run_attempt(store, job, status, note or "", None, submit)
         aq._notify_outcome(job, job_id, status, note)
@@ -985,6 +988,8 @@ def auto_hold(store) -> str:
     except Exception:
         return eng.PROFILE_UNREADABLE_TEXT
     try:
+        if eng.paused(store):
+            return eng.PAUSED_TEXT          # Pause holds what Auto mode sent, in every mode
         if eng.auto_mode(profile) != "auto":
             return ""
         return eng.apply_window_text(store) or (PRACTICE_REASON if eng.practice_on(store) else "")

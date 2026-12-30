@@ -83,6 +83,9 @@ def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirm
         store.set_application(job["id"], _STATUS[step], "browser extension" + (f": {text}" if text else ""), via="extension")
         if step == "submitted":
             _log_confirmation(store, st, job["id"], proof)
+        if step in ("submitted", "unconfirmed"):
+            from .. import proof as _proof
+            _proof.capture(store, job["id"])
         queue.remove(store, job["id"])
         with st.lock:
             st.leases.pop(job["id"], None)

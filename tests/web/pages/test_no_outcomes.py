@@ -68,7 +68,7 @@ class Removed(AppliedBase):
         self.assertEqual(self.store.get_job(self.unconfirmed)["outcome"], "")
 
     def test_applications_has_no_outcome_column_chips_summary_or_insights(self):
-        body = self.get("/applications")[2]
+        body = self.get("/applications?status=")[2]
         assert_clean_page(body)
         assert_classes_styled(self, body)
         self.assert_gone(body)
@@ -76,7 +76,7 @@ class Removed(AppliedBase):
                          ["Company", "Role", "Status", "Lane", "Fit", "When", "Actions"])
         self.assertEqual(sorted(table_job_ids(body)), sorted([self.sent, self.unconfirmed, self.by_hand, self.waiting]))
         self.assertEqual(body.count('aria-label="Filter by status"'), 1)
-        self.assertIn('href="/applications" class="chip chip--link" aria-current="true"', body)
+        self.assertIn('href="/applications?status=" class="chip chip--link" aria-current="true"', body)
 
     def test_an_old_outcome_link_shows_the_list(self):
         every = sorted([self.sent, self.unconfirmed, self.by_hand, self.waiting])

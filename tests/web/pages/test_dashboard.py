@@ -169,10 +169,10 @@ class Scenarios(unittest.TestCase):
             self.assertEqual(body.count('id="dash-top"'), 1)
             self.assertNotIn('class="needs-strip"', body)
 
-    def test_fresh_redirects_to_welcome(self):
+    def test_fresh_redirects_to_setup(self):
         with Preview("fresh") as p:
             s, h, _ = p.get("/")
-            self.assertEqual((s, h["location"]), (303, "/welcome"))
+            self.assertEqual((s, h["location"]), (303, "/setup"))
 
 
 class DashboardRoute(WebBase):
@@ -205,7 +205,7 @@ class DashboardRoute(WebBase):
         self.assertIn("data-live", body)                                  # the shell's status block still renders
 
     def test_check_now_form_and_leads_box(self):
-        body = self.get("/")[2]
+        body = self.get("/dashboard")[2]
         self.assertIn('action="/settings/check-now"', body)
         self.assertIn('<input type="hidden" name="next" value="/">', body)
         self.assertIn('action="/leads/add"', body)

@@ -182,7 +182,7 @@ class LastNightPage(WebBase):
         s, _h, body = self.get("/last-night")
         self.assertEqual(s, 200)
         self.assertIn("Nothing ran in this period.", body)
-        self.assertIn('href="/last-night" class="rail__link" title="Last night" aria-current="page"', body)
+        self.assertIn('href="/" class="rail__link" title="Today" aria-current="page"', body)     # Last night belongs to Today
 
     def test_dashboard_cards_and_practice_line(self):
         body = main_of(self.get("/")[2])

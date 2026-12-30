@@ -2,7 +2,7 @@
 known (Auto mode): one answer saved on the grouped form goes to the saved answers, the jobs it completes apply again at once
 and the question never shows again, for those jobs or for a job parked later; sensitive questions are remembered by default
 (for their exact wording), consents never; a long wording the log kept cut is one question; why a job stays is said per reason;
-a job parked for questions that already hold many jobs is parked quietly; Greenhouse goes to the owner's paired browser."""
+a job parked for questions is parked quietly (no attempt, no alert, no browser); Greenhouse goes to the owner's paired browser."""
 from __future__ import annotations
 
 import os
@@ -195,10 +195,11 @@ class QuietParkTest(SaveFlowBase):
         self.assertEqual(self.status(jid), "NEEDS_HUMAN")
         self.assertEqual(len(self.store.attempts_since("2000-01-01")), attempts)
         self.assertFalse([x for x in notify.alerts_since(0) if "Needs you" in str(x.get("title"))])
-        jid2 = self.park(10, "Firm 10", [US])                        # a question that holds no other job: counted, alerted
-        self.assertEqual(len(self.store.attempts_since("2000-01-01")), attempts + 1)
-        self.assertTrue([x for x in notify.alerts_since(0) if "Needs you" in str(x.get("title"))])
+        jid2 = self.park(10, "Firm 10", [US])                        # a question no other job has: quiet as well (MVP flow)
+        self.assertEqual(len(self.store.attempts_since("2000-01-01")), attempts)
+        self.assertFalse([x for x in notify.alerts_since(0) if "Needs you" in str(x.get("title"))])
         self.assertEqual(self.status(jid2), "NEEDS_HUMAN")
+        self.assertEqual(self.api.runs, [])                          # an incomplete form never opens a browser
 
 
 class GreenhouseRoutingTest(SaveFlowBase):

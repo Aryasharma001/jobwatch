@@ -20,21 +20,31 @@ from .components.sweep import sweep
 from .context import Ctx
 from .html import Markup, classes, el, join, tpl
 
-# (href, label, icon, in the five-item bottom bar)
+# (href, label, icon, in the bottom bar): the four places; every other page is listed under Settings, Advanced (MORE_PAGES)
 NAV: Sequence[Tuple[str, str, str, bool]] = (
-    ("/", "Dashboard", "dashboard", True),
-    ("/jobs", "Jobs", "jobs", True),
-    ("/needs-you", "Needs you", "needs", True),
+    ("/", "Today", "dashboard", True),
+    ("/matches", "Matches", "jobs", True),
     ("/applications", "Applications", "applications", True),
-    ("/companies", "Companies", "companies", True),
-    ("/last-night", "Last night", "clock", False),
-    ("/before-tonight", "Before tonight", "check", False),
-    ("/search", "Search", "search", False),
-    ("/profile", "Profile & answers", "profile", False),
-    ("/settings", "Settings", "settings", False),
-    ("/welcome", "How it works", "help", False),
+    ("/settings", "Settings", "settings", True),
 )
-ALIASES = {"/job": "/jobs", "/leads": "/jobs", "/start": "/", "/onboarding": "/profile"}
+# (href, label, what it is) of the pages kept outside the navigation, in Settings, Advanced
+MORE_PAGES: Sequence[Tuple[str, str, str]] = (
+    ("/setup", "Setup", "Your browser, resume, target roles and the facts forms ask for."),
+    ("/needs-you", "Needs you", "Every question and check that waits for you."),
+    ("/jobs", "All jobs", "Every job found, with filters."),
+    ("/dashboard", "Full dashboard", "Every number in one place."),
+    ("/companies", "Companies", "Your watchlist and the companies jobwatch checks."),
+    ("/last-night", "Last night", "What happened during the last applying period."),
+    ("/before-tonight", "Before tonight", "What to answer before the next applying period."),
+    ("/search", "Search", "Job board searches and pasted links."),
+    ("/profile", "Profile & answers", "Everything jobwatch knows about you, and your saved answers."),
+    ("/welcome", "How it works", "What jobwatch does, step by step."),
+)
+# the place each other page belongs to
+ALIASES = {"/job": "/matches", "/jobs": "/matches", "/leads": "/matches", "/search": "/matches", "/needs-you": "/applications",
+           "/dashboard": "/", "/start": "/", "/last-night": "/", "/before-tonight": "/", "/companies": "/settings",
+           "/profile": "/settings", "/onboarding": "/settings", "/setup": "/settings", "/welcome": "/settings",
+           "/ai-answers": "/settings", "/diagnostics": "/settings"}
 
 SHORTCUTS = (
     (("j", "↓"), "Next item"), (("k", "↑"), "Previous item"), (("Enter",), "Open the selected item"),
@@ -77,7 +87,7 @@ def active_href(path: str) -> str:
 
 
 def _link(href: str, label: str, glyph: str, current: bool, needs: int, cls: str) -> Markup:
-    badge = count_badge(needs, hook="needs") if href == "/needs-you" else None
+    badge = count_badge(needs, hook="needs") if href == "/applications" else None     # Waiting for you is in Applications
     return el("a", icon(glyph), el("span", label, class_="rail__label"), badge, href=href, class_=cls, title=label,
               aria_current="page" if current else None)
 
@@ -87,15 +97,6 @@ def rail(ctx: Ctx, active: str) -> Markup:
     for href, label, glyph, main in NAV:
         items.append(el("li", _link(href, label, glyph, href == active, ctx.needs_count, "rail__link"),
                         class_=classes("rail__item", not main and "rail__item--extra")))
-    extra = [el("li", _link(href, label, glyph, href == active, 0, "rail__menu-link"))
-             for href, label, glyph, main in NAV if not main]
-    more_current = any(href == active for href, _l, _g, main in NAV if not main)
-    items.append(el("li",
-                    el("button", icon("more"), el("span", "More", class_="rail__label"), type="button",
-                       class_=classes("rail__link", "rail__link--more", more_current and "is-current"),
-                       popovertarget="rail-more", title="More"),
-                    el("div", el("ul", extra, class_="rail__menu-list"), id="rail-more", popover="auto", class_="rail__menu"),
-                    class_="rail__item rail__item--more"))
     tools = el("div",
                el("button", icon("sun", extra_class="tool__sun"), icon("moon", extra_class="tool__moon"),
                   el("span", "Theme: System", class_="tool__label", data_theme_label=True),
@@ -164,7 +165,7 @@ def _undo(ctx: Ctx) -> Optional[Markup]:
 
 def document(ctx: Ctx, title: str, body: Markup, active: Optional[str] = None, heading: bool = True) -> Markup:
     """Full HTML page. heading=True renders page_head(title) as the h1; pass False when body brings its own page_head()."""
-    current = active_href(ctx.path) if active is None else active
+    current = active_href(ctx.path if active is None else active) if active != "" else ""     # a page path maps to its place
     head = tpl(_HEAD, title=title, token=ctx.token, last_alert=str(int(ctx.last_alert_id or 0)),
                css=ctx.asset("app.css"), js=ctx.asset("js/main.js"), icon=ctx.asset("favicon.svg"))
     main = el("main", flash(ctx.flash, ctx.flash_kind, _undo(ctx)), page_head(title) if heading else None, body,

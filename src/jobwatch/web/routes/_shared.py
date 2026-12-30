@@ -156,7 +156,16 @@ def queue_blocker(store: Any) -> Tuple[str, str]:
         b = engine.queue_blockers(store)
     except Exception:
         return "", ""
-    return (str(b.get("code") or ""), str(b.get("text") or "")) if isinstance(b, dict) else ("", "")
+    if not isinstance(b, dict):
+        return "", ""
+    code, text = str(b.get("code") or ""), str(b.get("text") or "")
+    if code == "setup":                                     # Auto with Setup incomplete applies to nothing: say it plainly
+        from ..views._mvp import setup_waits
+        try:
+            text = setup_waits(engine.setup_gap(store, engine.load_profile()))
+        except Exception:
+            text = setup_waits(())
+    return code, text
 
 
 def queue_status_line(store: Any) -> str:

@@ -301,11 +301,14 @@ class NeedsAiTest(Lanes, WebBase):
                 from jobwatch.ai import answer
                 with mock.patch.object(answer, "pending_ids", lambda store, p=pending: set(p)):
                     page, dash, badge = self.get("/needs-you")[2], self.get("/")[2], self.app.counts()["needs_you"]
+                    apps = self.get("/applications")[2]       # the badge is the Waiting for you chip, on every page
                 self.assertEqual(badge, want)
                 self.assertRegex(page, r">%d</\w+> applications are waiting for you" % want)
                 self.assertIn('<span class="needs-strip__count">%d</span>' % want, dash)
-                self.assertIn('data-needs-count', page)
-                self.assertRegex(page, r'data-needs-count[^>]*>%d<' % want)
+                waiting = int(re.search(r'bucket=waiting" class="chip chip--link"[^>]*><span>Waiting for you</span>'
+                                        r'<span class="chip__count">(\d+)<', apps).group(1))
+                self.assertRegex(page, r'data-needs-count[^>]*>%d<' % waiting)
+                self.assertRegex(apps, r'data-needs-count[^>]*>%d<' % waiting)
 
     def test_ai_answers_count_only_in_auto_mode(self):
         from jobwatch.ai import client

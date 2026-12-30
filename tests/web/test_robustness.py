@@ -87,6 +87,12 @@ def get_routes(app, job_id) -> List[str]:
         elif pattern.pattern == r"/job/(\d+)":
             if job_id is not None:
                 out.append("/job/%d" % job_id)
+        elif pattern.pattern == r"/applications/(\d+)/proof":
+            if job_id is not None:
+                out.append("/applications/%d/proof" % job_id)          # 404 until the job has a proof record
+        elif pattern.pattern == r"/applications/(\d+)/proof\.jpg":
+            if job_id is not None:
+                out.append("/applications/%d/proof.jpg" % job_id)      # 404 until it has a kept screenshot
         elif pattern.pattern == r"/static/(.*)":
             out += ["/static/app.css", "/static/js/main.js", "/static/js/theme-boot.js", "/static/icons.svg"]
         else:
@@ -164,7 +170,7 @@ class Crawl(unittest.TestCase):
             for path in self.routes[sc]:
                 with self.subTest(scenario=sc, path=path):
                     s, h, body = self.results[sc][path]
-                    self.assertIn(s, OK)
+                    self.assertIn(s, OK + ((404,) if path.endswith("/proof.jpg") else ()))   # an image with no file: 404
                     if path == "/favicon.ico":
                         self.assertEqual(s, 204)
                     if s in (302, 303):

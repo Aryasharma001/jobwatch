@@ -579,6 +579,13 @@ class ApplyWorker:
                         return
                 continue
             store, job_id, auto_submit, rules, origin = item
+            if origin in ("auto", "answered") and _engine().paused(store):
+                with self._lock:
+                    waiting = self._assist_waiting.get(job_id) is item and not self._stop.is_set()
+                if waiting:                 # Pause holds what Auto sent (still QUEUED): back in line, your own runs go first
+                    self._q.put(item)
+                    self._stop.wait(min(float(self.cap_poll_s), 1.0))
+                continue
             slot = {"lane": ASSIST, "worker": 0, "job_id": job_id, "label": "", "since": time.time(), "detail": "starting"}
             stop = threading.Event()
             with self._lock:
@@ -748,7 +755,7 @@ class ApplyWorker:
         eng = _engine()
         self._lock.release()
         try:
-            return eng.apply_window_text(store) or _abandoned_hold(store)
+            return eng.pause_text(store) or eng.apply_window_text(store) or _abandoned_hold(store)
         finally:
             self._lock.acquire()
 
@@ -768,7 +775,7 @@ class ApplyWorker:
         """After the pause between applications: when the applying hours have closed or the job's vendor was paused meanwhile, the job
         goes back in the heap and True is returned (the pause can be minutes long)."""
         eng = _engine()
-        closed = eng.apply_window_text(store) or _abandoned_hold(store)
+        closed = eng.pause_text(store) or eng.apply_window_text(store) or _abandoned_hold(store)
         now = eng.clock()
         job_id = entry[-1][1]
         with self._cond:
@@ -1047,15 +1054,10 @@ class ApplyWorker:
         if missing and not attended:
             cats = ", ".join(sorted(eng._plan_categories(plan, missing)))
             labels = "; ".join(str(getattr(q, "label", q))[:50] for q in missing)
-            known = _already_blocking(store, job_id, missing)
             _log_answers(store, job_id, lambda: _planned_rows(plan))
+            # Only complete forms are attempted: an incomplete one is parked without a browser, an attempt or an alert; it waits
+            # in the capped inbox when one of its questions is there (engine.inbox), else it is Manual (engine.bucket).
             store.set_application(job_id, "NEEDS_HUMAN", f"missing: {labels} [{cats}]")
-            if known:       # every one of its questions already holds many jobs: parked quietly, not an attempt
-                return
-            _reasons.run_attempt(store, job, "NEEDS_HUMAN", f"missing: {labels} [{cats}]", plan)
-            _notify.notify(f"Needs you: {job.get('company', '')}", f"{job.get('title', '')}: {len(missing)} question(s) "
-                           f"need your answer before I can apply ({cats}).", True, "A job needs your answer.",
-                           link="/needs-you", job_id=job_id, kind="needs")
             return
         note = ""
         practice = promoted = probe = headless_run = False
@@ -1081,7 +1083,8 @@ class ApplyWorker:
                         and _auto_mode_now(eng) and _gh_code_job(store, job_id):
                     # Clear checks presses Greenhouse's first Submit; you type the code
                     kw["auto_submit"] = kw["code_wait"] = True
-                elif unattended and kw["auto_submit"] and not kw["headless"] and _awake.now(store):
+                elif unattended and kw["auto_submit"] and not kw["headless"] and _awake.now(store) \
+                        and _awake.follow_up_on(store):
                     kw["code_wait"] = True       # awake hours: Greenhouse's code step stays open for you (one window at a time)
             if stopped():
                 return
@@ -1153,12 +1156,21 @@ class ApplyWorker:
             _log_answers(store, job_id, lambda: proof["answers"])
         elif status in ("FILLED", "SUBMITTED", "UNCONFIRMED"):
             _log_answers(store, job_id, lambda: _record.fill_rows(getattr(plan, "fills", None) or [], None, filled_default=True))
+        if (status == "NEEDS_HUMAN" and "submitting" not in proof and origin in ("auto", "answered")
+                and _passing_fill_failure(note)):
+            if _retry_left(store, job_id):
+                status, note = "ERROR", eng.RETRY_ONCE_PREFIX + str(note or "")    # Submit never clicked: one more try later
+            else:
+                note = eng.manual_note(note)    # the one retry failed too: Manual (you open it and apply)
         if status == "NEEDS_HUMAN" and "submitting" in proof and _gh_not_sent(note):
             from .sessionlane import NOTHING_SENT_NOTE      # Greenhouse took nothing: the marker before it is no press
             store.set_application(job_id, "ERROR", NOTHING_SENT_NOTE)
         store.set_application(job_id, status, note or "")
         if status == "SUBMITTED" and isinstance(proof.get("confirmation"), dict):
             _log_confirmation(store, job_id, proof["confirmation"])
+        if status in ("SUBMITTED", "UNCONFIRMED"):
+            from . import proof as _proof
+            _proof.capture(store, job_id, (proof.get("sent_screenshot") or {}).get("screenshot", ""))
         _learn(store, job, status, note or "", proof, promoted, probe)
         if status != "SKIPPED":
             _reasons.run_attempt(store, job, status, note or "", plan, auto_submit and not practice)
@@ -1166,7 +1178,8 @@ class ApplyWorker:
             _notify.notify(f"Practice run: {job.get('company', '')}", f"{job.get('title', '')}: filled, nothing was sent.", False,
                            link=f"/job/{job_id}", job_id=job_id, kind="apply")
             return
-        _notify_outcome(job, job_id, status, note)
+        if not str(note or "").startswith((eng.RETRY_ONCE_PREFIX, eng.MANUAL_PREFIX)):    # a retry or Manual: no alert
+            _notify_outcome(job, job_id, status, note)
         if unattended and headless_run and status == "NEEDS_HUMAN" and _gh_code_note(note):
             with self._lock:
                 slot["gh_follow_up"] = True     # the worker starts the visible follow-up once this job has left the lane
@@ -1228,10 +1241,13 @@ def _block(store, job_id: int, job: dict, v: "_guards.Verdict") -> tuple:
             store.set_application(job_id, status, v.reason)
             if v.code == _guards.POSTING_CLOSED:
                 store.set_job_state(job_id, "dismissed")
-        store.log_event("info", f"not applied to {job.get('company', '')}: {job.get('title', '')}: {v.reason}")
+        why = {_guards.AUTO_WAIT: "its description is not read yet: it waits for it",
+               _guards.SETUP_WAIT: "Setup is not complete: it waits until it is",
+               _guards.SETUP_HOLD: "Setup is not complete: your answers wait until it is"}.get(v.code, v.reason)
+        store.log_event("info", f"not applied to {job.get('company', '')}: {job.get('title', '')}: {why}")
     except Exception:
         pass
-    if status == "NEEDS_HUMAN":
+    if status == "NEEDS_HUMAN" and v.code != _guards.SETUP_HOLD:
         _notify_outcome(job, job_id, status, v.reason)
     return status or "SKIPPED", v.reason
 
@@ -1255,22 +1271,32 @@ def _follow_up_ok(store, profile=None) -> bool:
     eng = _engine()
     try:
         auto = (eng.auto_mode(profile) == "auto") if profile is not None else _auto_mode_now(eng)
-        return auto and _awake.now(store) and eng.apply_window_open(store) and not eng.practice_on(store)
+        return auto and _awake.follow_up_on(store) and _awake.now(store) and eng.apply_window_open(store) \
+            and not eng.practice_on(store)
     except Exception:
         return False
 
 
-BLOCKING_MANY = 3       # waiting jobs one question must already hold before a new job parked for it is parked quietly
+def _passing_fill_failure(note: object) -> bool:
+    """A run that stopped before any Submit for a field that did not fill or keep its value, or a Submit that could not be
+    clicked: worth one more try (the page may have been slow)."""
+    from .apply import runner as _runner
+    n = str(note or "")
+    return "[unfilled field]" in n or n.startswith("unfilled: ") or n == _runner.SUBMIT_NOT_CLICKED_NOTE
 
 
-def _already_blocking(store, job_id: int, missing) -> bool:
-    """Every question a job's plan misses already holds at least BLOCKING_MANY other jobs in Needs you (their notes name it):
-    one answer unblocks them all, so this park is no news (no attempt counted, no alert). Never raises (False)."""
+def _retry_left(store, job_id: int) -> bool:
+    """The job has not had its one retry for a passing fill failure (engine.RETRY_ONCE_PREFIX) and the bounded retry would still
+    take it (fewer than engine.APPLY_RETRIES + 1 attempts, the waits a restart released aside)."""
+    from .db import STALE_QUEUED_NOTE
     try:
-        notes = [str(r.get("note") or "") for r in _engine().queue_sets(store).rows
-                 if r.get("chip") == "NEEDS_HUMAN" and int(r["job_id"]) != int(job_id)]
-        labels = [str(getattr(q, "label", q))[:50] for q in missing]
-        return bool(labels) and all(sum(1 for n in notes if lb and lb in n) >= BLOCKING_MANY for lb in labels)
+        eng = _engine()
+        hist = store.application_history(int(job_id), 200)
+        if any(str(h.get("note") or "").startswith(eng.RETRY_ONCE_PREFIX) for h in hist):
+            return False
+        tries = sum(1 for h in hist if h.get("status") == "QUEUED") - \
+            sum(1 for h in hist if h.get("status") == "ERROR" and h.get("note") == STALE_QUEUED_NOTE)
+        return tries < eng.APPLY_RETRIES + 1
     except Exception:
         return False
 
@@ -1416,8 +1442,9 @@ def _still_promoted(store, source: str) -> bool:
 
 def _log_confirmation(store, job_id: int, proof: dict) -> None:
     url = _record.safe_url(proof.get("url"))
+    shot = str(proof.get("screenshot") or "").replace("\\", "/").rpartition("/")[2]    # runner._confirmed's picture (proof.py)
     _event(store, job_id, "confirmation", _record.confirmation_text(proof.get("text")) or "the page confirmed the application",
-           {"url": url} if url else {})
+           dict({"url": url} if url else {}, **({"screenshot": shot} if shot else {})))
 
 
 def _log(store, message: str) -> None:

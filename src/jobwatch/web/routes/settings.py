@@ -10,18 +10,20 @@ from __future__ import annotations
 import os
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
 from ... import (applyqueue, awake, counts, daily, diagnostics, engine, forecast, funnel, linkedinlane, notify, paths, perf,
                 sessionlane, sessions, sites)
 from ...apply import linkedin
+from ...models import MAX_APPLY_PER_DAY
 from ...ext import health as ext_health
 from ...ext import pairing
 from ..routing import Req, Resp, redirect, safe_next, to_float
 from ..views import _discovery, _limits, _linkedin, _resume
 from ..views import settings as settings_view
-from . import _shared
+from . import _mvp, _shared
 from . import sessions as sessions_routes
 from .profile import NO_STORE
 
@@ -93,7 +95,39 @@ def settings_get(app: Any, req: Req) -> Resp:
                                    linkedin=linkedin_vm(app.store), daily_summary=daily.enabled(app.store),
                                    limits=limits_vm(app.store, profile, pacing), seen=seen_vm(app.store),
                                    sessions=sessions_routes.state_vm(app.store))
+    vm = replace(vm, basic=settings_view.BasicVM(mode=engine.auto_mode(profile), cap=int(profile.max_apply_per_day),
+                                                 paused=_mvp.paused(app.store),
+                                                 refused=_mvp.auto_refused(app.store, profile, app._answers()),
+                                                 follow_up=_try(lambda: awake.follow_up_on(app.store), False),
+                                                 sessions_auto=_try(lambda: sessionlane.auto_on(app.store), False)))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
+
+
+def save_optin(app: Any, req: Req) -> Resp:
+    """POST /settings/optin: the two opt-in switches of Settings, Advanced (each off unless its box is ticked)."""
+    try:
+        awake.set_follow_up(app.store, bool(req.f("follow_up")))
+        sessionlane.set_auto(app.store, bool(req.f("sessions_auto")))
+        engine.APPLY.poke()
+        app.flash("Saved.", "ok")
+    except Exception as e:
+        app.flash("Could not save (%s)." % type(e).__name__, "warn")
+    return redirect("/settings#optin")
+
+
+def save_basic(app: Any, req: Req) -> Resp:
+    """POST /settings/basic: the mode (Auto only once Setup is complete) and the daily limit."""
+    profile = engine.load_profile()
+    mode = req.f("auto_mode", engine.auto_mode(profile))
+    refused = _mvp.auto_refused(app.store, profile, app._answers()) if mode == "auto" else ""
+    if mode in ("off", "review", "auto") and not refused:
+        engine.set_auto_mode(profile, mode)
+    profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)),
+                                             profile.max_apply_per_day, 0, MAX_APPLY_PER_DAY))
+    engine.save_profile(profile)
+    engine.APPLY.poke()
+    app.flash(refused or "Saved.", "warn" if refused else "ok")
+    return redirect("/settings#basic")
 
 
 def save_settings(app: Any, req: Req) -> Resp:
@@ -377,6 +411,8 @@ ROUTES = [
     ("GET", "/settings", settings_get),
     ("GET", "/diagnostics", diagnostics_text),
     ("POST", "/settings", save_settings),
+    ("POST", "/settings/basic", save_basic),
+    ("POST", "/settings/optin", save_optin),
     ("POST", "/settings/followup", save_daily_summary),
     ("POST", "/settings/pacing", save_pacing),
     ("POST", "/settings/discovery", save_discovery),

@@ -101,8 +101,8 @@ _window_told = {"on": False}
 def _window_hold(store: Any) -> str:
     """In Auto mode outside the applying hours: the hold text (engine.apply_window_text), logged once each time it starts; "" when
     jobs jobwatch routed to the extension may start. Never raises."""
-    try:
-        why = engine.apply_window_text(store) if _mode() == "auto" else ""
+    try:                            # Pause (engine.paused) holds them too, in every mode
+        why = engine.pause_text(store) or (engine.apply_window_text(store) if _mode() == "auto" else "")
     except Exception:
         why = engine.WINDOW_CHECK_FAILED
     if why and not _window_told["on"]:

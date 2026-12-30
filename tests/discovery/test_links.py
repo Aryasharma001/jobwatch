@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
+from jobwatch.discovery import links
 from jobwatch.discovery.links import ENGINES, coarsen, engine_url, link_outs
 from jobwatch.discovery.query import WINDOWS
 
@@ -10,15 +12,14 @@ HOSTS = {"google": "www.google.com", "duckduckgo": "duckduckgo.com", "bing": "ww
 Q = '("Backend Engineer" OR "C++ Developer") site:jobs.lever.co "São Paulo" & more'
 
 EXPECTED = {
-    "google": {"1h": ("tbs", "qdr:h1"), "4h": ("tbs", "qdr:h4"), "8h": ("tbs", "qdr:h8"), "12h": ("tbs", "qdr:h12"),
-               "24h": ("tbs", "qdr:d"), "48h": ("tbs", "qdr:h48"), "72h": ("tbs", "qdr:h72"), "week": ("tbs", "qdr:w"),
-               "month": ("tbs", "qdr:m"), "year": ("tbs", "qdr:y")},
-    "duckduckgo": {w: ("df", v) for w, v in {"1h": "d", "4h": "d", "8h": "d", "12h": "d", "24h": "d", "48h": "w", "72h": "w",
-                                             "week": "w", "month": "m", "year": "y"}.items()},
-    "bing": {w: ("filters", f'ex1:"{v}"') for w, v in {"1h": "ez1", "4h": "ez1", "8h": "ez1", "12h": "ez1", "24h": "ez1",
-                                                       "48h": "ez2", "72h": "ez2", "week": "ez2", "month": "ez3"}.items()},
-    "brave": {w: ("tf", v) for w, v in {"1h": "pd", "4h": "pd", "8h": "pd", "12h": "pd", "24h": "pd", "48h": "pw", "72h": "pw",
-                                        "week": "pw", "month": "pm", "year": "py"}.items()},
+    "google": {"1h": ("tbs", "qdr:h"), "3h": ("tbs", "qdr:h3"), "6h": ("tbs", "qdr:h6"), "12h": ("tbs", "qdr:h12"),
+               "24h": ("tbs", "qdr:d"), "72h": ("tbs", "qdr:d3"), "week": ("tbs", "qdr:w"), "month": ("tbs", "qdr:m")},
+    "duckduckgo": {w: ("df", v) for w, v in {"1h": "d", "3h": "d", "6h": "d", "12h": "d", "24h": "d", "72h": "w", "week": "w",
+                                             "month": "m"}.items()},
+    "bing": {w: ("filters", f'ex1:"{v}"') for w, v in {"1h": "ez1", "3h": "ez1", "6h": "ez1", "12h": "ez1", "24h": "ez1",
+                                                       "72h": "ez2", "week": "ez2", "month": "ez3"}.items()},
+    "brave": {w: ("tf", v) for w, v in {"1h": "pd", "3h": "pd", "6h": "pd", "12h": "pd", "24h": "pd", "72h": "pw", "week": "pw",
+                                        "month": "pm"}.items()},
 }
 
 
@@ -55,16 +56,17 @@ class EngineUrls(unittest.TestCase):
         self.assertIn("ex1%3A%22ez1%22", engine_url("bing", "x", "24h"))
 
     def test_coarsen(self):
-        self.assertEqual(coarsen("google", "4h"), "4h")
+        self.assertEqual(coarsen("google", "3h"), "3h")
         self.assertEqual(coarsen("bing", "1h"), "24h")
-        self.assertEqual(coarsen("bing", "48h"), "week")
-        self.assertIsNone(coarsen("bing", "year"))
+        self.assertEqual(coarsen("bing", "72h"), "week")
+        with mock.patch.dict(links._TIME, {"bing": ("filters", {"24h": 'ex1:"ez1"'})}):
+            self.assertIsNone(coarsen("bing", "month"))
         self.assertEqual(coarsen("duckduckgo", "72h"), "week")
         self.assertEqual(coarsen("brave", "month"), "month")
         with self.assertRaises(ValueError):
             coarsen("yahoo", "24h")
         with self.assertRaises(ValueError):
-            coarsen("google", "2h")
+            coarsen("google", "4h")
 
     def test_off_limits_or_empty_query_has_no_link(self):
         self.assertIsNone(engine_url("google", '"Engineer" site:linkedin.com', "24h"))
@@ -73,17 +75,19 @@ class EngineUrls(unittest.TestCase):
 
 class LinkOuts(unittest.TestCase):
     def test_query_major_engine_minor_with_effective_window(self):
-        links = link_outs(["Backend Engineer"], ats=["lever", "ashby"], window="48h", engines=("google", "bing"))
+        links = link_outs(["Backend Engineer"], ats=["lever", "ashby"], window="72h", engines=("google", "bing"))
         self.assertEqual([(l.ats_key, l.engine, l.window) for l in links],
-                         [("lever", "google", "48h"), ("lever", "bing", "week"), ("ashby", "google", "48h"), ("ashby", "bing", "week")])
-        self.assertEqual(links[0].label, "lever on Google, past 48h")
-        self.assertEqual(links[1].label, "lever on Bing, past week (closest to 48h)")
+                         [("lever", "google", "72h"), ("lever", "bing", "week"), ("ashby", "google", "72h"),
+                          ("ashby", "bing", "week")])
+        self.assertEqual(links[0].label, "lever on Google, past 72h")
+        self.assertEqual(links[1].label, "lever on Bing, past week (closest to 72h)")
         for l in links:
             self.assertEqual(urlparse(l.url).netloc, HOSTS[l.engine])
 
     def test_engine_without_bucket_is_skipped(self):
-        links = link_outs(["Backend Engineer"], ats=["lever"], window="year")
-        self.assertEqual([l.engine for l in links], ["google", "duckduckgo", "brave"])
+        with mock.patch.dict(links._TIME, {"bing": ("filters", {"24h": 'ex1:"ez1"'})}):
+            got = link_outs(["Backend Engineer"], ats=["lever"], window="month")
+        self.assertEqual([l.engine for l in got], ["google", "duckduckgo", "brave"])
 
     def test_unknown_engine(self):
         with self.assertRaises(ValueError):

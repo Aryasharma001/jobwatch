@@ -628,6 +628,7 @@ class _Ctx:
         self.desc_budget = DESC_BUDGET
         self.os_alerts = 0
         self.suppressed = 0
+        self.suppressed_ids: List[int] = []    # told without a popup: the "More new jobs" alert lists them
         self.src_info = None
         self.score: Optional[Callable] = None
         self.fetched_ok = 0
@@ -1540,23 +1541,25 @@ def _hold_for_summary(ctx: _Ctx, ids) -> None:
         _held_ids.update(ids)
 
 
-def _found_summary(n: int, min_score: int) -> None:
+def _found_summary(n: int, min_score: int, key: str = "") -> None:
+    """`key`: the told key its jobs carry; the alert opens the Jobs page listing exactly them."""
     what = "1 job" if n == 1 else f"{n} jobs"
     _notify.notify("Strong matches found", f"jobwatch found {what} scoring {min_score} or more. Open Jobs to see them.", True,
-                   "Strong job matches found.", link="/", kind="summary")
+                   "Strong job matches found.", link=_notify.told_link(key), kind="summary")
 
 
 def _first_scan_summary(ctx: _Ctx) -> None:
     """The one alert for the jobs this cycle's first scans stored at the alert score; each of them counts as told."""
     if not ctx.quiet_ids:
         return
+    key = _notify.told_key()
     try:
-        told = ctx.store.mark_notified(ctx.store.notify_candidates(ctx.notify_min, ids=ctx.quiet_ids))
+        told = ctx.store.mark_notified(ctx.store.notify_candidates(ctx.notify_min, ids=ctx.quiet_ids), told=key)
     finally:
         with _held_lock:
             _held_ids.difference_update(ctx.quiet_ids)
     if told:
-        _found_summary(len(told), ctx.notify_min)
+        _found_summary(len(told), ctx.notify_min, key)
 
 
 def alert_due(store, profile: Optional[Profile] = None) -> int:
@@ -1569,9 +1572,10 @@ def alert_due(store, profile: Optional[Profile] = None) -> int:
             held = set(_held_ids)
         due = [i for i in store.notify_candidates(ctx.notify_min) if i not in held]
         if len(due) > ALERT_OS_LIMIT:
-            told = store.mark_notified(due)
+            key = _notify.told_key()
+            told = store.mark_notified(due, told=key)
             if told:
-                _found_summary(len(told), ctx.notify_min)
+                _found_summary(len(told), ctx.notify_min, key)
             return len(told)
         return sum(1 for i in due if _alert_for(ctx, store.get_job(i) or {}))
     except Exception:
@@ -1605,6 +1609,7 @@ def _alert_for(ctx: _Ctx, row: dict, auto: bool = False, dream: bool = False) ->
         ctx.os_alerts += 1
     else:
         ctx.suppressed += 1
+        ctx.suppressed_ids.append(jid)
     if dream:
         _notify.notify(f"New role at your dream company: {row.get('company', '')}", f"{row.get('title', '')}{where}.", True,
                        "New role at a dream company.", link=f"/job/{jid}", job_id=jid, os_level=os_level, kind="dream")
@@ -2053,8 +2058,13 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
     except Exception as e:
         ctx.emit("warn", f"first scan summary alert failed: {type(e).__name__}")
     if ctx.suppressed:
+        key = _notify.told_key()
+        try:
+            ctx.store.set_told(ctx.suppressed_ids, key)
+        except Exception:
+            key = ""
         _notify.notify("More new jobs", f"{ctx.suppressed} more new matches. Open jobwatch to see them.", False,
-                       link="/", kind="summary")
+                       link=_notify.told_link(key), kind="summary")
     try:
         d = dict(res.asdict(), summary=res.summary())
         ctx.store.set_setting("last_" + res.kind, d)
@@ -2313,6 +2323,35 @@ def _save_sweep_stats(store, res: CycleResult, total: int, stopped: bool) -> Non
         pass
 
 
+FOUND_TIER = "found"         # companies rows the discovery lane added (discovery/tenants.TIER)
+
+
+def found_boards(store, registry: list = (), dream=()) -> list:
+    """The enabled boards the discovery lane added (companies tier "found") that are not registry boards or dream companies: the
+    market lane reads them every sweep like the registry. Never raises."""
+    try:
+        rows = store.list_companies(tier=FOUND_TIER)
+    except Exception:
+        return []
+    have = {(c.ats, str(c.token).lower()) for c in registry} | set(dream or ())
+    return [c for c in rows if (c.ats, str(c.token).lower()) not in have]
+
+
+def run_board_discovery(store, profile: Profile, *, on_event: Optional[Callable] = None,
+                        should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None,
+                        wait_turn: Optional[Callable] = None):
+    """The discovery lane (once a day, scheduler): new companies' careers boards (discovery/tenants.run) added to the companies
+    table as tier "found", so every market sweep reads them, and one summary event ("Found N new companies' careers boards
+    today"). `wait_turn()` is the scheduler's gate before each request (never while a market sweep runs)."""
+    from .discovery import tenants
+    res = tenants.run(store, profile, should_stop=should_stop, wait_turn=wait_turn, on_progress=on_progress,
+                      registry=lambda: sources().market_companies())
+    _emitter(store, on_event, ())("info", res.summary())
+    for msg in res.error_messages[:5]:
+        _emitter(store, on_event, ())("warn", "discovery: " + msg)
+    return res
+
+
 def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = None,
                      should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None,
                      workers: Optional[int] = None, full: bool = False) -> CycleResult:
@@ -2341,6 +2380,7 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
             dream = set()
         registry = [c for c in src.market_companies() if getattr(c, "enabled", True)
                     and (c.ats, str(c.token).lower()) not in dream]
+        registry += found_boards(store, registry, dream)
         total = res.boards_total = len(registry)
         companies, res.mode, res.slice = (registry, "full", None) if full else sweep_plan(store, registry)
         res.workers = int(workers or market_workers(store))
@@ -2425,11 +2465,11 @@ def note_next_scan(lane: str, at: Optional[float]) -> None:
 
 
 def coverage(store, profile=None) -> dict:
-    """The dashboard's coverage line: {"checked": boards read in the last COVERAGE_WINDOW_S, "total": registry boards plus dream
-    companies that are read, "oldest_minutes": the oldest last good read among them (None before any), "failed": [{"company",
-    "source", "why"}] whose latest read failed (at most COVERAGE_FAILED_MAX), "dream_checked_minutes": minutes since the dream
-    company read longest ago (None before any), "next_scan_minutes": until the next market sweep (None when unknown)}. Kept
-    COVERAGE_LINE_TTL_S per store. Never raises."""
+    """The dashboard's coverage line: {"checked": boards read in the last COVERAGE_WINDOW_S, "total": registry and found boards
+    plus dream companies that are read, "oldest_minutes": the oldest last good read among them (None before any), "failed":
+    [{"company", "source", "why"}] whose latest read failed (at most COVERAGE_FAILED_MAX), "dream_checked_minutes": minutes
+    since the dream company read longest ago (None before any), "next_scan_minutes": until the next market sweep (None when
+    unknown)}. Kept COVERAGE_LINE_TTL_S per store. Never raises."""
     out = {"checked": 0, "total": 0, "oldest_minutes": None, "failed": [], "dream_checked_minutes": None,
            "next_scan_minutes": None}
     now = time.time()
@@ -2452,7 +2492,7 @@ def coverage(store, profile=None) -> dict:
 def _coverage_now(store, now: float) -> dict:
     checks = {k.lower(): v for k, v in store.board_checks().items()}
     boards: Dict[str, tuple] = {}
-    for c in sources().market_companies():
+    for c in list(sources().market_companies()) + found_boards(store):
         if getattr(c, "enabled", True):
             boards[f"{c.ats}:{c.token}".lower()] = (c.name, c.ats)
     dream_ages = []
@@ -2483,10 +2523,15 @@ def _coverage_now(store, now: float) -> dict:
             "failed": failed[:COVERAGE_FAILED_MAX], "dream_checked_minutes": dream, "next_scan_minutes": None}
 
 
+WEB_FINDS = "web"            # sources/web_finds.SOURCE
+
+
 def _without_descriptions(src) -> set:
-    """The sources that cannot be asked for a description (no `description` function): their waiting rows would only fail."""
+    """The sources that cannot be asked for a description (no `description` function): their waiting rows would only fail. Jobs
+    found on the web ("web") are built from a results page the person sent and are never fetched."""
     ats = getattr(src, "ATS", None)
-    return {name for name, mod in ats.items() if getattr(mod, "description", None) is None} if isinstance(ats, dict) else set()
+    out = {name for name, mod in ats.items() if getattr(mod, "description", None) is None} if isinstance(ats, dict) else set()
+    return out | {WEB_FINDS}
 
 
 def _unusual_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
@@ -4399,6 +4444,71 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
     n = sum(1 for r in out if r["status"] == "found")
     ctx.emit("info", f"added leads: {n} of {len(out)} found")
     return out
+
+
+def add_web_finds(store, profile: Profile, jobs: list) -> List[dict]:
+    """Postings on sites jobwatch never reads (LinkedIn, Naukri, ...) as the person's own browser showed them on a search results
+    page (sources/web_finds builds each from the result's text) -> stored and scored like any job, on title and place only: no
+    page is read and no description fetched. A copy of a stored job (same key, link, or company, title and place: dedupe) is
+    not stored again and never changes the stored row. One dict per distinct job, in order: {"id", "new", "site"}. Never
+    raises."""
+    from .sources import web_finds as _web
+    try:
+        ctx = _Ctx(store, profile, _emitter(store, None), CycleResult(kind="web", started=time.time()))
+        where: Dict[str, int] = {}
+        order, fresh = [], []
+        for j in jobs or []:
+            if j is None or j.key in {o.key for o in order}:
+                continue
+            order.append(j)
+            jid = store.job_id_for_key(j.key)
+            if jid is None:
+                fresh.append(j)
+            else:
+                where[j.key] = jid
+        kept, targets = fresh, {}
+        if fresh:
+            try:
+                r = _dedupe().dedupe_jobs(fresh, store.identity_index())
+                kept = r.kept
+                targets = {j.key: t for j, _, t in r.dropped}
+                targets.update({u.job.key: u.job_id for u in r.merged})     # a stored copy keeps its own data
+            except Exception as e:
+                ctx.emit("warn", f"duplicate check skipped for web finds: {type(e).__name__}")
+        score, fits = _score_fn(ctx), []
+        for j in kept:
+            try:
+                fits.append((j, score(j)))
+            except Exception as e:
+                ctx.emit("error", f"scoring failed for {j.company}: {type(e).__name__}")
+        new_ids = set(_store_fits(ctx, fits))
+        for j, _f in fits:
+            jid = store.job_id_for_key(j.key)
+            if jid is not None:
+                where[j.key] = jid
+        for k, t in targets.items():
+            jid = t if isinstance(t, int) else where.get(t) if isinstance(t, str) else None
+            if jid is not None:
+                where[k] = jid
+        out, done = [], set()
+        for j in order:
+            jid = where.get(j.key)
+            if jid is None or jid in done:
+                continue
+            done.add(jid)
+            out.append({"id": jid, "new": jid in new_ids, "site": _web.site_name(j)})
+        for jid in sorted(new_ids):
+            row = store.get_job(jid)
+            if row and _num(row.get("score")) >= ctx.notify_min:
+                _alert_for(ctx, row, dream=False)
+        ctx.emit("info", f"web finds: {len(new_ids)} added, {len(out) - len(new_ids)} already stored")
+        return out
+    except Exception as e:
+        try:
+            store.log_event("warn", f"could not add the web finds: {type(e).__name__}")
+        except Exception:
+            pass
+        return []
 
 
 def _careers_fallback(src, lead: str, location: str) -> list:

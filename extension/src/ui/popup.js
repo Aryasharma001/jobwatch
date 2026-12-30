@@ -15,6 +15,9 @@ function setList(el, items) {
   el.replaceChildren(...items.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
 }
 
+// jobwatch's own answer ("Added 12 jobs: 7 from careers pages, ..."), else the bare counts.
+const sentLine = (sent) => sent.message || `${sent.added} added, ${sent.skipped} skipped.`;
+
 function renderHarvest(status) {
   const h = status.harvest;
   const sent = status.harvestSent;
@@ -34,7 +37,7 @@ function renderHarvest(status) {
     const ol = Object.assign(document.createElement("ol"), { className: "hits" });
     setList(ol, (h.hits ?? []).slice(0, 5).map((x) => x.title));
     info.append(ol);
-  } else if (sent) info.textContent = `Last send: ${sent.added} added, ${sent.skipped} skipped.`;
+  } else if (sent) info.textContent = `Last send: ${sentLine(sent)}`;
 }
 
 // One Show button per tab the extension filled, so a job is one click away among several open applications.
@@ -102,7 +105,7 @@ $("harvest-scan").addEventListener("click", async () => {
 
 $("harvest-send").addEventListener("click", async () => {
   const res = await send({ type: MSG.HARVEST_SEND });
-  $("harvest-status").textContent = res?.ok ? `Sent. ${res.added} added, ${res.skipped} skipped.` : res?.error || "Sending failed.";
+  $("harvest-status").textContent = res?.ok ? sentLine(res) : res?.error || "Sending failed.";
 });
 
 $("harvest-cancel").addEventListener("click", () => send({ type: MSG.HARVEST_CLEAR }).then(refresh));

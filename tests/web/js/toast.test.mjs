@@ -92,3 +92,19 @@ test("showFlashToast passes the undo through", () => {
   const toast = showFlashToast("Done.", "ok", doc, { action: "/job/1/not-interested/undo", fields: [] });
   assert.notEqual(toast.find("form"), null);
 });
+
+test("clicking an alert toast opens its link; the close button only dismisses", () => {
+  const doc = fakeDoc();
+  let opened = 0;
+  const toast = showToast({ title: "Strong match (91): Acme Corp", message: "m", kind: "loud", link: "/job/4" }, doc);
+  toast.find("a").click = () => { opened += 1; };
+  toast.fire("click");
+  assert.deepEqual([opened, toast.removed], [1, true]);
+  const other = showToast({ message: "m", kind: "loud", link: "/job/5" }, doc);
+  other.find("a").click = () => { opened += 1; };
+  other.fire("click", { target: { closest: (sel) => (sel.includes(".toast__close") ? {} : null) } });
+  assert.deepEqual([opened, other.removed], [1, true]);
+  const plain = showToast({ message: "Saved.", kind: "ok" }, doc);
+  plain.fire("click");
+  assert.equal(plain.removed, true);
+});

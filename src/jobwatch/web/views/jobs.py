@@ -8,6 +8,12 @@ Hooks: ol.wire[data-keynav] with li[data-keynav-item]; title links a[data-previe
 [data-region="detail"]; the search input [data-search]; row forms form[data-enhance][data-key-action="save|dismiss"];
 a[data-assist="<job id>"] (assist.js); aside[data-assist-panel] with [data-assist-job], [data-assist-reason] and
 form[data-assist-applied] (the copy panel and I applied, shown by assist.js when the extension is not there).
+
+The Search the web panel (details#web-search) only links out: the person's browser opens each search in a new tab, and the
+extension's Send this page brings the results back. jobwatch opens none of these sites.
+
+Filters.told (a notify.told_key): the jobs one summary alert told about, under "From the alert at 10:15: 12 jobs" with a link
+back to every job, and no filters.
 """
 from __future__ import annotations
 
@@ -16,11 +22,14 @@ from datetime import datetime, timezone
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlencode
 
-from ... import posting_time
+from ... import notify, posting_time
+from ...discovery import boards
+from ...ext.queue import off_limits_url
 from ...models import FAMILIES, LEVELS
 from ..ui.components import (ChipLink, button, check, chip, chip_bar, csrf, empty, external_link, fit_meter, hidden, icon,
                              is_web_url, link_button, notice, page_head, pager as page_nav, post_form, restore_button,
                              search_field, stamp, status_stamp)
+from ..ui.components import field as form_field
 from ..ui.components.reject import reject_menu
 from ..ui.context import Ctx
 from ..ui.html import Markup, classes, el, join
@@ -41,6 +50,8 @@ PER_PAGE = 25
 UNKNOWN_DOMAIN = "unknown"
 ASSIST_HINT = "Add the jobwatch extension to Chrome and your details are typed in for you."
 SKILLS_SHOWN = 3
+MAX_WEB = boards.MAX_FIELD
+SEND_HINT = "On a results page, click the jobwatch extension and press Send this page: the jobs are added to your list."
 
 
 @dataclass(frozen=True)
@@ -239,9 +250,10 @@ def fact_chips(j: JobRow) -> Tuple[Markup, ...]:
 def assist_link(j: JobRow, size: str = "sm") -> Markup:
     """ASSIST interface 5: a link to the application page with data-assist; assist.js hands it to the extension when it is
     connected, else the link opens the posting in a new tab and this tab shows the copy panel. Nothing for a job you turned
-    down or one without a web address."""
+    down, one without a web address, or one whose link is on a site that is never automated (LinkedIn, Naukri, ...: the row
+    keeps only Open posting)."""
     href = j.apply_url if is_web_url(j.apply_url) else j.url
-    if not is_web_url(href) or j.state == "dismissed":
+    if not is_web_url(href) or j.state == "dismissed" or any(off_limits_url(u) for u in (href, j.url) if is_web_url(u)):
         return Markup("")
     return el("a", icon("bolt"), el("span", "Assisted apply", class_="btn__label"),
               el("span", ": %s" % ", ".join(x for x in (j.title, j.company) if x), class_="visually-hidden"),
@@ -285,17 +297,18 @@ class Filters:
     company: str = ""
     source: str = ""
     remote: bool = False
-    since: str = ""                       # "1" | "3" | "7" | "30" days, or ""
+    posted: str = ""                      # a boards.WINDOW_KEYS window ("1h" .. "30d"), or "" for any time
     dream: bool = False
     outside: bool = False
     hide_applied: bool = True             # on unless the URL says hide_applied=0
     view: str = "active"
     sort: str = "relevance"
+    told: str = ""                        # a summary alert's key: only its jobs (notify.told_key)
 
     def any_set(self) -> bool:
         return bool(self.q or self.family or self.level or self.domain or self.place or self.location or self.company
-                    or self.source or self.remote or self.since or self.dream or self.outside or not self.hide_applied
-                    or self.view != "active")
+                    or self.source or self.remote or self.posted or self.dream or self.outside or not self.hide_applied
+                    or self.view != "active" or self.told)
 
 
 @dataclass(frozen=True)
@@ -307,6 +320,17 @@ class Coverage:
     failed: Tuple[Tuple[str, str, str], ...] = ()     # (company, source, why)
     dream_minutes: Optional[int] = None
     next_minutes: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class WebSearch:
+    """The Search the web panel: the words, place and window its links were built from, the links grouped by site, and
+    whether it opens (the person just asked for new links)."""
+    words: str = ""
+    place: str = ""
+    window: str = "24h"
+    groups: Tuple[Tuple[str, Tuple[boards.BoardLink, ...]], ...] = ()
+    open: bool = False
 
 
 @dataclass(frozen=True)
@@ -331,21 +355,30 @@ class DashVM:
     dream_new: Tuple[JobRow, ...] = ()                   # dream-company roles first seen in the last day, newest first
     dream_more: bool = False                             # more of them than dream_new holds
     port_note: str = ""                                  # this page is not on the extension's port: say so
+    web: Optional[WebSearch] = None                      # the Search the web panel
+    told_hidden: int = 0                                 # jobs of the alert (filters.told) left out: marked Not interested
 
 
-def url_with(f: Filters, **over: object) -> str:
-    """Shareable "/" URL: the current filters (empty ones dropped) with some values replaced or removed."""
+def _pairs(f: Filters, **over: object) -> List[Tuple[str, str]]:
+    """The URL parameters of the filters (empty ones dropped), with some values replaced or removed."""
     d: Dict[str, object] = {"q": f.q, "family": list(f.family), "level": list(f.level), "domain": list(f.domain),
                             "place": list(f.place), "location": f.location, "company": f.company, "source": f.source,
-                            "remote": "1" if f.remote else "", "since": f.since, "dream": "1" if f.dream else "",
+                            "remote": "1" if f.remote else "", "posted": f.posted, "dream": "1" if f.dream else "",
                             "outside": "1" if f.outside else "", "hide_applied": "" if f.hide_applied else "0",
-                            "view": "" if f.view == "active" else f.view, "sort": "" if f.sort == "relevance" else f.sort}
+                            "view": "" if f.view == "active" else f.view, "sort": "" if f.sort == "relevance" else f.sort,
+                            "told": f.told}
     d.update(over)
     pairs = []
     for k, v in d.items():
         for x in (v if isinstance(v, (list, tuple)) else [v]):
             if x not in ("", None):
                 pairs.append((k, str(x)))
+    return pairs
+
+
+def url_with(f: Filters, **over: object) -> str:
+    """Shareable "/" URL: the current filters (empty ones dropped) with some values replaced or removed."""
+    pairs = _pairs(f, **over)
     return "/?" + urlencode(pairs) if pairs else "/"
 
 
@@ -393,14 +426,13 @@ def _facet(vm: DashVM, key: str, legend: str, extra: Optional[Markup] = None) ->
     return el("details", summary, body, class_="facet", data_facet=key)
 
 
-SINCE = (("", "Posted any time"), ("1", "Posted in the last day"), ("3", "Posted in the last 3 days"),
-         ("7", "Posted in the last week"), ("30", "Posted in the last month"))
+POSTED = (("", "Posted any time"),) + tuple((k, "Posted in the " + label.lower()) for k, label in boards.WINDOWS)
 
 
 def _toggles(vm: DashVM) -> Markup:
     f = vm.filters
     since = el("label", el("span", "Posted", class_="visually-hidden"),
-               el("select", [el("option", text, value=v, selected=v == f.since) for v, text in SINCE], name="since",
+               el("select", [el("option", text, value=v, selected=v == f.posted) for v, text in POSTED], name="posted",
                   class_="control control--select"), class_="dash-since")
     items = [check("dream", "Dream companies only", f.dream) if vm.dream_known else None,
              check("remote", "Remote only", f.remote), check("outside", "Show jobs outside my filters", f.outside),
@@ -440,6 +472,35 @@ def _picked(vm: DashVM) -> Optional[Markup]:
     if not items:
         return None
     return el("div", el("span", "Filters on:", class_="filters__key"), chip_bar(items, "Remove a filter"), class_="dash-picked")
+
+
+def _web_link(b: boards.BoardLink, window: str) -> Markup:
+    wider = b.applied_window != window
+    return el("a", b.label, el("span", " (%s)" % (boards.window_label(b.applied_window).lower() or "any date"),
+                               class_="websearch__wider") if wider else None,
+              href=b.url, target="_blank", rel="noopener noreferrer", title=b.note or None, class_="websearch__link")
+
+
+def web_panel(vm: DashVM) -> Optional[Markup]:
+    """Search the web: role words, place and window (prefilled from the profile), then the Google and job-board searches they
+    give, each opened in a new tab of this window."""
+    w = vm.web
+    if w is None:
+        return None
+    form = el("form", join(hidden(k, v) for k, v in _pairs(vm.filters)),
+              form_field("web_words", "Role words", w.words, placeholder="e.g. backend engineer", maxlength=str(MAX_WEB)),
+              form_field("web_place", "Place", w.place, placeholder="e.g. Bengaluru", maxlength=str(MAX_WEB)),
+              form_field("web_window", "Posted", w.window, kind="select", choices=boards.WINDOWS),
+              button("Update links", type_="submit"), method="get", action="/#web-search", class_="websearch__form")
+    rows = [el("li", el("span", label, class_="websearch__site"), [_web_link(b, w.window) for b in links],
+               class_="websearch__row") for label, links in w.groups if links]
+    links = (el("ul", rows, class_="websearch__links") if rows else
+             el("p", "Type the role words you look for, then press Update links.", class_="note"))
+    summary = el("summary", el("span", "Search the web", class_="websearch__name"),
+                 el("span", "Careers pages, LinkedIn, Naukri and YC Work at a Startup, opened in your browser",
+                    class_="websearch__hint"), icon("chevron-down"), class_="websearch__summary")
+    return el("details", summary, el("div", form, links, el("p", SEND_HINT, class_="note"), class_="websearch__body"),
+              class_="websearch", id="web-search", open=w.open)
 
 
 def coverage_line(c: Optional[Coverage]) -> Optional[Markup]:
@@ -545,7 +606,22 @@ def dream_strip(vm: DashVM) -> Optional[Markup]:
               el("ul", items, class_="dream-new__list"), more, class_="dream-new", aria_labelledby="dream-new-t")
 
 
+def told_heading(vm: DashVM) -> Markup:
+    """"From the alert at 10:15: 12 jobs" (the day too when not today), how many you marked Not interested, the way back."""
+    at = notify.told_time(vm.filters.told) or datetime.fromtimestamp(vm.now)
+    day = "" if at.date() == datetime.fromtimestamp(vm.now).date() else " on %d %s" % (at.day, at.strftime("%b"))
+    jobs = "1 job" if vm.total == 1 else "{:,} jobs".format(vm.total)
+    n = vm.told_hidden
+    left = el("p", "%d you marked Not interested %s left out." % (n, "is" if n == 1 else "are"), class_="results__filtered")
+    head = el("h2", "From the alert%s at %s: %s" % (day, at.strftime("%H:%M"), jobs), class_="results__count")
+    return el("div", el("div", head, left if n > 0 else None, class_="results__counts"),
+              el("div", link_button("/", "Show all jobs", "ghost", "sm"), class_="results__tools"), class_="results")
+
+
 def _empty(vm: DashVM) -> Markup:
+    if vm.filters.told:
+        return empty("No job from this alert is listed now.", "The ones you marked Not interested are left out.",
+                     link_button("/", "Show all jobs", "primary"))
     if vm.filters.any_set():
         return empty("No jobs match these filters.", "Loosen a filter, or reset them to see every job that fits you.",
                      link_button("/", "Reset filters", "primary"))
@@ -580,6 +656,6 @@ def render(ctx: Ctx, vm: DashVM) -> Markup:
             el("div", dream_strip(vm), listing, pager(vm), class_="jobs-md__list"),
             el("aside", detail_hint(), class_="jobs-md__detail", data_region="detail", aria_label="Job preview"),
             class_="jobs-md")
-    body = join([head, setup, coverage_line(vm.coverage), filter_bar(vm), _summary(vm), md,
-                 assist_panel(ctx, vm.copy_text, next_url=vm.next_url, port_note=vm.port_note)])
+    tools = [told_heading(vm)] if vm.filters.told else [coverage_line(vm.coverage), filter_bar(vm), web_panel(vm), _summary(vm)]
+    body = join([head, setup] + tools + [md, assist_panel(ctx, vm.copy_text, next_url=vm.next_url, port_note=vm.port_note)])
     return document(ctx, "Jobs", body, active="/", heading=False)

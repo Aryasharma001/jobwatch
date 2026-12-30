@@ -54,6 +54,7 @@ export function beatInfo(tasks) {
   return running ? { phase: "running", host: siteHost(running.job.url), job: running.job.id } : { phase: "idle" };
 }
 
+const plainText = (v, max = 300) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, max);
 const jobView = (job) => ({ id: job.id, url: job.url, title: String(job.title ?? ""), company: String(job.company ?? "") });
 const keyOf = (tabId) => `${TASK_PREFIX}${tabId}`;
 
@@ -550,10 +551,10 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       if (!harvest || sender?.tab?.id !== harvest.tabId || sender.frameId !== 0) return { ok: false };
       const seen = new Set();
       const hits = (Array.isArray(payload?.hits) ? payload.hits : [])
-        .filter((h) => h && typeof h.url === "string" && /^https?:\/\//.test(h.url) && !isDeniedHost(h.url))
+        .filter((h) => h && typeof h.url === "string" && /^https?:\/\//.test(h.url))
         .filter((h) => !seen.has(h.url) && seen.add(h.url))
         .slice(0, MAX_HITS)
-        .map((h) => ({ url: h.url, title: String(h.title ?? "").slice(0, 300), snippet: String(h.snippet ?? "").slice(0, 300) }));
+        .map((h) => ({ url: h.url, title: plainText(h.title), snippet: plainText(h.snippet) }));
       const preview = { engine: String(payload?.engine ?? ""), query: String(payload?.query ?? ""), hits,
         error: String(payload?.error ?? "") };
       await session.set({ harvest: { ...harvest, preview } });
@@ -566,7 +567,7 @@ export function createTasks({ storage, server, browser, now = Date.now }) {
       if (!preview || !preview.hits.length) return { ok: false, error: "Nothing to send." };
       const res = await server.harvest({ engine: preview.engine, query: preview.query, hits: preview.hits });
       const sent = { added: Number(res?.added ?? 0), jobs: Number(res?.jobs ?? 0), skipped: Number(res?.skipped ?? 0),
-        at: now() };
+        message: plainText(res?.message, 500), at: now() };
       await session.remove(["harvest"]);
       await session.set({ harvestSent: sent });
       return { ok: true, ...sent };

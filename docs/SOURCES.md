@@ -201,6 +201,35 @@ when probed.
   by a candidate line that disappear (404 or empty) drop out on the next run; transient errors keep the previous entry. Boards no
   candidate line names (all harvested ones) are carried over unchanged and not re-probed; remove one with a `!ats:token` line.
 
+## Daily discovery of new boards (`discovery/tenants.py`, the discovery lane)
+
+Once a day (first run an hour after start, never while a market sweep runs; off with the switch on Dream companies) jobwatch
+looks for careers boards added since its last run. Free sources only, no key, no account:
+* Wayback Machine CDX index (`web.archive.org/cdx/search/cdx`, no robots.txt): board addresses archived since the last run on
+  Keka, Zoho Recruit (.in and .com), Workday (postings in India or your places), Workable, Lever, Greenhouse, Kula, Recruitee,
+  Breezy, BambooHR, Teamtailor, Pinpoint and JazzHR. One request per vendor on a quiet day; requests at least 2 s apart, at
+  most 3 pages of 5,000 lines per vendor; a 429 or 503 Retry-After up to 5 minutes is waited out once, a longer one ends the
+  lookups for the day. The index lags, so each window overlaps the last by two days (seven days at most); a failed lookup is
+  asked again the next day. Measured 2026-12-31: a 7-day Keka lookup answered in 27 s, a 30-day one HTTP 504 after 61 s.
+* Workable's documented cross-company search (`jobs.workable.com/jobs.md`, allowed by its robots.txt): engineering roles in
+  India and your places posted since the last run. It names companies, not accounts, so each new name (at most 10 a day) is
+  checked with the one documented account read and kept only when the account's own name is that company's.
+* Not used: certificate transparency (crt.sh: its robots.txt answered HTTP 502 on every check, which keeps jobwatch away), and
+  Ashby and SmartRecruiters boards (robots.txt of their API hosts keeps jobwatch away: HTTP 401, `Disallow: /`).
+
+Each new board is read once through its adapter, robots.txt first, with the registry's guards (sandbox, demo and test boards and
+placeholder postings prove nothing). It is added when it has an engineering posting in India or one of your places (Greenhouse
+and Lever also open remote ones), is not a dream company and not marked Not this company. At most 100 boards a day and 300
+reads a run; a vendor that answers 429 waits for the next day. Added boards go to the local companies table (tier `found`, never
+`companies.json`) and every market sweep reads them like the registry. A board read once is not read again for 90 days.
+
+## Jobs found on the web (`source = "web"`, `sources/web_finds.py`)
+
+A results page of LinkedIn, Naukri or a similar site that the person opened in their own browser and sent to jobwatch with the
+extension's Send this page becomes jobs built only from that page's text (title, company, place). jobwatch never fetches those
+sites, so these rows have no description to read (they never use the description budget) and keep only Open posting: Assisted
+apply is offered only for a link on the employer's own board.
+
 
 ## Lead resolver (`sources.resolve_lead`, `resolve_company`, `parse_leads`)
 

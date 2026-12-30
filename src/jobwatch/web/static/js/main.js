@@ -9,7 +9,8 @@ import { initCopy } from "./modules/copy.js";
 import { initEnhance } from "./modules/enhance.js";
 import { initForms, stopForms } from "./modules/forms.js";
 import { initKeys } from "./modules/keys.js";
-import { initLive, leaveLive, refreshLive, stopLive } from "./modules/live.js";
+import { initLive, leaveLive, refreshLive, restartLive, stopLive } from "./modules/live.js";
+import { initBrowserAlerts } from "./modules/notifications.js";
 import { initPalette, togglePalette } from "./modules/palette.js";
 import { initProgress } from "./modules/progress.js";
 import { $, lightDismiss, openDialog } from "./modules/dom.js";
@@ -38,6 +39,7 @@ function init() {
   initPalette(builtins());
   lightDismiss($("#shortcuts"));
   initLive();
+  initBrowserAlerts({ onChange: restartLive });
 }
 
 function boot() {
@@ -46,6 +48,7 @@ function boot() {
     initForms();
     syncThemeToggle();
     syncSoundButton();
+    initBrowserAlerts({ onChange: restartLive });
     if (event.detail?.preview) refreshLive(false); else refreshLive();
   });
   globalThis.addEventListener("pagehide", () => { stopLive(); stopForms(); });

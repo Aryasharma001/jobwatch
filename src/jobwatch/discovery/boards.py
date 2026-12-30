@@ -7,16 +7,19 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
-WINDOWS: Tuple[Tuple[str, str], ...] = (("24h", "Past 24 hours"), ("3d", "Past 3 days"), ("7d", "Past 7 days"),
-                                         ("14d", "Past 14 days"), ("30d", "Past 30 days"))
+WINDOWS: Tuple[Tuple[str, str], ...] = (("1h", "Past hour"), ("3h", "Past 3 hours"), ("6h", "Past 6 hours"),
+                                         ("12h", "Past 12 hours"), ("24h", "Past day"), ("3d", "Past 3 days"),
+                                         ("7d", "Past week"), ("30d", "Past month"))
 WINDOW_KEYS = tuple(k for k, _l in WINDOWS)
 DEFAULT_WINDOW = "7d"
-DAYS = {"24h": 1, "3d": 3, "7d": 7, "14d": 14, "15d": 15, "30d": 30}
+SECONDS = {"1h": 3600, "3h": 3 * 3600, "6h": 6 * 3600, "12h": 12 * 3600, "24h": 86400, "3d": 3 * 86400, "7d": 7 * 86400,
+           "14d": 14 * 86400, "15d": 15 * 86400, "30d": 30 * 86400}
 MAX_FIELD = 100
+GOOGLE_MAX_WORDS = 32              # Google reads the first 32 words of a query and drops the rest
 ALLOWED_HOSTS = frozenset({"www.linkedin.com", "in.indeed.com", "www.naukri.com", "www.glassdoor.com", "www.google.com",
                            "www.instahyre.com", "www.cutshort.io"})
 ROLE_TERMS = {"backend": "backend engineer", "fullstack": "full stack engineer", "frontend": "frontend engineer",
@@ -32,11 +35,16 @@ NOTE_NO_PLACE = "The place is not carried over; set it on the site."
 NOTE_NO_SEARCH = "Search words are not carried over; type them on the site."
 
 # window -> (value the site takes, confirmed by the site's own interface). False means only third-party sources agree.
-_LINKEDIN = {"24h": ("r86400", True), "3d": ("r259200", False), "7d": ("r604800", True), "30d": ("r2592000", True)}
+_LINKEDIN = {"1h": ("r3600", False), "3h": ("r10800", False), "6h": ("r21600", False), "12h": ("r43200", False),
+             "24h": ("r86400", True), "3d": ("r259200", False), "7d": ("r604800", True), "30d": ("r2592000", True)}
 _INDEED = {"24h": ("1", False), "3d": ("3", False), "7d": ("7", False), "14d": ("14", False)}
 _NAUKRI = {"24h": ("1", False), "3d": ("3", False), "7d": ("7", False), "15d": ("15", False), "30d": ("30", False)}
 _GLASSDOOR = {"24h": ("1", False), "3d": ("3", False), "7d": ("7", False), "14d": ("14", False), "30d": ("30", False)}
-_GOOGLE = {"24h": ("d", True), "3d": ("h72", False), "7d": ("w", True), "30d": ("m", True)}
+_GOOGLE = {"1h": ("h", True), "3h": ("h3", False), "6h": ("h6", False), "12h": ("h12", False), "24h": ("d", True),
+           "3d": ("d3", False), "7d": ("w", True), "30d": ("m", True)}
+# The Search the web panel's Google searches of a board's job pages (board, label, the site part of the query).
+SITE_SEARCHES = (("linkedin", "LinkedIn", "site:linkedin.com/jobs/view"), ("naukri", "Naukri", "site:naukri.com/job-listings"),
+                 ("yc", "YC Work at a Startup", "(site:workatastartup.com/jobs OR site:ycombinator.com/companies) jobs"))
 
 
 @dataclass(frozen=True)
@@ -52,13 +60,25 @@ def window_label(key: str) -> str:
     known = dict(WINDOWS)
     if key in known:
         return known[key]
-    return "Past %d days" % DAYS[key] if key in DAYS else ""
+    return "Past %d days" % (SECONDS[key] // 86400) if key in SECONDS else ""
 
 
 def clean(text: Any) -> str:
     """Printable single-line text of at most MAX_FIELD characters."""
     s = "".join(ch for ch in str(text or "") if unicodedata.category(ch)[0] != "C" or ch.isspace())
     return " ".join(s.split())[:MAX_FIELD].strip()
+
+
+def phrase(text: Any, limit: int = 10) -> str:
+    """Search words as Google reads them, at most `limit` words: several words in quotes, unless they carry their own quotes
+    or OR."""
+    t = " ".join(clean(text).split()[:max(1, limit)])
+    return t if '"' in t or " OR " in t or " " not in t else '"%s"' % t
+
+
+def google_words(query: str) -> int:
+    """The words Google counts in a query (site:x, OR and each word of a quoted phrase are one each)."""
+    return len(re.findall(r'[^\s()"]+', str(query or "")))
 
 
 def slug(text: str) -> str:
@@ -85,7 +105,7 @@ def resolve_window(table: Mapping[str, Tuple[str, bool]], window: str) -> Option
     """The asked window if the site has it, else the nearest larger one it has, else None."""
     if window in table:
         return window
-    larger = sorted((DAYS[k], k) for k in table if DAYS[k] > DAYS[window])
+    larger = sorted((SECONDS[k], k) for k in table if SECONDS[k] > SECONDS[window])
     return larger[0][1] if larger else None
 
 
@@ -105,6 +125,13 @@ def _applied(table: Mapping[str, Tuple[str, bool]], window: str) -> Tuple[str, s
 
 def _join(*notes: str) -> str:
     return " ".join(n for n in notes if n)
+
+
+def google_link(board: str, label: str, query: str, window: str, note: str = "") -> BoardLink:
+    """A Google search of `query` limited to the past `window` by Google's own time filter (tbs=qdr:)."""
+    got, value, wnote = _applied(_GOOGLE, window)
+    url = "https://www.google.com/search?" + _query(("q", query), ("tbs", "qdr:" + value if value else ""))
+    return BoardLink(board, label, url, got, _join(note, wnote))
 
 
 def board_links(keywords: str, location: str = "", remote_only: bool = False, window: str = DEFAULT_WINDOW) -> List[BoardLink]:
@@ -135,14 +162,29 @@ def board_links(keywords: str, location: str = "", remote_only: bool = False, wi
     out.append(BoardLink("glassdoor", "Glassdoor", "https://www.glassdoor.com/Job/jobs.htm?" + _query(("sc.keyword", words), ("fromAge", value)),
                          got, _join(note, NOTE_NO_PLACE if place else "")))
 
-    got, value, note = _applied(_GOOGLE, window)
     query = " ".join(x for x in ("site:wellfound.com", words, place) if x)
-    out.append(BoardLink("wellfound", "Wellfound", "https://www.google.com/search?" + _query(("q", query), ("tbs", "qdr:" + value if value else "")),
-                         got, _join("Opens a Google search limited to Wellfound.", note)))
+    out.append(google_link("wellfound", "Wellfound", query, window, "Opens a Google search limited to Wellfound."))
 
     out.append(BoardLink("instahyre", "Instahyre", "https://www.instahyre.com/search-jobs/", "", _join(NOTE_NO_FILTER, NOTE_NO_SEARCH)))
     out.append(BoardLink("cutshort", "Cutshort", "https://www.cutshort.io/jobs", "", _join(NOTE_NO_FILTER, NOTE_NO_SEARCH)))
     return [b for b in out if is_board_url(b.url)]
+
+
+def web_links(keywords: Any, location: Any = "", window: str = DEFAULT_WINDOW) -> List[Tuple[str, List[BoardLink]]]:
+    """The Search the web panel's board searches, grouped by site: a Google search of the site's job pages and, for LinkedIn
+    and Naukri, the site's own search (board_links). Empty without search words."""
+    words, place = phrase(keywords), phrase(location, 4)
+    if not words:
+        return []
+    window = window if window in WINDOW_KEYS else DEFAULT_WINDOW
+    own = {b.board: b for b in board_links(keywords, location, False, window)}
+    out = []
+    for board, label, site in SITE_SEARCHES:
+        links = [google_link(board, "Job pages on Google", " ".join(x for x in (site, words, place) if x), window)]
+        if board in own:
+            links.append(replace(own[board], label=label + " search"))
+        out.append((label, [b for b in links if is_board_url(b.url)]))
+    return out
 
 
 def search_defaults(profile: Any) -> Dict[str, Any]:

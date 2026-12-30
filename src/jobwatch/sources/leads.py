@@ -422,7 +422,11 @@ def _resolve_url(url: str, budget: _Budget, depth: int = 0) -> Tuple[List[Job], 
         return board, False
     if depth > 0:
         return [], True
-    # an unknown host (company careers page, aggregator listing): read the page once and follow the ATS job links it contains
+    # an unknown host (company careers or job page, YC job page, aggregator listing): robots.txt first, then the page once; the
+    # ATS job links it contains are followed, else its JSON-LD JobPosting is the job
+    from jobwatch.sources import careers_page
+    if not careers_page.robots_allowed(url):
+        return [], True
     try:
         page = _get_text(budget, url)
     except _NoBudget:
@@ -440,7 +444,19 @@ def _resolve_url(url: str, budget: _Budget, depth: int = 0) -> Tuple[List[Job], 
     links = [u for u in dict.fromkeys(_URL_RE.findall(page)) if (parse_job_url(u) or ("", "", ""))[2]]
     for link in links[:2]:
         out += _resolve_url(link, budget, depth + 1)[0]
-    return out, True
+    return (out or _page_postings(page, url)), True
+
+
+def _page_postings(page: str, url: str) -> List[Job]:
+    """The JSON-LD JobPostings of a page read as a lead (careers_page.ld_postings), as "careers" jobs keyed by the page's host;
+    a page holding one posting is that posting's own page."""
+    from jobwatch.sources import careers_page
+    posts = careers_page.ld_postings(page, url)
+    if len(posts) == 1:
+        posts[0].url = url
+    company = careers_page.company_name(page, url, posts)
+    token = careers_page.page_key(url).split("/", 1)[0]
+    return [careers_page.to_job(r, r.company or company, token) for r in posts[:MAX_RESULTS] if not off_limits_site(r.url)]
 
 
 # ------------------------------------------------------------------------------------------------------------- public

@@ -143,9 +143,10 @@ def harvest(app: Any, st: State, req: "_ExtReq") -> Resp:
     add_leads = st.add_leads or getattr(engine, "add_leads", None)
     if add_leads is None:
         return _err(503, "adding leads is not available in this install")
+    add_web_finds = getattr(st, "add_web_finds", None) or getattr(engine, "add_web_finds", None)
     try:
         profile = engine.load_profile() if engine.profile_exists() else Profile()
-        return _json(outcome.harvest(app.store, req.json, add_leads, profile))
+        return _json(outcome.harvest(app.store, req.json, add_leads, profile, add_web_finds))
     except outcome.BadRequest as e:
         return _err(400, str(e))
 

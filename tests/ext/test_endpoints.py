@@ -147,7 +147,7 @@ class Harvest(ExtBase):
         body.update(extra)
         return self.ext("POST", "/api/ext/harvest", body)
 
-    def test_filters_off_limits_and_passes_only_links(self):
+    def test_passes_only_links_and_skips_what_is_not_a_job(self):
         hits = [{"url": "https://job-boards.greenhouse.io/acme/jobs/1", "title": "Backend Engineer", "snippet": "SNIPPET-ONE"},
                 {"url": "https://www.linkedin.com/jobs/view/2", "title": "x", "snippet": "y"},
                 {"url": "https://www.naukri.com/job-listings-3", "title": "x", "snippet": "y"},
@@ -158,7 +158,9 @@ class Harvest(ExtBase):
                 {"title": "no url"}, "not an object"]
         s, _h, b = self.harvest(hits)
         self.assertEqual(s, 200)
-        self.assertEqual(b, {"added": 2, "jobs": 4, "skipped": 6})
+        self.assertEqual({k: b[k] for k in ("added", "jobs", "known", "skipped")},
+                         {"added": 0, "jobs": 4, "known": 4, "skipped": 7})
+        self.assertEqual(b["message"], "No new jobs. 4 were already in jobwatch. Skipped 7 links that did not lead to a job.")
         self.assertEqual(self.calls, ["https://job-boards.greenhouse.io/acme/jobs/1\nhttps://jobs.lever.co/acme/abc\n"
                                       "https://example.com/nothing"])
         stored = json.dumps(self.store.recent_events(500))
@@ -167,7 +169,8 @@ class Harvest(ExtBase):
 
     def test_nothing_left_means_no_lookup(self):
         s, _h, b = self.harvest([{"url": "https://in.indeed.com/viewjob?jk=1"}])
-        self.assertEqual((s, b, self.calls), (200, {"added": 0, "jobs": 0, "skipped": 1}, []))
+        self.assertEqual((s, b["added"], b["jobs"], b["skipped"], self.calls), (200, 0, 0, 1, []))
+        self.assertEqual(b["message"], "No jobs found on this page. Skipped 1 link that did not lead to a job.")
 
     def test_limits(self):
         self.assertEqual(self.harvest([{"url": "https://example.com/%d" % i} for i in range(101)])[0], 400)
@@ -179,7 +182,7 @@ class Harvest(ExtBase):
         self.st.add_leads = None
         self.src.resolve_lead = lambda lead, location="": []
         s, _h, b = self.harvest([{"url": "https://job-boards.greenhouse.io/acme/jobs/1"}])
-        self.assertEqual((s, b), (200, {"added": 0, "jobs": 0, "skipped": 0}))
+        self.assertEqual((s, b["added"], b["jobs"], b["skipped"]), (200, 0, 0, 1))
 
 
 if __name__ == "__main__":

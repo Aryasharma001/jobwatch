@@ -8,7 +8,8 @@
      children .toast__title (strong), .toast__msg, .toast__link (a), .toast__close (button, aria-label "Dismiss").
    A toast can carry an Undo: form.toast__undo[data-enhance][method=post] (hidden fields + button.toast__undo-btn). enhance.js submits it
    in place; the toast hides at once and an undo toast stays for UNDO_MS.
-   Hook additions: class names above. Toasts never auto-dismiss while hovered or focused, and clicking the body dismisses.
+   Hook additions: class names above. Toasts never auto-dismiss while hovered or focused. Clicking the body of a toast with a
+   link opens the link (its Open link does the same); otherwise, and with the close button, it dismisses.
    No scripted animation: entry/exit transitions are css-only (and css must honour prefers-reduced-motion). */
 
 export const MAX_TOASTS = 5;
@@ -65,12 +66,13 @@ export function showToast({ title = "", message = "", kind = "soft", link = "", 
   msg.textContent = message;
   node.append(msg);
   const href = safeLink(link);
+  let open = null;
   if (href) {
-    const a = doc.createElement("a");
-    a.className = "toast__link";
-    a.href = href;
-    a.textContent = "Open";
-    node.append(" ", a);
+    open = doc.createElement("a");
+    open.className = "toast__link";
+    open.href = href;
+    open.textContent = "Open";
+    node.append(" ", open);
   }
   const undoSpec = normalizeUndo(undo);
   let undoForm = null;
@@ -107,6 +109,7 @@ export function showToast({ title = "", message = "", kind = "soft", link = "", 
   const arm = () => { clearTimeout(timer); timer = setTimeout(() => (paused ? arm() : remove()), toastDuration(kind, Boolean(undoSpec))); };
   node.addEventListener("click", (event) => {
     if (event.target.closest("a, form")) return;
+    if (open && !event.target.closest(".toast__close")) open.click();
     remove();
   });
   undoForm?.addEventListener("submit", () => { node.hidden = true; });

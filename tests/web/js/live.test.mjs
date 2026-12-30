@@ -868,3 +868,38 @@ test("shared: a steal the browser refuses puts the tab back in line instead of o
   assert.equal(rig.open().length, 1);
   other.feed.stop();
 });
+
+test("feed: each alert says how it came: on the event stream, or from a fetch", async () => {
+  const got = [];
+  const { feed, timers, responses } = rig({ opts: { onAlert: (a, via) => got.push([a.id, via]) } });
+  responses.alerts = { alerts: [{ id: 1 }] };
+  feed.start();
+  await timers.flush();
+  FakeES.last().emit("alert", { id: 2 });
+  assert.deepEqual(got, [[1, "fetch"], [2, "stream"]]);
+  feed.stop();
+});
+
+test("shared: the holder's alerts come on its own stream, the other tab's on the channel; the query stays", async () => {
+  FakeES.reset();
+  FakeChannel.reset();
+  const timers = new FakeTimers();
+  const locks = new FakeLocks();
+  const got = [[], []];
+  const feeds = got.map((log) => pickFeed({
+    locks, BroadcastChannelCtor: FakeChannel, EventSourceCtor: FakeES, timers, rejoinMs: 10000,
+    fetchJson: async (u) => (u.startsWith("/api/alerts") ? { alerts: [] } : { server_time: 1 }),
+    url: () => "/api/events?notify=1", onAlert: (a, via) => log.push([a.id, via]),
+  }));
+  for (const f of feeds) f.start();
+  await timers.flush();
+  const open = FakeES.instances.filter((es) => !es.closed);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].url, "/api/events?notify=1&since=0");
+  open[0].emit("alert", { id: 5 });
+  await timers.flush();
+  const holder = feeds.findIndex((f) => ["sse", "polling"].includes(f.mode()));
+  assert.deepEqual(got[holder], [[5, "stream"]]);
+  assert.deepEqual(got[1 - holder], [[5, "channel"]]);
+  for (const f of feeds) f.stop();
+});

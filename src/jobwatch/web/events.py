@@ -2,7 +2,8 @@
 
 Wire format (text/event-stream): `retry: 3000` first; `event: status` with the same JSON as /api/status immediately on connect
 and whenever it changes; `id: N` + `event: alert` for each new alert (resume with the Last-Event-ID header or ?since=N); a
-`: hb` comment when nothing was sent for `heartbeat` seconds.
+`: hb` comment when nothing was sent for `heartbeat` seconds. `?notify=1`: the page shows alerts as Chrome notifications
+(Hub.notifying; the Windows popup is then left out).
 
 One worker thread (started with the first client, gone with the last) polls the status every `poll` seconds and the alert feed,
 and hands ready-made frames to per-client queues. Each client is served by its own request thread (`pump`), which only reads its
@@ -38,9 +39,10 @@ def _stable(obj):
 
 
 class Client:
-    def __init__(self, alert_id: int):
+    def __init__(self, alert_id: int, notify: bool = False):
         self.q: "queue.Queue" = queue.Queue(maxsize=_QUEUE_LIMIT)
         self.alert_id = alert_id
+        self.notify = notify         # this page shows alerts as Chrome notifications (?notify=1)
         self.initial = True          # still owed the first status frame
         self.closed = threading.Event()
 
@@ -68,14 +70,19 @@ class Hub:
         with self._lock:
             return len(self._clients)
 
+    def notifying(self) -> bool:
+        """A connected page shows alerts as Chrome notifications (notify.serve_at's `pages`)."""
+        with self._lock:
+            return any(c.notify and not c.closed.is_set() for c in self._clients)
+
     # ----------------------------------------------------------------------------------------------- clients
-    def open(self, since: Optional[int] = None) -> Optional[Client]:
+    def open(self, since: Optional[int] = None, notify: bool = False) -> Optional[Client]:
         """Register a client; None when the hub is full or stopping. `since` = last alert id the client has (None = only new ones)."""
         start = self._latest() if since is None else max(0, int(since))
         with self._lock:
             if self._stopping or len(self._clients) >= self.max_clients:
                 return None
-            c = Client(start)
+            c = Client(start, notify)
             self._clients.append(c)
             if self._worker is None:
                 self._worker = threading.Thread(target=self._run, name="jobwatch-events", daemon=True)

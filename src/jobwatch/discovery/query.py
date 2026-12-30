@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from jobwatch.discovery import boards
 from jobwatch.sources._common import off_limits_site
 
-WINDOWS: Dict[str, int] = {"1h": 3600, "4h": 4 * 3600, "8h": 8 * 3600, "12h": 12 * 3600, "24h": 86400, "48h": 2 * 86400,
-                           "72h": 3 * 86400, "week": 7 * 86400, "month": 30 * 86400, "year": 365 * 86400}
+WINDOWS: Dict[str, int] = {"1h": 3600, "3h": 3 * 3600, "6h": 6 * 3600, "12h": 12 * 3600, "24h": 86400, "72h": 3 * 86400,
+                           "week": 7 * 86400, "month": 30 * 86400}
 
 ATS_DOMAINS: Dict[str, List[str]] = {
     "greenhouse": ["boards.greenhouse.io", "job-boards.greenhouse.io"],
@@ -58,6 +59,15 @@ AGGREGATORS = ("builtin.com", "remoterocketship.com", "jobgether.com", "ziprecru
                "careerbuilder.com", "dice.com", "jooble.org", "talent.com", "remotive.com", "himalayas.app")
 
 REMOTE_MODES = ("include", "exclude", "only")
+
+# The Search the web panel's careers-page searches: (label, ATS keys or raw domains), one Google search each.
+CAREERS_SEARCHES = (
+    ("Job systems", ("greenhouse", "lever", "ashby", "smartrecruiters", "workday", "rippling", "gem", "recruitee", "teamtailor",
+                     "bamboohr")),
+    ("Indian job systems", ("keka", "zohorecruit.in", "zoho", "kula.ai", "darwinbox.in", "turbohire.co", "freshteam.com",
+                            "workable")),
+    ("Company careers pages", ("careers",)),
+)
 
 
 @dataclass(frozen=True)
@@ -143,4 +153,24 @@ def build_queries(titles: Iterable[str], *, ats: Optional[Iterable[str]] = None,
                 if q not in seen_q and not off_limits_site(q):
                     seen_q.add(q)
                     out.append(Query(q, key, window))
+    return out
+
+
+def careers_queries(keywords: str, location: str = "") -> List[Tuple[str, str]]:
+    """(label, Google query) of each careers-page search of CAREERS_SEARCHES for these words and place. A group whose query
+    would pass boards.GOOGLE_MAX_WORDS is split ("Job systems 1", "Job systems 2"). Empty without words."""
+    words, place = boards.phrase(keywords), boards.phrase(location, 4)
+    if not words or off_limits_site(words):
+        return []
+    head = [words] + ([place] if place and not off_limits_site(place) else [])
+    out: List[Tuple[str, str]] = []
+    for label, keys in CAREERS_SEARCHES:
+        sites = [s for k in keys for s in _site_filters(k)]
+        excl = [f"-site:{d}" for d in AGGREGATORS] if any("*" in s for s in sites) else []
+
+        def text(ss: List[str]) -> str:
+            return " ".join(head + [_or_group(ss)] + excl)
+
+        chunks = _pack(sites, lambda ss: boards.google_words(text(ss)) <= boards.GOOGLE_MAX_WORDS)
+        out += [(label if len(chunks) == 1 else "%s %d" % (label, n), text(c)) for n, c in enumerate(chunks, 1)]
     return out

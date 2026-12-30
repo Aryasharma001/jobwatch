@@ -366,7 +366,7 @@ test("the beat never asks jobwatch for work: there is no queue to poll", async (
   assert.deepEqual(w.server.calls.map((c) => c[0]).filter((n) => n !== "isPaired"), ["ping"]);
 });
 
-test("harvest: scan only search pages, accept hits only from that tab's top frame, filter the deny list, send on request", async () => {
+test("harvest: scan only search pages, take hits only from that tab's top frame, keep plain text, send on request", async () => {
   const w = world();
   const tasks = w.boot();
   assert.equal((await tasks.harvestScan(7, "https://jobs.example.com/acme")).ok, false);
@@ -378,16 +378,23 @@ test("harvest: scan only search pages, accept hits only from that tab's top fram
   assert.deepEqual(await tasks.onHarvestHits(sender(8, 0), { hits: [] }), { ok: false });
   const hits = [
     { url: "https://boards.greenhouse.io/acme/jobs/1", title: "Backend Engineer", snippet: "s", extra: "dropped" },
-    { url: "https://www.linkedin.com/jobs/view/1", title: "Denied", snippet: "" },
+    { url: "https://www.linkedin.com/jobs/view/4100000001", title: "Acme Corp hiring\u0000 Backend Engineer",
+      snippet: "x".repeat(400) },
     { url: "javascript:alert(1)", title: "Bad", snippet: "" },
     { url: "https://boards.greenhouse.io/acme/jobs/1", title: "Dup", snippet: "" },
   ];
-  assert.deepEqual(await tasks.onHarvestHits(sender(7, 0), { engine: "google", query: "backend jobs", hits }), { ok: true, count: 1 });
-  assert.equal((await tasks.status()).harvest.count, 1);
+  assert.deepEqual(await tasks.onHarvestHits(sender(7, 0), { engine: "google", query: "backend jobs", hits }),
+    { ok: true, count: 2 });
+  assert.equal((await tasks.status()).harvest.count, 2);
   assert.equal(w.server.callsOf("harvest").length, 0, "nothing is sent before the user clicks Send");
   const sent = await tasks.harvestSend();
-  assert.deepEqual(w.server.callsOf("harvest")[0], [{ engine: "google", query: "backend jobs", hits: [{ url: "https://boards.greenhouse.io/acme/jobs/1", title: "Backend Engineer", snippet: "s" }] }]);
+  assert.deepEqual(w.server.callsOf("harvest")[0], [{ engine: "google", query: "backend jobs", hits: [
+    { url: "https://boards.greenhouse.io/acme/jobs/1", title: "Backend Engineer", snippet: "s" },
+    { url: "https://www.linkedin.com/jobs/view/4100000001", title: "Acme Corp hiring  Backend Engineer",
+      snippet: "x".repeat(300) }] }]);
   assert.equal(sent.added, 1);
+  assert.equal(sent.message, "Added 1 job from careers pages.", "jobwatch's own answer is what the popup shows");
+  assert.equal((await tasks.status()).harvestSent.message, "Added 1 job from careers pages.");
   assert.equal((await tasks.harvestSend()).ok, false);
 });
 

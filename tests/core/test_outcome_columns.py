@@ -9,7 +9,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from jobwatch.db import Store
+from jobwatch.db import SCHEMA_VERSION, Store
 
 from tests.core.test_db import StoreCase, mk
 
@@ -38,7 +38,7 @@ class Columns(StoreCase):
             try:
                 cols = {r["name"] for r in s._conn.execute("PRAGMA table_info(jobs)")}
                 self.assertLessEqual({"outcome", "outcome_at", "outcome_note"}, cols)
-                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 8)
+                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertEqual([h["note"] for h in s.application_history(jid)], ["kept"])
             finally:
                 s.close()

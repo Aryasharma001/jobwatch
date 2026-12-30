@@ -31,7 +31,7 @@ class Schema(StoreCase):
         for _ in range(3):
             s = Store(path)
             try:
-                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], 8)
+                self.assertEqual(s._conn.execute("PRAGMA user_version").fetchone()[0], dbmod.SCHEMA_VERSION)
                 cols = [r["name"] for r in s._conn.execute("PRAGMA table_info(application_events)")]
                 self.assertEqual(cols, ["id", "job_id", "time", "via", "kind", "text", "data"])
                 self.assertEqual([h["note"] for h in s.application_history(jid)], ["kept"])

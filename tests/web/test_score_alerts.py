@@ -195,8 +195,8 @@ class FirstSweep(ScoreAlertBase):
         self.board([job(1, "Backend score 95", "Initech", "initech")], "initech")
         self.board([job(1, "Backend score 30", "Acme Corp", "acme")], "acme")
         self.sweep()
-        self.assertEqual([(c["title"], c["message"], c["link"], c["loud"], c["os_level"]) for c in self.rec.calls],
-                         [("Strong matches found", "jobwatch found 3 jobs scoring 80 or more. Open Jobs to see them.", "/",
+        self.assertEqual([(c["title"], c["message"], c["link"][:7], c["loud"], c["os_level"]) for c in self.rec.calls],
+                         [("Strong matches found", "jobwatch found 3 jobs scoring 80 or more. Open Jobs to see them.", "/?told=",
                            True, True)])
         self.assertEqual(self.store.notify_candidates(80), [])
         self.sweep()
@@ -232,8 +232,9 @@ class AfterARescore(ScoreAlertBase):
         self.sweep()
         self.m.bump = 40
         self.rescore()
-        self.assertEqual([(c["title"], c["message"], c["link"]) for c in self.rec.calls],
-                         [("Strong matches found", "jobwatch found 5 jobs scoring 80 or more. Open Jobs to see them.", "/")])
+        self.assertEqual([(c["title"], c["message"], c["link"][:7]) for c in self.rec.calls],
+                         [("Strong matches found", "jobwatch found 5 jobs scoring 80 or more. Open Jobs to see them.",
+                           "/?told=")])
         self.rescore()
         self.assertEqual(len(self.rec.calls), 1)
 

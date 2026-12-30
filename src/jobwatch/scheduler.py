@@ -1,10 +1,15 @@
-"""Background scheduler: three lanes, each in its own thread and timed start to start.
+"""Background scheduler: four lanes, each in its own thread and timed start to start.
 
 - dream: every dream company (its ATS board or its plain careers page) every DREAM_EVERY_S (5 min), engine.run_dream_scout;
 - market: the registry of company boards every 15, 30 or 60 minutes (the MARKET_SETTING the person picks on Settings, 15 by
   default; `market_every` fixes it for tests), engine.run_market_sweep (which applies review D1's rule: a full sweep, or hot
   boards and a rotating slice). The bytes each sweep used are added up per local day (scan_bytes_today);
 - feeds: the public job feeds every FEEDS_EVERY_S, engine.run_feeds;
+- discovery: new companies' careers boards once a day (DISCOVERY_EVERY_S, engine.run_board_discovery; first run
+  FIRST_DISCOVERY_DELAY after start, or a day after the last run kept in the store), off with the setting tenants.ENABLED_KEY.
+  It never overlaps a market sweep: it starts only while none runs, and before each of its requests it waits while a sweep
+  runs or is due (wait_turn), so a sweep waits at most for the one request in flight. The app passes `discovery_fn` (cli.py);
+  without it there is no discovery lane;
 - housekeeping: every HOUSEKEEPING_TICK_S a look whether the day's full re-score is due (engine.rescore_if_stale), so the
   freshness part of every stored score stays true.
 
@@ -23,6 +28,8 @@ from typing import Callable, Dict, Optional
 from . import diagnostics, engine
 
 DREAM_EVERY_S = 5 * 60.0
+DISCOVERY_EVERY_S = 24 * 3600.0
+FIRST_DISCOVERY_DELAY = 3600.0
 MARKET_EVERY_S = 15 * 60.0
 MARKET_CHOICES = (15, 30, 60)          # minutes between whole-market searches the person may pick
 MARKET_SETTING = "market_every_minutes"
@@ -31,7 +38,8 @@ FEEDS_EVERY_S = 15 * 60.0
 FIRST_MARKET_DELAY = 45.0   # seconds after start before the first market sweep
 FIRST_FEEDS_DELAY = 30.0
 HOUSEKEEPING_TICK_S = 60.0
-LANES = ("dream", "market", "feeds")
+LANES = ("dream", "market", "feeds", "discovery")
+_EXCLUSIVE = {"market": "discovery", "discovery": "market"}         # never run at the same time
 _KIND = {"dream": "watch", "market": "market", "feeds": "feeds"}        # CycleResult.kind / status keys of each lane
 _WHAT = {"dream": "your dream companies", "market": "the whole market", "feeds": "the job feeds"}
 
@@ -78,17 +86,23 @@ class Scheduler:
                  first_market_delay: float = FIRST_MARKET_DELAY, first_feeds_delay: float = FIRST_FEEDS_DELAY,
                  tick: float = 0.5, dream_every: float = DREAM_EVERY_S, market_every: Optional[float] = None,
                  feeds_every: float = FEEDS_EVERY_S, clock: Callable[[], float] = time.time, rescore_at_start: bool = True,
-                 rescore_every: float = engine.RESCORE_EVERY_S, housekeeping_tick: float = HOUSEKEEPING_TICK_S):
+                 rescore_every: float = engine.RESCORE_EVERY_S, housekeeping_tick: float = HOUSEKEEPING_TICK_S,
+                 discovery_fn: Optional[Callable] = None, first_discovery_delay: float = FIRST_DISCOVERY_DELAY,
+                 discovery_every: float = DISCOVERY_EVERY_S):
         """rescore_at_start: the score-version re-score at start and the daily re-score of the housekeeping thread (tests turn
-        both off). market_every: None = the person's choice (market_minutes), read each time the market lane is scheduled."""
+        both off). market_every: None = the person's choice (market_minutes), read each time the market lane is scheduled.
+        discovery_fn: the discovery lane's run (the app passes engine.run_board_discovery); None = no discovery lane."""
         self.store = store
         self._load_profile = load_profile or engine.load_profile
         self._fns: Dict[str, Callable] = {"dream": watch_fn or engine.run_dream_scout,
                                           "market": market_fn or engine.run_market_sweep, "feeds": feeds_fn or engine.run_feeds}
+        if discovery_fn is not None:
+            self._fns["discovery"] = discovery_fn
         self._market_enabled = market_enabled or (lambda: bool(store.get_setting("market_enabled", True)))
-        self._every = {"dream": float(dream_every), "feeds": float(feeds_every)}
+        self._every = {"dream": float(dream_every), "feeds": float(feeds_every), "discovery": float(discovery_every)}
         self._market_every = None if market_every is None else float(market_every)
-        self._first = {"market": float(first_market_delay), "feeds": float(first_feeds_delay)}
+        self._first = {"market": float(first_market_delay), "feeds": float(first_feeds_delay),
+                       "discovery": float(first_discovery_delay)}
         self.jitter, self.tick, self._clock = jitter, tick, clock
         self._rescore_at_start = rescore_at_start
         self._rescore_every, self._housekeeping_tick = float(rescore_every), float(housekeeping_tick)
@@ -111,7 +125,10 @@ class Scheduler:
             self._st.update(running=True, started_at=now)
             for lane in LANES:
                 first = (0.0 if run_immediately else self._every_s(lane)) if lane == "dream" else self._first[lane]
-                self._lanes[lane].update(state="waiting", next_at=now + first, progress=None)
+                at = now + first
+                if lane == "discovery":
+                    at = self._first_discovery(at) if lane in self._fns else None
+                self._lanes[lane].update(state="waiting" if at is not None else "idle", next_at=at, progress=None)
             engine.note_next_scan("market", self._lanes["market"]["next_at"])
         if self._rescore_at_start:
             try:
@@ -121,7 +138,7 @@ class Scheduler:
             t = threading.Thread(target=self._housekeeping_loop, name="jobwatch-housekeeping", daemon=True)
             self._threads["housekeeping"] = t
             t.start()
-        for lane in LANES:
+        for lane in (x for x in LANES if x in self._fns):
             t = threading.Thread(target=self._loop, args=(lane,), name=f"jobwatch-{lane}", daemon=True)
             self._threads[lane] = t
             t.start()
@@ -142,8 +159,11 @@ class Scheduler:
         return self._threads.get("dream")
 
     def run_now(self, kind: str = "watch") -> None:
-        """Ask for an immediate run: "watch"/"dream" (dream companies), "market" or "feeds"."""
-        lane = {"watch": "dream", "dream": "dream", "market": "market", "feeds": "feeds"}.get(kind, "dream")
+        """Ask for an immediate run: "watch"/"dream" (dream companies), "market", "feeds" or "discovery"."""
+        lane = {"watch": "dream", "dream": "dream", "market": "market", "feeds": "feeds",
+                "discovery": "discovery"}.get(kind, "dream")
+        if lane not in self._fns:
+            return
         with self._lock:
             self._force.add(lane)
         self._wake[lane].set()
@@ -159,7 +179,8 @@ class Scheduler:
                   next_watch_at=lanes["dream"]["next_at"], next_dream_at=lanes["dream"]["next_at"],
                   next_market_at=lanes["market"]["next_at"], next_feeds_at=lanes["feeds"]["next_at"],
                   last_watch=lanes["dream"]["last"], last_dream=lanes["dream"]["last"], last_market=lanes["market"]["last"],
-                  last_feeds=lanes["feeds"]["last"], server_time=time.time(),
+                  last_feeds=lanes["feeds"]["last"], next_discovery_at=lanes["discovery"]["next_at"],
+                  last_discovery=lanes["discovery"]["last"], server_time=time.time(),
                   lanes={k: {"state": v["state"], "next_at": v["next_at"], "started": v["started"], "runs": v["runs"],
                              "progress": v["progress"]} for k, v in lanes.items()})
         return st
@@ -223,18 +244,56 @@ class Scheduler:
             self._wake[lane].wait(self.tick)
             self._wake[lane].clear()
 
+    def _first_discovery(self, at: float) -> float:
+        """The first discovery run: `at`, or a day after the last run kept in the store when that is later (a restart does not
+        bring the daily run forward)."""
+        from .discovery import tenants
+        try:
+            last = tenants.last_run(self.store)
+        except Exception:
+            last = None
+        return max(at, last + self._every_s("discovery")) if last is not None and last <= self._clock() else at
+
     def _step(self, lane: str) -> None:
         now = self._clock()
+        other = _EXCLUSIVE.get(lane)
         with self._lock:
             forced = lane in self._force
-            self._force.discard(lane)
             nxt = self._lanes[lane]["next_at"]
-        if not forced and (nxt is None or now < nxt):
-            return
+            if not forced and (nxt is None or now < nxt):
+                return
+            if other and self._lanes[other]["state"] == "checking":
+                return                      # due: it starts once the other lane's request or sweep ends
+            self._force.discard(lane)
+            if other:
+                self._lanes[lane]["state"] = "checking"     # claimed before the lock is let go
         if lane == "market" and not forced and not self._market_enabled():
             self._schedule(lane, now)
             return
+        if lane == "discovery" and not forced and not self._discovery_enabled():
+            self._schedule(lane, now)
+            return
         self._run(lane)
+
+    def _discovery_enabled(self) -> bool:
+        from .discovery import tenants
+        return tenants.enabled(self.store)
+
+    def wait_turn(self) -> bool:
+        """The discovery lane's gate before each request: it waits while a market sweep runs, is due or was asked for (the two
+        never overlap), then holds the turn until its next call. False once the scheduler stops."""
+        while not self._stop.is_set():
+            enabled = self._market_enabled()
+            with self._lock:
+                m = self._lanes["market"]
+                due = enabled and m["next_at"] is not None and self._clock() >= m["next_at"]
+                if m["state"] != "checking" and "market" not in self._force and not due:
+                    self._lanes["discovery"]["state"] = "checking"
+                    return True
+                self._lanes["discovery"]["state"] = "paused"
+            self._wake["discovery"].wait(self.tick)
+            self._wake["discovery"].clear()
+        return False
 
     def _schedule(self, lane: str, started: float) -> None:
         nxt = started + max(0.0, self._every_s(lane) + self._jitter())
@@ -254,7 +313,8 @@ class Scheduler:
                 self._lanes[lane]["progress"] = [done, total]
 
         try:
-            res = self._fns[lane](self.store, self._profile(), should_stop=self._stop.is_set, on_progress=progress)
+            extra = {"wait_turn": self.wait_turn} if lane == "discovery" else {}
+            res = self._fns[lane](self.store, self._profile(), should_stop=self._stop.is_set, on_progress=progress, **extra)
             summary = res.asdict() if hasattr(res, "asdict") else {"summary": str(res)}
             summary["summary"] = res.summary() if hasattr(res, "summary") else str(res)
             with self._lock:

@@ -4,7 +4,8 @@
 recent events and the diagnostics text.
 
 Hooks: nav.index[data-spy]; [data-sound-toggle] > [data-sound-label] and [data-sound-test] (sound.js, delegated, so these work
-next to the rail's copies); one-button forms are form[data-enhance].
+next to the rail's copies); one-button forms are form[data-enhance]; [data-browser-alerts-box] with input[data-browser-alerts]
+and [data-browser-alerts-note] (notifications.js: the Chrome notifications switch).
 """
 from __future__ import annotations
 
@@ -110,11 +111,19 @@ def _checking(ctx: Ctx, vm: SettingsVM) -> Markup:
                button("Play a test sound", icon_name="play", data_sound_test=True),
                post_form(ctx, "/settings/test-alert", "Send a test alert", NEXT, size="md", icon_name="bell"),
                class_="actions")
+    chrome = el("div", el("h3", "Chrome notifications", class_="settings__sub"),
+                el("p", "While a jobwatch tab is open, each new strong match shows as a Chrome notification. Click it to open "
+                        "the jobs it names in that tab. The popup outside the browser is then left out; the sound stays.",
+                   class_="note"),
+                el("label", el("input", type="checkbox", role="switch", data_browser_alerts=True),
+                   el("span", "Show alerts as Chrome notifications", class_="check__label"), class_="check"),
+                el("p", "", class_="note", data_browser_alerts_note=True, aria_live="polite"),
+                data_browser_alerts_box=True, hidden=True)
     return section("Checking and alerts", form,
                    el("h3", "Sound in this tab", class_="settings__sub"),
                    el("p", "Browsers keep a tab silent until you click it once. The test alert also shows as a message here.",
                       class_="note"),
-                   sound, id="checking")
+                   sound, chrome, id="checking")
 
 
 def _run(ctx: Ctx, vm: SettingsVM) -> Markup:

@@ -222,7 +222,7 @@ class App:
             since_id: Optional[int] = int(since) if since else None
         except ValueError:
             since_id = None
-        client = self.events.open(since_id)
+        client = self.events.open(since_id, notify=req.q("notify") == "1")
         if client is None:
             return Resp(503, "Too many live connections.", "text/plain; charset=utf-8", {"Retry-After": "5"})
         return Resp(200, b"", "text/event-stream; charset=utf-8", {"Cache-Control": "no-store"},

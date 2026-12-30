@@ -66,7 +66,7 @@ export function fakeServer(overrides = {}) {
     plan: record("plan", { fills: [], missing: [], verdict: "assist", reason: "" }),
     resume: record("resume", { name: "resume.pdf", type: "application/pdf", size: 3, data_b64: "AAEC" }),
     result: record("result", { ok: true }),
-    harvest: record("harvest", { added: 1, jobs: 1, skipped: 0 }),
+    harvest: record("harvest", { added: 1, jobs: 1, skipped: 0, message: "Added 1 job from careers pages." }),
     learn: record("learn", { queued: 1, skipped: 0 }),
   };
   for (const [k, v] of Object.entries(overrides)) server[k] = record(k, v);

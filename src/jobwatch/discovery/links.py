@@ -20,11 +20,11 @@ _BASE: Dict[str, Tuple[str, Dict[str, str]]] = {
 
 # Per-engine date filter: window bucket -> (parameter, value). Buckets an engine lacks are coarsened, never narrowed.
 _TIME: Dict[str, Tuple[str, Dict[str, str]]] = {
-    "google": ("tbs", {"1h": "qdr:h1", "4h": "qdr:h4", "8h": "qdr:h8", "12h": "qdr:h12", "24h": "qdr:d", "48h": "qdr:h48",
-                       "72h": "qdr:h72", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}),
-    "duckduckgo": ("df", {"24h": "d", "week": "w", "month": "m", "year": "y"}),
+    "google": ("tbs", {"1h": "qdr:h", "3h": "qdr:h3", "6h": "qdr:h6", "12h": "qdr:h12", "24h": "qdr:d", "72h": "qdr:d3",
+                       "week": "qdr:w", "month": "qdr:m"}),
+    "duckduckgo": ("df", {"24h": "d", "week": "w", "month": "m"}),
     "bing": ("filters", {"24h": 'ex1:"ez1"', "week": 'ex1:"ez2"', "month": 'ex1:"ez3"'}),
-    "brave": ("tf", {"24h": "pd", "week": "pw", "month": "pm", "year": "py"}),
+    "brave": ("tf", {"24h": "pd", "week": "pw", "month": "pm"}),
 }
 
 

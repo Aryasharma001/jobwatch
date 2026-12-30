@@ -23,7 +23,7 @@ from . import paths, perf as _perf, posting_time, record
 from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants, place_facets
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SUPPRESSED_KEY = "suppressed_companies"
 
 _TABLES = [
@@ -87,7 +87,8 @@ _ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'")
                                ("companies", "scout_note", "TEXT"),                      # why the last read failed, "" when fine
                                ("board_checks", "base_jobs", "INTEGER NOT NULL DEFAULT -1"),   # jobs stored by its first read
                                ("jobs", "places", "TEXT NOT NULL DEFAULT ''"),           # location facets (JSON), '' = not set
-                               ("jobs", "notified_at", "TEXT NOT NULL DEFAULT ''")]      # its one score alert was given ('' = no)
+                               ("jobs", "notified_at", "TEXT NOT NULL DEFAULT ''"),      # its one score alert was given ('' = no)
+                               ("jobs", "told", "TEXT NOT NULL DEFAULT ''")]             # the summary alert it was in (a key)
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -179,8 +180,27 @@ def _local_to_utc_text(text: str) -> str:
         return ""
 
 
+DATE_ONLY_SEEN_HOURS = 36
+
+
+def _sort_date(ts: str, conf: str, first_seen: str) -> str:
+    """jobs.sort_date: posted_ts, else first_seen, both UTC text so they compare as strings. A posting that gives only its date
+    sorts by first_seen when jobwatch first saw it within DATE_ONLY_SEEN_HOURS after the start of that date, so a Posted window
+    in hours keeps a job first seen in that window."""
+    seen = _local_to_utc_text(first_seen)
+    if ts and seen and conf == posting_time.DATE_ONLY:
+        try:
+            end = _utc_text(datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                            + timedelta(hours=DATE_ONLY_SEEN_HOURS))
+        except ValueError:
+            end = ""
+        if ts <= seen <= end:
+            return seen
+    return ts or seen or _utc_text(datetime.now(timezone.utc))
+
+
 def _posted_cols(posted: str, first_seen: str, conf: str = "") -> tuple:
-    """(posted_ts, posted_conf, sort_date). sort_date is posted_ts, else first_seen, both UTC text so they compare as strings.
+    """(posted_ts, posted_conf, sort_date) (sort_date: see _sort_date).
     `conf` (Job.posted_conf) replaces the inferred confidence when the adapter knows it; "unknown" drops the time."""
     pt = posting_time.normalize(posted)
     if conf == posting_time.UNKNOWN:
@@ -188,7 +208,7 @@ def _posted_cols(posted: str, first_seen: str, conf: str = "") -> tuple:
     elif conf in posting_time.CONFIDENCES and pt.dt is not None:
         pt = posting_time.PostedTime(pt.dt, conf)
     ts = _utc_text(pt.dt) if pt.dt else ""
-    return ts, pt.confidence, ts or _local_to_utc_text(first_seen) or _utc_text(datetime.now(timezone.utc))
+    return ts, pt.confidence, _sort_date(ts, pt.confidence, first_seen)
 
 
 # Settings of removed features (search and job-feed API keys, scheduled search state): deleted on open so no old key stays on disk.
@@ -403,6 +423,10 @@ class Store:
                 c.execute(ddl)
             if before < 6:
                 self._backfill_not_interested(c)
+            if before < 9:          # date-only postings first seen on their day sort by first_seen (_sort_date)
+                rows = c.execute("SELECT id, posted_ts, first_seen FROM jobs WHERE posted_conf = 'date_only'").fetchall()
+                c.executemany("UPDATE jobs SET sort_date=? WHERE id=?",
+                              [(_sort_date(r["posted_ts"], posting_time.DATE_ONLY, r["first_seen"]), r["id"]) for r in rows])
             c.execute("DELETE FROM settings WHERE key IN (%s)" % ",".join("?" * len(RETIRED_SETTINGS)), RETIRED_SETTINGS)
             c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             c.execute("COMMIT")
@@ -465,6 +489,16 @@ class Store:
                        (c.name, c.ats, c.token, int(c.enabled), c.tier, int(c.tier == "watch"),
                         "ats" if c.tier == "watch" else ""))
             return db.execute("SELECT id FROM companies WHERE ats=? AND token=?", (c.ats, c.token)).fetchone()["id"]
+
+    def add_found_boards(self, companies: List[Company]) -> int:
+        """The boards the discovery lane found: inserted enabled with tier "found" (never dream rows; a board already in the
+        table, any tier, is left as it is). Returns how many were new."""
+        n = 0
+        with self._tx() as db:
+            for c in companies or ():
+                n += db.execute("INSERT OR IGNORE INTO companies(name, ats, token, enabled, tier, dream, page_kind) "
+                                "VALUES(?,?,?,1,'found',0,'ats')", (str(c.name)[:200], c.ats, c.token)).rowcount
+        return n
 
     def add_dream(self, c: Company, careers_url: str = "", page_kind: str = "ats") -> int:
         """Add or update one dream company row (enabled, tier "watch", dream=1) with the link pasted and the page kind
@@ -709,7 +743,7 @@ class Store:
 
     def _where(self, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None, family=None,
                remote=None, since=None, domain=None, verdict=None, place=None, dream=None, hide_applied=None,
-               hide_suppressed=None, role_open=None, _role_pick=False, **_ignored) -> tuple:
+               hide_suppressed=None, role_open=None, _role_pick=False, told=None, **_ignored) -> tuple:
         where, args = [], []
         tl = _as_list(tiers) or list(_DEFAULT_TIERS)
         tier_sql = "tier IN (%s)" % ",".join("?" * len(tl))
@@ -776,11 +810,14 @@ class Store:
         if dream in (True, 1, "1", "true", "yes", "on"):
             where.append("EXISTS (SELECT 1 FROM companies c WHERE c.dream = 1 AND ((c.ats = jobs.source AND "
                          "c.token = jobs.token) OR (c.name != '' AND c.name = jobs.company COLLATE NOCASE)))")
+        if told:
+            where.append("told = ?")
+            args.append(str(told))
         return " AND ".join(where), args
 
     def list_jobs(self, *, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None,
                   family=None, remote=None, since=None, domain=None, verdict=None, place=None, dream=None, hide_applied=None,
-                  hide_suppressed=None, role_open=None, sort: str = "newest", limit: int = 100,
+                  hide_suppressed=None, role_open=None, told=None, sort: str = "newest", limit: int = 100,
                   offset: int = 0) -> List[Dict[str, Any]]:
         """Filtered, sorted, paginated job rows. `tiers=None` means strong+stretch+other (not 'excluded': a hard mismatch or not
         a software job). `since` is an ISO date or date-time (naive = local time): jobs posted at/after that instant
@@ -791,9 +828,10 @@ class Store:
         `hide_applied=True`: no job you applied to (state applied_manually, or app_status SUBMITTED or UNCONFIRMED).
         `hide_suppressed=True`: no job of a company on the suppressed list (Not this company, compared as norm_company).
         `role_open=True`: once a `family` or `domain` is picked, also the 'excluded' jobs whose ONLY hard mismatch is their
-        role family (matching's "role family X not in your targets")."""
+        role family (matching's "role family X not in your targets"). `told`: only the jobs of that summary alert (mark_notified).
+        """
         where, args = self._where(tiers, states, q, company, source, location, level, family, remote, since, domain, verdict,
-                                  place, dream, hide_applied, hide_suppressed, role_open)
+                                  place, dream, hide_applied, hide_suppressed, role_open, told=told)
         order = ("score DESC, sort_date DESC, id DESC" if sort == "score" else "sort_date DESC, id DESC")
         sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
         args += [max(0, int(limit)), max(0, int(offset))]
@@ -1101,15 +1139,21 @@ class Store:
         keep = [r for r in rows if norm_company(r["company"]) not in skip]
         return [int(r["id"]) for r in sorted(keep, key=lambda r: (-int(r["score"]), int(r["id"])))]
 
-    def mark_notified(self, ids) -> List[int]:
+    def mark_notified(self, ids, told: str = "") -> List[int]:
         """Record that these jobs' score alert was given. -> the ids that were not marked before (each job is told once, also
-        when two threads try at the same time)."""
+        when two threads try at the same time). `told`: the key of the summary alert that tells about them (list_jobs(told=))."""
         now, out = _now(), []
         with self._tx() as db:
             for i in dict.fromkeys(int(x) for x in ids or ()):
-                if db.execute("UPDATE jobs SET notified_at=? WHERE id=? AND notified_at=''", (now, i)).rowcount:
+                if db.execute("UPDATE jobs SET notified_at=?, told=? WHERE id=? AND notified_at=''",
+                              (now, told or "", i)).rowcount:
                     out.append(i)
         return out
+
+    def set_told(self, ids, told: str) -> None:
+        """These jobs, already told about one by one, are in the summary alert `told` too."""
+        with self._tx() as db:
+            db.executemany("UPDATE jobs SET told=? WHERE id=?", [(told, int(i)) for i in dict.fromkeys(ids or ())])
 
     # ------------------------------------------------------------------------------------------------ domains support
     def company_names(self) -> List[str]:
@@ -1311,7 +1355,7 @@ class Store:
             if posted:
                 ts, conf, sort = _posted_cols(posted, row["first_seen"], posted_conf or "")
                 if posted_ts and conf != posting_time.UNKNOWN:
-                    ts = sort = posted_ts
+                    ts, sort = posted_ts, _sort_date(posted_ts, conf, row["first_seen"])
                 rank = _dedupe.CONF_RANK
                 if ts and rank.get(conf, 0) > rank.get(row["posted_conf"] or "", 0):
                     sets.update(posted=posted, posted_ts=ts, posted_conf=conf, sort_date=sort)

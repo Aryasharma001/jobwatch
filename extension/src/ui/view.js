@@ -12,7 +12,8 @@ const STAGE_TEXT = {
 };
 
 export const DISCLOSURE = "When you click Send, the extension reads only the title, link and snippet of the visible results on "
-  + "this page and sends them to the jobwatch app on this computer (127.0.0.1). Nothing is sent anywhere else.";
+  + "this page and sends them to the jobwatch app on this computer (127.0.0.1). Nothing is sent anywhere else. A result on a "
+  + "job site jobwatch never opens is kept as the text shown here, and you open that job on its site.";
 export const IDLE_LINE = "Press Assisted apply on a job in jobwatch: its application opens in a new tab next to jobwatch and "
   + "your details are typed in. You check them and press Submit.";
 const NOT_CONNECTED = "In jobwatch, press Connect in Settings, or type the connection code it shows here.";

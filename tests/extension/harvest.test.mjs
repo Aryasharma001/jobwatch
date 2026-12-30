@@ -34,25 +34,30 @@ test("redirect wrappers are unwrapped to the real result URL", () => {
   assert.equal(unwrapResultUrl("mailto:test@example.com", GOOGLE), null);
 });
 
-test("google fixture: only visible, headed, external, non-denied, unique results", () => {
+test("google fixture: only visible, headed, external, unique results, those on never-opened sites included", () => {
   const doc = loadFixture("search_google.html");
   const res = collectResults(doc, makeDom(doc), GOOGLE);
   assert.equal(res.engine, "google");
   assert.equal(res.query, "backend engineer jobs");
-  assert.deepEqual(res.hits.map((h) => h.url), ["https://boards.greenhouse.io/acmecorp/jobs/123", "https://jobs.lever.co/acmecorp/abc"]);
-  assert.deepEqual(res.hits.map((h) => h.title), ["Backend Engineer - Acme Corp", "Senior Backend Engineer (Remote)"]);
+  assert.deepEqual(res.hits.map((h) => h.url), ["https://boards.greenhouse.io/acmecorp/jobs/123",
+    "https://jobs.lever.co/acmecorp/abc", "https://in.linkedin.com/jobs/view/backend-engineer-at-acme-corp-4100000001",
+    "https://in.indeed.com/viewjob?jk=1"]);
+  assert.deepEqual(res.hits.map((h) => h.title).slice(0, 3), ["Backend Engineer - Acme Corp", "Senior Backend Engineer (Remote)",
+    "Acme Corp hiring Backend Engineer in Bengaluru, Karnataka, India | LinkedIn"]);
+  assert.match(res.hits[2].snippet, /^Posted 2 days ago\. A result on a site the extension never opens/);
   assert.match(res.hits[0].snippet, /hiring a Backend Engineer in Bengaluru/);
   assert.ok(!res.hits[0].snippet.includes("Backend Engineer - Acme Corp"), "the title is not repeated in the snippet");
   assert.match(res.hits[1].snippet, /platform team/);
   for (const h of res.hits) assert.deepEqual(Object.keys(h), ["url", "title", "snippet"], "nothing else is read");
-  assert.ok(!JSON.stringify(res).match(/linkedin|indeed|hidden-job|no-heading|start=10/));
+  assert.ok(!JSON.stringify(res).match(/hidden-job|no-heading|start=10|People also/));
 });
 
-test("bing fixture: headings wrap the links; denied hosts are skipped", () => {
+test("bing fixture: headings wrap the links", () => {
   const doc = loadFixture("search_bing.html");
   const res = collectResults(doc, makeDom(doc), BING);
-  assert.deepEqual(res.hits.map((h) => h.url), ["https://jobs.ashbyhq.com/acme/123", "https://acme.example.com/careers/data-engineer"]);
-  assert.match(res.hits[1].snippet, /careers page/);
+  assert.deepEqual(res.hits.map((h) => h.url), ["https://jobs.ashbyhq.com/acme/123", "https://www.glassdoor.co.in/job-listing/1",
+    "https://acme.example.com/careers/data-engineer"]);
+  assert.match(res.hits[2].snippet, /careers page/);
 });
 
 test("collection is capped and refuses non-search pages", () => {
@@ -69,7 +74,7 @@ test("runHarvest reports the hits once and refuses a denied page outright", asyn
   const rpc = { harvestHits: async (r) => sent.push(r) };
   await runHarvest({ root: doc, dom: makeDom(doc), location: new URL(GOOGLE), rpc });
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].hits.length, 2);
+  assert.equal(sent[0].hits.length, 4);
   await runHarvest({ root: doc, dom: makeDom(doc), location: new URL("https://www.linkedin.com/search/results/all/?q=x"), rpc });
   assert.deepEqual(sent[1].hits, []);
   assert.match(sent[1].error, /deny list/);

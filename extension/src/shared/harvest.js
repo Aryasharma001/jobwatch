@@ -1,7 +1,6 @@
 (function (ns) {
   "use strict";
   const { collapse } = ns.labels;
-  const { isDeniedHost } = ns.denylist;
 
   const ENGINES = [
     { engine: "google", host: /(?:^|\.)google\.(?:com|[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/, path: /^\/search/, param: "q" },
@@ -103,7 +102,8 @@
       const title = collapse(dom.visibleText(heading));
       const url = unwrapResultUrl(a.getAttribute("href"), pageUrl);
       if (!title || !url || seen.has(url)) continue;
-      if (sameSiteAsEngine(url, info.host) || isDeniedHost(url)) continue;
+      // A result on a job site the extension never opens is kept too: jobwatch stores only the text shown here for it.
+      if (sameSiteAsEngine(url, info.host)) continue;
       seen.add(url);
       const box = containerFor(heading.contains(a) ? heading : a, title, dom);
       const snippet = collapse(collapse(dom.visibleText(box)).replace(title, "")).slice(0, SNIPPET_CHARS);

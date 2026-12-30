@@ -1,4 +1,4 @@
-"""Dream companies: GET /companies, POST /companies/<action> (add, market, enable, disable, remove), POST /leads/add,
+"""Dream companies: GET /companies, POST /companies/<action> (add, market, discovery, enable, disable, remove), POST /leads/add,
 POST /companies/import.
 
 The leads and import handlers render their result page directly (200); every other POST flashes and redirects to `next`.
@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, List
 
 from ... import engine, scheduler
+from ...discovery import tenants
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import companies as view
 
@@ -58,7 +59,7 @@ def _rows(app: Any) -> tuple:
 
 def companies_page(app: Any, req: Req) -> Resp:
     vm = view.CompaniesVM(_rows(app), app.market_registry_size(), bool(app.store.get_setting("market_enabled", True)),
-                          scheduler.market_minutes(app.store))
+                          scheduler.market_minutes(app.store), discovery=tenants.status(app.store))
     return Resp(200, view.render(app._ctx(req.path), vm), headers=_NO_STORE)
 
 
@@ -85,6 +86,12 @@ def company_action(app: Any, req: Req, action: str) -> Resp:
         on = req.f("enabled") == "1"
         app.store.set_setting("market_enabled", on)
         app.flash("Market sweep is ON." if on else "Market sweep is OFF.", "ok")
+        return redirect(nxt)
+    if action == "discovery":
+        on = req.f("enabled") == "1"
+        app.store.set_setting(tenants.ENABLED_KEY, on)
+        app.flash("The daily search for new companies' boards is ON." if on else
+                  "The daily search for new companies' boards is OFF.", "ok")
         return redirect(nxt)
     ats, token = req.f("ats"), req.f("token")
     if action in ("enable", "disable"):

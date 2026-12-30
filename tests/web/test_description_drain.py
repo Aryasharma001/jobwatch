@@ -389,7 +389,7 @@ class DeadPostings(DrainBase):
         with mock.patch.object(self.store, "unusual_pending", wraps=self.store.unusual_pending) as spy:
             engine._unusual_backlog(ctx)
         self.assertEqual(spy.call_args.args, (5,))
-        self.assertEqual(set(spy.call_args.kwargs["skip_sources"]), {"workable"})
+        self.assertEqual(set(spy.call_args.kwargs["skip_sources"]), {"workable", "web"})    # web finds are never fetched
         self.assertEqual(len(d.calls), 5)
         self.assertTrue(all(c.startswith("greenhouse:") for c in d.calls))
 

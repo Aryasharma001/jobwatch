@@ -3,6 +3,9 @@ saved, seen, dismissed), POST /job/<id>/not-interested and /not-interested/undo.
 
 The dashboard reads one page of rows (Store.list_jobs), their count, the facet counts of the filters (Store.facet_counts) and the
 two totals of its headline. Filters the store does not offer yet (ASSIST interface 4: place, dream) fall back quietly.
+posted=1h|3h|6h|12h|24h|3d|7d|30d is the Posted window (the old since=1|3|7|30 days still works). web_words, web_place and
+web_window fill the Search the web panel (else the profile does). told=<key> lists exactly the jobs one summary alert told
+about (notify.told_key), whatever the other filters, except the ones you marked Not interested.
 """
 from __future__ import annotations
 
@@ -12,8 +15,10 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ... import engine
+from ... import engine, notify
 from ...db import norm_company
+from ...discovery import boards
+from ...discovery import query as site_query
 from ...models import FAMILIES, LEVELS, NOT_INTERESTED_REASONS
 from .. import app as webapp            # domain_taxonomy is looked up at call time (tests patch it on the module)
 from .. import assist
@@ -30,7 +35,8 @@ JOB_ACTIONS = ("applied", "dismissed", "saved", "seen")
 MARKED_NOTE = "marked as applied by you"
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_PICKS = 12
-SINCE_DAYS = ("1", "3", "7", "30")
+SINCE_DAYS = {"1": "24h", "3": "3d", "7": "7d", "30": "30d"}     # the old since=<days> addresses
+WEB_WINDOW = "24h"
 NEW_DREAM_HOURS = 24
 NEW_DREAM_SHOWN = 5
 
@@ -54,9 +60,10 @@ def parse_filters(req: Req) -> view.Filters:
     return view.Filters(q=req.q("q").strip()[:100], family=_many(req, "family", FAMILIES), level=_many(req, "level", LEVELS),
                         domain=_many(req, "domain", keys), place=_many(req, "place"), location=req.q("location").strip()[:60],
                         company=req.q("company").strip()[:60], source=req.q("source").strip()[:40], remote=req.q("remote") == "1",
-                        since=req.q("since") if req.q("since") in SINCE_DAYS else "", dream=req.q("dream") == "1",
+                        posted=_posted(req), dream=req.q("dream") == "1",
                         outside=req.q("outside") == "1", hide_applied=_hide_applied(req),
-                        view=v if v in VIEW_STATES else "active", sort=sort)
+                        view=v if v in VIEW_STATES else "active", sort=sort,
+                        told=req.q("told") if notify.told_time(req.q("told")) else "")
 
 
 def _hide_applied(req: Req) -> bool:
@@ -73,18 +80,28 @@ def _accepts(fn: Any, name: str) -> bool:
     return name in params or any(p.kind == p.VAR_KEYWORD for p in params.values())
 
 
-def _since(days: str) -> Optional[str]:
-    return (datetime.now() - timedelta(days=int(days))).isoformat(timespec="seconds") if days else None
+def _posted(req: Req) -> str:
+    p = req.q("posted")
+    return p if p in boards.WINDOW_KEYS else SINCE_DAYS.get(req.q("since"), "")
+
+
+def _since(posted: str) -> Optional[str]:
+    """The naive local time `posted` (a boards.WINDOW_KEYS window) reaches back to; Store compares it with jobs.sort_date."""
+    secs = boards.SECONDS.get(posted) if posted in boards.WINDOW_KEYS else None
+    return (datetime.now() - timedelta(seconds=secs)).isoformat(timespec="seconds") if secs else None
 
 
 def store_filters(store: Any, f: view.Filters) -> Tuple[Dict[str, Any], bool]:
     """(the Store.list_jobs keywords, whether the Dream companies filter is available). By default the companies you marked
     Not this company stay out (not on the Not interested view), and a picked Role or Domain also lists the jobs left out only
-    because their role is not one of your targets; Show jobs outside my filters shows everything."""
+    because their role is not one of your targets; Show jobs outside my filters shows everything. The jobs of one alert (told)
+    leave out only the ones you marked Not interested (and their companies)."""
+    if f.told:
+        return dict(told=f.told, tiers=ALL_TIERS, states=list(VIEW_STATES["active"]), hide_suppressed=True), False
     kw: Dict[str, Any] = dict(tiers=ALL_TIERS if f.outside else DEFAULT_TIERS, states=list(VIEW_STATES[f.view]), q=f.q or None,
                               family=list(f.family) or None, level=list(f.level) or None, domain=list(f.domain) or None,
                               location=f.location or None, company=f.company or None, source=f.source or None,
-                              remote=True if f.remote else None, since=_since(f.since), hide_applied=f.hide_applied or None,
+                              remote=True if f.remote else None, since=_since(f.posted), hide_applied=f.hide_applied or None,
                               hide_suppressed=None if f.outside or f.view == "dismissed" else True,
                               role_open=None if f.outside else True)
     if f.place:
@@ -206,6 +223,20 @@ def matched_skills(row: Mapping[str, Any], words: Sequence[str]) -> List[str]:
         return []
 
 
+def web_search(req: Req, profile: Any, f: view.Filters) -> view.WebSearch:
+    """The Search the web panel: each of the words and place from the URL, else from the profile; the window from the URL,
+    else the Posted filter's, else the past day. jobwatch only builds the links; the person's browser opens them."""
+    d = boards.search_defaults(profile)
+    asked = any(k in req.query for k in ("web_words", "web_place", "web_window"))
+    words = boards.clean(req.q("web_words")) if "web_words" in req.query else d["keywords"]
+    place = (boards.clean(req.q("web_place")) if "web_place" in req.query else
+             d["location"] or ("Remote" if d["remote"] else ""))
+    window = req.q("web_window") if req.q("web_window") in boards.WINDOW_KEYS else f.posted or WEB_WINDOW
+    careers = tuple(boards.google_link("careers", label, q, window) for label, q in site_query.careers_queries(words, place))
+    groups = [("Careers pages", careers)] + [(label, tuple(links)) for label, links in boards.web_links(words, place, window)]
+    return view.WebSearch(words=words, place=place, window=window, groups=tuple(g for g in groups if g[1]), open=asked)
+
+
 def _page_number(req: Req) -> int:
     try:
         return max(1, int(req.q("page", "1")))
@@ -234,10 +265,11 @@ def dashboard(app: Any, req: Req) -> Resp:
                            offset=(page - 1) * view.PER_PAGE, **kw)
     dreams, words = Dreams(store), my_words(store, profile)
     jobs = tuple(view.job_row(r, labels, dream=dreams(r), skills=matched_skills(r, words)) for r in rows)
-    got = facets(store, kw)
+    got = {} if f.told else facets(store, kw)
     every = view.Filters(hide_applied=False)                # the jobs that fit you, the ones you applied to too
     fit_total = total if f == every else _count(store, **store_filters(store, every)[0])
-    pinned, more = new_at_dreams(store, kw, f, page)
+    pinned, more = ([], False) if f.told else new_at_dreams(store, kw, f, page)
+    told_hidden = _count(store, told=f.told, tiers=ALL_TIERS) - total if f.told else 0
     answers = _mvp.load_answers()
     yoe = getattr(profile, "yoe", None)
     vm = view.DashVM(filters=f, jobs=jobs, total=total, fit_total=fit_total, found_total=int(app.stats().get("total") or 0),
@@ -246,7 +278,7 @@ def dashboard(app: Any, req: Req) -> Resp:
                      facets=got, counts_known=bool(got), domain_labels=tuple(labels.items()), coverage=coverage(store),
                      copy_text=assist.answers_text(answers), missing=tuple(_mvp.setup_missing(store, profile, answers)),
                      dream_known=dream_ok, dream_new=tuple(view.job_row(r, labels, dream=True) for r in pinned),
-                     dream_more=more, port_note=_shared.port_note(req))
+                     dream_more=more, port_note=_shared.port_note(req), web=web_search(req, profile, f), told_hidden=told_hidden)
     return Resp(200, view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 

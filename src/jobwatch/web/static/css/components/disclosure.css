@@ -2,7 +2,7 @@
    the panel (::details-content with interpolate-size); everywhere else they simply toggle, which is the behaviour without this file. */
 @layer components {
   @supports selector(::details-content) {
-    .leads, .filters__more, .search__boards, .settings__group {
+    .leads, .filters__more, .search__boards, .settings__group, .websearch {
       interpolate-size: allow-keywords;
 
       &::details-content {

@@ -11,9 +11,12 @@
    page) the lock passes to a waiting tab, which opens the stream from the last alert id it saw (?since=). Every tab still
    shows and sounds each alert once.
    Without those two APIs every tab has its own stream, as before.
+   Each alert reaches onAlert(alert, via): via "stream" when it came on this tab's own event stream, "channel" when the holder
+   relayed it, "fetch" when it was polled. Only "stream" alerts become Chrome notifications (notifications.js), and the stream's
+   address carries notify=1 while they are on (restartLive() opens it again when that changes).
 
    Exports: mmss, clockTime, hhmm, deriveView, countsView, titleWithCount, jobsSignature, shouldRefreshTop, createTopRefresher, createFeed,
-            createSharedFeed, pickFeed, LIVE_NAME, initLive, stopLive, refreshLive, leaveLive.
+            createSharedFeed, pickFeed, LIVE_NAME, initLive, stopLive, refreshLive, leaveLive, restartLive.
    Hooks (all optional; absent elements are skipped):
      [data-live]              status block. Gets data-state="waiting|checking|applying|paused|error" and class "sweep--<state>" (old ones removed).
        [data-live-dot]        left alone (css styles it from the block state); JS only makes sure it is aria-hidden.
@@ -24,7 +27,8 @@
      [data-needs-count]       text = needs-you count, hidden when 0.
      [data-count="K"]         K in new_today | strong_total | needs_you | total | applied ("applied_today/cap").
      [data-alert-feed]        ul that new alerts are prepended to. Rows: li.alert.alert--loud|soft[data-id] > span.alert__when, strong.alert__title (a when
-                              the alert has a local link), span.alert__msg. Elements with [data-empty] inside the feed are removed on first alert.
+                              the alert has a local link; a click anywhere on the row opens it), span.alert__msg. Elements with
+                              [data-empty] inside the feed are removed on first alert.
      <meta name="last-alert">   last seen alert id (older alerts are never replayed).
      #dash-top                  dashboard Top fits section. When a status shows a different total / strong_total / new_today than the previous one
                                 (the first status only sets the baseline), the current page is fetched again 1.5 s later (never two at once) and the
@@ -38,6 +42,7 @@
 
 import { api, meta } from "./dom.js";
 import { sameOrigin } from "./enhance.js";
+import { browserAlertsOn, showBrowserAlert, streamUrl } from "./notifications.js";
 import { beep } from "./sound.js";
 import { normalizeAlert, showAlertToast } from "./toast.js";
 
@@ -171,7 +176,7 @@ export function createTopRefresher({
 
 /**
  * Transport state machine, no DOM. Injected: EventSourceCtor (may be undefined), fetchJson(url) -> Promise<object>, timers, now().
- * Callbacks: onStatus(obj), onAlert(obj), onMode("sse"|"polling"|"stopped"), onReachable(bool).
+ * Callbacks: onStatus(obj), onAlert(obj, "stream"|"fetch"), onMode("sse"|"polling"|"stopped"), onReachable(bool).
  * `url` may be a function, read each time a stream opens. fetchOnStart=false skips the one-shot status and alerts fetch of
  * start().
  * Returns { start, stop, refresh, mode, setLastAlert }.
@@ -195,11 +200,11 @@ export function createFeed({
   const setMode = (m) => { if (m !== mode) { mode = m; onMode(m); } };
   const clear = (key) => { if (handles[key] !== null) { timers.clearTimeout(handles[key]); handles[key] = null; } };
 
-  function deliverAlert(a) {
+  function deliverAlert(a, via) {
     const id = Number(a?.id) || 0;
     if (id && id <= last) return false;
     if (id) last = id;
-    onAlert(a);
+    onAlert(a, via);
     return true;
   }
 
@@ -219,7 +224,7 @@ export function createFeed({
       const j = await fetchJson(`/api/alerts?after=${last}`);
       if (stopped) return;
       let any = false;
-      for (const a of j?.alerts ?? []) any = deliverAlert(a) || any;
+      for (const a of j?.alerts ?? []) any = deliverAlert(a, "fetch") || any;
       if (any && mode === "polling") fetchStatus();
     } catch { /* quiet: the status loop reports reachability */ }
   }
@@ -291,7 +296,7 @@ export function createFeed({
       const a = parse(event);
       if (!a || stopped) return;
       gotMessage();
-      deliverAlert(a);
+      deliverAlert(a, "stream");
     });
     source.addEventListener("error", () => {
       if (stopped || es !== source) return;
@@ -332,6 +337,7 @@ export const LIVE_NAME = "jobwatch-live";
  * BroadcastChannelCtor, AbortControllerCtor, rejoinMs. Modes: "sse" | "polling" while this tab holds the stream, "follower" while
  * another one does, "stopped". leave(): give the stream up now (this page is being replaced); the tab asks for it again after
  * rejoinMs if it is still here. A lock request that fails for another reason than our own abort gives this tab its own stream.
+ * `url` may be a function, as in createFeed; the holder adds since=<last alert id> to it.
  * The holder tells the channel whether it is hidden and how it gets its data; a hidden tab that polls gets its timers slowed by
  * the browser, so a visible follower then takes the lock over (steal) and the old holder waits in line again: there is always
  * one holder, and each tab still drops an alert id it has seen. isHidden() is injected; call visibilityChanged() when it changes.
@@ -359,11 +365,11 @@ export function createSharedFeed({
   const announce = () => { if (inner && !own) post({ type: "holder", hidden: Boolean(isHidden()), mode }); };
   const setMode = (m) => { if (m !== mode) { mode = m; onMode(m); announce(); } };
 
-  function deliver(a) {
+  function deliver(a, via = "channel") {
     const id = Number(a?.id) || 0;
     if (id && id <= last) return false;
     if (id) last = id;
-    onAlert(a);
+    onAlert(a, via);
     return true;
   }
 
@@ -382,7 +388,7 @@ export function createSharedFeed({
     try {
       const j = await fetchJson(`/api/alerts?after=${last}`);
       if (stopped) return;
-      for (const a of j?.alerts ?? []) deliver(a);
+      for (const a of j?.alerts ?? []) deliver(a, "fetch");
     } catch { /* quiet, as createFeed */ }
   }
 
@@ -403,12 +409,17 @@ export function createSharedFeed({
     join(true);
   }
 
+  function withSince() {
+    const base = typeof url === "function" ? url() : url;
+    return `${base}${base.includes("?") ? "&" : "?"}since=${last}`;
+  }
+
   function transport(relay) {
     return createFeed({
       ...feedOptions, fetchJson, timers, lastAlert: last, fetchOnStart: false,
-      url: relay ? () => `${url}?since=${last}` : url,
+      url: relay ? withSince : url,
       onStatus: (j) => { onStatus(j); if (relay) post({ type: "status", status: j }); },
-      onAlert: (a) => { if (deliver(a) && relay) post({ type: "alert", alert: a }); },
+      onAlert: (a, via) => { if (deliver(a, via) && relay) post({ type: "alert", alert: a }); },
       onReachable: (ok) => { onReachable(ok); if (relay) post({ type: "reach", ok }); },
       onMode: setMode,
     });
@@ -527,6 +538,7 @@ let offset = 0;
 let offline = false;
 let baseTitle = "";
 let pending = [];
+let seenAlert = 0;         // the newest alert id this page has shown: a restarted stream never replays older ones
 let stateClasses = [];
 let jobsSig = null;
 let topRefresher = null;
@@ -556,6 +568,8 @@ function addToFeed(a) {
     msg.className = "alert__msg";
     msg.textContent = a.message;
     li.append(when, " ", title, " ", msg);
+    const go = title.querySelector("a");
+    if (go) li.addEventListener("click", (event) => { if (!event.target.closest("a")) go.click(); });
     list.insertBefore(li, list.firstChild);
   }
 }
@@ -568,9 +582,11 @@ function flushAlerts() {
   beep(batch.some((a) => a.loud));
 }
 
-function handleAlert(raw) {
+function handleAlert(raw, via) {
+  seenAlert = Math.max(seenAlert, Number(raw?.id) || 0);
   pending.push(normalizeAlert(raw));
   if (pending.length === 1) queueMicrotask(flushAlerts);
+  if (via === "stream") showBrowserAlert(raw);
 }
 
 export function render() {
@@ -656,8 +672,9 @@ export function initLive() {
     locks: globalThis.navigator?.locks,
     BroadcastChannelCtor: globalThis.BroadcastChannel,
     EventSourceCtor: globalThis.EventSource,
+    url: () => streamUrl("/api/events", browserAlertsOn()),
     fetchJson: (u) => api(u, { json: true, timeoutMs: 8000 }),
-    lastAlert: parseInt(meta("last-alert") || "0", 10) || 0,
+    lastAlert: Math.max(parseInt(meta("last-alert") || "0", 10) || 0, seenAlert),
     onStatus,
     onAlert: handleAlert,
     onReachable: (ok) => { if (offline === ok) { offline = !ok; render(); } },
@@ -671,6 +688,9 @@ export function initLive() {
 }
 
 export function refreshLive(refetch = true) { render(); if (refetch) feed?.refresh(); }
+
+/** Open the stream again (its address changed: Chrome notifications were turned on or off). */
+export function restartLive() { if (feed) { stopLive(); initLive(); } }
 
 /** This page is about to be replaced (progress.js saw the click or submit): hand the shared stream on first, so the next page's
  *  request never waits behind it. Nothing changes for a tab with its own stream. */

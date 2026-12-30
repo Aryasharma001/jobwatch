@@ -16,28 +16,36 @@ HOSTILE = ["a&b=c&f_TPR=r1", "x#frag", "q\"uote'", "<script>alert(1)</script>", 
            "100%26 =sure", "user@evil.example/../..", "C++ / .NET", "  spaced   out  ", "​zero‍width", "Sao Paulo ã 中文"]
 
 # board -> window -> (applied window, query key, query value, extra note substrings). "" key: no filter in the URL.
+U = (NOTE_UNCONFIRMED,)
+HOURS = ("1h", "3h", "6h", "12h")
+SPANS = {"1h": "hour", "3h": "3 hours", "6h": "6 hours", "12h": "12 hours"}
+
+
+def by_day(key, values, unconfirmed=True):
+    """A board that filters by whole days: an hours window is the past day, and says so."""
+    rows = {w: ("24h", key, "1", ("no filter for the past %s; closest is the past day" % SPANS[w],) + (U if unconfirmed else ()))
+            for w in HOURS}
+    rows.update({w: (w, key, v, U if unconfirmed else ()) for w, v in values.items()})
+    return rows
+
+
 TABLE = {
-    "linkedin": {"24h": ("24h", "f_TPR", "r86400", ()), "3d": ("3d", "f_TPR", "r259200", (NOTE_UNCONFIRMED,)),
-                 "7d": ("7d", "f_TPR", "r604800", ()),
-                 "14d": ("30d", "f_TPR", "r2592000", ("no filter for the past 14 days; closest is the past 30 days",)),
+    "linkedin": {"1h": ("1h", "f_TPR", "r3600", U), "3h": ("3h", "f_TPR", "r10800", U), "6h": ("6h", "f_TPR", "r21600", U),
+                 "12h": ("12h", "f_TPR", "r43200", U), "24h": ("24h", "f_TPR", "r86400", ()),
+                 "3d": ("3d", "f_TPR", "r259200", U), "7d": ("7d", "f_TPR", "r604800", ()),
                  "30d": ("30d", "f_TPR", "r2592000", ())},
-    "indeed": {"24h": ("24h", "fromage", "1", (NOTE_UNCONFIRMED,)), "3d": ("3d", "fromage", "3", (NOTE_UNCONFIRMED,)),
-               "7d": ("7d", "fromage", "7", (NOTE_UNCONFIRMED,)), "14d": ("14d", "fromage", "14", (NOTE_UNCONFIRMED,)),
-               "30d": ("", "", "", ("cannot filter by the past 30 days", "sort by newest there"))},
-    "naukri": {"24h": ("24h", "jobAge", "1", (NOTE_UNCONFIRMED,)), "3d": ("3d", "jobAge", "3", (NOTE_UNCONFIRMED,)),
-               "7d": ("7d", "jobAge", "7", (NOTE_UNCONFIRMED,)),
-               "14d": ("15d", "jobAge", "15", ("no filter for the past 14 days; closest is the past 15 days", NOTE_UNCONFIRMED)),
-               "30d": ("30d", "jobAge", "30", (NOTE_UNCONFIRMED,))},
-    "glassdoor": {"24h": ("24h", "fromAge", "1", (NOTE_UNCONFIRMED,)), "3d": ("3d", "fromAge", "3", (NOTE_UNCONFIRMED,)),
-                  "7d": ("7d", "fromAge", "7", (NOTE_UNCONFIRMED,)), "14d": ("14d", "fromAge", "14", (NOTE_UNCONFIRMED,)),
-                  "30d": ("30d", "fromAge", "30", (NOTE_UNCONFIRMED,))},
-    "wellfound": {"24h": ("24h", "tbs", "qdr:d", ()), "3d": ("3d", "tbs", "qdr:h72", (NOTE_UNCONFIRMED,)),
-                  "7d": ("7d", "tbs", "qdr:w", ()),
-                  "14d": ("30d", "tbs", "qdr:m", ("no filter for the past 14 days; closest is the past 30 days",)),
-                  "30d": ("30d", "tbs", "qdr:m", ())},
+    "indeed": dict(by_day("fromage", {"24h": "1", "3d": "3", "7d": "7"}),
+                   **{"30d": ("", "", "", ("cannot filter by the past month", "sort by newest there"))}),
+    "naukri": by_day("jobAge", {"24h": "1", "3d": "3", "7d": "7", "30d": "30"}),
+    "glassdoor": by_day("fromAge", {"24h": "1", "3d": "3", "7d": "7", "30d": "30"}),
+    "wellfound": {"1h": ("1h", "tbs", "qdr:h", ()), "3h": ("3h", "tbs", "qdr:h3", U), "6h": ("6h", "tbs", "qdr:h6", U),
+                  "12h": ("12h", "tbs", "qdr:h12", U), "24h": ("24h", "tbs", "qdr:d", ()), "3d": ("3d", "tbs", "qdr:d3", U),
+                  "7d": ("7d", "tbs", "qdr:w", ()), "30d": ("30d", "tbs", "qdr:m", ())},
     "instahyre": {w: ("", "", "", (NOTE_NO_FILTER,)) for w in WINDOW_KEYS},
     "cutshort": {w: ("", "", "", (NOTE_NO_FILTER,)) for w in WINDOW_KEYS},
 }
+GOOGLE_TBS = {"1h": "qdr:h", "3h": "qdr:h3", "6h": "qdr:h6", "12h": "qdr:h12", "24h": "qdr:d", "3d": "qdr:d3", "7d": "qdr:w",
+              "30d": "qdr:m"}
 
 
 def by_board(links):
@@ -94,6 +102,14 @@ class Shape(unittest.TestCase):
 
 
 class TimeMapping(unittest.TestCase):
+    def test_the_windows_from_one_hour_to_a_month(self):
+        self.assertEqual(WINDOW_KEYS, ("1h", "3h", "6h", "12h", "24h", "3d", "7d", "30d"))
+        self.assertEqual([boards.window_label(w) for w in WINDOW_KEYS],
+                         ["Past hour", "Past 3 hours", "Past 6 hours", "Past 12 hours", "Past day", "Past 3 days", "Past week",
+                          "Past month"])
+        self.assertEqual([boards.SECONDS[w] for w in WINDOW_KEYS], sorted(boards.SECONDS[w] for w in WINDOW_KEYS))
+        self.assertEqual(boards.SECONDS["6h"], 6 * 3600)
+
     def test_every_board_and_window(self):
         for board, rows in TABLE.items():
             for w, (applied, key, value, notes) in rows.items():
@@ -122,12 +138,13 @@ class TimeMapping(unittest.TestCase):
         self.assertEqual(boards.resolve_window(table, "7d"), "7d")
         self.assertIsNone(boards.resolve_window({"3d": ("a", True)}, "30d"))
         self.assertEqual(boards.resolve_window({"7d": ("a", True), "15d": ("b", True), "30d": ("c", True)}, "14d"), "15d")
+        self.assertEqual(boards.resolve_window({"24h": ("1", False), "3d": ("3", False)}, "1h"), "24h")
 
     def test_widened_links_say_so(self):
-        for b in board_links("backend engineer", "", False, "14d"):
-            if b.board in ("linkedin", "naukri", "wellfound"):
-                self.assertIn("closest is the past", b.note)
-                self.assertNotEqual(b.applied_window, "14d")
+        for b in board_links("backend engineer", "", False, "6h"):
+            if b.board in ("indeed", "naukri", "glassdoor"):
+                self.assertIn("no filter for the past 6 hours; closest is the past day", b.note)
+                self.assertEqual(b.applied_window, "24h")
 
     def test_remote_only(self):
         got = by_board(board_links("backend engineer", "", True, "7d"))
@@ -193,6 +210,68 @@ class Hostile(unittest.TestCase):
         for url in ("http://www.linkedin.com/jobs", "https://evil.example/", "https://www.linkedin.com.evil.example/",
                     "https://user@www.linkedin.com/", "https://www.linkedin.com:8443/", "javascript:alert(1)", "//www.linkedin.com/", ""):
             self.assertFalse(boards.is_board_url(url), url)
+
+
+class WebSearches(unittest.TestCase):
+    """The Search the web panel's board searches: a Google search of the board's job pages, and the board's own search."""
+
+    def links(self, *a):
+        return {label: links for label, links in boards.web_links(*a)}
+
+    def test_groups_queries_and_own_searches(self):
+        got = self.links("backend engineer", "Pune", "6h")
+        self.assertEqual(list(got), ["LinkedIn", "Naukri", "YC Work at a Startup"])
+        self.assertEqual([b.board for b in got["LinkedIn"]], ["linkedin", "linkedin"])
+        self.assertEqual([b.label for b in got["LinkedIn"]], ["Job pages on Google", "LinkedIn search"])
+        self.assertEqual([b.label for b in got["Naukri"]], ["Job pages on Google", "Naukri search"])
+        self.assertEqual([b.label for b in got["YC Work at a Startup"]], ["Job pages on Google"])
+        qs = {label: query(links[0].url)["q"][0] for label, links in got.items()}
+        self.assertEqual(qs, {"LinkedIn": 'site:linkedin.com/jobs/view "backend engineer" Pune',
+                              "Naukri": 'site:naukri.com/job-listings "backend engineer" Pune',
+                              "YC Work at a Startup": '(site:workatastartup.com/jobs OR site:ycombinator.com/companies) jobs '
+                                                      '"backend engineer" Pune'})
+        self.assertEqual(query(got["LinkedIn"][1].url)["f_TPR"], ["r21600"])
+        self.assertEqual((query(got["Naukri"][1].url)["jobAge"], got["Naukri"][1].applied_window), (["1"], "24h"))
+        self.assertIn("closest is the past day", got["Naukri"][1].note)
+
+    def test_every_window_gives_the_exact_google_and_board_values(self):
+        seconds = {"1h": 3600, "3h": 10800, "6h": 21600, "12h": 43200, "24h": 86400, "3d": 259200, "7d": 604800, "30d": 2592000}
+        days = {"1h": "1", "3h": "1", "6h": "1", "12h": "1", "24h": "1", "3d": "3", "7d": "7", "30d": "30"}
+        for w in WINDOW_KEYS:
+            with self.subTest(window=w):
+                got = self.links("backend engineer", "", w)
+                for label, links in got.items():
+                    self.assertEqual(query(links[0].url)["tbs"], [GOOGLE_TBS[w]], label)
+                    self.assertEqual(links[0].applied_window, w)
+                self.assertEqual(query(got["LinkedIn"][1].url)["f_TPR"], ["r%d" % seconds[w]])
+                self.assertEqual(query(got["Naukri"][1].url)["jobAge"], [days[w]])
+
+    def test_queries_stay_under_googles_word_limit_and_on_google(self):
+        for words, place in (("backend engineer", "Pune"), (" ".join("w%d" % i for i in range(60)), "a b c d e f g h"),
+                             *[(h, h) for h in HOSTILE]):
+            for _label, links in boards.web_links(words, place, "24h"):
+                for b in links:
+                    self.assertTrue(boards.is_board_url(b.url), b.url)
+                    if urlsplit(b.url).hostname == "www.google.com":
+                        self.assertEqual(set(query(b.url)), {"q", "tbs"})
+                        self.assertLessEqual(boards.google_words(query(b.url)["q"][0]), boards.GOOGLE_MAX_WORDS)
+
+    def test_no_words_no_links_and_unknown_window_is_the_default(self):
+        self.assertEqual(boards.web_links("", "Pune", "6h"), [])
+        self.assertEqual(boards.web_links("x", "", "forever"), boards.web_links("x", "", boards.DEFAULT_WINDOW))
+
+    def test_google_link(self):
+        b = boards.google_link("careers", "Job systems", '"backend engineer" (site:jobs.lever.co OR site:keka.com)', "12h")
+        self.assertEqual(b.url, "https://www.google.com/search?q=%22backend%20engineer%22%20%28site%3Ajobs.lever.co%20OR%20"
+                                "site%3Akeka.com%29&tbs=qdr%3Ah12")
+        self.assertEqual((b.board, b.label, b.applied_window, b.note), ("careers", "Job systems", "12h", NOTE_UNCONFIRMED))
+
+    def test_phrase(self):
+        self.assertEqual(boards.phrase("  backend   engineer "), '"backend engineer"')
+        self.assertEqual(boards.phrase("SRE"), "SRE")
+        self.assertEqual(boards.phrase('"data engineer" OR analyst'), '"data engineer" OR analyst')
+        self.assertEqual(boards.phrase("a b c d e f", 4), '"a b c d"')
+        self.assertEqual(boards.phrase("\x00"), "")
 
 
 class Privacy(unittest.TestCase):

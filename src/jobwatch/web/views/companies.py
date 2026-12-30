@@ -1,13 +1,15 @@
 """Dream companies: the list jobwatch reads every 5 minutes (page kind, last read, open and new roles), add one by link or name,
-the market sweep switch, add leads, bulk import, and the two result pages.
+the market sweep switch, the daily search for new companies' boards (one line and its switch), add leads, bulk import, and the
+two result pages.
 
 Pure functions: view-models in, Markup out. The add, leads and import forms work as plain HTML. Enable, disable, remove and the
 market switch are form[data-enhance] (in-place); the leads and import forms answer with a result page, so they navigate normally.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List, Optional, Sequence
+import time
+from dataclasses import dataclass, field as dc_field
+from typing import List, Mapping, Optional, Sequence
 
 from ..ui import shell
 from ..ui.components import (Column, Row, button, csrf, empty, field, fig, form_actions, hidden, is_web_url, ledger,
@@ -56,6 +58,7 @@ class CompaniesVM:
     market_size: Optional[int] = None       # companies in the built-in registry, None when unknown
     market_enabled: bool = True
     market_minutes: int = 15                # minutes between whole-market searches (Settings)
+    discovery: Mapping = dc_field(default_factory=dict)    # discovery/tenants.status(): enabled, last_run, today, total
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,33 @@ def _market(ctx: Ctx, vm: CompaniesVM) -> Markup:
                size=fig(size), every=str(vm.market_minutes), state=state)
     switch = post_form(ctx, "/companies/market", "Turn the market sweep off" if vm.market_enabled else "Turn the market sweep on",
                        next_url="/companies", size="md", fields={"enabled": "0" if vm.market_enabled else "1"})
-    return section("The whole market", el("p", text, class_="co__text"), switch, id="market")
+    return section("The whole market", el("p", text, class_="co__text"), switch, _discovery(ctx, vm), id="market")
+
+
+def _when(epoch, now: Optional[float] = None) -> str:
+    """'today at 14:05', 'yesterday at 09:10', 'on 28 Dec at 18:00' (local time), 'not yet' when it has not run."""
+    if not isinstance(epoch, (int, float)) or isinstance(epoch, bool) or epoch <= 0:
+        return "not yet"
+    t, n = time.localtime(epoch), time.localtime(time.time() if now is None else now)
+    days = (time.mktime((n.tm_year, n.tm_mon, n.tm_mday, 0, 0, 0, 0, 0, -1)) -
+            time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))) / 86400.0
+    day = "today" if round(days) == 0 else "yesterday" if round(days) == 1 else "on " + time.strftime("%d %b", t).lstrip("0")
+    return "%s at %s" % (day, time.strftime("%H:%M", t))
+
+
+def _discovery(ctx: Ctx, vm: CompaniesVM, now: Optional[float] = None) -> Markup:
+    """One line: when the daily search for new companies' boards last ran, the boards it added today and in total, its switch."""
+    d = vm.discovery or {}
+    on = bool(d.get("enabled", True))
+    today, total = int(d.get("today") or 0), int(d.get("total") or 0)
+    text = tpl("Every day jobwatch also finds new companies' careers boards (Keka, Zoho Recruit, Workday and others) with "
+               "engineering roles in India or your places, and adds them to the whole market. Last run: {when}; {today} added "
+               "today, {total} in total. It is {state}.",
+               when=_when(d.get("last_run"), now), today=fig(str(today)), total=fig(str(total)),
+               state=stamp("ON", "ok") if on else stamp("OFF", "muted"))
+    switch = post_form(ctx, "/companies/discovery", "Turn the daily search off" if on else "Turn the daily search on",
+                       next_url="/companies", size="md", fields={"enabled": "0" if on else "1"})
+    return el("div", el("p", text, class_="co__text"), switch, id="discovery")
 
 
 def _company_row(ctx: Ctx, c: CompanyRow) -> Row:

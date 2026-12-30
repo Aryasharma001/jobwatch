@@ -9,7 +9,7 @@ from tests.sources._util import load
 import jobwatch.sources as S
 from jobwatch import net
 from jobwatch.models import Company, Job
-from jobwatch.sources import leads
+from jobwatch.sources import leads, robots
 from jobwatch.sources._common import off_limits_site
 
 LEVER_ID = "0f3c2a11-1111-4a2b-9c3d-aaaaaaaaaaaa"
@@ -83,10 +83,12 @@ class OffLimits(unittest.TestCase):
         def fake_get(url, **kw):
             urls.append(url)
             return page
+        robots.clear()
+        self.addCleanup(robots.clear)
         with mock.patch("jobwatch.net.http_get", side_effect=fake_get), \
                 mock.patch("jobwatch.net.get_json", side_effect=AssertionError("no JSON request expected")):
             self.assertEqual(S.resolve_lead("https://careers.acme.example/jobs/123"), [])
-        self.assertEqual(urls, ["https://careers.acme.example/jobs/123"])
+        self.assertEqual(urls, ["https://careers.acme.example/robots.txt", "https://careers.acme.example/jobs/123"])
 
 
 class UrlParsing(unittest.TestCase):
@@ -254,6 +256,8 @@ class Probing(unittest.TestCase):
 class UrlResolution(unittest.TestCase):
     def setUp(self):
         self.calls = []
+        robots.clear()
+        self.addCleanup(robots.clear)
         p = mock.patch.object(S, "market_companies", return_value=[])
         p.start()
         self.addCleanup(p.stop)
@@ -329,7 +333,8 @@ class UrlResolution(unittest.TestCase):
         detail = dict(load("greenhouse.json")["jobs"][0], content="x")
         jobs = self.run_with({"boards/acme/jobs/1001": detail}, "https://www.acme.example/careers/job?gh_jid=1001", page)
         self.assertEqual([j.id for j in jobs], ["1001"])
-        self.assertEqual(self.calls[0], "https://www.acme.example/careers/job?gh_jid=1001")
+        self.assertEqual(self.calls[:2], ["https://www.acme.example/robots.txt",
+                                          "https://www.acme.example/careers/job?gh_jid=1001"])
 
     def test_aggregator_page_linking_to_an_ats_posting(self):
         page = f'<a class="apply" href="https://jobs.lever.co/acme/{LEVER_ID}">Apply</a>'

@@ -1,4 +1,4 @@
-"""POST /api/ext/result (stage -> application status, forward only) and POST /api/ext/harvest (search hits -> leads).
+"""POST /api/ext/result (stage -> application status, forward only) and POST /api/ext/harvest (search hits -> jobs).
 
 The extension only fills; the person presses Submit. Stages: opened, filled, needs_human and failed report the helper's work;
 submitted_by_you (it saw your Submit press in a tab it filled) is UNCONFIRMED, via "you"; confirmed (the page then confirmed it)
@@ -7,9 +7,11 @@ applied."""
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, List
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional
 
 from .. import record as app_record
+from ..sources import web_finds
 from . import queue, reasons
 from .guard import State
 
@@ -25,6 +27,7 @@ CONFIRMED_NOTE = "the site confirmed your application"
 CLOSED_TEXT = "the tab jobwatch filled was closed with no Submit seen"
 MAX_NOTE = 500
 MAX_HITS = 100
+MAX_HIT_TEXT = 300
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
@@ -94,22 +97,79 @@ def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, detail:
     return {"ok": True}
 
 
-def harvest(store, body: Dict[str, Any], add_leads: Callable[..., Any], profile: Any) -> Dict[str, int]:
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def harvest_message(pages: int, web: int, sites: List[str], known: int, skipped: int) -> str:
+    """The plain answer to Send this page: what was added and from where, what jobwatch had already, what was skipped."""
+    where = (sites[0] if len(sites) == 1 else ", ".join(sites[:-1]) + " and " + sites[-1]) if sites else "the web"
+    found = f"found on {where} (open {'it' if web == 1 else 'them'} there)"
+    if pages and web:
+        text = f"Added {_count(pages + web, 'job')}: {pages} from careers pages, {web} {found}."
+    elif pages or web:
+        text = f"Added {_count(pages + web, 'job')} " + ("from careers pages." if pages else f"{found}.")
+    elif known:
+        text = "No new jobs."
+    else:
+        text = "No jobs found on this page."
+    if known:
+        text += f" {known} {'more ' if pages or web else ''}{'was' if known == 1 else 'were'} already in jobwatch."
+    if skipped:
+        text += f" Skipped {_count(skipped, 'link')} that did not lead to a job."
+    return text
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")     # Store's first_seen format: a job first seen since then is new
+
+
+def _hit_text(v: Any) -> str:
+    return _CTRL_RE.sub(" ", v[:MAX_HIT_TEXT]) if isinstance(v, str) else ""
+
+
+def harvest(store, body: Dict[str, Any], add_leads: Callable[..., Any], profile: Any,
+            add_web_finds: Optional[Callable[..., Any]] = None) -> Dict[str, Any]:
+    """The results page the person sent: links to employers' pages and job boards go through add_leads (read there, robots.txt
+    respected); a link to one posting on a site jobwatch never reads (LinkedIn, Naukri, ...) becomes a job built from the
+    result's own title and snippet only (sources/web_finds), stored by add_web_finds and never fetched. Every other link of
+    those sites (search pages, profiles) is skipped."""
     hits = body.get("hits")
     if not isinstance(hits, list) or len(hits) > MAX_HITS:
         raise BadRequest(f"hits must be a list of at most {MAX_HITS}")
     urls: List[str] = []
+    finds: List[Any] = []
+    seen: set = set()
     skipped = 0
     for h in hits:
         url = h.get("url") if isinstance(h, dict) else None
         url = url.strip() if isinstance(url, str) else ""
-        if len(url) > 2000 or not re.fullmatch(r"https?://[^\s/]+[^\s]*", url) or queue.off_limits_url(url) or url in urls:
+        if len(url) > 2000 or not re.fullmatch(r"https?://[^\s/]+[^\s]*", url) or url in seen:
             skipped += 1
             continue
+        seen.add(url)
+        if queue.off_limits_url(url):
+            job = web_finds.to_job(url, _hit_text(h.get("title")), _hit_text(h.get("snippet"))) if add_web_finds else None
+            if job is None:
+                skipped += 1
+            else:
+                finds.append(job)
+            continue
         urls.append(url)
-    if not urls:
-        return {"added": 0, "jobs": 0, "skipped": skipped}
-    results = [r for r in (add_leads(store, profile, "\n".join(urls)) or []) if isinstance(r, dict)]
-    ids = {j.get("id") for r in results for j in (r.get("jobs") or []) if isinstance(j, dict) and j.get("id") is not None}
-    return {"added": sum(1 for r in results if r.get("status") == "found"), "jobs": len(ids),
-            "skipped": skipped + sum(1 for r in results if r.get("status") == "off_limits")}
+    started = _now()
+    page_ids: List[int] = []
+    if urls:
+        results = [r for r in (add_leads(store, profile, "\n".join(urls)) or []) if isinstance(r, dict)]
+        skipped += sum(1 for r in results if r.get("status") != "found")
+        for j in (j for r in results for j in (r.get("jobs") or []) if isinstance(j, dict)):
+            if isinstance(j.get("id"), int) and j["id"] not in page_ids:
+                page_ids.append(j["id"])
+    web = [r for r in (add_web_finds(store, profile, finds) or []) if isinstance(r, dict)] if finds else []
+    web = [r for r in web if isinstance(r.get("id"), int) and r["id"] not in page_ids]
+    new_pages = sum(1 for i in page_ids if str((store.get_job(i) or {}).get("first_seen") or "") >= started)
+    new_web = [r for r in web if r.get("new")]
+    sites = list(dict.fromkeys(str(r.get("site") or "") for r in new_web if r.get("site")))
+    known = len(page_ids) - new_pages + len(web) - len(new_web)
+    return {"added": new_pages + len(new_web), "jobs": len(page_ids) + len(web), "pages": new_pages, "web": len(new_web),
+            "known": known, "skipped": skipped, "sites": sites,
+            "message": harvest_message(new_pages, len(new_web), sites, known, skipped)}

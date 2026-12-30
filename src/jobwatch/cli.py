@@ -162,7 +162,7 @@ def _run(args, lock) -> int:
 
     from .scheduler import Scheduler
     from .web.server import App, make_server
-    sched = Scheduler(store)
+    sched = Scheduler(store, discovery_fn=engine.run_board_discovery)
     app = App(store, sched)
     try:
         srv = make_server(app, args.port)
@@ -171,6 +171,7 @@ def _run(args, lock) -> int:
         return 2
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     lock.record(srv.server_address[1])
+    notify.serve_at(srv.server_address[1], app.events.notifying)
     if args.port and srv.server_address[1] != args.port:
         moved = (f"Port {args.port} is used by another program, so jobwatch uses port {srv.server_address[1]}. The browser "
                  f"extension only talks to port {DEFAULT_PORT}.")

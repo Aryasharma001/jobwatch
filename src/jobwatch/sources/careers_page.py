@@ -11,22 +11,17 @@ import hashlib
 import html as _html
 import json
 import re
-import threading
-import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from urllib.robotparser import RobotFileParser
 
 from jobwatch import net
 from jobwatch.models import Job
+from jobwatch.sources import robots
 from jobwatch.sources._common import clean, iso, off_limits_site
 
 SOURCE = "careers"
-ROBOTS_AGENT = "jobwatch"
-ROBOTS_TTL_S = 12 * 3600
-ROBOTS_RETRY_S = 600.0       # robots.txt unreachable (5xx, network): the site is left alone this long
 TIMEOUT = 20
 MAX_ROLES = 500
 DESC_MAX = 20_000
@@ -34,7 +29,8 @@ VENDOR = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workd
           "smartrecruiters": "SmartRecruiters", "workable": "Workable", "recruitee": "Recruitee", "teamtailor": "Teamtailor",
           "personio": "Personio", "breezy": "Breezy",
           "rippling": "Rippling", "radancy": "Radancy", "bamboohr": "BambooHR", "pinpoint": "Pinpoint", "keka": "Keka",
-          "freshteam": "Freshteam", "jobvite": "Jobvite", "jazzhr": "JazzHR", "zohorecruit": "Zoho Recruit", "gem": "Gem"}
+          "freshteam": "Freshteam", "jobvite": "Jobvite", "jazzhr": "JazzHR", "zohorecruit": "Zoho Recruit", "gem": "Gem",
+          "kula": "Kula", "oraclecloud": "Oracle Recruiting"}
 _JOB_WORD = re.compile(r"job|career|opening|position|vacanc|requisition|opportunit|role", re.I)
 _LISTING_SEG = re.compile(r"^(?:jobs?|careers?|openings?|positions?|vacancies|opportunities|roles|search|all|list|"
                           r"index(?:\.html?)?)$", re.I)
@@ -48,9 +44,29 @@ _NAV_TEXT = re.compile(r"^(?:(?:all|view|see|browse|search|open|current|our)\s+)
 _LD_RE = re.compile(r"<script[^>]+type\s*=\s*[\"']?application/ld\+json[\"']?[^>]*>(.*?)</script>", re.I | re.S)
 _SPA_RE = re.compile(r"<div[^>]+id\s*=\s*[\"'](?:root|app|__next|__nuxt|main-app)[\"']", re.I)
 _REMOTE_RE = re.compile(r"\bremote\b|work from home|anywhere", re.I)
-
-_robots_lock = threading.Lock()
-_robots: Dict[str, Tuple[float, object]] = {}     # scheme://host -> (until, RobotFileParser | True (allow all) | False)
+_CHROME_TAGS = ("nav", "header", "footer")
+_HINT_CLASS = re.compile(r"(?:^|[\s_-])(?:title|opening-name|job-name|position-name|role-name)(?:$|[\s_-])", re.I)
+_JOB_SEG = re.compile(r"^(?:jobs?|careers?|openings?|positions?|vacancies|opportunities|roles?|requisitions?|join-us|hiring)$",
+                      re.I)
+_SECTION_SEG = re.compile(r"^(?:blogs?|news|newsroom|press|media|articles?|insights?|resources?|events?|webinars?|podcasts?|"
+                          r"stories|story|guides?|learn|academy|courses?|programs?|exams?|genres?|shows?|episodes?|discover|"
+                          r"categor(?:y|ies)|tags?|topics?|authors?|glossary|compare|integrations?|partners?|investors?|"
+                          r"customers?|case-studies|products?|solutions?|features?|pricing|docs|documentation|help|support|"
+                          r"polic(?:y|ies)|privacy|legal|terms|cookies?|notices?|sitemap|login|sign-?in|register|account)$", re.I)
+_ROLE_WORD = re.compile(
+    r"\b(?:engineer|developer|programmer|architect|scientist|analyst|designer|manager|lead|head|director|officer|"
+    r"intern(?:ship)?|trainee|apprentice|associate|specialist|consultant|executive|administrator|admin|coordinator|assistant|"
+    r"representative|recruiter|counsel|counsell?or|accountant|auditor|controller|technician|operator|writer|editor|"
+    r"researcher|strategist|planner|partner|advisor|adviser|agent|owner|instructor|teacher|tutor|trainer|coach|mentor|"
+    r"evangelist|marketer|sdet|sde|swe|sre|devops|qa|tester|vp|president|cto|ceo|cfo|coo|clerk|cashier|chef|cook|driver|"
+    r"nurse|doctor|physician|pharmacist|therapist|lawyer|paralegal|technologist|machinist|electrician|mechanic|welder|"
+    r"supervisor|foreman|superintendent|inspector|surveyor|estimator|buyer|merchandiser|scrum master|in residence|"
+    r"member of technical staff|l?s?mts|pmts)\b", re.I)
+_NEWS_TEXT = re.compile(r"read (?:full story|more)|\b\d{1,2}:\d{2}\s*(?:am|pm)\b|\bjob description\b|\bsalar(?:y|ies)\b|"
+                        r"\beligibility\b|\bvacanc(?:y|ies)\b|\brecruitment 20\d\d\b|\badmit card\b|\bsyllabus\b|"
+                        r"\bexams\b|\broadmap\b|\bcourses\b|\binterview questions?\b|\bhow to\b|\btop \d+\b", re.I)
+_CTA_TEXT = re.compile(r"^(?:become|join|explore|discover|learn|read|watch|download|get|try|book|see|view|meet|find|browse|"
+                       r"check|visit|start|grow|for|how|why|what|who|announcing|introducing)\b", re.I)
 
 
 @dataclass
@@ -73,6 +89,7 @@ class Scan:
     note: str = ""                      # a plain sentence for robots, error and script_only
     html: str = ""
     company: str = ""
+    url: str = ""                       # the page read, after redirects
 
 
 # ------------------------------------------------------------------------------------------------------------ helpers
@@ -108,12 +125,18 @@ def _text(s) -> str:
 
 
 class _Links(HTMLParser):
+    """Every link as (href, text, title, chrome): `title` is the first heading (or title-classed element) inside the link,
+    `chrome` True for a link inside the page's nav, header or footer."""
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.links: List[Tuple[str, str]] = []
+        self.links: List[Tuple[str, str, str, bool]] = []
         self._href: Optional[str] = None
         self._buf: List[str] = []
+        self._hint: List[str] = []
+        self._hint_tag, self._hint_depth, self._hint_done = "", 0, False
         self._skip = 0
+        self._chrome = 0
         self.title, self._in_title, self.h1, self._in_h1 = "", False, "", False
         self.site_name = ""
         self.text_len = 0
@@ -122,25 +145,40 @@ class _Links(HTMLParser):
         a = dict(attrs)
         if tag in ("script", "style", "noscript", "template"):
             self._skip += 1
+        elif tag in _CHROME_TAGS:
+            self._chrome += 1
         elif tag == "a" and a.get("href"):
-            self._href, self._buf = a.get("href"), []
+            self._href, self._buf, self._hint = a.get("href"), [], []
+            self._hint_tag, self._hint_depth, self._hint_done = "", 0, False
         elif tag == "title":
             self._in_title = True
         elif tag == "h1" and not self.h1:
             self._in_h1 = True
         elif tag == "meta" and (a.get("property") or a.get("name")) == "og:site_name":
             self.site_name = str(a.get("content") or "").strip()
+        if self._href is not None and tag != "a" and not self._hint_done:
+            if self._hint_tag == tag:
+                self._hint_depth += 1
+            elif not self._hint_tag and (re.fullmatch(r"h[1-6]", tag) or _HINT_CLASS.search(str(a.get("class") or ""))):
+                self._hint_tag, self._hint_depth = tag, 1
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "noscript", "template"):
             self._skip = max(0, self._skip - 1)
+        elif tag in _CHROME_TAGS:
+            self._chrome = max(0, self._chrome - 1)
         elif tag == "a" and self._href is not None:
-            self.links.append((self._href, " ".join("".join(self._buf).split())))
+            self.links.append((self._href, " ".join("".join(self._buf).split()), " ".join("".join(self._hint).split()),
+                               self._chrome > 0))
             self._href = None
         elif tag == "title":
             self._in_title = False
         elif tag == "h1":
             self._in_h1 = False
+        if self._href is not None and tag == self._hint_tag and not self._hint_done:
+            self._hint_depth -= 1
+            if self._hint_depth <= 0:
+                self._hint_done = True
 
     def handle_data(self, data):
         if self._skip:
@@ -148,6 +186,8 @@ class _Links(HTMLParser):
         self.text_len += len(data.strip())
         if self._href is not None:
             self._buf.append(data)
+            if self._hint_tag and not self._hint_done:
+                self._hint.append(data)
         if self._in_title:
             self.title += data
         if self._in_h1:
@@ -181,25 +221,56 @@ def _job_path(page: str, url: str) -> bool:
     return bool(segs) or bool(re.search(r"\d", p.query or ""))
 
 
+def _section_path(url: str) -> bool:
+    """A blog, news, product, legal or similar page: a section segment comes before any job segment of the path."""
+    segs = [s for s in urlsplit(url).path.lower().split("/") if s]
+    section = next((i for i, s in enumerate(segs) if _SECTION_SEG.match(s)), None)
+    job = next((i for i, s in enumerate(segs) if _JOB_SEG.match(s)), None)
+    return section is not None and (job is None or section < job)
+
+
+def _id_like(url: str) -> bool:
+    last = ([s for s in urlsplit(url).path.split("/") if s] or [""])[-1]
+    return bool(re.search(r"\d{3,}", last) or re.fullmatch(r"(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{6,14}", last, re.I))
+
+
+def _shape(url: str) -> tuple:
+    p = urlsplit(url)
+    return (p.hostname or "",) + tuple(s for s in p.path.split("/") if s)[:-1]
+
+
 def job_links(html: str, base: str) -> List[Role]:
-    """Pure: the same-site links of `html` whose path reads like one job (a job, career, opening or position path that is not the
-    listing itself) and whose text reads like a title, de-duplicated, in page order."""
+    """Pure: the same-site links of `html` that read like one job: a job path (job, career, opening or position, not the listing
+    itself) whose text (or the heading inside the link) is title-like, outside the page's nav, header and footer and outside
+    blog, news, product and legal sections, and either naming a role ("Engineer", "Manager", "Intern") or one of three or more
+    links with the same path whose last part is an id. De-duplicated, in page order."""
     parsed = _parse(html)
     site = _site(urlsplit(base).hostname or "")
-    out: Dict[str, Role] = {}
-    for href, text in parsed.links:
+    cands: List[Tuple[str, str, bool]] = []
+    for href, text, hint, chrome in parsed.links:
         href = _html.unescape(href or "").strip()
-        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+        if chrome or not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
             continue
         url = urljoin(base, href).split("#", 1)[0]
         p = urlsplit(url)
         if p.scheme not in ("http", "https") or _site(p.hostname or "") != site or off_limits_site(url):
             continue
-        if not _title_like(text) or not _job_path(base, url):
+        title = hint if hint and _title_like(hint) else text
+        if not _title_like(title) or not _job_path(base, url) or _section_path(url):
             continue
-        out.setdefault(_norm(url), Role(url=url, title=text[:300]))
-        if len(out) >= MAX_ROLES:
-            break
+        if _NEWS_TEXT.search(title) or _CTA_TEXT.match(title):
+            continue
+        cands.append((url, title, bool(_ROLE_WORD.search(title))))
+    shapes: Dict[tuple, int] = {}
+    for url, _t, _r in cands:
+        if _id_like(url):
+            shapes[_shape(url)] = shapes.get(_shape(url), 0) + 1
+    out: Dict[str, Role] = {}
+    for url, title, role in cands:
+        if role or (_id_like(url) and shapes.get(_shape(url), 0) >= 3):
+            out.setdefault(_norm(url), Role(url=url, title=title[:300]))
+            if len(out) >= MAX_ROLES:
+                break
     return list(out.values())
 
 
@@ -287,6 +358,12 @@ def scripts_only(html: str) -> bool:
 _HOST_WORD = re.compile(r"^(?:careers?|jobs?)[-_]|[-_]?(?:careers?|jobs)$", re.I)
 _BRAND_NOISE = re.compile(r"^(?:careers?|jobs?)\s+(?:at|@)\s+|\s*[-|:]?\s*\b(?:careers?|jobs)$", re.I)
 _LIST_TEXT = re.compile(r"\b(?:jobs?|careers?|openings?|positions?|roles|vacanc(?:y|ies)|opportunities)\b", re.I)
+_LIST_SEG = re.compile(r"^(?:jobs?|careers?|career-?page|openings?|positions?|vacancies|opportunities|join(?:-us)?|hiring|"
+                       r"work-with-us|candidate(?:v2)?|recruitment|jobslist|job-?board)$", re.I)
+_LIST_HOST = re.compile(r"(?:^|[-_])(?:careers?|jobs?|hiring|recruit\w*|talent|apply)(?:[-_]|$)|^(?:careers?|jobs)\w*$|"
+                        r"\w+careers$", re.I)
+# Job-board vendors whose list page is server-rendered: the plain-page reader reads it like the company's own page.
+PAGE_HOSTS = re.compile(r"^[\w-]+\.(?:hire\.trakstar\.com|recruiterbox\.com)$", re.I)
 
 
 def host_name(url: str) -> str:
@@ -323,17 +400,31 @@ def _ld_org(html: str) -> str:
     return ""
 
 
+def _list_target(url: str) -> bool:
+    """A link that leads to a job list: a jobs/careers path or host, or a job-board vendor's site; never an article, a product
+    page or a "powered by" link."""
+    p = urlsplit(url)
+    host = (p.hostname or "").lower()
+    segs = [x for x in p.path.split("/") if x]
+    if _section_path(url) or (not segs and re.search(r"(?:^|&)utm_", p.query or "")):
+        return False
+    from jobwatch.sources import VENDOR_SITES
+    return (any(_LIST_SEG.match(x) for x in segs) or bool(_LIST_HOST.search(host.split(".")[0]))
+            or _site(host) in VENDOR_SITES or host.endswith(".hire.trakstar.com"))
+
+
 def list_elsewhere(html: str, base: str) -> str:
-    """Pure: the first link whose words name the job list ("Jobs", "See open roles") and that leads to another site, one that
-    is not a job board jobwatch reads; "" when there is none."""
+    """Pure: the first link to another site whose words or path name the job list ("Jobs", "See open roles", /careers) and whose
+    target looks like a job list, on a site that is not a job board jobwatch reads; "" when there is none."""
     from jobwatch import sources as real
     site = _site(urlsplit(base).hostname or "")
-    for href, text in _parse(html).links:
+    for href, text, _hint, _chrome in _parse(html).links:
         url = urljoin(base, _html.unescape(href or "").strip()).split("#", 1)[0]
         p = urlsplit(url)
         if p.scheme not in ("http", "https") or not p.hostname or _site(p.hostname) == site or off_limits_site(url):
             continue
-        if _LIST_TEXT.search(text or "") and not real.board_links(url):
+        named = _LIST_TEXT.search(text or "") or any(_LIST_SEG.match(x) for x in p.path.split("/") if x)
+        if named and _list_target(url) and not real.board_links(url):
             return url
     return ""
 
@@ -352,42 +443,12 @@ def company_name(html: str, url: str, roles: Optional[List[Role]] = None, typed:
 
 # ------------------------------------------------------------------------------------------------------------ robots.txt
 def robots_allowed(url: str, now: Optional[float] = None) -> bool:
-    """True when the site's robots.txt lets jobwatch read `url`. No robots.txt (4xx other than 401/403) allows everything; 401,
-    403, 5xx or no answer at all is read as "keep away" (RFC 9309), the last two only for ROBOTS_RETRY_S."""
-    p = urlsplit(url)
-    origin = f"{p.scheme}://{p.netloc}".lower()
-    t = time.time() if now is None else now
-    with _robots_lock:
-        hit = _robots.get(origin)
-    if hit is None or hit[0] <= t:
-        until, rule = t + ROBOTS_TTL_S, True
-        try:
-            text = net.http_get(origin + "/robots.txt", timeout=10, retries=0)
-            rp = RobotFileParser()
-            rp.parse(text.splitlines())
-            rp.modified()
-            rule = rp
-        except net.HttpError as e:
-            if e.status in (401, 403):
-                rule = False
-            elif e.status >= 500 or e.status == 429:
-                rule, until = False, t + ROBOTS_RETRY_S
-        except Exception:
-            rule, until = False, t + ROBOTS_RETRY_S
-        with _robots_lock:
-            _robots[origin] = hit = (until, rule)
-    rule = hit[1]
-    if rule is True or rule is False:
-        return bool(rule)
-    try:
-        return bool(rule.can_fetch(ROBOTS_AGENT, url))
-    except Exception:
-        return False
+    """True when the site's robots.txt lets jobwatch read `url` (sources.robots: RFC 9309 longest match, cached per host)."""
+    return robots.can_fetch(url, now)
 
 
 def clear_robots() -> None:
-    with _robots_lock:
-        _robots.clear()
+    robots.clear()
 
 
 ROBOTS_NOTE = ("This site's robots.txt asks automated readers to stay away from that page, so jobwatch does not read it. "
@@ -413,7 +474,8 @@ def read(url: str, etag: str = "", last_modified: str = "") -> Scan:
     roles = roles_of(page.text, page.url or url)
     kind = "page" if roles else "script_only"
     note = "" if roles else (SCRIPT_NOTE if scripts_only(page.text) else NO_LINKS_NOTE)
-    return Scan("ok", roles, page.etag, page.last_modified, kind, note, page.text, company_name(page.text, url, roles))
+    return Scan("ok", roles, page.etag, page.last_modified, kind, note, page.text, company_name(page.text, url, roles),
+                page.url or url)
 
 
 def detail(url: str, title: str = "") -> Optional[Role]:
@@ -526,6 +588,15 @@ def verdict(text: str, src=None, name: str = "") -> dict:
                            text=f"{out['name']}'s job list is on another site that asks tools like jobwatch not to read it. "
                                 f"jobwatch will not read it; open it yourself: {elsewhere}")
                 return out
+            if elsewhere and PAGE_HOSTS.match(urlsplit(elsewhere).hostname or ""):
+                listed = read(elsewhere)
+                if listed.status == "ok" and listed.roles:
+                    n = len(listed.roles)
+                    out.update(kind="page", roles=n, url=listed.url or elsewhere, etag=listed.etag,
+                               last_modified=listed.last_modified,
+                               text=f"Plain page: {n} job link{'' if n == 1 else 's'} on its job list; new links will be "
+                                    "reported.")
+                    return out
             found = _counts(src, text, page=scan.html) or _boards_from_job_link(src, text)
         if found:
             out.update(kind="ats", boards=found, text=_boards_text(found))

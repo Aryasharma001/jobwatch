@@ -55,7 +55,7 @@ class FirstScanTests(DescribeFirst):
         rows = {r["key"]: r for r in self.store.list_jobs()}
         self.assertEqual((rows["greenhouse:acme:1"]["tier"], rows["greenhouse:acme:1"]["description"]), ("strong", DESC))
         self.assertIsNone(rows["lever:beta:4"]["description"])
-        self.assertEqual(notify.alerts_since(0), [])
+        self.assertEqual([a["kind"] for a in notify.alerts_since(0)], ["summary"])      # first scans: no alert per job
 
     def test_strong_jobs_spend_the_budget_first(self):
         self.store.add_company(Company("Acme Corp", "greenhouse", "acme"))

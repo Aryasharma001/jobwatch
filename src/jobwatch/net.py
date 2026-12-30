@@ -20,6 +20,7 @@ after decompression too.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import ipaddress
 import json
 import os
@@ -43,6 +44,8 @@ _ctx_cache: dict = {}
 _host_lock = threading.Lock()
 _host_last: dict = {}
 MIN_SPACING = 0.2   # seconds between requests to the same host
+# Vendors whose rate limit counts every tenant host together (acme.keka.com, globex.keka.com ...): one spacing per vendor.
+SHARED_SPACING = {"keka.com": 0.5, "zohorecruit.in": 0.5, "zohorecruit.com": 0.5, "workable.com": 3.0}
 BACKOFF = 1.5       # retry n waits BACKOFF * n seconds (tests shrink it)
 MAX_RETRY_AFTER = 30.0
 _NO_RETRY_4XX = lambda status: 400 <= status < 500 and status not in (408, 429)  # noqa: E731
@@ -188,6 +191,8 @@ def _inflate(raw: bytes, wbits: int, url: str) -> bytes:
     out = d.decompress(raw, MAX_RESPONSE_BYTES)
     if d.unconsumed_tail:
         raise _too_large(url)
+    if not d.eof:           # the stream was cut short in transit: an error (retried), never a silently shorter page
+        raise http.client.IncompleteRead(out)
     return out
 
 
@@ -242,12 +247,22 @@ def _is_ssl(e: BaseException) -> bool:
             or "CERTIFICATE_VERIFY" in str(e) or "SSL certificate problem" in str(e))
 
 
+def _pace_key(url: str) -> Tuple[str, float]:
+    """(spacing key, seconds): a SHARED_SPACING vendor's hosts share one key; any other host is spaced on its own."""
+    parts = urlparse(url)
+    name = (parts.hostname or "").lower()
+    for domain, gap in SHARED_SPACING.items():
+        if name == domain or name.endswith("." + domain):
+            return "*." + domain, max(gap, MIN_SPACING)
+    return parts.netloc.lower(), MIN_SPACING
+
+
 def _space(url: str) -> None:
-    host = urlparse(url).netloc.lower()
+    host, gap = _pace_key(url)
     with _host_lock:
         now = time.time()
-        wait = _host_last.get(host, 0) + MIN_SPACING - now
-        _host_last[host] = max(now, _host_last.get(host, 0) + MIN_SPACING)
+        wait = _host_last.get(host, 0) + gap - now
+        _host_last[host] = max(now, _host_last.get(host, 0) + gap)
     if wait > 0:
         time.sleep(wait)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import List
 
 from jobwatch.models import Company, Job
+from jobwatch.sources import robots
 from jobwatch.sources._common import SourceInfo, clean, iso, jget
 
 NAME = "keka"
@@ -30,4 +31,6 @@ def parse(data: list, token: str, company: str) -> List[Job]:
 
 
 def fetch(c: Company) -> List[Job]:
-    return parse(jget(f"https://{c.token}.keka.com/careers/api/jobs/default/active"), c.token, c.name)
+    url = f"https://{c.token}.keka.com/careers/api/jobs/default/active"
+    robots.require(url)         # Keka sites disallow everything but /careers
+    return parse(jget(url), c.token, c.name)

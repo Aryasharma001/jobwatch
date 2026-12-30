@@ -37,13 +37,14 @@ def settings_get(app: Any, req: Req) -> Resp:
     vm = settings_view.settings_vm(profile, events, insecure, app.os_alerts_on(), app.network, data_dir, extension=ext,
                                    resume=_shared.resume_vm(app.store), suppressed=_shared.suppressed_vm(app.store),
                                    market_minutes=scheduler.market_minutes(app.store),
-                                   scan_bytes=scheduler.scan_bytes_today(app.store))
+                                   scan_bytes=scheduler.scan_bytes_today(app.store), notify_min=engine.notify_min(app.store))
     return Resp(200, settings_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
 def save_settings(app: Any, req: Req) -> Resp:
     """market_every_minutes: 15, 30 or 60 (anything else keeps the old choice); the market lane is planned again from its last
-    start. os_alerts: the box."""
+    start. notify_min_score: a whole number from 50 to 100 (anything else keeps the old one); a lower one tells at once about
+    the jobs it now reaches (engine.alert_due). os_alerts: the box."""
     raw = req.f("market_every_minutes").strip()
     minutes = int(raw) if raw.isdigit() and int(raw) in scheduler.MARKET_CHOICES else None
     if minutes is not None:
@@ -53,7 +54,15 @@ def save_settings(app: Any, req: Req) -> Resp:
     on = bool(req.f("os_alerts"))
     app.store.set_setting("os_alerts", on)
     notify.OS_ENABLED = on and not os.environ.get("JOBWATCH_NO_OS_NOTIFY")
-    app.flash("Settings saved. The whole market is searched every %d minutes." % scheduler.market_minutes(app.store), "ok")
+    raw = req.f("notify_min_score").strip()
+    lo, hi = engine.NOTIFY_MIN_LIMITS
+    old = engine.notify_min(app.store)
+    if raw.isdigit() and lo <= int(raw) <= hi:
+        app.store.set_setting(engine.NOTIFY_MIN_KEY, int(raw))
+        if int(raw) < old:
+            engine.alert_due(app.store)
+    app.flash("Settings saved. The whole market is searched every %d minutes. Jobs scoring %d or more alert you once."
+              % (scheduler.market_minutes(app.store), engine.notify_min(app.store)), "ok")
     return redirect("/settings")
 
 

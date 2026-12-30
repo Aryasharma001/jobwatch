@@ -16,7 +16,8 @@ from tests.web.helpers import WebBase
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src" / "jobwatch" / "web" / "static"
-BANNED = re.compile(r"\bAI\b|auto[ -]apply|automatic|auto mode|by itself|\bsign(?:ed)?[ -]in\b", re.I)
+# "AI" as a word, not the end of a web address such as careers.acme.ai
+BANNED = re.compile(r"(?<![\w-]\.)\bAI\b|auto[ -]apply|automatic|auto mode|by itself|\bsign(?:ed)?[ -]in\b", re.I)
 SKIP_PATHS = {"/api/events", "/favicon.ico"}      # a stream and an empty answer
 MOVED = {"/matches", "/today", "/jobs", "/applications.csv"}
 
@@ -71,6 +72,11 @@ class ProductWordsTest(WebBase):
 
 
 class StaticWordsTest(unittest.TestCase):
+    def test_a_web_address_ending_in_ai_is_not_the_word(self):
+        self.assertEqual(hits("read from `careers.acme.ai/{account}` (public page)"), [])
+        self.assertEqual(hits("AI answers"), ["AI"])
+        self.assertEqual(hits("uses AI. Then"), ["AI"])
+
     def test_scripts_and_styles(self):
         files = sorted(p for p in STATIC.rglob("*") if p.suffix in (".js", ".mjs", ".css", ".svg", ".txt", ".html"))
         self.assertTrue(files)

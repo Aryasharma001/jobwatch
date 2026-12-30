@@ -1,0 +1,53 @@
+{
+ "items": [
+  {
+   "SearchId": 1,
+   "Offset": 0,
+   "Limit": 25,
+   "TotalJobsCount": 3,
+   "SiteNumber": "CX_1",
+   "requisitionList": [
+    {
+     "Id": "7001",
+     "Title": "Senior Software Engineer",
+     "PostedDate": "2026-12-17",
+     "PrimaryLocation": "Pune, MH, India",
+     "PrimaryLocationCountry": "IN",
+     "WorkplaceTypeCode": "ORA_ON_SITE",
+     "WorkplaceType": "On-site",
+     "ShortDescriptionStr": "",
+     "ExternalResponsibilitiesStr": "- Build services in Java.",
+     "ExternalQualificationsStr": null
+    },
+    {
+     "Id": "7002",
+     "Title": "Staff Data Engineer",
+     "PostedDate": "2026-12-10",
+     "PrimaryLocation": "Bengaluru, KA, India",
+     "PrimaryLocationCountry": "IN",
+     "WorkplaceTypeCode": "ORA_REMOTE",
+     "WorkplaceType": "Remote",
+     "ShortDescriptionStr": "",
+     "ExternalResponsibilitiesStr": "- Own the data platform.",
+     "ExternalQualificationsStr": null
+    },
+    {
+     "Id": "7003",
+     "Title": "",
+     "PostedDate": "2026-12-01",
+     "PrimaryLocation": "Pune, MH, India",
+     "PrimaryLocationCountry": "IN",
+     "WorkplaceTypeCode": "ORA_ON_SITE",
+     "WorkplaceType": "On-site",
+     "ShortDescriptionStr": "",
+     "ExternalResponsibilitiesStr": "",
+     "ExternalQualificationsStr": null
+    }
+   ]
+  }
+ ],
+ "count": 1,
+ "hasMore": false,
+ "limit": 200,
+ "offset": 0
+}

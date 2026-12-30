@@ -9,8 +9,9 @@ Relevance of a job that passes (WEIGHTS, each part 0..1): role (family match, re
 description for a generic title, plus a small bonus for words shared with the current title), seniority (continuous: the gap
 between the person's years and the years the posting asks, else the title level, on a log scale), skills (every resume skill in
 Profile.skills plus the core Profile.stack_words, which weigh more; the job's main language counts most; close siblings such as
-TypeScript for JavaScript count partly; an unread description is neutral), location (first listed city, other listed city, listed
-country, remote, not stated), freshness (posted, else first seen) and industry domains (prefer never demotes). A dream company
+TypeScript for JavaScript count partly; an unread description is neutral), location (first listed city, other listed city, open
+anywhere in a listed city's country, listed country, remote, not stated; Indian city aliases, metro areas and IN/IND codes read
+as one place), freshness (posted, else first seen) and industry domains (prefer never demotes). A dream company
 adds DREAM_BOOST; the built-in company signal (companysignal.lookup) adds at most SIGNAL_LIMITS and never applies to a dream
 company. Tiers come from TIER_FLOORS (strong, stretch, other). domain_mode "focus" keeps a job whose domain signal lies
 outside the profile's domains below strong. explain lists the checkable facts behind a match; auto_ok is the old Auto gate,
@@ -33,7 +34,7 @@ __all__ = ["score", "job_domain_strengths", "parse_required_yoe", "title_level",
            "title_signal", "classify_by_description", "DescriptionVerdict", "WEAK_TECH_HINT_RX", "parse_posted",
            "location_variants", "TIER_RANK", "hard_reason_gate", "has_hard_mismatch", "HARD_FIRST_REASON_LIKES", "stack_hits",
            "explain", "auto_ok", "STACK_WORDS_LIMITS", "AUTO_MAX_AGE_DAYS", "SCORE_VERSION", "place_facets", "matched_skills",
-           "tier_for_score", "TIER_FLOORS"]
+           "tier_for_score", "TIER_FLOORS", "REMOTE_INDIA"]
 
 TIER_RANK = {"excluded": 0, "other": 1, "stretch": 2, "strong": 3}
 
@@ -76,7 +77,7 @@ _STATED_TEST_RX = re.compile(
     r"\s+(?:automation\s+)?(?:engineer|analyst|lead)\b|\btest automation\b[^.\n]{0,30}\(\s*(?:mandatory|must)", re.I)
 # Software-flavoured words: when present, context words like "sales" or "support" do not make the role non-engineering.
 _SOFT_CORE_RX = re.compile(r"software|\bsde\b|\bsdet\b|\bswe\b|\bmts\b|developer|programmer|\bdev\b", _I)
-_GENERIC_RX = re.compile(r"\bengineers?\b|\bengineering\b", _I)
+_GENERIC_RX = re.compile(r"\bengineers?\b|\bengineering\b|\btech(?:nical)?\s+lead\b", _I)
 # Role nouns that mean "not a software job" no matter what else the title says.
 _ALWAYS_EXCLUDE_RX = re.compile(
     r"sales engineer|pre-?sales|sales development|account (?:executive|manager)|recruit(?:er|ing|ment)|talent acquisition|"
@@ -100,13 +101,20 @@ _ENTRY_RX = re.compile(r"\b(?:junior|jr|associate|graduate|new grad|new graduate
                        r"fresher|college hire|campus|university grad|trainee)\b", _I)
 _NEW_GRAD_RX = re.compile(r"\b(?:new grad(?:uate)?s?|graduates?|freshers?|campus)\b", _I)
 NEW_GRAD_MAX_YOE = 2.0     # a new-graduate title is too junior from this many years of experience
+# a level number, not the years a title asks ("Java Developer - 5+ Years", "Software Engineer 2-4 yrs")
 _LEVEL_NUM_RX = re.compile(r"\b(?:sde|sdet|swe|mts|software (?:development )?(?:engineer|developer)|engineer|developer|engineering|"
-                           r"programmer)\s*[-–:]?\s*(iv|v|iii|ii|i|[1-6])\b", _I)
+                           r"programmer)\s*[-–:]?\s*(iv|v|iii|ii|i|[1-6](?!\s*(?:\+|(?:[-–—]|to)\s*\d{1,2}\s*\+?\s*"
+                           r"(?:years?|yrs?)\b|(?:years?|yrs?)\b)))\b", _I)
 _LEVEL_NUM = {"i": "entry", "1": "entry", "ii": "mid", "2": "mid", "iii": "senior", "3": "senior"}
+_SENIOR_ASSOCIATE_RX = re.compile(r"\b(?:senior|sr|snr)\.?\s+associate\b", _I)   # one step above an associate: mid
+_MTS_LADDER = (("smts", "senior mts"), ("lmts", "lead mts"), ("pmts", "principal mts"))
+_MTS_LADDER_RX = re.compile(r"\b(" + "|".join(a for a, _b in _MTS_LADDER) + r")\b", _I)
 
 
 def _prep(title: str) -> str:
-    return re.sub(r"member of technical staff|technical staff member", "mts", title or "", flags=_I)
+    t = re.sub(r"member of technical staff|technical staff member", "mts", title or "", flags=_I)
+    t = _MTS_LADDER_RX.sub(lambda m: dict(_MTS_LADDER)[m.group(1).lower()], t)
+    return re.sub(r"\b(sdet|sde|swe|mts)(?=\d\b)", r"\1 ", t, flags=_I)
 
 
 def title_level(title: str) -> Optional[str]:
@@ -123,7 +131,7 @@ def title_level(title: str) -> Optional[str]:
     if m:
         lvl = _LEVEL_NUM.get(m.group(1).lower(), "staff")  # IV, V, 4+ -> staff
     if _SENIOR_RX.search(t) and lvl in (None, "entry", "mid"):
-        lvl = "senior"
+        lvl = "mid" if _SENIOR_ASSOCIATE_RX.search(t) else "senior"
     if lvl is None and _ENTRY_RX.search(t):
         lvl = "entry"
     return lvl
@@ -399,20 +407,76 @@ _NAMES_EXPERIENCE_RX = re.compile(r"^\W*(?:of\s+)?(?:\w+\s+){0,2}?(?:experience|
 _SENTENCE_END_RX = re.compile(r"[.;!?\n]")
 _OPTIONAL_BEFORE_RX = re.compile(r"(?:preferred|nice to have|bonus|\bplus\b|ideally|desired|good to have)\W[^.;\n]{0,40}$", _I)
 _UPTO_BEFORE_RX = re.compile(r"(?:up ?to|less than|under|fewer than|max(?:imum)?(?: of)?)\s*$", _I)
+# a label then the years without a unit: "Years of Experience: 3-5", "Experience: 5+", "Experience (Years): 4-6"
+_LABEL_YOE_RX = re.compile(
+    r"(?:experience|exp)\.?(?:\s+(?:required|range|level|needed))?\s*(\(\s*(?:in\s+)?(?:years?|yrs?)\s*\))?\s*[:\-–]\s*"
+    r"(\d{1,2})\s*(\+)?\s*(?:(?:-|–|—|to)\s*(\d{1,2}))?\s*(\+)?(?!\s*(?:\d|%|[.,]\d|months?\b|mos?\b|weeks?\b|days?\b|lpa\b|"
+    r"lakhs?\b|lacs?\b|k\b|ctc\b))", _I)
+_EXP_START_RX = re.compile(r"\bexp", _I)
+_YEARS_OF_RX = re.compile(r"\byears?\s+of\s+$", _I)
+# a range or "N+ years" standing alone as a field of the posting's header: "Bengaluru | 2-4 Yrs | Full time"
+_FIELD_BEFORE_RX = re.compile(r"[\n|•·;][\s*()\[\]-]*$")
+_FIELD_AFTER_RX = re.compile(r"\+?[\s)\].]*(?:$|[\n|•·;])")
+_FIELD_NOT_RX = re.compile(r"\b(?:duration|tenure|term|period|age|aged|old|contract\w*|vest\w*|warrant\w*|guarantee\w*)\b", _I)
+_TITLE_TERM_RX = re.compile(r"\b(?:contract\w*|term|fixed|tenure|duration|project|old)\b", _I)
 
 
 def _to_int(s: str) -> int:
     return int(s) if s.isdigit() else _NUMWORDS[s.lower()]
 
 
+def _label_yoe(text: str) -> Tuple[Optional["re.Match[str]"], Optional[Tuple[int, Optional[int]]]]:
+    """The first experience label followed by years ("Experience: 5+"): a plus, a range or a label that names years."""
+    for w in _EXP_START_RX.finditer(text):
+        m = _LABEL_YOE_RX.match(text, w.start())
+        if m is None:
+            continue
+        lo, hi = int(m.group(2)), int(m.group(4)) if m.group(4) else None
+        years = m.group(1) or _YEARS_OF_RX.search(text, max(0, m.start() - 12), m.start())
+        if lo <= 25 and (years or m.group(3) or m.group(5) or hi is not None):
+            return m, (lo, None if hi is None or hi < lo else hi)
+    return None, None
+
+
+def _is_field(text: str, m: "re.Match[str]") -> bool:
+    """A years range or "N+ years" that stands alone between separators (start, a new line, "|", "•", ";")."""
+    if not (m.group(2) or m.group(3) or m.group(4) or text[m.end():m.end() + 1] == "+"):
+        return False
+    before = text[max(0, m.start() - 70):m.start()]
+    alone = _FIELD_BEFORE_RX.search(before) or (m.start() <= 70 and not before.strip(" \t*()[]-"))
+    return bool(alone and _FIELD_AFTER_RX.match(text, m.end()) and not _FIELD_NOT_RX.search(before[-40:]))
+
+
+def _yoe_in_title(title: str) -> Optional[Tuple[int, Optional[int]]]:
+    """Years a title asks: "Backend Engineer (2-4 yrs)", "Java Developer - 5+ Years"; never a term ("2 Year Contract")."""
+    t = title or ""
+    for m in _YOE_RX.finditer(t):
+        lo = _to_int(m.group(1))
+        if lo > 25 or _TITLE_TERM_RX.search(t[max(0, m.start() - 25):m.end() + 25]):
+            continue
+        hi = _to_int(m.group(3)) if m.group(3) else None
+        return (0, lo) if _UPTO_BEFORE_RX.search(t[:m.start()]) else (lo, None if hi is not None and hi < lo else hi)
+    lm, found = _label_yoe(t)
+    return found if lm is not None and not _TITLE_TERM_RX.search(t) else None
+
+
+def _required_yoe(title: str, text: str) -> Optional[Tuple[int, Optional[int]]]:
+    """Years asked in the title (a headline states them plainly), else in the description."""
+    return _yoe_in_title(title) or (parse_required_yoe(text) if text.strip() else None)
+
+
 def parse_required_yoe(text: str) -> Optional[Tuple[int, Optional[int]]]:
     """Years of experience a posting asks for: (min, max_or_None). '2+ years of experience' -> (2, None), '2-4 years' -> (2, 4),
     'minimum of 5 years' -> (5, None). Ignores optional ('preferred') mentions, company-history phrases and terms such as vesting
-    or a warranty. The first mention in a sentence that names experience wins, else the first mention."""
+    or a warranty. The first mention in a sentence that names experience wins, else the first mention. Also reads a label without
+    a unit ('Years of Experience: 3-5', 'Experience: 5+') and a range standing alone as a field ('Bengaluru | 2-4 Yrs')."""
     if not text:
         return None
     first = None
+    label, labelled = _label_yoe(text)
     for m in _YOE_RX.finditer(text):
+        if label is not None and m.start() > label.start():
+            return labelled
         lo = _to_int(m.group(1))
         if lo > 25:
             continue
@@ -420,7 +484,8 @@ def parse_required_yoe(text: str) -> Optional[Tuple[int, Optional[int]]]:
         before = text[max(0, m.start() - 70): m.start()]
         after = text[m.end(): m.end() + 45]
         ctx = text[max(0, m.start() - 100): m.end() + 100]
-        if not (_EXPERIENCE_CTX_RX.search(ctx) or _REQ_AFTER_RX.match(after)):
+        field = _is_field(text, m)
+        if not (_EXPERIENCE_CTX_RX.search(ctx) or _REQ_AFTER_RX.match(after) or field):
             continue
         clause_before, clause_after = _SENTENCE_END_RX.split(before)[-1], _SENTENCE_END_RX.split(after)[0]
         history = _HISTORY_BEFORE_RX.search(before) and not _SEEKING_RX.search(clause_before)
@@ -430,11 +495,11 @@ def parse_required_yoe(text: str) -> Optional[Tuple[int, Optional[int]]]:
         if not names and (_TERM_RX.search(clause_before[-30:]) or _TERM_RX.search(clause_after[:30])):
             continue
         found = (0, lo) if _UPTO_BEFORE_RX.search(before) else (lo, None if hi is not None and hi < lo else hi)
-        if names or _EXPERIENCE_CTX_RX.search(clause_before + clause_after):
+        if names or field or _EXPERIENCE_CTX_RX.search(clause_before + clause_after):
             return found
         if first is None:
             first = found
-    return first
+    return labelled or first
 
 
 # ------------------------------------------------------------------------------------------------------------- location
@@ -470,18 +535,39 @@ def _norm_loc(s: str) -> str:
     return s
 
 
+# Metro areas and short codes, read by matching and the place facets only (dedupe keeps _norm_loc's spellings): one city per
+# area, so a profile city matches its aliases ("Mumbai" == Thane, "Delhi" == NCR).
+_AREA_SYNONYMS = [("bangalore urban", "bangalore"), ("navi mumbai", "mumbai"), ("thane", "mumbai"), ("secunderabad", "hyderabad"),
+                  ("greater noida", "noida"), ("mohali", "chandigarh"), ("delhi ncr", "delhi"),
+                  ("national capital region", "delhi"), ("ncr", "delhi"), ("blr", "bangalore"), ("ind", "india")]
+_AREA_RX = [(re.compile(r"(?<![a-z0-9])" + re.escape(a) + r"(?![a-z0-9])"), b) for a, b in _AREA_SYNONYMS]
+_NCR_RX = re.compile(r"(?<![a-z])(?:ncr|national capital region)(?![a-z])")
+_NCR_CITIES = ("gurgaon", "noida", "faridabad", "ghaziabad")
+_IN_CODE_RX = re.compile(r"(^|[,(/|]|\s[-–]\s)(\s*)in(?=\s*(?:$|[,)/|;]|\s[-–]\s))")
+# a posting open anywhere in one country: "Pan India", "Anywhere in India", "Multiple locations (India)"
+_WIDE_RX = re.compile(r"\b(?:pan|all|across|anywhere|throughout|multiple|various|any)\b")
+
+
+def _aliases(city: str) -> List[str]:
+    """Spellings of a canonical city that are safe as substring search terms (no two- or three-letter codes)."""
+    return [a for a, b in _SYNONYMS + _AREA_SYNONYMS if b == city and len(a) > 3]
+
+
 def location_variants(text: str) -> List[str]:
-    """Lower-case search terms equivalent to a location query (Bengaluru == Bangalore; 'India' = India + its cities)."""
-    n = _norm_loc(text).strip()
+    """Lower-case search terms equivalent to a location query (Bengaluru == Bangalore == BLR, Mumbai == Thane; 'India' = India
+    + its cities; 'Delhi NCR' = Delhi + Gurugram, Noida, Faridabad and Ghaziabad)."""
+    n = _norm_area(text).strip()
     if not n:
         return []
     if n == "india":
-        return ["india"] + _INDIA_CITIES + [a for a, b in _SYNONYMS if b in _INDIA_CITIES]
+        return list(dict.fromkeys(["india"] + _INDIA_CITIES + [a for c in _INDIA_CITIES for a in _aliases(c)]))
     out = [n]
     raw = _fold(text).strip()
     if raw != n:
         out.append(raw)
-    out += [a for a, b in _SYNONYMS if b == n]
+    out += _aliases(n)
+    if _NCR_RX.search(raw):
+        out += [v for c in _NCR_CITIES for v in [c] + _aliases(c)]
     return list(dict.fromkeys(out))
 
 
@@ -504,8 +590,67 @@ def _term_rx(terms: List[str]) -> Optional["re.Pattern[str]"]:
     return re.compile(r"(?<![a-z])(?:" + "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)) + r")(?![a-z])")
 
 
+_INDIA_PLACE_RX = _term_rx(_INDIA_CITIES + ["india"])
+
+
+def _india_code(s: str) -> str:
+    """A lone "IN" is India after an Indian place or with no other place ("Remote, IN"), else a US state ("Indianapolis, IN")."""
+    def sub(m: "re.Match[str]") -> str:
+        seg = _SEGMENT_SPLIT_RX.split(s[:m.start()])[-1]
+        rest = re.sub(r"[^a-z]", "", _NOT_A_PLACE_RX.sub(" ", seg))
+        return m.group(1) + m.group(2) + "india" if not rest or _INDIA_PLACE_RX.search(seg) else m.group(0)
+    return _IN_CODE_RX.sub(sub, s)
+
+
+@functools.lru_cache(maxsize=4096)
+def _norm_area(s: str) -> str:
+    """_norm_loc plus metro areas and codes (_AREA_SYNONYMS, "IN"): what matching and the place facets compare."""
+    n = _norm_loc(s)
+    for rx, b in _AREA_RX:
+        n = rx.sub(b, n)
+    return _india_code(n)
+
+
+@functools.lru_cache(maxsize=64)
+def _profile_countries(locations: Tuple[str, ...]) -> Tuple[frozenset, frozenset]:
+    """(the countries the profile's cities and states lie in, those and the countries it lists), as display names:
+    ["Bengaluru"] -> ({"India"}, {"India"})."""
+    home, listed = set(), set()
+    for loc in locations:
+        n = _norm_area(loc).strip()
+        n = _COUNTRY_ALIASES.get(n, n)
+        if n in _CITY_COUNTRY:
+            home.add(_COUNTRIES[_CITY_COUNTRY[n]])
+        elif n in _STATE_NAMES:
+            home.add("India")
+        elif n in _COUNTRIES:
+            listed.add(_COUNTRIES[n])
+    return frozenset(home), frozenset(home | listed)
+
+
+def _named_places(seg: str) -> List[str]:
+    return [f for f in place_facets(seg) if f not in _REMOTE_FACETS]
+
+
+def _elsewhere(seg: str, known: frozenset) -> bool:
+    """The segment states a country the profile does not name ("Hyderabad, Sindh, Pakistan" for a person in India)."""
+    if not known:
+        return False
+    stated = {f for f in _named_places(seg) if f in _COUNTRY_NAMES}
+    return bool(stated) and not stated & known
+
+
+def _country_wide(loc: str, seg: str, countries: frozenset) -> bool:
+    """A segment open anywhere in one of the profile's home countries ("Pan India" for a person in Bengaluru)."""
+    if not countries or not _WIDE_RX.search(loc):
+        return False
+    named = _named_places(seg)
+    return len(named) == 1 and named[0] in countries
+
+
 def _location_status(job: Job, profile: Profile) -> Tuple[str, str]:
-    """-> ('ok'|'mismatch'|'unknown', reason)."""
+    """-> ('ok'|'mismatch'|'unknown', reason). Remote within a home country of the profile (its cities' country: "Remote -
+    India" for a person in Bengaluru) counts as remote; a posting open anywhere in that country ("Pan India") as a place."""
     terms, wants_remote = _profile_terms(profile.locations)
     allow_remote = bool(profile.allow_remote or wants_remote)
     if not terms and not wants_remote:
@@ -518,26 +663,31 @@ def _location_status(job: Job, profile: Profile) -> Tuple[str, str]:
             return "ok", "remote"
         return "unknown", "location not stated"
     rx = _term_rx(terms)
-    plain_remote_seen = False
+    countries, known = _profile_countries(tuple(str(x or "") for x in profile.locations or []))
+    plain_remote_seen = in_country = False
     for seg in _SEGMENT_SPLIT_RX.split(raw):
-        loc = _norm_loc(seg).strip()
+        loc = _norm_area(seg).strip()
         if not loc:
             continue
-        if rx is not None and rx.search(loc):
+        if rx is not None and rx.search(loc) and not _elsewhere(seg, known):
             return "ok", "location ok: " + seg.strip()[:40]
-        if _REMOTE_TRIGGER_RX.search(loc):
-            leftover = re.sub(r"[^a-z0-9]", "", _REMOTE_FILLER_RX.sub(" ", loc))
-            if not leftover:
-                plain_remote_seen = True
-    if plain_remote_seen:
+        remote_word = bool(_REMOTE_TRIGGER_RX.search(loc))
+        if remote_word and not re.sub(r"[^a-z0-9]", "", _REMOTE_FILLER_RX.sub(" ", loc)):
+            plain_remote_seen = True
+            continue
+        if _country_wide(loc, seg, countries):
+            return "ok", "location ok: " + seg.strip()[:40]
+        if countries and (remote_word or job.remote) and set(_named_places(seg) or ["-"]) <= countries:
+            in_country = True
+    if plain_remote_seen or (in_country and allow_remote):
         if allow_remote:
             return "ok", "remote role"
         return "mismatch", "location: remote only (you excluded remote)"
     return "mismatch", "location: " + raw[:40]
 
 
-# location closeness of a job that passes the location gate
-LOC_FIRST_CITY, LOC_OTHER_CITY, LOC_COUNTRY, LOC_REMOTE, LOC_UNKNOWN = 1.0, 0.85, 0.7, 0.9, 0.4
+# location closeness of a job that passes the location gate; LOC_WIDE: open anywhere in the country of a profile city
+LOC_FIRST_CITY, LOC_OTHER_CITY, LOC_COUNTRY, LOC_REMOTE, LOC_UNKNOWN, LOC_WIDE = 1.0, 0.85, 0.7, 0.9, 0.4, 0.85
 
 
 @functools.lru_cache(maxsize=64)
@@ -545,7 +695,7 @@ def _profile_places(locations: Tuple[str, ...]) -> Tuple[Tuple["re.Pattern[str]"
     """(pattern, closeness) per listed place: the first city 1.0, other cities LOC_OTHER_CITY, a country LOC_COUNTRY."""
     out, cities = [], 0
     for loc in locations:
-        n = _norm_loc(loc).strip()
+        n = _norm_area(loc).strip()
         if not n or n == "remote":
             continue
         rx = _term_rx(location_variants(loc))
@@ -568,18 +718,21 @@ def _location_fit(job: Job, profile: Profile) -> Tuple[str, str, float]:
         return status, reason, 1.0
     if reason in ("remote", "remote role"):
         return status, reason, LOC_REMOTE
-    places = _profile_places(tuple(str(x or "") for x in profile.locations or []))
+    mine = tuple(str(x or "") for x in profile.locations or [])
+    places, (countries, known) = _profile_places(mine), _profile_countries(mine)
     allow_remote = bool(profile.allow_remote or "remote" in {_fold(x).strip() for x in profile.locations or []})
     best = 0.0
     for seg in _SEGMENT_SPLIT_RX.split(job.location or ""):
-        loc = _norm_loc(seg).strip()
-        if not loc:
+        loc = _norm_area(seg).strip()
+        if not loc or _elsewhere(seg, known):
             continue
         if allow_remote and _REMOTE_TRIGGER_RX.search(loc):
             best = max(best, LOC_REMOTE)
         for rx, close in places:
             if close > best and rx.search(loc):
                 best = close
+        if best < LOC_WIDE and _country_wide(loc, seg, countries):
+            best = LOC_WIDE
     return status, reason, best or LOC_COUNTRY
 
 
@@ -592,6 +745,7 @@ _COUNTRIES = {c: c.title() for c in (
     "vietnam", "thailand", "united arab emirates", "saudi arabia", "qatar", "israel", "turkey", "egypt", "south africa",
     "nigeria", "kenya", "brazil", "mexico", "argentina", "colombia", "chile", "peru", "uruguay", "costa rica", "pakistan",
     "bangladesh", "sri lanka", "nepal")}
+_COUNTRY_NAMES = frozenset(_COUNTRIES.values())
 _COUNTRY_ALIASES = {"us": "united states", "czechia": "czech republic", "korea": "south korea", "england": "united kingdom",
                     "scotland": "united kingdom", "deutschland": "germany", "holland": "netherlands"}
 _REGIONS = {"emea": "EMEA", "apac": "APAC", "europe": "Europe", "americas": "Americas", "north america": "North America",
@@ -620,12 +774,15 @@ _CITY_COUNTRY = dict(
      ("mexico city", "mexico"), ("jakarta", "indonesia"),
      ("kuala lumpur", "malaysia"), ("manila", "philippines"), ("bangkok", "thailand"), ("taipei", "taiwan"),
      ("ho chi minh city", "vietnam"), ("cairo", "egypt"), ("nairobi", "kenya"), ("lagos", "nigeria"), ("istanbul", "turkey")])
-_CITY_NAMES = {"bangalore": "Bengaluru", "gurgaon": "Gurugram", "delhi": "Delhi", "new york city": "New York",
-               "thiruvananthapuram": "Thiruvananthapuram", "greater noida": "Greater Noida"}
+_CITY_NAMES = {"bangalore": "Bengaluru", "gurgaon": "Gurugram", "delhi": "Delhi NCR", "mysore": "Mysuru",
+               "new york city": "New York"}
 _STATE_NAMES = set(_INDIA_CITIES[_INDIA_STATES_AT:])
 _NOT_A_PLACE_RX = re.compile(r"\b(?:remote(?:ly)?|hybrid|on-?site|in[- ]office|office|offices|hq|headquarters|anywhere|worldwide|"
                              r"global(?:ly)?|work from home|wfh|flexible|multiple|various|locations?|based|first|only|"
-                             r"full[- ]?time|part[- ]?time|permanent|contract|home|area|region|metro|city)\b", _I)
+                             r"full[- ]?time|part[- ]?time|permanent|contract|home|area|region|metro|city|cities|pan|all|across|"
+                             r"throughout|within|any|in(?=\s))\b", _I)
+REMOTE_INDIA = "Remote (India)"
+_REMOTE_FACETS = ("Remote", REMOTE_INDIA)
 _FACET_PARTS_RX = re.compile(r"\s*(?:,|/|\(|\)|\s-\s|\s–\s|:|\s\|\s)\s*")
 
 
@@ -647,25 +804,35 @@ def _place_of(part: str) -> Tuple[str, str]:
 
 
 def place_facets(location: Any, remote: Any = False) -> List[str]:
-    """Normalised places of a job's location for the dashboard's Location filter: cities ("Bengaluru"), countries ("India"),
-    regions ("EMEA") and "Remote", each once, in the order found. A known city or state also names its country; a two-letter
-    US state code after a city names the United States."""
+    """Normalised places of a job's location for the dashboard's Location filter: cities ("Bengaluru", one per metro area and
+    alias: Thane is "Mumbai", NCR is "Delhi NCR"), countries ("India"), regions ("EMEA"), "Remote", and "Remote (India)" for a
+    remote job in India, each once, in the order found. A known city or state also names its country; a two-letter US state
+    code after a city names the United States ("IN" after an Indian city, or alone, is India)."""
+    return list(_facets(str(location or "")[:300], bool(remote)))
+
+
+@functools.lru_cache(maxsize=8192)
+def _facets(raw: str, remote: bool) -> Tuple[str, ...]:
     out: List[str] = []
-    raw = str(location or "")[:300]
     if _NO_PLACE_RX.fullmatch(raw.strip()):
         raw = ""
-    if remote or _REMOTE_TRIGGER_RX.search(_fold(raw)):
+    remote_any = bool(remote or _REMOTE_TRIGGER_RX.search(_fold(raw)))
+    if remote_any:
         out.append("Remote")
+    countries: Set[str] = set()
+    india_remote = False
     for seg in _SEGMENT_SPLIT_RX.split(raw):
-        n = _norm_loc(seg).strip()
+        n = _norm_area(seg).strip()
         if not n:
             continue
+        parts = [re.sub(r"\s+", " ", _NOT_A_PLACE_RX.sub(" ", p)).strip(" .-") for p in _FACET_PARTS_RX.split(n)]
+        kinds = [(p,) + _place_of(p) for p in parts if p]
+        # a city named with another country is that country's place of the same name ("Hyderabad, Sindh, Pakistan")
+        stated = next((name for _p, kind, name in kinds if kind == "country"), "")
         country, first = "", True
-        for part in _FACET_PARTS_RX.split(n):
-            part = re.sub(r"\s+", " ", _NOT_A_PLACE_RX.sub(" ", part)).strip(" .-")
-            if not part:
-                continue
-            kind, name = _place_of(part)
+        for part, kind, name in kinds:
+            if kind == "city" and stated and stated != _COUNTRIES[_CITY_COUNTRY[part]]:
+                kind, name = "", part
             if kind == "country":
                 country = name
             elif kind == "region":
@@ -685,11 +852,15 @@ def place_facets(location: Any, remote: Any = False) -> List[str]:
             first = False
         if country:
             out.append(country)
-    return list(dict.fromkeys(out))
+            countries.add(country)
+            india_remote = india_remote or (country == "India" and bool(_REMOTE_TRIGGER_RX.search(n)))
+    if remote_any and (india_remote or countries == {"India"}):
+        out.insert(1, REMOTE_INDIA)
+    return tuple(dict.fromkeys(out))
 
 
 # ------------------------------------------------------------------------------------------------------------------ score
-SCORE_VERSION = 2              # stored scores made by another version are recomputed (engine: one full rescore at startup)
+SCORE_VERSION = 3              # stored scores made by another version are recomputed (engine: one full rescore at startup)
 WEIGHTS = (("role", 30.0), ("seniority", 20.0), ("skills", 25.0), ("location", 10.0), ("freshness", 10.0), ("domain", 5.0))
 DREAM_BOOST = 8.0              # a job at one of the owner's dream companies
 SIGNAL_LIMITS = (-3.0, 5.0)    # the built-in company signal moves a job at most this much (always less than DREAM_BOOST)
@@ -996,7 +1167,7 @@ def score(job: Job, profile: Profile, company_domains: Optional[Dict[str, Dict[s
     level = title_level(title)
     text = _as_text(desc)
     read = bool(text.strip())
-    req = parse_required_yoe(text) if read else None
+    req = _required_yoe(title, text)
     hard: List[str] = []
     soft: List[str] = []
     good: List[str] = []
@@ -1526,7 +1697,7 @@ def explain(job: Any, profile: Profile, *, now: Optional[datetime] = None) -> Li
             out.append("description not read yet")
         else:
             out.append("found: " + ", ".join(hits) if hits else "none of your skills found")
-    req = parse_required_yoe(desc) if desc.strip() else None
+    req = _required_yoe(title, desc)
     try:
         you = _fmt(float(getattr(profile, "yoe", 0) or 0))
     except (TypeError, ValueError):

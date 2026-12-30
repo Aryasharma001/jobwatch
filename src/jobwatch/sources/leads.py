@@ -195,12 +195,12 @@ def _probe_url(ats: str, slug: str) -> str:
     return {"greenhouse": f"https://boards-api.greenhouse.io/v1/boards/{q}/jobs",
             "lever": f"https://api.lever.co/v0/postings/{q}?mode=json",
             "ashby": f"https://api.ashbyhq.com/posting-api/job-board/{q}",
-            "workable": f"https://apply.workable.com/api/v1/widget/accounts/{q}",
+            "workable": ats_workable.LIST_URL.format(q),
             "recruitee": f"https://{slug}.recruitee.com/api/offers/"}[ats]
 
 
 _PARSERS: Dict[str, Callable] = {"greenhouse": ats_greenhouse.parse, "lever": ats_lever.parse, "ashby": ats_ashby.parse,
-                                 "workable": ats_workable.parse_widget, "recruitee": ats_recruitee.parse}
+                                 "workable": ats_workable.parse, "recruitee": ats_recruitee.parse}
 
 
 def _probe(ats: str, slug: str, name: str, budget: _Budget) -> Optional[List[Job]]:
@@ -348,12 +348,9 @@ def _single(ats: str, tok: str, jid: str, url: str, budget: _Budget) -> List[Job
         for j in jobs:
             j.description = clean(flatten((d.get("jobAd") or {}).get("sections"))) or None
         return jobs
-    if ats == "workable":
-        d = _get_json(budget, f"https://apply.workable.com/api/v2/accounts/{quote(tok)}/jobs/{quote(jid)}", retries=1)
-        jobs = ats_workable.parse({"results": [d]}, tok, _company_name(ats, tok))
-        for j in jobs:
-            j.description = clean(" ".join(str(d.get(k) or "") for k in ("description", "requirements", "benefits"))) or None
-        return jobs
+    if ats == "workable":           # the documented account list (one GET), then the posting by its shortcode
+        d = _get_json(budget, ats_workable.LIST_URL.format(quote(tok)), retries=1)
+        return [j for j in ats_workable.parse(d, tok, _company_name(ats, tok, (d or {}).get("name") or "")) if j.id == jid]
     if ats == "workday":
         t, wd, site = ats_workday.split_token(tok)
         info = (_get_json(budget, ats_workday.base(tok) + jid, retries=1) or {}).get("jobPostingInfo") or {}

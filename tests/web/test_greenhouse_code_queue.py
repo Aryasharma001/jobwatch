@@ -198,7 +198,7 @@ class FollowUpTest(QueueBase):
         self.assertTrue(engine.APPLY.wait_idle(10))
         self.assertFalse(runner._GH_HOLD.locked())
         self.assertFalse(engine.APPLY._gh_follow_up(self.store, self.store.get_job(a)))    # same job, same period
-        with mock.patch("jobwatch.awake.period", lambda store, when=None: "2026-12-31@8"):
+        with mock.patch("jobwatch.awake.period", lambda store, when=None: "2999-01-01@8"):     # a later period, never today's
             self.assertTrue(engine.APPLY._gh_follow_up(self.store, self.store.get_job(a)))
             self.assertTrue(engine.APPLY.wait_idle(10))
         self.assertEqual([c["job_id"] for c in self.calls], [a, a])

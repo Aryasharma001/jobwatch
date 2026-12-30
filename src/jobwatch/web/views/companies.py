@@ -32,7 +32,8 @@ VENDORS = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "work
            "smartrecruiters": "SmartRecruiters", "workable": "Workable", "recruitee": "Recruitee", "teamtailor": "Teamtailor",
            "personio": "Personio", "breezy": "Breezy", "rippling": "Rippling", "radancy": "Radancy", "bamboohr": "BambooHR",
            "pinpoint": "Pinpoint", "keka": "Keka", "freshteam": "Freshteam", "jobvite": "Jobvite", "jazzhr": "JazzHR",
-           "zohorecruit": "Zoho Recruit", "gem": "Gem", "amazon": "Amazon jobs", "atlassian": "Careers site"}
+           "zohorecruit": "Zoho Recruit", "gem": "Gem", "amazon": "Amazon jobs", "atlassian": "Careers site", "kula": "Kula",
+           "oraclecloud": "Oracle Recruiting"}
 
 
 @dataclass(frozen=True)

@@ -106,8 +106,9 @@ class FetchCompany(unittest.TestCase):
 
 
 class Detect(unittest.TestCase):
-    def _detect(self, text, page="", probe=lambda ats, tok: True):
-        with mock.patch.object(S, "_probe", side_effect=probe), mock.patch("jobwatch.net.http_get", return_value=page):
+    def _detect(self, text, page="", probe=lambda ats, tok: True, guess=lambda ats, tok, name, domain: 0):
+        with mock.patch.object(S, "_probe", side_effect=probe), mock.patch.object(S, "_guess_count", side_effect=guess), \
+                mock.patch("jobwatch.net.http_get", return_value=page):
             return [(c.ats, c.token) for c in S.detect(text)]
 
     def test_url_patterns(self):
@@ -172,12 +173,12 @@ class Detect(unittest.TestCase):
     def test_company_name_probes_slug_variants(self):
         seen = []
 
-        def probe(ats, tok):
-            seen.append((ats, tok))
-            return (ats, tok) == ("lever", "acme-labs")
-        got = self._detect("Acme Labs", probe=probe)
+        def guess(ats, tok, name, domain):
+            seen.append((ats, tok, name))
+            return int((ats, tok) == ("lever", "acme-labs"))
+        got = self._detect("Acme Labs", probe=lambda ats, tok: False, guess=guess)
         self.assertEqual(got, [("lever", "acme-labs")])
-        self.assertIn(("greenhouse", "acmelabs"), seen)
+        self.assertIn(("greenhouse", "acmelabs", "Acme Labs"), seen)
 
     def test_empty(self):
         self.assertEqual(S.detect("  "), [])

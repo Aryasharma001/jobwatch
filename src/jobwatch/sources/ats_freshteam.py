@@ -1,33 +1,60 @@
-"""Freshteam careers sites' public job widget JSON (https://<slug>.freshteam.com/hire/widgets/jobs.json, no auth)."""
+"""Freshteam careers sites: the server-rendered list at https://<slug>.freshteam.com/jobs, the one path their robots.txt allows
+(`Allow: /jobs`, `Disallow: /`, so the jobs widget JSON is never read). Each role is a card link `/jobs/<id>/<slug>` with its
+title, location and a short summary."""
 from __future__ import annotations
 
+import html as _html
+import re
 from typing import List
 
 from jobwatch.models import Company, Job
-from jobwatch.sources._common import SourceInfo, clean, iso, jget
+from jobwatch.sources import robots
+from jobwatch.sources._common import SourceError, SourceInfo, clean, tget
 
 NAME = "freshteam"
-INFO = SourceInfo(NAME, "ats", True, "<slug>.freshteam.com/hire/widgets/jobs.json public JSON; browser fill supported, you submit")
+INFO = SourceInfo(NAME, "ats", True, "<slug>.freshteam.com/jobs public list page (GET, robots.txt allows /jobs); browser fill "
+                                     "supported, you submit")
+_CARD_RE = re.compile(r"<a\b([^>]*\bhref\s*=\s*[\"'](/jobs/([A-Za-z0-9_-]+)/[^\"'#?]*)[\"'][^>]*)>(.*?)</a>", re.I | re.S)
+_TITLE_RE = re.compile(r"<div[^>]*class\s*=\s*[\"'][^\"']*\bjob-title\b[^\"']*[\"'][^>]*>(.*?)</div>", re.I | re.S)
+_DESC_RE = re.compile(r"<div[^>]*class\s*=\s*[\"'][^\"']*\bjob-desc\b[^\"']*[\"'][^>]*>(.*?)</div>", re.I | re.S)
+_LOC_RE = re.compile(r"data-portal-location\s*=\s*[\"']([^\"']*)[\"']", re.I)
 
 
-def parse(data: dict, token: str, company: str) -> List[Job]:
-    data = data if isinstance(data, dict) else {}
-    branches = {b.get("id"): b for b in data.get("branches") or [] if isinstance(b, dict)}
-    out = []
-    for j in data.get("jobs") or []:
-        if not isinstance(j, dict) or j.get("deleted") or not j.get("unique_id") or not str(j.get("title") or "").strip():
+def _text(s: str) -> str:
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
+
+
+def parse_page(page: str, token: str, company: str) -> List[Job]:
+    out, seen = [], set()
+    for attrs, path, jid, inner in _CARD_RE.findall(page or ""):
+        m = _TITLE_RE.search(inner)
+        title = _text(m.group(1)) if m else ""
+        if not title or jid in seen:
             continue
-        b = branches.get(j.get("branch_id")) or {}
-        loc = str(b.get("location") or ", ".join(x for x in (b.get("city"), b.get("country_code")) if x) or "")
-        remote = bool(j.get("remote"))
+        seen.add(jid)
+        loc = _text(_LOC_RE.search(attrs).group(1)) if _LOC_RE.search(attrs) else ""
+        remote = bool(re.search(r"data-portal-remote-location\s*=\s*[\"']?true", attrs, re.I))
         if remote and "remote" not in loc.lower():
             loc = (loc + " (remote)").strip()
-        url = str(j.get("url") or f"https://{token}.freshteam.com/jobs/{j['unique_id']}")
-        out.append(Job(source=NAME, company=company, token=token, id=str(j["unique_id"]), title=str(j["title"]).strip(), location=loc,
-                       url=url, apply_url=url, posted=iso(j.get("created_at")), description=clean(j.get("description")) or None,
-                       remote=remote))
+        d = _DESC_RE.search(inner)
+        url = f"https://{token}.freshteam.com{_html.unescape(path)}"
+        out.append(Job(source=NAME, company=company, token=token, id=jid, title=title, location=loc, url=url, apply_url=url,
+                       description=clean(d.group(1)) if d else None, remote=remote))
     return out
 
 
 def fetch(c: Company) -> List[Job]:
-    return parse(jget(f"https://{c.token}.freshteam.com/hire/widgets/jobs.json"), c.token, c.name)
+    url = f"https://{c.token}.freshteam.com/jobs"
+    try:
+        robots.require(url)
+        return parse_page(tget(url), c.token, c.name)
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"freshteam/{c.token}: {e}") from e
+
+
+def description(job: Job) -> str:
+    from jobwatch.sources import careers_page
+    r = careers_page.detail(job.url, job.title)
+    return (r.description or "") if r else ""

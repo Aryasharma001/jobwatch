@@ -212,7 +212,7 @@ class Probing(unittest.TestCase):
         self.assertLessEqual(len(self.calls), leads.MAX_PROBES)
         self.assertEqual(len(self.calls), 12)
         self.assertTrue(any("api.ashbyhq.com" in u for u in self.calls))
-        self.assertTrue(any("apply.workable.com/api/v1/widget/accounts/" in u for u in self.calls))
+        self.assertTrue(any("www.workable.com/api/accounts/" in u and u.endswith("?details=true") for u in self.calls))
         self.assertTrue(any(".recruitee.com/api/offers/" in u for u in self.calls))
 
     def test_200_board_without_a_matching_title_is_empty(self):
@@ -220,7 +220,7 @@ class Probing(unittest.TestCase):
             self.assertEqual(S.resolve_lead("Head of Finance at Acme Corp"), [])
 
     def test_bare_company_name_returns_engineering_postings(self):
-        with self.fake({"widget/accounts/acme": load("workable_widget.json")}):
+        with self.fake({"www.workable.com/api/accounts/acme?": load("workable_widget.json")}):
             jobs = S.resolve_lead("Acme Corp")
         self.assertEqual([(j.source, j.id) for j in jobs], [("workable", "ABC123DEF4")])
         self.assertEqual(jobs[0].url, "https://apply.workable.com/acme/j/ABC123DEF4/")
@@ -301,15 +301,12 @@ class UrlResolution(unittest.TestCase):
         jobs = self.run_with({"acme.recruitee.com/api/offers": load("recruitee.json")}, "https://acme.recruitee.com/o/backend-engineer")
         self.assertEqual([j.id for j in jobs], ["2861327"])
 
-    def test_workable_job_link_uses_the_detail_endpoint(self):
-        detail = {"id": "5", "shortcode": "ABC123DEF4", "title": "Backend Engineer", "remote": True, "state": "published",
-                  "isInternal": False, "published": "2026-12-01T00:00:00.000Z", "workplace": "remote",
-                  "location": {"city": "Pune", "country": "India", "countryCode": "IN", "region": "Maharashtra"},
-                  "locations": [{"city": "Pune", "country": "India", "countryCode": "IN", "region": "Maharashtra", "hidden": False}],
-                  "description": "<p>4 years of Python</p>", "requirements": "", "benefits": ""}
-        jobs = self.run_with({"apply.workable.com/api/v2/accounts/acme/jobs/ABC123DEF4": detail}, "https://apply.workable.com/acme/j/ABC123DEF4/")
+    def test_workable_job_link_reads_the_documented_account_list(self):
+        jobs = self.run_with({"www.workable.com/api/accounts/acme?details=true": load("workable_widget.json")},
+                             "https://apply.workable.com/acme/j/ABC123DEF4/")
         self.assertEqual([(j.source, j.id, j.url) for j in jobs], [("workable", "ABC123DEF4", "https://apply.workable.com/acme/j/ABC123DEF4/")])
         self.assertIn("4 years", jobs[0].description)
+        self.assertTrue(all("www.workable.com/api/accounts/acme?details=true" in u for u in self.calls))
 
     def test_account_less_workable_link_makes_no_request(self):
         self.assertEqual(self.run_with({}, "https://apply.workable.com/j/ABC123DEF4"), [])

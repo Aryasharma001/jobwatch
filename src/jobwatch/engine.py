@@ -35,6 +35,9 @@ DREAM_WORKERS = 4
 DESC_BUDGET = 150         # description fetches per cycle for new jobs (DESC_WORKERS at a time, per-source limits below)
 EMPTY_BOARD_MIN = 3       # a board that returns nothing while this many of its jobs are stored is reported
 ALERT_OS_LIMIT = 3        # at most this many OS popups per cycle, then one summary
+NOTIFY_MIN_KEY = "notify_min_score"     # settings: a job scoring at least this gets one loud alert (Settings)
+NOTIFY_MIN_DEFAULT = 80
+NOTIFY_MIN_LIMITS = (50, 100)
 DOMAIN_MODES = ("prefer", "focus", "off")
 COMPANY_DOMAINS_KEY = "company_domains"      # settings cache: {company: {domain: strength}}
 MAP_SAMPLE_JOBS = 40      # jobs per company used to build the company domain map
@@ -277,6 +280,7 @@ def rescore_async(store, profile: Profile) -> threading.Thread:
                     store.set_setting(SCORE_VERSION_KEY, version)
                 _coverage_cache.clear()
                 store.log_event("info", f"re-scored {n} job(s)")
+                alert_due(store, profile)
             except Exception as e:
                 try:
                     store.log_event("warn", f"re-score failed: {type(e).__name__}")
@@ -638,6 +642,9 @@ class _Ctx:
         self.desc_blocked: set = set()      # sources left alone for the rest of the cycle (_fetch_descriptions)
         self.empty_names: List[str] = []
         self.alerted: set = set()
+        self.notify_min = notify_min(store)
+        self.quiet_ids: set = set()         # stored by this cycle's first scans: their alert is the summary (_first_scan_summary)
+        self.skip_names: Optional[set] = None
         self.defer_desc = False             # market sweep: no description fetch while boards are read (_fit_backlog after)
         self.meter = None                   # market sweep: net.Meter of every request
 
@@ -1499,27 +1506,113 @@ def _queue_auto(ctx: _Ctx) -> None:
     _needs_notice(ctx.store, needs)
 
 
-def _alert_for(ctx: _Ctx, row: dict, auto: bool = False, dream: bool = False) -> None:
-    ctx.alerted.add(row.get("id"))
-    strong = row.get("tier") == "strong"
+_held_lock = threading.Lock()
+_held_ids: set = set()      # jobs stored by first scans of cycles still running: their alert is that cycle's summary
+
+
+def notify_min(store) -> int:
+    """The score from which a job gets its one loud alert (setting NOTIFY_MIN_KEY), clamped to NOTIFY_MIN_LIMITS. Never
+    raises."""
+    lo, hi = NOTIFY_MIN_LIMITS
+    try:
+        v = store.get_setting(NOTIFY_MIN_KEY, NOTIFY_MIN_DEFAULT)
+        return NOTIFY_MIN_DEFAULT if isinstance(v, bool) else max(lo, min(hi, int(v)))
+    except Exception:
+        return NOTIFY_MIN_DEFAULT
+
+
+def _may_tell(ctx: _Ctx, row: dict) -> bool:
+    """Not applied to, not dismissed, no application row, not at a company you skip."""
+    if row.get("state") in ("dismissed", "applied_manually") or row.get("app_status"):
+        return False
+    if ctx.skip_names is None:
+        try:
+            ctx.skip_names = set(ctx.store.suppressed_companies())
+        except Exception:
+            ctx.skip_names = set()
+    return _norm_words(row.get("company")) not in ctx.skip_names
+
+
+def _hold_for_summary(ctx: _Ctx, ids) -> None:
+    ids = {int(i) for i in ids if i is not None}
+    ctx.quiet_ids |= ids
+    with _held_lock:
+        _held_ids.update(ids)
+
+
+def _found_summary(n: int, min_score: int) -> None:
+    what = "1 job" if n == 1 else f"{n} jobs"
+    _notify.notify("Strong matches found", f"jobwatch found {what} scoring {min_score} or more. Open Jobs to see them.", True,
+                   "Strong job matches found.", link="/", kind="summary")
+
+
+def _first_scan_summary(ctx: _Ctx) -> None:
+    """The one alert for the jobs this cycle's first scans stored at the alert score; each of them counts as told."""
+    if not ctx.quiet_ids:
+        return
+    try:
+        told = ctx.store.mark_notified(ctx.store.notify_candidates(ctx.notify_min, ids=ctx.quiet_ids))
+    finally:
+        with _held_lock:
+            _held_ids.difference_update(ctx.quiet_ids)
+    if told:
+        _found_summary(len(told), ctx.notify_min)
+
+
+def alert_due(store, profile: Optional[Profile] = None) -> int:
+    """Tell about every job at the alert score that was never told about (a re-score, or a lower alert score, reached it): one
+    loud alert each when there are at most ALERT_OS_LIMIT, otherwise one summary for all of them. Jobs a running first scan
+    stored are left to its summary. -> how many jobs were told about. Never raises."""
+    try:
+        ctx = _Ctx(store, profile or Profile(), _emitter(store, None, ()), CycleResult(kind="alerts", started=time.time()), ())
+        with _held_lock:
+            held = set(_held_ids)
+        due = [i for i in store.notify_candidates(ctx.notify_min) if i not in held]
+        if len(due) > ALERT_OS_LIMIT:
+            told = store.mark_notified(due)
+            if told:
+                _found_summary(len(told), ctx.notify_min)
+            return len(told)
+        return sum(1 for i in due if _alert_for(ctx, store.get_job(i) or {}))
+    except Exception:
+        return 0
+
+
+def _alert_for(ctx: _Ctx, row: dict, auto: bool = False, dream: bool = False) -> bool:
+    """A dream company role: its own loud alert. A job at the alert score (notify_min): "Strong match (85): Acme" with sound
+    and popup. Each is given once per job (Store.mark_notified), never for a job _may_tell refuses, and a job a running first
+    scan stored waits for that cycle's summary. A strong or stretch job below the score: a quiet line in the alert list only.
+    At most ALERT_OS_LIMIT popups per cycle, the rest in _finish's summary. -> a loud alert was given."""
+    jid = row.get("id")
+    if jid is None:
+        return False
+    ctx.alerted.add(jid)
+    score = int(_num(row.get("score")))
+    where = f" ({row['location']})" if row.get("location") else ""
+    with _held_lock:
+        held = jid in _held_ids
+    if held or not _may_tell(ctx, row):
+        return False
+    if not dream and (score < ctx.notify_min or row.get("tier") == "excluded"):
+        if row.get("tier") in ("strong", "stretch"):
+            _notify.notify(f"New match ({score}): {row.get('company', '')}", f"{row.get('title', '')}{where}. Worth a look.",
+                           False, link=f"/job/{jid}", job_id=jid, os_level=False)
+        return False
+    if not ctx.store.mark_notified([jid]):
+        return False
     os_level = ctx.os_alerts < ALERT_OS_LIMIT
     if os_level:
         ctx.os_alerts += 1
     else:
         ctx.suppressed += 1
-    where = f" ({row['location']})" if row.get("location") else ""
     if dream:
         _notify.notify(f"New role at your dream company: {row.get('company', '')}", f"{row.get('title', '')}{where}.", True,
-                       "New role at a dream company.", link=f"/job/{row['id']}", job_id=row["id"], os_level=os_level,
-                       kind="dream")
-        return
-    if strong:
-        title, loud, tail = f"NEW STRONG MATCH: {row.get('company', '')}", True, " Open it and use Assisted apply."
+                       "New role at a dream company.", link=f"/job/{jid}", job_id=jid, os_level=os_level, kind="dream")
     else:
-        tail, title, loud = " Worth a look.", f"New stretch role: {row.get('company', '')}", False
-    msg = f"{row.get('title', '')}{where}.{tail}"
-    _notify.notify(title, msg, loud, "New strong job match." if strong else "", link=f"/job/{row['id']}",
-                   job_id=row["id"], os_level=os_level)
+        _notify.notify(f"Strong match ({score}): {row.get('company', '')}",
+                       f"{row.get('title', '')}{where}. Open it and use Assisted apply.", True, "New strong job match.",
+                       link=f"/job/{jid}", job_id=jid, os_level=os_level)
+    return True
 
 
 def _score_fn(ctx: _Ctx) -> Callable:
@@ -1751,12 +1844,15 @@ def _alert_new(ctx: _Ctx, rows: list) -> None:
 
 
 def _promoted(ctx: _Ctx, before: dict, after: Optional[dict]) -> None:
-    # A stored job re-scored into strong/stretch is news once; one the user already handled is not.
-    if not after or before.get("tier") in ("strong", "stretch") or after.get("tier") not in ("strong", "stretch"):
+    # A stored job re-scored into strong/stretch is news once; one the user already handled is not. One that reached the alert
+    # score gets its one loud alert whatever its tier was before (_alert_for tells each job once).
+    if not after:
         return
-    if after.get("state") != "new" or after.get("app_status"):
-        return
-    _alert_new(ctx, [after])
+    news = before.get("tier") not in ("strong", "stretch") and after.get("tier") in ("strong", "stretch")
+    if news and after.get("state") == "new" and not after.get("app_status") and after.get("id") not in ctx.alerted:
+        _alert_new(ctx, [after])
+    elif _num(after.get("score")) >= ctx.notify_min:
+        _alert_for(ctx, after)
 
 
 def _rescore_stored(ctx: _Ctx, job_id: int, description: Optional[str] = None, alert: bool = True) -> Optional[dict]:
@@ -1811,8 +1907,9 @@ def _index_stored(ctx: _Ctx, rows: list) -> None:
 
 
 def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optional[Callable] = None) -> None:
-    """Score and store the unseen jobs of one board/feed; alert for new strong/stretch ones (not on the first scan). Copies of
-    an opening already stored (from another board, feed or lead) are merged into that row instead of stored again."""
+    """Score and store the unseen jobs of one board/feed; alert for new strong/stretch ones (a first scan's jobs at the alert
+    score get one summary at the end of the cycle instead). Copies of an opening already stored (from another board, feed or
+    lead) are merged into that row instead of stored again."""
     store, res = ctx.store, ctx.res
     bkey = f"{source}:{token}"
     known = store.known_keys(source, token)
@@ -1832,15 +1929,16 @@ def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optiona
         seen.add(k)
         new_jobs.append(j)
     res.fetched += len(jobs)
-    kept, _ = _dedupe_group(ctx, new_jobs, alert=not first_scan)
+    kept, targets = _dedupe_group(ctx, new_jobs, alert=not first_scan)
     ids = _store_fits(ctx, _score_new(ctx, kept, not first_scan or ctx.applyable(source), should_stop, fit_only=first_scan))
     ctx.new_baselines.add(bkey)
     rows = [r for r in (store.get_job(i) for i in ids) if r]
     _index_stored(ctx, rows)
     if first_scan:
         res.baselined += 1
+        _hold_for_summary(ctx, list(ids) + [t for t in targets.values() if isinstance(t, int)])
         if new_jobs:
-            ctx.emit("info", f"first scan of {new_jobs[0].company}: stored {len(ids)} job(s), no alerts")
+            ctx.emit("info", f"first scan of {new_jobs[0].company}: stored {len(ids)} job(s), no alert per job")
         return
     res.new += len(rows)
     stat["new"] += len(rows)
@@ -1950,6 +2048,10 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
                          f"({', '.join(ctx.empty_names[:5])}{more}): the board may have changed or be blocking jobwatch")
     if res.companies and not ctx.fetched_ok and res.errors >= res.companies:
         ctx.emit("error", f"every source failed this cycle ({res.errors} of {res.companies}): check your connection")
+    try:
+        _first_scan_summary(ctx)
+    except Exception as e:
+        ctx.emit("warn", f"first scan summary alert failed: {type(e).__name__}")
     if ctx.suppressed:
         _notify.notify("More new jobs", f"{ctx.suppressed} more new matches. Open jobwatch to see them.", False,
                        link="/", kind="summary")
@@ -4277,6 +4379,9 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
             if not jobs:
                 jobs = [j for j in _careers_fallback(src, lead, location) if not off(j.url) and not off(j.apply_url)]
             rows = _store_lead_jobs(ctx, jobs) if jobs else []
+            for x in rows:
+                if _num(x.get("score")) >= ctx.notify_min:
+                    _alert_for(ctx, x, dream=False)
             r["jobs"] = [{"id": x["id"], "title": x.get("title", ""), "company": x.get("company", ""),
                           "url": x.get("url") or x.get("apply_url") or "", "tier": x.get("tier", ""),
                           "score": int(x.get("score") or 0), "verdict": x.get("apply_verdict") or ""} for x in rows]

@@ -31,3 +31,8 @@ def fetch(c: Company) -> List[Job]:
 
 def description(job: Job) -> str:
     return clean(jget(f"https://boards-api.greenhouse.io/v1/boards/{job.token}/jobs/{job.id}").get("content", ""))
+
+
+def owner(token: str) -> str:
+    """The board's own company name (the documented board endpoint); used only to check a guessed slug."""
+    return str((jget(f"https://boards-api.greenhouse.io/v1/boards/{token}") or {}).get("name") or "")

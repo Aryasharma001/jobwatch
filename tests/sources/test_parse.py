@@ -72,13 +72,15 @@ class AtsParse(unittest.TestCase):
         self.assertEqual(jobs[0].posted, "2026-12-08")
         self.assertIn("3+ years", jobs[0].description)
 
-    def test_workable(self):
-        jobs = ats_workable.parse(load("workable.json"), "acme", "Acme")
-        self.assertEqual(len(jobs), 1)                          # isInternal postings are hidden
+    def test_workable_documented_account_list(self):
+        jobs = ats_workable.parse(load("workable_widget.json"), "acme", "")
+        self.assertEqual([j.id for j in jobs], ["ABC123DEF4", "ZZZ999YYY8"])
         j = jobs[0]
         self.assertEqual(j.url, "https://apply.workable.com/acme/j/ABC123DEF4/")
         self.assertTrue(j.remote)
         self.assertIn("India", j.location)
+        self.assertIn("4 years of Python", j.description)
+        self.assertEqual(j.company, "Acme Corp")                # the account's own name when no name is given
 
     def test_recruitee_hides_drafts(self):
         jobs = ats_recruitee.parse(load("recruitee.json"), "acme", "Acme")
@@ -118,7 +120,7 @@ class AtsParse(unittest.TestCase):
         self.assertEqual(jobs[0].url, "https://acme.bamboohr.com/careers/27")
         self.assertTrue(jobs[1].remote and jobs[1].location == "(remote)".strip() or jobs[1].remote)
 
-    def test_workday(self):
+    def test_workday_json_list(self):
         tok = "acme/wd5/External"
         jobs = ats_workday.parse(load("workday.json"), tok, "Acme", today=__import__("datetime").datetime(2026, 12, 12))
         self.assertEqual([j.id for j in jobs], ["Software-Engineer-2_JR100", "Sr-Software-Engineer_JR101", "Staff-Engineer_JR102"])
@@ -128,6 +130,18 @@ class AtsParse(unittest.TestCase):
         self.assertIsNone(ats_workday.india_facet({"facets": []}))
         with self.assertRaises(Exception):
             ats_workday.split_token("not-a-token")
+
+    def test_workday_sitemap(self):
+        jobs = ats_workday.parse_sitemap(load("workday_sitemap.xml"), "acme/wd5/External", "Acme")
+        self.assertEqual([(j.id, j.title, j.location) for j in jobs], [
+            ("Software-Engineer-2_JR100", "Software Engineer 2", "India - Hyderabad"),
+            ("Senior-Software-Engineer--Data-Platform---Backend_JR101-1", "Senior Software Engineer - Data Platform - Backend",
+             "US CA Remote"),
+            ("LMTS---Lead-ML-Engineer--Post-Training-_JR102", "LMTS - Lead ML Engineer - Post Training", "India - Bangalore")])
+        self.assertEqual(jobs[0].url,
+                         "https://acme.wd5.myworkdayjobs.com/External/job/India---Hyderabad/Software-Engineer-2_JR100")
+        self.assertTrue(jobs[1].remote)
+        self.assertEqual(jobs[0].posted, "")
 
 
 class FeedParse(unittest.TestCase):

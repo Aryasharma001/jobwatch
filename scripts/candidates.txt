@@ -1679,8 +1679,41 @@ Navan Board = greenhouse:tripactions
 Intercom Fin = greenhouse:intercom
 MetaMask Consensys = greenhouse:consensys
 Posit = greenhouse:rstudio
+# ---- India employers whose careers page links a Keka, Workday, Workable, JazzHR, SmartRecruiters, Lever, Kula or
+# Zoho Recruit board (checked 2026-12-30)
+Jupiter Money = keka:jupiter
+WebEngage = keka:webklipper
+Signzy = keka:signzy
+Simplismart = keka:simplismarttech
+Eloelo = keka:eloelo
+Wingify = keka:wingify
+Exponent Energy = keka:exponentenergy
+Postman = workday:postman/wd108/careers
+BrowserStack = workday:browserstack/wd3/External
+Sprinklr = workday:sprinklr/wd1/careers
+Uniphore = workday:uniphore/wd503/Uniphore
+Jar = jazzhr:changejar
+Apna = workable:apna
+Sprinto = lever:Sprinto
+PhonePe = smartrecruiters:PHONEPELIMITED
+Bright Money = kula:brightmoney
+Cashfree Payments = kula:cashfree
+Plum = kula:plumhq
+Acko = kula:acko
+Rocketlane = kula:rocketlane
+Zoho = zohorecruit:careers.zohocorp.com
+Skyroot Aerospace = zohorecruit:skyroot.zohorecruit.in
 # ---- deny list: slugs that exist but belong to a different company than the name suggests
 !lever:neon
 !smartrecruiters:together
 !ashby:safe
 !lever:safe
+!ashby:navi
+!ashby:scaler
+!greenhouse:slice
+!lever:eternal
+!lever:fi
+!smartrecruiters:kula
+!smartrecruiters:whatfix
+!smartrecruiters:rebelfoods
+!zohorecruit:abcxyz.zohorecruit.in

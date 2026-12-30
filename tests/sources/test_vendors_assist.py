@@ -9,7 +9,7 @@ import jobwatch.sources as S
 from jobwatch import sites
 from jobwatch.apply import forms, runner
 from jobwatch.models import Company
-from jobwatch.sources import ats_freshteam, ats_jazzhr, ats_jobvite, ats_keka, ats_pinpoint, ats_zohorecruit, leads
+from jobwatch.sources import ats_freshteam, ats_jazzhr, ats_jobvite, ats_keka, ats_pinpoint, ats_zohorecruit, leads, robots
 from tests.sources._util import load
 
 ACME = Company("Acme Corp", "x", "acme")
@@ -39,14 +39,16 @@ class ListingParse(unittest.TestCase):
         self.assertEqual(jobs[1].location, "Bengaluru, India; Remote office")
         self.assertEqual((jobs[1].posted, jobs[1].salary), ("", ""))        # the year-1 placeholder date and a 0 - 0 range
 
-    def test_freshteam(self):
-        jobs = ats_freshteam.parse(load("freshteam.json"), "acme", "Acme Corp")
-        self.assertEqual([j.id for j in jobs], ["TESTJOB0001", "TESTJOB0002"])  # the deleted posting is dropped
+    def test_freshteam_list_page(self):
+        jobs = ats_freshteam.parse_page(load("freshteam_jobs.html"), "acme", "Acme Corp")
+        self.assertEqual([j.id for j in jobs], ["TESTJOB0001", "TESTJOB0002"])          # the header's Jobs link is no role
         j = jobs[0]
-        self.assertEqual((j.location, j.remote, j.posted), ("Pune, India (remote)", True, "2025-07-04T15:35:02Z"))
+        self.assertEqual((j.title, j.location, j.remote), ("Software Engineer (Remote)", "Pune, India (remote)", True))
         self.assertEqual(j.url, "https://acme.freshteam.com/jobs/TESTJOB0001/software-engineer-remote")
         self.assertEqual(forms.apply_url(j), j.url + "#applicant-form")
-        self.assertEqual(jobs[1].location, "Pune, India")
+        self.assertIn("Build services in Go", j.description)
+        self.assertEqual((jobs[1].location, jobs[1].remote), ("Pune, India", False))
+        self.assertEqual(ats_freshteam.parse_page("<h2>We couldn't find this site</h2>", "acme", "Acme Corp"), [])
 
     def test_jobvite(self):
         jobs = ats_jobvite.parse(load("jobvite.html"), "acme", "Acme Corp")
@@ -79,21 +81,60 @@ class ListingParse(unittest.TestCase):
         self.assertEqual(forms.apply_url(j), "")
 
 
+    def test_zohorecruit_career_page(self):
+        jobs = ats_zohorecruit.parse_page(load("zohorecruit_page.html"), "acme.zohorecruit.in", "Acme Corp")
+        self.assertEqual([(j.id, j.title, j.location) for j in jobs], [
+            ("100000000000000011", "Avionics Software Engineer", "Hyderabad, India"),
+            ("100000000000000012", "Flight Software Lead", "India (remote)")])                # unpublished rows are left out
+        self.assertEqual(jobs[0].url, "https://acme.zohorecruit.in/jobs/Careers/100000000000000011/Avionics-Software-Engineer")
+        self.assertEqual(jobs[1].url, "https://acme.zohorecruit.in/jobs/Careers/100000000000000012")
+        self.assertTrue(jobs[1].remote)
+        self.assertEqual(ats_zohorecruit.parse_page("<html><body>No jobs</body></html>", "acme", "Acme Corp"), [])
+
+
 class Endpoints(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(robots, "can_fetch", side_effect=lambda url, now=None: self.robots.append(url) or True)
+        self.robots = []
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_each_adapter_reads_one_public_address(self):
         cases = [(ats_pinpoint, "jget", "https://acme.pinpointhq.com/postings.json", {"data": []}),
                  (ats_keka, "jget", "https://acme.keka.com/careers/api/jobs/default/active", []),
-                 (ats_freshteam, "jget", "https://acme.freshteam.com/hire/widgets/jobs.json", {"jobs": []}),
+                 (ats_freshteam, "tget", "https://acme.freshteam.com/jobs", ""),
                  (ats_jobvite, "tget", "https://jobs.jobvite.com/acme/jobs", ""),
-                 (ats_jazzhr, "tget", "https://acme.applytojob.com/apply", ""),
-                 (ats_zohorecruit, "tget", "https://acme.zohorecruit.com/jobs/Careers/rss", "")]
+                 (ats_jazzhr, "tget", "https://acme.applytojob.com/apply", "")]
         for mod, fn, url, empty in cases:
             with self.subTest(source=mod.NAME), mock.patch.object(mod, fn, return_value=empty) as get:
                 self.assertEqual(mod.fetch(ACME), [])
             self.assertEqual(get.call_args_list, [mock.call(url)])
+        self.assertEqual(self.robots,
+                         ["https://acme.keka.com/careers/api/jobs/default/active", "https://acme.freshteam.com/jobs"])
+
+    def test_zoho_reads_the_feed_then_the_career_page_when_the_feed_is_switched_off(self):
+        answers = {"https://acme.zohorecruit.in/jobs/Careers/rss": load("zohorecruit_empty.txt"),
+                   "https://acme.zohorecruit.in/jobs/Careers": load("zohorecruit_page.html")}
+        with mock.patch.object(ats_zohorecruit, "tget", side_effect=lambda url: answers[url]) as get:
+            jobs = ats_zohorecruit.fetch(Company("Acme Corp", "zohorecruit", "acme.zohorecruit.in"))
+        self.assertEqual([c.args[0] for c in get.call_args_list], list(answers))
+        self.assertEqual(self.robots, list(answers))
+        self.assertEqual(len(jobs), 2)
+        with mock.patch.object(ats_zohorecruit, "tget", return_value=load("zohorecruit.xml")) as get:
+            jobs = ats_zohorecruit.fetch(Company("Acme Corp", "zohorecruit", "acme"))
+        self.assertEqual(get.call_args_list, [mock.call("https://acme.zohorecruit.com/jobs/Careers/rss")])
+        self.assertEqual(len(jobs), 3)
+
+    def test_a_host_whose_robots_txt_says_no_is_not_read(self):
+        robots.can_fetch.side_effect = lambda url, now=None: False
+        for mod, fn in ((ats_keka, "jget"), (ats_freshteam, "tget"), (ats_zohorecruit, "tget")):
+            with self.subTest(source=mod.NAME), mock.patch.object(mod, fn) as get:
+                with self.assertRaises(S.SourceError):
+                    S.fetch_company(Company("Acme Corp", mod.NAME, "acme"))
+            get.assert_not_called()
 
     def test_an_unknown_board_is_a_plain_source_error(self):
-        with mock.patch.object(ats_freshteam, "jget", side_effect=ValueError("Expecting value")):
+        with mock.patch.object(ats_freshteam, "tget", side_effect=ValueError("bad answer")):
             with self.assertRaises(S.SourceError) as cm:
                 S.fetch_company(Company("Acme Corp", "freshteam", "acme"))
         self.assertIn("freshteam/acme", str(cm.exception))

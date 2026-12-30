@@ -234,12 +234,13 @@ class TestCompanyBoosts(unittest.TestCase):
 class TestPlaceFacets(unittest.TestCase):
     def test_cities_countries_regions_and_remote(self):
         cases = {"Bengaluru, Karnataka, India": ["Bengaluru", "India"], "Bangalore": ["Bengaluru", "India"],
-                 "Remote - India": ["Remote", "India"], "Remote (US)": ["Remote", "United States"],
+                 "Remote - India": ["Remote", "Remote (India)", "India"], "Remote (US)": ["Remote", "United States"],
                  "San Francisco, CA": ["San Francisco", "United States"], "Hybrid - Pune": ["Pune", "India"],
                  "London, UK": ["London", "United Kingdom"], "Remote - EMEA": ["Remote", "EMEA"],
                  "Gurgaon": ["Gurugram", "India"], "Toronto, ON": ["Toronto", "Canada"], "Karnataka": ["India"],
                  "Mumbai or Bengaluru": ["Mumbai", "India", "Bengaluru"],
-                 "Reykjavik": ["Reykjavik"], "Bangalore/Remote": ["Remote", "Bengaluru", "India"], "Singapore": ["Singapore"]}
+                 "Reykjavik": ["Reykjavik"], "Bangalore/Remote": ["Remote", "Remote (India)", "Bengaluru", "India"],
+                 "Singapore": ["Singapore"]}
         for loc, want in cases.items():
             self.assertEqual(place_facets(loc), want, loc)
 

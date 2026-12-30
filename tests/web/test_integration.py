@@ -101,7 +101,7 @@ class RealModulesSmoke(unittest.TestCase):
     def test_end_to_end_flow(self):
         res = engine.run_watch_cycle(self.store, self.profile)           # baseline
         self.assertEqual((res.baselined, res.new), (1, 0))
-        self.assertEqual(notify.alerts_since(0), [])
+        self.assertEqual([a["kind"] for a in notify.alerts_since(0)], ["summary"])      # first scan: no alert per job
         self.boards["acme"] += [job(2, "Backend Developer"), job(3, "Staff Software Engineer", location="Berlin, Germany")]
         res = engine.run_watch_cycle(self.store, self.profile)
         engine.APPLY.wait_idle(15)

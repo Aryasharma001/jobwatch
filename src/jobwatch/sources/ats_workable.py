@@ -1,14 +1,18 @@
-"""Workable public job-board API used by apply.workable.com career pages (no auth)."""
+"""Workable's documented public jobs list: GET https://www.workable.com/api/accounts/{slug}?details=true (Workable help center,
+"public endpoints that return only your published jobs"; no auth). One GET per board, descriptions included."""
 from __future__ import annotations
 
 from typing import List
+from urllib.parse import quote
 
 from jobwatch.models import Company, Job
-from jobwatch.sources._common import SourceError, SourceInfo, clean, iso, jget, jpost
+from jobwatch.sources import robots
+from jobwatch.sources._common import SourceError, SourceInfo, clean, iso, jget
 
 NAME = "workable"
-INFO = SourceInfo(NAME, "ats", True, "apply.workable.com/api/v3 public job list (POST, no auth); browser auto-fill supported")
-_BODY = {"query": "", "location": [], "department": [], "worktype": [], "remote": []}
+INFO = SourceInfo(NAME, "ats", True, "www.workable.com/api/accounts/{slug}?details=true documented public JSON (GET); "
+                                     "browser auto-fill supported")
+LIST_URL = "https://www.workable.com/api/accounts/{}?details=true"
 
 
 def _loc(l: dict) -> str:
@@ -16,27 +20,11 @@ def _loc(l: dict) -> str:
 
 
 def parse(data: dict, token: str, company: str) -> List[Job]:
+    """The account JSON: {"name", "jobs": [{shortcode, title, locations, telecommuting, published_on, description}]}."""
+    data = data if isinstance(data, dict) else {}
     out = []
-    for j in (data or {}).get("results", []):
-        code = j.get("shortcode")
-        if not code or not j.get("title") or j.get("isInternal") or j.get("state") not in (None, "published"):
-            continue
-        locs = [x for x in (_loc(l) for l in (j.get("locations") or [j.get("location") or {}])) if x]
-        loc = "; ".join(dict.fromkeys(locs))
-        remote = bool(j.get("remote")) or j.get("workplace") == "remote"
-        if remote and "remote" not in loc.lower():
-            loc = (loc + " (remote)").strip()
-        url = f"https://apply.workable.com/{token}/j/{code}/"
-        out.append(Job(source=NAME, company=company, token=token, id=code, title=j["title"], location=loc, url=url, apply_url=url,
-                       posted=iso(j.get("published")), remote=remote))
-    return out
-
-
-def parse_widget(data: dict, token: str, company: str) -> List[Job]:
-    """The GET-only widget list (`/api/v1/widget/accounts/{token}`, 404 when the account does not exist); same Job ids/urls as parse()."""
-    out = []
-    for j in (data or {}).get("jobs", []):
-        code = j.get("shortcode")
+    for j in data.get("jobs") or []:
+        code = j.get("shortcode") if isinstance(j, dict) else None
         if not code or not j.get("title"):
             continue
         locs = [_loc(l) for l in (j.get("locations") or []) if isinstance(l, dict) and not l.get("hidden")]
@@ -45,28 +33,30 @@ def parse_widget(data: dict, token: str, company: str) -> List[Job]:
         if remote and "remote" not in loc.lower():
             loc = (loc + " (remote)").strip()
         url = f"https://apply.workable.com/{token}/j/{code}/"
-        out.append(Job(source=NAME, company=company or (data or {}).get("name") or token, token=token, id=code, title=j["title"],
-                       location=loc, url=url, apply_url=url, posted=iso(j.get("published_on") or j.get("created_at")), remote=remote))
+        desc = clean(" ".join(str(j.get(k) or "") for k in ("description", "requirements", "benefits")))
+        out.append(Job(source=NAME, company=company or str(data.get("name") or "") or token, token=token, id=code,
+                       title=j["title"], location=loc, url=url, apply_url=url,
+                       posted=iso(j.get("published_on") or j.get("created_at")), description=desc or None, remote=remote))
     return out
+
+
+parse_widget = parse        # the same JSON as the widget list the lead resolver used before
+
+
+def board(token: str) -> dict:
+    url = LIST_URL.format(quote(token))
+    robots.require(url)
+    return jget(url)
 
 
 def fetch(c: Company) -> List[Job]:
-    out, body = [], dict(_BODY)
-    for _ in range(20):   # 20 pages x 10-20 postings is far above any board
-        try:
-            d = jpost(f"https://apply.workable.com/api/v3/accounts/{c.token}/jobs", body)
-        except Exception as e:
-            if out:
-                return out
-            raise SourceError(f"workable/{c.token}: {e}") from e
-        out += parse(d, c.token, c.name)
-        nxt = d.get("nextPage")
-        if not nxt or not d.get("results"):
-            break
-        body = dict(_BODY, token=nxt)
-    return out
+    try:
+        return parse(board(c.token), c.token, c.name)
+    except SourceError:
+        raise
+    except Exception as e:
+        raise SourceError(f"workable/{c.token}: {e}") from e
 
 
 def description(job: Job) -> str:
-    d = jget(f"https://apply.workable.com/api/v2/accounts/{job.token}/jobs/{job.id}")
-    return clean(" ".join(str(d.get(k) or "") for k in ("description", "requirements", "benefits")))
+    return next((j.description or "" for j in parse(board(job.token), job.token, job.company) if j.id == job.id), "")

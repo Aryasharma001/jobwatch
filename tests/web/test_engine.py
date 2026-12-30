@@ -38,12 +38,13 @@ class WatchCycleTests(Base):
     def alerts(self):
         return notify.alerts_since(0)
 
-    def test_first_scan_is_baseline_no_alerts(self):
+    def test_first_scan_is_baseline_with_one_summary_not_an_alert_per_job(self):
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer"), mk_job(2, "Platform Engineer")]
         res = engine.run_watch_cycle(self.store, self.profile)
         self.assertEqual(res.baselined, 1)
         self.assertEqual(res.new, 0)
-        self.assertEqual(self.alerts(), [])
+        self.assertEqual([(a["kind"], a["message"]) for a in self.alerts()],
+                         [("summary", "jobwatch found 1 job scoring 80 or more. Open Jobs to see them.")])
         self.assertEqual(self.store.count_jobs(tiers=["strong", "stretch", "other"]), 2)   # stored for the Jobs page
 
     def test_writes_last_cycle_setting_for_stats(self):
@@ -55,6 +56,7 @@ class WatchCycleTests(Base):
     def test_new_jobs_alert_by_tier(self):
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer")]
         engine.run_watch_cycle(self.store, self.profile)
+        notify.clear_feed()                 # the first scan's summary
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer"), mk_job(2, "Backend Developer"),
                                                     mk_job(3, "Platform Engineer"), mk_job(4, "Senior Staff Thing"),
                                                     mk_job(5, "Sales Manager")]
@@ -106,6 +108,7 @@ class WatchCycleTests(Base):
     def test_os_popup_cap_with_summary(self):
         self.src.boards[("greenhouse", "acme")] = [mk_job(0, "Backend Engineer")]
         engine.run_watch_cycle(self.store, self.profile)
+        notify.clear_feed()                 # the first scan's summary
         self.src.boards[("greenhouse", "acme")] = [mk_job(i, f"Backend Engineer {i}") for i in range(0, 8)]
         with mock.patch.object(notify, "notify", wraps=notify.notify) as n:
             engine.run_watch_cycle(self.store, self.profile)
@@ -129,7 +132,9 @@ class MarketSweepTests(Base):
         self.assertGreater(self.src.max_active, 1)
         self.assertEqual(res.baselined, 24)
         self.assertEqual(engine.run_feeds(self.store, p).baselined, 1)        # the feeds have their own lane
-        self.assertEqual(notify.alerts_since(0), [])
+        self.assertEqual([a["message"] for a in notify.alerts_since(0)],       # one summary per lane, no alert per job
+                         ["jobwatch found %d %s scoring 80 or more. Open Jobs to see them." % (n, w)
+                          for n, w in ((24, "jobs"), (1, "job"))])
         self.src.boards[("greenhouse", "co3")].append(mk_job(2, "Backend Engineer Two", token="co3", company="Co3"))
         self.src.feed_jobs.append(mk_job(10, "Platform Engineer", source="remoteok", token="remoteok", company="Remote Co"))
         res = engine.run_market_sweep(self.store, p)
@@ -720,7 +725,8 @@ class LeadTests(Round3bBase):
         notify.clear_feed()
         res = engine.run_watch_cycle(self.store, Profile())
         self.assertEqual((res.baselined, res.new), (1, 0))
-        self.assertEqual(notify.alerts_since(0), [])
+        self.assertEqual([a["message"] for a in notify.alerts_since(0)],          # the lead's job was told about already
+                         ["jobwatch found 3 jobs scoring 80 or more. Open Jobs to see them."])
         self.src.boards[("greenhouse", "acme")].append(mk_job(9, "Backend Dev 9"))
         self.assertEqual(engine.run_watch_cycle(self.store, Profile()).strong, 1)
 

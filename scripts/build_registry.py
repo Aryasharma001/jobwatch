@@ -22,14 +22,25 @@ transient reason (timeout, 5xx), and dropped when the board is gone (404) or emp
 
 Harvested boards (add-only mode):
     PYTHONPATH=src python scripts/build_registry.py --tokens harvested.txt --exclude words.txt --cache probes.json [--max-add 3000]
---tokens files hold one `ats:token` per line (greenhouse, lever or ashby; '#' comments ignored), each taken from a real board URL.
-The existing registry is kept (not re-probed) except entries matching --exclude, which are removed and printed; candidates.txt is
-not read. Each new token is probed once; a board is added only when it has an engineering posting located in India or open remote
-(remote, anywhere, worldwide or global wording that names no other country or region, unless it also says worldwide, global, Asia
-or India). Sandbox, demo, test and internal boards are skipped. Boards already in the registry (same ats and token, or same name on
-the same ats) are skipped, the best boards come first (India engineering postings, then remote ones), and --max-add caps the boards
-taken from the ranking (a few can still be dropped afterwards by the name checks). --exclude names a file of words (one per line,
-'#' comments); any token or name containing one is never probed or written.
+--tokens files hold one `ats:token` per line ('#' comments ignored), each taken from a real board URL: greenhouse, lever, ashby,
+and the vendors Indian employers use most: keka (`keka:<tenant>` of <tenant>.keka.com), zohorecruit (`zohorecruit:<slug>` of
+<slug>.zohorecruit.com, or the site's host such as `zohorecruit:acme.zohorecruit.in`), workable (`workable:<account>`), workday
+(`workday:<tenant>/<wdN>/<site>`), smartrecruiters (`smartrecruiters:<company>`), jazzhr (`jazzhr:<slug>` of
+<slug>.applytojob.com), kula (`kula:<account>` of careers.kula.ai) and oraclecloud (`oraclecloud:<host>/<site number>`). The
+existing registry is kept (not re-probed) except entries matching --exclude or a deny line, which are removed and printed; from
+candidates.txt only the deny lines (never probed, and removed from the registry) and explicit `Name = ats:token` lines (their name
+is used) are read. Each new token is probed once; a Greenhouse, Lever or Ashby board is added only when it has an engineering
+posting located in India or open remote (remote, anywhere, worldwide or global wording that names no other country or region,
+unless it also says worldwide, global, Asia or India); a board on the other vendors only when it has an engineering posting
+located in India (an Indian place name, or SmartRecruiters' country code IN). Sandbox, demo, test and internal boards are skipped.
+Boards already in the registry (same ats and token, or same name on the same ats) are skipped, the best boards come first (India
+engineering postings, then remote ones), and --max-add caps the boards taken from the ranking (a few can still be dropped
+afterwards by the name checks). --exclude names a file of words (one per line, '#' comments); any token or name containing one is
+never probed or written.
+Pacing: at most 6 threads; probes on one of the vendors after ashby start at least 0.3 s apart (keka 0.5 s: its rate limit counts
+all tenants together; kula and oraclecloud 1 s); Workable gets one thread of its own with 3 s between probes. A 429 pauses that
+vendor for its Retry-After (at least 60 s); when the wait is unknown or longer than 15 minutes the vendor is left for
+the next run.
 """
 from __future__ import annotations
 
@@ -40,26 +51,46 @@ import sys
 import threading
 import time
 import unicodedata
+import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from jobwatch import net  # noqa: E402
 from jobwatch.models import Company  # noqa: E402
-from jobwatch.sources import ATS, REGISTRY_PATH, _common  # noqa: E402
+from jobwatch.sources import ATS, REGISTRY_PATH, _common, robots  # noqa: E402
 
 SLUG_ATS_DEFAULT = ("greenhouse", "lever", "ashby", "smartrecruiters")   # where nearly all engineering hiring lives
 SLUG_ATS_ALL = SLUG_ATS_DEFAULT + ("workable", "recruitee", "rippling", "gem", "breezy", "teamtailor", "personio")   # slower, low yield
-INDIA_RE = re.compile(r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|gurugram|gurgaon|noida|chennai|delhi|kolkata|ahmedabad|kochi)\b", re.I)
+INDIA_RE = re.compile(r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|gurugram|gurgaon|ncr|noida|chennai|delhi|"
+                      r"kolkata|ahmedabad|"
+                      r"kochi|jaipur|indore|chandigarh|coimbatore|thiruvananthapuram|trivandrum)\b", re.I)
+# place names shared with other countries: in one location segment next to that country they are not India
+_ELSEWHERE = r"japan|pakistan|sindh|new york|ny|ontario|canada|usa|united states|u\.s\.a?"
+NOT_INDIA_RE = re.compile(rf"\b(?:kochi|hyderabad|delhi|ncr)\b[^;|]*\b(?:{_ELSEWHERE})\b"
+                          rf"|\b(?:{_ELSEWHERE})\b[^;|]*\b(?:kochi|hyderabad|delhi|ncr)\b", re.I)
 REMOTE_RE = re.compile(r"\b(?:remote|anywhere|worldwide|global)\b", re.I)
 REMOTE_ELSEWHERE_RE = re.compile(r"\b(?:us|usa|u\.s|united states|canada|uk|united kingdom|europe|emea|eu|latam|brazil|mexico|germany|france|spain|ireland|netherlands|poland|australia|japan|israel)\b", re.I)
 REMOTE_OPEN_RE = re.compile(r"\b(?:worldwide|global|apac|asia|india)\b", re.I)
 NOISE_RE = re.compile(r"internal|sandbox|example|staging|dummy|playground|\b(?:demo|test|testing|sample|trial)\b", re.I)
 TOKEN_ATS = ("greenhouse", "lever", "ashby")   # hosts whose board URL carries the token as the first path segment
+INDIA_ATS = ("keka", "zohorecruit", "workable", "workday", "smartrecruiters", "jazzhr", "kula", "oraclecloud")   # India required
+HARVEST_ATS = TOKEN_ATS + INDIA_ATS
+_TOKEN_FORM = {"keka": r"[a-z0-9][a-z0-9-]*", "jazzhr": r"[a-z0-9][a-z0-9-]*",
+               "zohorecruit": r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*",
+               "oraclecloud": r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.oraclecloud\.com/[A-Za-z0-9_-]+",
+               "workday": r"[a-z0-9][a-z0-9-]*/wd\d{1,3}/[A-Za-z0-9][A-Za-z0-9_.-]*"}
+SR_INDIA_RE = re.compile(r"(?:^|,\s*)IN(?:\s*\(remote\))?$")   # SmartRecruiters locations end in an upper-case country code
+_TOKEN_DEFAULT = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+NOISE_TOKEN_RE = re.compile(r"demo|sandbox|staging|dummy|(?:^|[-_./])(?:test|testing|trial|uat|qa)(?:\d*$|[-_./])", re.I)
+VENDOR_GAP = {"keka": 0.5, "zohorecruit": 0.3, "workday": 0.3, "smartrecruiters": 0.3, "jazzhr": 0.3, "kula": 1.0,
+              "oraclecloud": 1.0, "workable": 3.0}   # seconds between probe starts on one vendor
+MAX_HOLD = 900            # a 429 asking for a longer wait (or no stated wait) leaves that vendor for the next run
 _SUFFIX_RE = re.compile(r"\b(inc|llc|ltd|limited|pvt|technologies|technology|labs|software|systems|corp|corporation|group|co)\b")
 
 
@@ -97,27 +128,60 @@ def parse_candidates(path: Path):
     return out
 
 
+_NO_HOST_RE = re.compile(r"could not resolve host|name or service not known|nodename nor servname|getaddrinfo failed", re.I)
+
+
 def probe(ats: str, token: str):
-    """-> ('ok', jobs, eng, india, remote) | ('none',) | ('error', msg); eng, india and remote count engineering-looking postings."""
+    """-> ('ok', jobs, eng, india, remote[, owner]) | ('none',) | ('robots',) | ('error', msg[, retry_after]); eng, india and
+    remote count engineering-looking postings; owner is the board's own name when the same answer carries it (Workable, Zoho
+    Recruit, Kula)."""
+    owner = None
     try:
         if ats == "lever":   # US data centre only: the EU fallback in fetch() would double the cost of every miss
             jobs = ATS[ats].parse(_common.jget(f"https://api.lever.co/v0/postings/{token}?mode=json"), token, token)
+        elif ats == "workable":   # the adapter's one documented GET per account, without a retry so a 429 is never repeated
+            url = ATS[ats].LIST_URL.format(quote(token))
+            robots.require(url)
+            d = _common.jget(url, retries=0)
+            jobs, owner = ATS[ats].parse(d, token, token), (d or {}).get("name")
+        elif ats in ("zohorecruit", "kula"):   # no name passed: the reader takes the board's own name from its feed or page
+            jobs = ATS[ats].fetch(Company("", ats, token))
+            owner = next((j.company for j in jobs if j.company), None)
         else:
             jobs = ATS[ats].fetch(Company(token, ats, token))
     except net.HttpError as e:
+        if e.status == 429:
+            return ("error", str(e), e.hold if e.hold is not None else e.retry_after)
         return ("none",) if e.status in (400, 403, 404, 410, 422) else ("error", str(e))
-    except (ValueError, KeyError):
-        return ("none",)                      # not JSON / unexpected shape: no such board
+    except (ValueError, KeyError, ET.ParseError):
+        return ("none",)                      # not JSON or XML / unexpected shape (an HTML "no such site" page): no such board
     except Exception as e:
-        if "HTTP 40" in str(e):
+        cause = e.__cause__ if isinstance(e.__cause__, net.HttpError) else None
+        if cause is not None and cause.status == 429:
+            return ("error", str(e), cause.hold if cause.hold is not None else cause.retry_after)
+        if "robots.txt asks jobwatch not to read" in str(e):
+            return ("robots",)
+        if "HTTP 40" in str(e) or _NO_HOST_RE.search(str(e)):
             return ("none",)
         return ("error", f"{type(e).__name__}: {e}")
     if not jobs:
         return ("none",)
     eng = [j for j in jobs if _common.looks_engineering(j.title)]
-    india = [j for j in eng if INDIA_RE.search(j.location or "")]
+    india = [j for j in eng if in_india(j.location) or (ats == "workday" and in_india(workday_place(j.url)))
+             or (ats == "smartrecruiters" and SR_INDIA_RE.search((j.location or "").strip()))]
     remote = [j for j in eng if is_remote(j.location)]
-    return ("ok", len(jobs), len(eng), len(india), len(remote))
+    return ("ok", len(jobs), len(eng), len(india), len(remote)) + ((owner,) if owner else ())
+
+
+def in_india(location) -> bool:
+    """An Indian place name in a location segment (';' or '|' separated) that does not put that name in another country."""
+    return any(INDIA_RE.search(s) and not NOT_INDIA_RE.search(s) for s in re.split(r"[;|]", location or ""))
+
+
+def workday_place(url) -> str:
+    """The primary location Workday writes into a posting address (`.../job/Bengaluru-India/Title_R1` -> 'Bengaluru India')."""
+    m = re.search(r"/job/([^/]+)/", url or "")
+    return re.sub(r"[-_]+", " ", m.group(1)) if m else ""
 
 
 def _norm(s: str) -> str:
@@ -133,6 +197,12 @@ def is_remote(location) -> bool:
 def is_noise(*texts) -> bool:
     """A board that is a sandbox, demo, test or internal-staff board rather than an employer's public careers page."""
     return any(NOISE_RE.search(t or "") for t in texts)
+
+
+def is_noise_token(ats: str, token: str) -> bool:
+    """is_noise() for a token, plus, on the India vendors, demo or test words inside a tenant or site name ('acmedemo',
+    'x/wd1/Site_Test')."""
+    return is_noise(re.sub(r"[-_./]+", " ", token)) or (ats in INDIA_ATS and bool(NOISE_TOKEN_RE.search(token)))
 
 
 def board_owner(ats: str, token: str):
@@ -174,15 +244,24 @@ def same_company(candidate: str, owner) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ harvested tokens (add-only)
-def parse_tokens(paths):
-    """Files of `ats:token` lines -> de-duplicated [(ats, token)] in file order (ats lower-cased, token as written; unknown ATS skipped)."""
+def parse_tokens(paths, vendors=TOKEN_ATS):
+    """Files of `ats:token` lines -> de-duplicated [(ats, token)] in file order (ats lower-cased; token as written, except that
+    keka, zohorecruit and jazzhr sub-domains and the workday tenant are lower-cased; ATS outside `vendors` skipped)."""
     out, seen = [], set()
     for p in paths:
         for raw in Path(p).read_text(encoding="utf-8").splitlines():
             line = raw.split("#", 1)[0].strip()
             ats, sep, tok = line.partition(":")
             ats, tok = ats.strip().lower(), tok.strip().strip("/")
-            if not sep or ats not in TOKEN_ATS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", tok):
+            if ats in ("keka", "zohorecruit", "jazzhr"):
+                tok = tok.lower()
+            elif ats == "workday" and tok.count("/") == 2:
+                tenant, wd, site = tok.split("/")
+                tok = f"{tenant.lower()}/{wd.lower()}/{site}"
+            elif ats == "oraclecloud" and "/" in tok:
+                h, _, site = tok.partition("/")
+                tok = f"{h.lower()}/{site}"
+            if not sep or ats not in vendors or not re.fullmatch(_TOKEN_FORM.get(ats, _TOKEN_DEFAULT), tok):
                 continue
             if (ats, tok.lower()) not in seen:
                 seen.add((ats, tok.lower()))
@@ -202,9 +281,11 @@ def excluded(text: str, words) -> bool:
     return any(w in t for w in words)
 
 
-def worth_sweeping(r) -> bool:
-    """Probe result has an engineering posting in India or remote/worldwide (5-field results only)."""
-    return bool(r) and r[0] == "ok" and len(r) >= 5 and r[2] > 0 and (r[3] > 0 or r[4] > 0)
+def worth_sweeping(r, ats=None) -> bool:
+    """Probe result has an engineering posting in India or remote/worldwide (5-field results only); India only for INDIA_ATS."""
+    if not (r and r[0] == "ok" and len(r) >= 5 and r[2] > 0):
+        return False
+    return r[3] > 0 if ats in INDIA_ATS else (r[3] > 0 or r[4] > 0)
 
 
 def _printable(text: str) -> str:
@@ -215,6 +296,11 @@ def display_name(ats: str, token: str, owner=None) -> str:
     """The board's own name when the ATS gives one, else the token made readable ('acme-corp' -> 'Acme Corp')."""
     if owner and owner.strip():
         return re.sub(r"\s+", " ", _printable(owner)).strip()
+    if ats == "workday":
+        token = token.split("/", 1)[0]
+    elif ats == "zohorecruit" and "." in token:   # a site host: acme.zohorecruit.in -> acme, careers.acme.com -> acme
+        labels = token.split(".")
+        token = labels[1] if labels[0] in ("careers", "career", "jobs") and len(labels) > 2 else labels[0]
     words = re.split(r"[-_.\s]+", token)
     return " ".join(w[:1].upper() + w[1:] for w in words if w) or token
 
@@ -228,18 +314,18 @@ def select_additions(existing, results, words, max_add):
     for (ats, tok), r in results.items():
         if excluded(tok, words):
             drops["excluded"] += 1
-        elif is_noise(tok):
+        elif is_noise_token(ats, tok):
             drops["sandbox, demo, test or internal board"] += 1
         elif (ats, tok.lower()) in have:
             drops["already in registry"] += 1
         elif not r or r[0] == "error" or (r[0] == "ok" and len(r) < 5):
             drops["probe error (retried next run)"] += 1
         elif r[0] != "ok":
-            drops["no board / no jobs"] += 1
+            drops["robots.txt keeps jobwatch away" if r[0] == "robots" else "no board / no jobs"] += 1
         elif r[2] == 0:
             drops["no engineering postings"] += 1
-        elif not worth_sweeping(r):
-            drops["no India or remote engineering postings"] += 1
+        elif not worth_sweeping(r, ats):
+            drops["no India engineering postings" if ats in INDIA_ATS else "no India or remote engineering postings"] += 1
         else:
             pool.append((ats, tok, r))
     pool.sort(key=lambda x: (-x[2][3], -x[2][4], -x[2][2], x[0], x[1].lower()))
@@ -248,42 +334,123 @@ def select_additions(existing, results, words, max_add):
     return pool[:max_add], drops
 
 
+class Pacer:
+    """Per-vendor pacing for add-only probes: a minimum gap between probe starts (VENDOR_GAP) and 429 holds."""
+
+    def __init__(self, gaps=None, max_hold=MAX_HOLD):
+        self.gaps, self.max_hold = VENDOR_GAP if gaps is None else gaps, max_hold
+        self.lock, self.next, self.until, self.stopped = threading.Lock(), {}, {}, set()
+
+    def wait(self, ats: str) -> bool:
+        """Sleep until `ats` may be probed again; False when the vendor is stopped for this run."""
+        while True:
+            with self.lock:
+                if ats in self.stopped:
+                    return False
+                now = time.time()
+                at = max(self.next.get(ats, 0), self.until.get(ats, 0))
+                if at <= now:
+                    self.next[ats] = now + self.gaps.get(ats, 0)
+                    return True
+            time.sleep(min(1.0, at - now))
+
+    def hold(self, ats: str, retry_after) -> bool:
+        """A 429: pause `ats` for its Retry-After (at least 60 s) and return True, or stop it for this run (wait unknown or longer
+        than max_hold) and return False."""
+        with self.lock:
+            if retry_after is None or retry_after > self.max_hold:
+                self.stopped.add(ats)
+                return False
+            self.until[ats] = max(self.until.get(ats, 0), time.time() + max(60.0, float(retry_after)))
+            return True
+
+
+def candidate_boards(path):
+    """From a candidates file: ({(ats, token lower): name} of explicit `Name = ats:token` lines,
+    {(ats, token lower)} deny lines)."""
+    named, denied = {}, set()
+    if not path or not Path(path).exists():
+        return named, denied
+    for name, explicit, _ in parse_candidates(Path(path)):
+        for ats, tok in explicit:
+            key = (ats.lower(), tok.lower())
+            if name == "!":
+                denied.add(key)
+            else:
+                named.setdefault(key, name)
+    return named, denied
+
+
+def vendor_summary(cands, results, added, chosen):
+    """Lines 'ats: N tokens, N probed, N boards answered, N with engineering, N added,
+    N India engineering postings (added boards)'."""
+    india = Counter()
+    keep = {(e["ats"], e["token"]) for e in added}
+    for ats, tok, r in chosen:
+        if (ats, tok) in keep:
+            india[ats] += r[3]
+    out = []
+    for ats in sorted({k[0] for k in cands}):
+        ks = [k for k in cands if k[0] == ats]
+        rs = [results.get(k) for k in ks]
+        probed = sum(1 for r in rs if r and r[0] != "error")
+        ok = [r for r in rs if r and r[0] == "ok" and len(r) >= 5]
+        out.append(f"  {ats}: {len(ks)} tokens, {probed} probed, {len(ok)} boards answered, "
+                   f"{sum(1 for r in ok if r[2] > 0)} with "
+                   f"engineering, {sum(1 for r in ok if r[3] > 0)} with India engineering, "
+                   f"{sum(1 for k in keep if k[0] == ats)} added, "
+                   f"{india[ats]} India engineering postings on the added boards")
+    return out
+
+
 def add_tokens(a, out_path: Path) -> int:
     words = load_words(a.exclude)
     data = json.loads(out_path.read_text(encoding="utf-8"))
-    existing = [e for e in data["companies"] if not (excluded(e["name"], words) or excluded(e["token"], words))]
+    named, denied = candidate_boards(getattr(a, "candidates", None))
+    existing = [e for e in data["companies"] if not (excluded(e["name"], words) or excluded(e["token"], words)
+                                                     or (e["ats"], e["token"].lower()) in denied)]
     for e in data["companies"]:
         if e not in existing:
-            print(f"existing entry removed by --exclude: {e['ats']}:{e['token']} ({e['name']})", file=sys.stderr)
+            print(f"existing entry removed by --exclude or a deny line: {e['ats']}:{e['token']} ({e['name']})", file=sys.stderr)
     cache = json.loads(Path(a.cache).read_text(encoding="utf-8")) if a.cache and Path(a.cache).exists() else {}
     have = {(e["ats"], e["token"].lower()) for e in existing}
-    cands = parse_tokens(a.tokens)
+    cands = [k for k in parse_tokens(a.tokens, HARVEST_ATS) if (k[0], k[1].lower()) not in denied]
     n_excl = sum(excluded(t, words) for _, t in cands)
-    todo = [k for k in cands if not excluded(k[1], words) and (k[0], k[1].lower()) not in have
+    pending = [k for k in cands if not excluded(k[1], words) and not is_noise_token(*k) and (k[0], k[1].lower()) not in have
             and (cache.get(f"{k[0]}:{k[1]}", ["error"])[0] == "error" or
                  (cache[f"{k[0]}:{k[1]}"][0] == "ok" and len(cache[f"{k[0]}:{k[1]}"]) < 5))]
     threads = max(1, min(6, a.threads))
-    print(f"{len(cands)} harvested tokens, {n_excl} excluded, {len(todo)} to probe, {threads} threads", file=sys.stderr)
-    lock, done, pause = threading.Lock(), [0], {}
+    solo = [k for k in pending if k[0] == "workable"]
+    shared = [k for k in pending if k[0] != "workable"]
+    pool = max(1, threads - 1) if solo and shared else threads
+    print(f"{len(cands)} harvested tokens, {n_excl} excluded, {len(pending)} to probe, {pool} threads"
+          + (" plus one for workable" if solo and shared else ""), file=sys.stderr)
+    lock, done, pace = threading.Lock(), [0], Pacer()
 
     def run(k):
-        while time.time() < pause.get(k[0], 0):   # a 429 pauses that host for every worker
-            time.sleep(1)
+        if not pace.wait(k[0]):
+            return
         r = list(probe(*k))
         with lock:
             if r[0] == "error" and "HTTP 429" in r[1]:
-                pause[k[0]] = time.time() + 60
-                print(f"  {k[0]} answered 429, pausing it 60 s", file=sys.stderr, flush=True)
+                hold = r[2] if len(r) > 2 else None
+                if pace.hold(k[0], hold):
+                    print(f"  {k[0]} answered 429, pausing it {max(60, int(hold or 0))} s", file=sys.stderr, flush=True)
+                else:
+                    print(f"  {k[0]} answered 429 (Retry-After {hold if hold is not None else 'not given'}): "
+                          f"no more {k[0]} probes this run", file=sys.stderr, flush=True)
             if r[0] != "error":
                 cache[f"{k[0]}:{k[1]}"] = r
             done[0] += 1
             if done[0] % 500 == 0:
-                print(f"  {done[0]}/{len(todo)}", file=sys.stderr, flush=True)
+                print(f"  {done[0]}/{len(pending)}", file=sys.stderr, flush=True)
                 if a.cache:
                     Path(a.cache).write_text(json.dumps(cache), encoding="utf-8")
 
-    with ThreadPoolExecutor(max_workers=threads) as ex:
-        list(ex.map(run, todo))
+    with ThreadPoolExecutor(max_workers=pool) as ex, ThreadPoolExecutor(max_workers=1) as one:
+        lane = one.submit(lambda: [run(k) for k in solo])
+        list(ex.map(run, shared))
+        lane.result()
     if a.cache:
         Path(a.cache).write_text(json.dumps(cache), encoding="utf-8")
 
@@ -303,7 +470,8 @@ def add_tokens(a, out_path: Path) -> int:
     names = {(e["name"].casefold(), e["ats"]) for e in existing}
     added, eng, india, remote, postings = [], 0, 0, 0, 0
     for ats, tok, r in chosen:
-        name = display_name(ats, tok, cache.get(f"owner:{ats}:{tok}") if ats == "greenhouse" else None)
+        own = cache.get(f"owner:{ats}:{tok}") if ats == "greenhouse" else (r[5] if len(r) > 5 else None)
+        name = named.get((ats, tok.lower())) or display_name(ats, tok, own)
         if excluded(name, words):
             drops["excluded"] += 1
             continue
@@ -323,6 +491,8 @@ def add_tokens(a, out_path: Path) -> int:
            "india_engineering_jobs_seen": data.get("india_engineering_jobs_seen", 0) + india, "companies": entries}
     print(f"added {len(added)} boards {dict(Counter(e['ats'] for e in added))}: {postings} postings, {eng} engineering, "
           f"{india} India engineering, {remote} remote engineering; dropped {dict(drops)}")
+    for line in vendor_summary(cands, results, added, chosen):
+        print(line)
     print(f"registry: {len(entries)} boards, per ATS {dict(by_ats)}")
     if a.dry_run:
         return 0
@@ -382,8 +552,8 @@ def main():
         tasks.pop(k, None)
     for k in [k for k, n in tasks.items() if words and (excluded(k[1], words) or excluded(n, words))]:
         tasks.pop(k)
-    todo = [k for k in tasks if f"{k[0]}:{k[1]}" not in cache]
-    print(f"{len(tasks)} probes ({len(todo)} not cached), {threads} threads", file=sys.stderr)
+    pending = [k for k in tasks if f"{k[0]}:{k[1]}" not in cache]
+    print(f"{len(tasks)} probes ({len(pending)} not cached), {threads} threads", file=sys.stderr)
 
     lock, done, errored = threading.Lock(), [0], set()
 
@@ -396,12 +566,12 @@ def main():
                 errored.add(k)
             done[0] += 1
             if done[0] % 200 == 0:
-                print(f"  {done[0]}/{len(todo)}", file=sys.stderr, flush=True)
+                print(f"  {done[0]}/{len(pending)}", file=sys.stderr, flush=True)
                 if a.cache:
                     Path(a.cache).write_text(json.dumps(cache), encoding="utf-8")
 
     with ThreadPoolExecutor(max_workers=threads) as ex:
-        list(ex.map(run, todo))
+        list(ex.map(run, pending))
     if a.cache:
         Path(a.cache).write_text(json.dumps(cache), encoding="utf-8")
 

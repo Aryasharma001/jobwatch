@@ -64,9 +64,13 @@ def resolve_lead(text: str, *, location: str = "") -> list[Job]   # "Role at Com
 def resolve_company(name: str) -> list[Company]
 def parse_leads(blob: str) -> list[str]
 ```
-22 ATS adapters and 8 feeds (endpoints and evidence in docs/SOURCES.md). A Dream company's plain careers page is read once per
-scout: its job-looking links on the same site and any JSON-LD `JobPosting` blocks; an unseen link is a new role, and only that
-detail page is read next. Jobs read that way are stored with source `"careers"` and the token of the companies row for that page.
+24 ATS adapters (Kula and Oracle Recruiting Cloud, `kula` and `oraclecloud`, since 2026-12-30) and 8 feeds (endpoints,
+robots.txt status and the vendor documentation per vendor in docs/SOURCES.md "Reading basis"). Every read is a GET except
+Workday's read-only jobs search; robots.txt is read per RFC 9309 (`sources/robots.py`). `detect` keeps a guessed slug only when
+the board names the company. A Dream company's plain careers page is read once per scout: its job-looking links on the same site
+(a role word or three same-shape id links; nav, footer, blog, news and legal links never count) and any JSON-LD `JobPosting`
+blocks; an unseen link is a new role, and only that detail page is read next. A Trakstar Hire list the page links is read the
+same way. Jobs read that way are stored with source `"careers"` and the token of the companies row for that page.
 
 ## db.py: `Store`
 ```python

@@ -92,12 +92,6 @@ def jget(url: str, **kw):
     return net.get_json(url, **kw)
 
 
-def jpost(url: str, payload: dict, **kw):
-    kw.setdefault("timeout", TIMEOUT)
-    kw.setdefault("retries", RETRIES)
-    return net.post_json(url, payload, **kw)
-
-
 def tget(url: str, **kw) -> str:
     kw.setdefault("timeout", TIMEOUT)
     kw.setdefault("retries", RETRIES)

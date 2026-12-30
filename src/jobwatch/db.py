@@ -86,7 +86,8 @@ _ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'")
                                ("companies", "last_scout", "TEXT"),                      # ISO time of the last read
                                ("companies", "scout_note", "TEXT"),                      # why the last read failed, "" when fine
                                ("board_checks", "base_jobs", "INTEGER NOT NULL DEFAULT -1"),   # jobs stored by its first read
-                               ("jobs", "places", "TEXT NOT NULL DEFAULT ''")]           # location facets (JSON), '' = not set
+                               ("jobs", "places", "TEXT NOT NULL DEFAULT ''"),           # location facets (JSON), '' = not set
+                               ("jobs", "notified_at", "TEXT NOT NULL DEFAULT ''")]      # its one score alert was given ('' = no)
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -388,7 +389,7 @@ class Store:
             for ddl in _TABLES:
                 c.execute(ddl)
             had_dream = "dream" in {r["name"] for r in c.execute("PRAGMA table_info(companies)")}
-            for table, col, definition in _ADDED_COLUMNS:
+            for table, col, definition in _ADDED_COLUMNS:     # jobs stored before score alerts: one summary (engine.alert_due)
                 have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
@@ -1080,6 +1081,35 @@ class Store:
             else:
                 text = json.dumps([str(p) for p in places])
             db.execute(_FIT_PLACES_UPDATE, self._fit_params(fit) + (text, int(job_id)))
+
+    # ------------------------------------------------------------------------------------------------ score alerts
+    def notify_candidates(self, min_score: int, ids=None) -> List[int]:
+        """Ids of the jobs whose one score alert is not given yet (notified_at '') that score at least `min_score`: not
+        excluded, not applied to or dismissed, no application row, not at a company on the suppressed list. Only `ids` when
+        given. Best score first."""
+        base = ("SELECT id, company, score FROM jobs WHERE notified_at = '' AND score >= ? AND tier != 'excluded' "
+                "AND state NOT IN ('dismissed','applied_manually') AND app_status = ''")
+        wanted = None if ids is None else [int(i) for i in dict.fromkeys(ids)]
+        parts = [None] if wanted is None else [wanted[at:at + 500] for at in range(0, len(wanted), 500)]
+        rows = []
+        with self._lock:
+            skip = set(self._suppressed_locked(self._conn))
+            for part in parts:
+                sql, args = (base, [int(min_score)]) if part is None else (
+                    base + " AND id IN (%s)" % ",".join("?" * len(part)), [int(min_score)] + part)
+                rows += self._conn.execute(sql, args).fetchall()
+        keep = [r for r in rows if norm_company(r["company"]) not in skip]
+        return [int(r["id"]) for r in sorted(keep, key=lambda r: (-int(r["score"]), int(r["id"])))]
+
+    def mark_notified(self, ids) -> List[int]:
+        """Record that these jobs' score alert was given. -> the ids that were not marked before (each job is told once, also
+        when two threads try at the same time)."""
+        now, out = _now(), []
+        with self._tx() as db:
+            for i in dict.fromkeys(int(x) for x in ids or ()):
+                if db.execute("UPDATE jobs SET notified_at=? WHERE id=? AND notified_at=''", (now, i)).rowcount:
+                    out.append(i)
+        return out
 
     # ------------------------------------------------------------------------------------------------ domains support
     def company_names(self) -> List[str]:

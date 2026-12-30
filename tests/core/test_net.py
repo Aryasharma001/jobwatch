@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import http.client
 import io
 import ipaddress
 import json
@@ -409,6 +410,14 @@ class TestTargetChecks(unittest.TestCase):
                 net.http_get("https://public.test/feed", retries=0)
             self.assertEqual(cm.exception.status, net.TOO_LARGE)
 
+    def test_a_compressed_body_cut_short_is_an_error_not_a_shorter_page(self):
+        whole = gzip.compress(b'{"jobs": [' + b'{"title": "Backend Engineer"},' * 2000 + b'{}]}')
+        self.opener({"public.test": _FakeResponse(whole[: len(whole) // 2], {"Content-Encoding": "gzip"})})
+        with self.assertRaises(http.client.IncompleteRead):
+            net.http_get("https://public.test/feed", retries=0)
+        self.opener({"public.test": _FakeResponse(whole, {"Content-Encoding": "gzip"})})
+        self.assertEqual(len(net.get_json("https://public.test/feed")["jobs"]), 2001)
+
     def test_small_compressed_bodies_still_decode(self):
         self.opener({"public.test": _FakeResponse(zlib.compress(b'{"a": 1}'), {"Content-Encoding": "deflate"})})
         self.assertEqual(net.get_json("https://public.test/x"), {"a": 1})
@@ -436,6 +445,25 @@ class TestSpacing(NetTestBase):
             net._space("http://a.example/y")
             self.assertEqual(slp.call_count, 1)
             self.assertGreater(slp.call_args.args[0], 4.0)
+
+    def test_a_vendor_that_limits_all_its_tenants_together_is_spaced_as_one(self):
+        # Keka counts every tenant host against one limit: two tenants share the vendor's spacing, other hosts do not
+        with mock.patch.object(net, "MIN_SPACING", 0.0), \
+                mock.patch.dict(net.SHARED_SPACING, {"keka.example": 5.0}, clear=True), \
+                mock.patch.object(net.time, "sleep") as slp:
+            net._host_last.clear()
+            net._space("https://acme.keka.example/careers/api/x")
+            net._space("https://b.example/x")
+            self.assertEqual(slp.call_count, 0)
+            net._space("https://globex.keka.example/careers/api/x")
+            self.assertEqual(slp.call_count, 1)
+            self.assertGreater(slp.call_args.args[0], 4.0)
+            net._space("https://keka.example:443/robots.txt")
+            self.assertEqual(slp.call_count, 2)
+
+    def test_the_shared_vendors_are_keka_zoho_recruit_and_workable(self):
+        self.assertEqual(set(net.SHARED_SPACING), {"keka.com", "zohorecruit.in", "zohorecruit.com", "workable.com"})
+        self.assertTrue(all(gap >= net.MIN_SPACING for gap in net.SHARED_SPACING.values()))
 
     def test_spacing_is_thread_safe(self):
         with mock.patch.object(net, "MIN_SPACING", 0.05):

@@ -54,6 +54,7 @@ class SettingsVM:
     extension: _ext.ExtensionVM = _ext.ExtensionVM()
     resume: _resume.ResumeVM = _resume.ResumeVM()
     suppressed: Tuple[Tuple[str, str], ...] = ()      # (normalised name, display name) of companies you are not interested in
+    notify_min: int = 80                            # a job scoring at least this alerts once (engine.notify_min)
 
 
 def fmt_time(s: Any) -> str:
@@ -67,9 +68,14 @@ def megabytes(n: int) -> str:
 
 def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: bool, os_alerts: bool, network: Any, data_dir: str,
                 extension: Optional[_ext.ExtensionVM] = None, resume: Optional[_resume.ResumeVM] = None,
-                suppressed: Sequence[Tuple[str, str]] = (), market_minutes: int = 15, scan_bytes: int = 0) -> SettingsVM:
+                suppressed: Sequence[Tuple[str, str]] = (), market_minutes: int = 15, scan_bytes: int = 0,
+                notify_min: int = 80) -> SettingsVM:
     """Pure: engine values in, view-model out. Events in the wording of lanes jobwatch no longer has are left out (they stay in
     the data folder)."""
+    try:
+        notify_min = max(50, min(100, int(notify_min)))
+    except (TypeError, ValueError):
+        notify_min = 80
     net = (bool(network[0]), str(network[1])) if isinstance(network, (list, tuple)) and len(network) == 2 else None
     rows = tuple(EventRow(fmt_time(e.get("time") or e.get("ts") or ""), str(e.get("level") or ""), str(e.get("message") or ""))
                  for e in (events or []) if isinstance(e, Mapping) and not old_event(e.get("message")))
@@ -77,7 +83,7 @@ def settings_vm(profile: Any, events: Sequence[Mapping[str, Any]], insecure: boo
                       scan_bytes=max(0, int(scan_bytes or 0)),
                       os_alerts=bool(os_alerts), insecure=bool(insecure), network=net, data_dir=str(data_dir or ""), events=rows,
                       extension=extension or _ext.ExtensionVM(), resume=resume or _resume.ResumeVM(),
-                      suppressed=tuple((str(n), str(d)) for n, d in suppressed))
+                      suppressed=tuple((str(n), str(d)) for n, d in suppressed), notify_min=notify_min)
 
 
 # --------------------------------------------------------------------------------------------------- sections
@@ -88,6 +94,9 @@ def _checking(ctx: Ctx, vm: SettingsVM) -> Markup:
               el("div",
                  field("market_every_minutes", "Search the whole market every", vm.market_minutes, kind="select", choices=every,
                        hint="Fewer searches use less data; a new role is then found a little later."),
+                 field("notify_min_score", "Notify me about jobs scoring at least", vm.notify_min, kind="number", min="50",
+                       max="100", step="1", hint="Each job at this score alerts you once, with a sound and a popup. 80 is the "
+                                                 "default; from 50 to 100."),
                  class_="settings__grid"),
               el("p", "Data used by scans today: %s, counted from the whole-market searches." % megabytes(vm.scan_bytes),
                  class_="note settings__data"),

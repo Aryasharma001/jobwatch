@@ -194,12 +194,12 @@ test("the hand-off note names the suggestions the person has to choose from", as
   const reports = [];
   const plan = { fills: [{ ref: "id:email", action: "fill", value: "test@example.com" },
     { ref: "id:candidate-location", action: "fill", value: "Springfield", context: { city: "Springfield", country: "United States" } }],
-  missing: [], verdict: "auto", reason: "", submit_allowed: true };
+  missing: [], verdict: "assist", reason: "" };
   const rpc = { plan: async () => plan, resumeFile: async () => null, report: async (r) => reports.push(r) };
   const wait = { settle: env.settle, waitFor: (check, ms) => env.waitFor(check, Math.min(ms, 300)) };
   await runApply({ root: doc, dom, env, wait, rpc, location: new URL("https://acme.example.com/jobs/1"), job: { id: 7 } });
   const last = reports.at(-1);
-  assert.equal(last.stage, "needs_human");
+  assert.equal(last.stage, "filled");
   assert.match(last.note, /Did not stick: Location \(City\) \(suggestions: Springfield, IL, USA; Springfield, MO, USA\)\./);
   assert.deepEqual(last.detail.unconfirmed, ["Location (City)"], "the detail list keeps the bare label");
 });

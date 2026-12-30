@@ -35,6 +35,7 @@ FEEDS = {m.NAME: m for m in (feed_hn, feed_himalayas, feed_remoteok, feed_wwr, f
                              feed_arbeitnow)}
 APPLYABLE = tuple(n for n, m in ATS.items() if m.INFO.applyable)   # forms.APPLY_SOURCES (core/test_sites keeps them equal)
 REGISTRY_PATH = Path(__file__).parent / "data" / "companies.json"
+CAREERS = "careers"     # jobs read from a dream company's plain careers page (sources/careers_page.py)
 
 # company names that need a special adapter instead of a slug probe
 KNOWN_SPECIAL = {"amazon": ("Amazon", "amazon", "software development engineer"),
@@ -111,8 +112,11 @@ def get_description(job: Job) -> str:
     answers net.HttpError 429 or 403 (the caller stops asking that site for descriptions) and 404 or 410 (the posting is gone)."""
     if job.description:
         return job.description
-    mod = ATS.get(job.source)
-    fn = getattr(mod, "description", None)
+    if job.source == CAREERS:
+        from jobwatch.sources import careers_page
+        fn = careers_page.description
+    else:
+        fn = getattr(ATS.get(job.source), "description", None)
     if fn is None:
         return ""
     try:
@@ -126,13 +130,18 @@ def get_description(job: Job) -> str:
 
 
 # ------------------------------------------------------------------------------------------------------------------ detect
-def _probe(ats: str, token: str) -> bool:
+def _probe_count(ats: str, token: str) -> int:
+    """Open roles on one board read live (0 when it cannot be read)."""
     try:
-        return len(ATS[ats].fetch(Company(token, ats, token))) > 0
+        return len(ATS[ats].fetch(Company(token, ats, token)))
     except Exception as e:
         if is_ssl_error(e):   # a certificate problem is not "no such board": surface it so the UI can explain it
             raise
-        return False
+        return 0
+
+
+def _probe(ats: str, token: str) -> bool:
+    return _probe_count(ats, token) > 0
 
 
 def _slug_variants(text: str) -> List[str]:
@@ -140,68 +149,92 @@ def _slug_variants(text: str) -> List[str]:
     return list(dict.fromkeys(v for v in (n.replace(" ", ""), n.replace(" ", "-"), re.sub(r"\b(inc|labs|technologies|technology|ltd|pvt)\b", "", n).strip().replace(" ", "")) if v))
 
 
-def detect(text: str) -> List[Company]:
-    """Company name or careers/ATS URL -> working boards (each probed live, must return >0 jobs)."""
+def board_links(blob: str) -> List[Company]:
+    """Pure: the boards named by ATS links or embeds in `blob` (a URL, an HTML page), not probed, in order of appearance."""
+    out: List[Company] = []
+    for m in _WORKDAY_RE.finditer(blob or ""):
+        out.append(Company(m.group(1), "workday", "/".join(m.groups())))
+    for ats, pat in URL_PATTERNS:
+        for m in re.finditer(pat, blob or ""):
+            tok = urllib.parse.unquote(m.group(1))
+            if tok.lower() not in _NOT_TOKENS:
+                out.append(Company(tok, ats, tok))
+    return out
+
+
+def detect_counts(text: str, page: Optional[str] = None, count_special: bool = True, guess: bool = True,
+                  probe: Optional[Callable[[str, str], int]] = None) -> List[tuple]:
+    """Company name or careers/ATS URL -> [(working board, its open roles)], each probed live (more than 0 roles). `page`: the
+    HTML of the URL when the caller read it already (then it is not fetched again). A KNOWN_SPECIAL name is answered without a
+    probe unless `count_special` (its count is then read live). `guess` False: no board-slug guesses from the name or host.
+    `probe(ats, token) -> open roles` (default _probe_count)."""
+    count = probe or _probe_count
     text = (text or "").strip()
     if not text or off_limits_site(text):    # never fetched, not even to look for an ATS link
         return []
     if text.lower() in KNOWN_SPECIAL:
         n, a, t = KNOWN_SPECIAL[text.lower()]
-        return [Company(n, a, t)]
-    found: List[Company] = []
+        return [(Company(n, a, t), count(a, t) if count_special else 0)]
+    found: List[tuple] = []
     slugs: List[str] = []
     probed: set = set()
 
-    def probe_once(ats: str, tok: str) -> bool:
+    def probe_once(ats: str, tok: str) -> int:
         k = (ats, tok.lower())
         if k in probed:
-            return False
+            return 0
         probed.add(k)
-        return _probe(ats, tok)
+        return count(ats, tok)
 
     if re.match(r"https?://", text, re.I):
         blob = text
-        try:
-            blob += " " + net.http_get(text, timeout=20, retries=1)
-        except Exception as e:
-            if is_ssl_error(e):
-                raise
-        for m in _WORKDAY_RE.finditer(blob):
-            tok = "/".join(m.groups())
-            if probe_once("workday", tok):
-                found.append(Company(m.group(1), "workday", tok))
-        for ats, pat in URL_PATTERNS:
-            for m in re.finditer(pat, blob):
-                tok = urllib.parse.unquote(m.group(1))
-                if tok.lower() not in _NOT_TOKENS and probe_once(ats, tok):
-                    found.append(Company(tok, ats, tok))
+        if page is not None:
+            blob += " " + page
+        else:
+            try:
+                blob += " " + net.http_get(text, timeout=20, retries=1)
+            except Exception as e:
+                if is_ssl_error(e):
+                    raise
+        for c in board_links(blob):
+            n = probe_once(c.ats, c.token)
+            if n:
+                found.append((c, n))
         parts = urllib.parse.urlparse(text)
         base = f"{parts.scheme}://{parts.netloc}"
         try:
-            if "<job>" in net.http_get(base + "/jobs/xml/?rss=true", timeout=30, retries=0)[:4000000]:
-                found.append(Company(parts.netloc, "radancy", base))
+            rss = net.http_get(base + "/jobs/xml/?rss=true", timeout=30, retries=0)[:4000000]
+            if "<job>" in rss:
+                found.append((Company(parts.netloc, "radancy", base), rss.count("<job>")))
         except Exception:
             pass
         slugs = [p for p in parts.netloc.split(".") if p not in ("www", "careers", "jobs", "com", "io", "co", "in", "ai", "org", "net", "ats", "boards", "job-boards", "apply", "app")][:1]
     else:
         key = re.sub(r"[^a-z0-9]", "", text.lower())
         for c in market_companies():   # the verified registry answers common names without guessing slugs
-            if re.sub(r"[^a-z0-9]", "", c.name.lower()) == key and _probe(c.ats, c.token):
-                found.append(Company(c.name, c.ats, c.token))
+            if re.sub(r"[^a-z0-9]", "", c.name.lower()) == key:
+                n = count(c.ats, c.token)
+                if n:
+                    found.append((Company(c.name, c.ats, c.token), n))
         slugs = _slug_variants(text)
-    if not found:
+    if not found and guess:
         pairs = [(s, a) for s in slugs for a in _SLUG_ATS]
         with ThreadPoolExecutor(max_workers=6) as ex:
-            ok = list(ex.map(lambda p: _probe(p[1], p[0]), pairs))
+            counts = list(ex.map(lambda p: count(p[1], p[0]), pairs))
         label = text if not re.match(r"https?://", text, re.I) else None
-        found = [Company(label or s, a, s) for (s, a), good in zip(pairs, ok) if good]
+        found = [(Company(label or s, a, s), n) for (s, a), n in zip(pairs, counts) if n]
     seen, uniq = set(), []
-    for c in found:
+    for c, n in found:
         k = (c.ats, c.token.lower())
         if k not in seen:
             seen.add(k)
-            uniq.append(c)
+            uniq.append((c, n))
     return uniq
+
+
+def detect(text: str) -> List[Company]:
+    """Company name or careers/ATS URL -> working boards (each probed live, must return >0 jobs)."""
+    return [c for c, _n in detect_counts(text, count_special=False, probe=lambda ats, tok: int(bool(_probe(ats, tok))))]
 
 
 # --------------------------------------------------------------------------------------------------------------- registry

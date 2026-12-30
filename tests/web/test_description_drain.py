@@ -249,7 +249,7 @@ class WaitingForADescriptionCheck(DrainBase):
         jid = self.store.upsert_jobs([job], [fit])[0]
         self.assertTrue(engine.undecided(self.store.get_job(jid)))
         self.assertEqual((self.store.count_unusual_pending(), engine.unusual_status(self.store)["pending"]), (1, 1))
-        before = {r["key"]: r["count"] for r in engine.coverage(self.store, Profile())}
+        before = {r["key"]: r["count"] for r in engine.apply_coverage(self.store, Profile())}
         self.assertEqual(before["undecided"], 1)
         d = self.src.get_description = Describer(text=lambda j: ENG_DESC, sleep=0)
         engine._unusual_backlog(self.ctx())
@@ -258,7 +258,7 @@ class WaitingForADescriptionCheck(DrainBase):
         self.assertEqual((row["description"], row["needs_description"], engine.undecided(row)), (ENG_DESC, False, False))
         self.assertEqual(self.store.count_unusual_pending(), 0)
         engine._coverage_cache.clear()
-        after = {r["key"]: r["count"] for r in engine.coverage(self.store, Profile())}
+        after = {r["key"]: r["count"] for r in engine.apply_coverage(self.store, Profile())}
         self.assertEqual(after["undecided"], 0)
 
     def test_the_count_and_the_drain_pick_the_same_rows(self):

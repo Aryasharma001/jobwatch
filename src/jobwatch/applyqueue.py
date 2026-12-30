@@ -1041,7 +1041,6 @@ class ApplyWorker:
             _reasons.run_attempt(store, job, "ERROR", "could not read the form")
             on_event("error", f"could not read the form for {label}: {type(e).__name__}")
             return
-        plan, answers = _ai_first(store, api, job, plan, answers)
         if _rejected(store, job_id):
             return
         verdict, why = eng._preflight(api, job, plan)
@@ -1359,41 +1358,9 @@ def _log_answers(store, job_id: int, make: Callable[[], List[dict]]) -> None:
     try:
         rows = make()
         if rows:
-            rows = _ai_rows(store, job_id, rows)
             _event(store, job_id, "answer_summary", _record.summary_text(rows), _record.summary_data(rows))
     except Exception:
         pass
-
-
-def _ai_rows(store, job_id: int, rows: List[dict]) -> List[dict]:
-    """The rows with the answers the owner's AI model gave marked as its own (ai.answer.mark_rows)."""
-    try:
-        from .ai import answer as _ai
-        return _ai.mark_rows(store, job_id, rows)
-    except Exception:
-        return rows
-
-
-def _ai_first(store, api, job: dict, plan, answers: dict):
-    """Required questions the plan misses that the owner's AI model may answer are asked first (ai.answer.answer_missing: at
-    most one request), their answers added to this run's and the form planned again from the questions already read.
-    -> (plan, answers), unchanged when nothing was answered. Never raises."""
-    try:
-        if not getattr(plan, "missing", None):
-            return plan, answers
-        from .ai import answer as _ai
-        rules = _ai.answer_missing(store, job, list(plan.missing))
-        if not rules:
-            return plan, answers
-        more = dict(answers, rules=list(rules) + list(answers.get("rules") or []))
-        if getattr(plan, "questions", None) and _engine()._accepts(api.build_plan, "questions"):
-            again = api.build_plan(job, more, questions=list(plan.questions))
-            again.captcha = getattr(plan, "captcha", "")
-        else:
-            again = api.build_plan(job, more)
-        return again, more
-    except Exception:
-        return plan, answers
 
 
 def _learn(store, job: dict, status: str, note: str, proof: dict, promoted: bool, probe: bool) -> None:

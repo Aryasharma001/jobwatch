@@ -4,12 +4,18 @@ const { isSitePattern } = globalThis.JobwatchHelper.denylist;
 const STAGE_TEXT = {
   opened: "Opened",
   filled: "Filled",
-  submitted: "Submitted",
-  needs_human: "Needs you",
-  failed: "Failed",
+  needs_human: "Over to you",
+  failed: "Stopped",
+  submitted_by_you: "You pressed Submit",
+  confirmed: "Confirmed by the site",
+  closed: "Tab closed",
 };
 
-export const DISCLOSURE = "When you click Send, the helper reads only the title, link and snippet of the visible results on this page and sends them to the Jobwatch app on this computer (127.0.0.1). Nothing is sent anywhere else.";
+export const DISCLOSURE = "When you click Send, the extension reads only the title, link and snippet of the visible results on "
+  + "this page and sends them to the jobwatch app on this computer (127.0.0.1). Nothing is sent anywhere else.";
+export const IDLE_LINE = "Press Assisted apply on a job in jobwatch: its application opens in a new tab next to jobwatch and "
+  + "your details are typed in. You check them and press Submit.";
+const NOT_CONNECTED = "In jobwatch, press Connect in Settings, or type the connection code it shows here.";
 
 export function hostLabel(pattern) {
   return String(pattern ?? "").replace(/^https:\/\//, "").replace(/\/\*$/, "");
@@ -20,45 +26,41 @@ export function jobLine(job) {
   return [job.title, job.company].filter(Boolean).join(" at ") || job.url || "";
 }
 
+export function taskLine(task) {
+  const job = jobLine(task.job);
+  const hosts = (task.origins ?? []).map(hostLabel).join(", ");
+  if (task.phase === "permission") return `Needs site access: ${job}. Allow ${hosts} and it is filled.`;
+  if (task.phase === "running") return `Filling: ${job}.`;
+  if (task.phase === "submitted") return `You pressed Submit: ${job}. Waiting for the site to confirm it.`;
+  return `Filled: ${job}. Check it and press Submit yourself.`;
+}
+
 export function describe(status) {
   if (!status) return { headline: "Starting…", tone: "muted", lines: [] };
-  if (!status.paired) return { headline: "Not paired", tone: "warn", lines: [status.error || "Enter the pairing code shown in Jobwatch."] };
+  if (!status.paired) {
+    return { headline: "Not connected", tone: "warn", lines: [status.error || NOT_CONNECTED] };
+  }
+  const tasks = status.tasks ?? [];
   const lines = [];
-  let headline = "Waiting for the next job";
+  let headline = tasks.length ? `${tasks.length} application(s) open` : "Ready";
   let tone = "ok";
-  if (status.online === false) {
-    headline = "Jobwatch is not running";
+  if (tasks.some((t) => t.phase === "running")) headline = "Filling";
+  if (tasks.some((t) => t.phase === "permission" || t.blocked?.length)) {
+    headline = "Needs site access";
     tone = "warn";
-  } else if (status.paused) {
-    headline = "Paused";
-    tone = "muted";
   }
-  const task = status.task;
-  if (task) {
-    if (task.phase === "permission") {
-      headline = "Needs site access";
-      tone = "warn";
-      lines.push(`Allow the helper on ${task.origins.map(hostLabel).join(", ")} to work on ${jobLine(task.job)}.`);
-    } else {
-      headline = "Working on an application";
-      lines.push(jobLine(task.job));
-      if (task.blocked?.length) lines.push(`The form is inside ${task.blocked.map(hostLabel).join(", ")}; allow it to continue.`);
-      if (task.note) lines.push(task.note);
-    }
+  if (status.online === false) {
+    headline = "jobwatch is not running";
+    tone = "warn";
   }
-  const parked = status.parked ?? [];
-  if (parked.length) {
-    if (!task && headline === "Waiting for the next job") {
-      headline = "Needs site access";
-      tone = "warn";
-    }
-    const hosts = [...new Set(parked.flatMap((p) => p.origins ?? []).filter(isSitePattern).map(hostLabel))].join(", ");
-    lines.push(`${parked.length} job(s) wait in Needs you for site access. Allow ${hosts || "the site"} and the helper tries them again.`);
+  for (const task of tasks) {
+    lines.push(taskLine(task));
+    if (task.blocked?.length) lines.push(`The form is inside ${task.blocked.map(hostLabel).join(", ")}: allow it to fill it.`);
+    if (task.phase !== "permission" && task.note) lines.push(task.note);
   }
+  if (!tasks.length && status.online !== false) lines.push(IDLE_LINE);
   if (status.last) {
-    const label = STAGE_TEXT[status.last.stage] ?? status.last.stage;
-    const confirm = status.last.stage === "submitted" && !status.last.confirmation ? " (no confirmation seen)" : "";
-    lines.push(`Last: ${label}${confirm}: ${jobLine(status.last.job)}`);
+    lines.push(`Last: ${STAGE_TEXT[status.last.stage] ?? status.last.stage}: ${jobLine(status.last.job)}`);
     if (status.last.note) lines.push(status.last.note);
   }
   if (status.error && status.online !== false) lines.push(status.error);
@@ -66,9 +68,7 @@ export function describe(status) {
 }
 
 export function pendingOrigins(status) {
-  const task = status?.task;
-  const own = task ? (task.phase === "permission" ? task.origins : task.blocked ?? []) : [];
-  const parked = (status?.parked ?? []).flatMap((p) => p.origins ?? []);
+  const own = (status?.tasks ?? []).flatMap((t) => (t.phase === "permission" ? t.origins ?? [] : t.blocked ?? []));
   // permissions.request is called with exactly this list, so a pattern that is not one plain https site is never offered.
-  return [...new Set([...own, ...parked])].filter(isSitePattern);
+  return [...new Set(own)].filter(isSitePattern);
 }

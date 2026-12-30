@@ -1,4 +1,4 @@
-"""Stamps (rectangular mono small-caps chips) for tier, verdict, application status and job state, plus count badges.
+"""Stamps (rectangular mono small-caps chips) for tier, application status and job state, plus count badges.
 
 Variants: .stamp--strong | stretch | other | signal | ok | muted. Hooks: count_badge(hook="needs") emits [data-needs-count].
 """
@@ -13,15 +13,9 @@ STAMP_VARIANTS = ("strong", "stretch", "other", "signal", "ok", "muted")
 TIER_LABELS = {"strong": "Strong fit", "stretch": "Stretch", "other": "Other SDE job", "excluded": "Not engineering"}
 # Inside the strong tier (score 70-100) the label says how good the fit is. Stretch is 40-69.
 FIT_BANDS = ((90, "Excellent fit"), (80, "Strong fit"), (70, "Good fit"))
-STRETCH_NOTE = "applied automatically unless your profile says strong fits only"
-AUTO_TITLE = "jobwatch can fill this form"   # the Auto chip: what jobwatch can do, not a promise that it applies
 TIER_VARIANT = {"strong": "strong", "stretch": "stretch", "other": "other", "excluded": "muted"}
 
-VERDICT_LABELS = {"auto": "Auto", "assist": "You click Submit", "alert": "Apply yourself"}
-VERDICT_VARIANT = {"auto": "ok", "assist": "", "alert": "signal"}
-VERDICT_NOTES = {"auto": "jobwatch can fill and submit this form when every required answer is known.",
-                 "assist": "jobwatch fills the form in your browser; you read it and click Submit.",
-                 "alert": "jobwatch cannot fill this site. You get the alert and the link, and you apply yourself."}
+VERDICT_LABELS: dict = {}       # the old per-job apply verdicts are no longer shown anywhere
 
 STATUS_LABELS = {"QUEUED": "Queued", "STALLED": "Stalled", "NEEDS_HUMAN": "Needs you", "FILLED": "Filled, not sent",
                  "SUBMITTED": "Submitted", "UNCONFIRMED": "Not confirmed", "ERROR": "Error", "NO_BROWSER": "No browser",
@@ -54,28 +48,20 @@ def fit_label(tier: str, score: Optional[float] = None) -> str:
 
 
 def tier_stamp(tier: str, score: Optional[float] = None) -> Markup:
-    """Fit label, with the score appended for scored tiers ("Excellent fit 91"). Stretch says when it is applied automatically."""
+    """Fit label, with the score appended for scored tiers ("Excellent fit 91")."""
     label = fit_label(tier, score)
     if isinstance(score, (int, float)) and not isinstance(score, bool) and tier in ("strong", "stretch", "other"):
         label = "%s %d" % (label, int(score))
-    return stamp(label, TIER_VARIANT.get(tier, "muted"), title=STRETCH_NOTE.capitalize() if tier == "stretch" else "")
+    return stamp(label, TIER_VARIANT.get(tier, "muted"))
 
 
 def verdict_stamp(verdict: str, reason: str = "") -> Markup:
-    """How applying works for this job (auto / assist / alert). Unknown verdicts render nothing."""
-    if verdict not in VERDICT_LABELS:
-        return Markup("")
-    return stamp(VERDICT_LABELS[verdict], VERDICT_VARIANT[verdict], title=AUTO_TITLE + (": " + reason if reason else "")
-                 if verdict == "auto" else reason)
+    """Kept for callers of the old per-job apply verdict: renders nothing."""
+    return Markup("")
 
 
 def verdict_note(verdict: str, reason: str = "") -> Markup:
-    """Block form for the job detail: stamp, what it means, and the stored reason."""
-    if verdict not in VERDICT_LABELS:
-        return Markup("")
-    reason_line = el("p", reason, class_="verdict__reason") if reason else None
-    return el("div", verdict_stamp(verdict), el("p", VERDICT_NOTES[verdict], class_="verdict__text"), reason_line,
-              class_=classes("verdict", "verdict--" + verdict))
+    return Markup("")
 
 
 PRACTICE_LABEL = "Practice fill"                         # a FILLED row of practice mode: nothing was sent

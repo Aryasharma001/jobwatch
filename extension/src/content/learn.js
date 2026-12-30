@@ -75,7 +75,9 @@
   // events changed (a click into a field the site filled is not an answer). On leaving the page, or as a draft the background
   // worker only keeps (closing the tab still sends it), a field counts only once a trusted change event committed it: half-typed
   // text in an abandoned tab is never sent. The worker accepts either only for a tab handed back to the user.
-  function arm({ root, win, rpc, dom, watch }) {
+  // onPress(control) hears every trusted click and every trusted submit with its submitter, so the caller can tell the person's
+  // own Submit press apart (run.js decides which press sends the application).
+  function arm({ root, win, rpc, dom, watch, onPress = null }) {
     let sent = "";
     let drafted = "";
     let live = true;
@@ -115,12 +117,23 @@
       if (owner && !clicked.has(owner.el)) clicked.set(owner.el, valueKey(owner));
       return owner;
     };
+    const press = (control) => {
+      if (live && onPress && control && !watch.acting) onPress(control);
+    };
     const onClick = (e) => {
-      if (e.isTrusted === true && isSubmitControl(e.target)) return flush();
+      if (e.isTrusted === true && isSubmitControl(e.target)) {
+        flush();
+        return press(e.target);
+      }
+      if (e.isTrusted === true) press(e.target);
       if (note(e)) (win?.setTimeout?.bind(win) ?? setTimeout)(draft, CLICK_SETTLE_MS);
     };
-    const listeners = [[root, "click", onClick], [root, "mousedown", note], [root, "submit", flush], [root, "change", onChange],
-      [root, "input", onChange], [win, "pagehide", leave]];
+    const onSubmit = (e) => {
+      flush();
+      if (e.isTrusted === true && e.submitter) press(e.submitter);
+    };
+    const listeners = [[root, "click", onClick], [root, "mousedown", note], [root, "submit", onSubmit],
+      [root, "change", onChange], [root, "input", onChange], [win, "pagehide", leave]];
     for (const [target, type, fn] of listeners) target?.addEventListener?.(type, fn, true);
     return () => {
       live = false;

@@ -43,7 +43,7 @@ function closure(entry) {
 
 test("manifest is MV3 for Chrome and Edge with the expected identity", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.name, "Jobwatch Helper");
+  assert.equal(manifest.name, "jobwatch");
   assert.equal(manifest.minimum_chrome_version, "120");
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.background.type, "module");
@@ -51,7 +51,7 @@ test("manifest is MV3 for Chrome and Edge with the expected identity", () => {
   assert.equal(manifest.key, undefined, "no invented key; the README explains how to add one");
 });
 
-test("permissions are minimal: local server and the application sites Jobwatch applies to, other sites optional, no static content scripts", () => {
+test("permissions are minimal: local server and the vendor application sites, other sites optional, one content script for jobwatch's pages", () => {
   assert.deepEqual(manifest.permissions, ["storage", "scripting", "alarms", "webNavigation", "sidePanel", "activeTab"]);
   assert.deepEqual(manifest.host_permissions, [
     "http://127.0.0.1:8765/*", "https://*.ashbyhq.com/*", "https://*.greenhouse.io/*", "https://*.lever.co/*", "https://*.recruitee.com/*",
@@ -65,13 +65,17 @@ test("permissions are minimal: local server and the application sites Jobwatch a
   assert.deepEqual(manifest.host_permissions.slice(1).map((p) => p.replace("https://*.", "").replace("/*", "")),
     [...globalThis.JobwatchHelper.denylist.ATS_HOSTS], "the vendor hosts a run may follow are the manifest's");
   assert.deepEqual(manifest.optional_host_permissions, ["https://*/*"]);
-  assert.equal(manifest.content_scripts, undefined);
+  assert.deepEqual(manifest.content_scripts, [{
+    matches: ["http://127.0.0.1:8765/*", "http://localhost:8765/*"], js: ["src/shared/messages.js", "src/bridge/page.js", "src/bridge/boot.js"],
+    run_at: "document_start", all_frames: false,
+  }], "only the jobwatch app's own pages get a declared script; job sites are injected after a click on Assisted apply");
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.content_security_policy.extension_pages, "script-src 'self'; object-src 'self'");
 });
 
 test("every file the manifest references exists", () => {
-  const refs = [manifest.background.service_worker, manifest.action.default_popup, manifest.side_panel.default_path, ...CONTENT_FILES];
+  const refs = [manifest.background.service_worker, manifest.action.default_popup, manifest.side_panel.default_path, ...CONTENT_FILES,
+    ...manifest.content_scripts.flatMap((c) => c.js)];
   for (const r of refs) {
     assert.ok(!r.includes("*"), `${r}: list files, not globs`);
     assert.ok(existsSync(join(ROOT, r)), `${r} is missing`);
@@ -105,7 +109,7 @@ test("nothing is web-accessible, so a page cannot probe for the helper; content 
 });
 
 test("the injected files are classic scripts that load nothing at run time; everything parses", () => {
-  for (const f of CONTENT_FILES) {
+  for (const f of [...CONTENT_FILES, ...manifest.content_scripts.flatMap((c) => c.js)]) {
     const src = readFileSync(join(ROOT, f), "utf8");
     assert.ok(!/^\s*(?:import|export)\s/m.test(src), `${f}: executeScript cannot inject ES module syntax`);
     assert.ok(!/\bimport\s*\(|runtime\.getURL/.test(src), `${f}: loads extension files at run time`);
@@ -132,7 +136,7 @@ test("no remote code, eval, inline scripts or remote scripts anywhere in the pac
     }
     for (const m of src.matchAll(/https?:\/\/[^\s"'`)]+/g)) {
       if (name.startsWith("src/shared/harvest.js") || name === "README.md" || name === "manifest.json") continue;
-      assert.match(m[0], /^http:\/\/127\.0\.0\.1:8765|^https:\/\/\*\/\*$|^https:\/\/\$\{|^https:\/\/$/, `${name}: unexpected URL ${m[0]}`);
+      assert.match(m[0], /^http:\/\/(?:127\.0\.0\.1|localhost):8765(?:$|\/)|^https:\/\/\*\/\*$|^https:\/\/\$\{|^https:\/\/$/, `${name}: unexpected URL ${m[0]}`);
     }
   }
 });
@@ -157,4 +161,22 @@ test("the content side never touches the token and only the service worker uses 
       assert.ok(!/storage\.local\.get/.test(src), `${name}: reads local storage`);
     }
   }
+});
+
+test("the extension never presses Submit: no content script clicks a submit control or calls a form's submit", () => {
+  for (const f of JS.filter((p) => /src\/(?:content|bridge|shared)\//.test(rel(p)))) {
+    const src = readFileSync(f, "utf8");
+    const name = rel(f);
+    assert.ok(!/\.(?:requestSubmit|submit)\s*\(/.test(src), `${name}: submits a form`);
+    assert.ok(!/decideSubmit|findSubmit|findNext|submit_allowed|submitAllowed/.test(src), `${name}: a submit decision`);
+  }
+  const run = readFileSync(join(ROOT, "src/content/run.js"), "utf8");
+  const clicks = [...run.matchAll(/env\.click\(([^)]*)\)/g)].map((m) => m[1]);
+  assert.deepEqual(clicks, ["page.click"], "the only click is the posting's one Apply control that shows the form");
+});
+
+test("the page bridge talks only to the service worker and touches no token or storage", () => {
+  const src = readFileSync(join(ROOT, "src/bridge/page.js"), "utf8");
+  assert.ok(!/\bfetch\s*\(|storage\.|\btoken\b|innerHTML|\beval\b/.test(src));
+  assert.match(src, /event\.source !== win \|\| event\.origin !== origin/);
 });

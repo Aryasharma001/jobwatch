@@ -1,27 +1,20 @@
-"""Setup (first run, one page): GET/POST /setup, POST /setup/resume (the file, read for the facts it holds), POST
-/setup/browser (check it again, or install what is missing when the person presses Fix). A new profile starts in Review mode;
-Auto stays refused until Setup is complete (_mvp.setup_missing)."""
+"""Setup (first run, one page): GET/POST /setup and POST /setup/resume (the file, read on this computer for the facts it holds:
+name, contact, years, title, city, the 3 to 8 core stack words and every skill it lists). Step 1, the jobwatch extension, is
+optional; its Connect posts to /settings/extension/pair (routes/settings.py)."""
 from __future__ import annotations
 
 import base64
 import binascii
-import importlib
-import importlib.util
-import os
 import re
-import subprocess
-import sys
-import threading
-import time
 from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 from ... import engine, paths
 from ...apply import resolver
 from ..routing import Req, Resp, clean_path, redirect, split_list, to_float
 from ..views import setup as view
-from . import _mvp
-from .profile import kick_apply
+from . import _mvp, _shared
+from .settings import PAIR_CODE
 
 PREFILL_KEY = "setup_prefill"       # settings: what the last resume read found, shown in empty fields until Setup is saved
 MAX_FILE = 700_000                  # the server takes 1 MB a request; base64 makes a file a third larger
@@ -32,13 +25,6 @@ SKILL_NAMES = {"go": "Go", "sql": "SQL", "c++": "C++", "c#": "C#", "aws": "AWS",
                "javascript": "JavaScript", "typescript": "TypeScript", "kubernetes": "Kubernetes", ".net": ".NET"}
 
 
-def browser_state() -> str:
-    """"ok", "playwright" (not installed) or "browser" (installed, no Chrome or Chromium found)."""
-    if not engine.browser_missing():
-        return "ok"
-    return "browser" if engine.playwright_installed() else "playwright"
-
-
 def setup_get(app: Any, req: Req) -> Resp:
     profile = engine.load_profile()
     answers = _mvp.load_answers()
@@ -47,7 +33,8 @@ def setup_get(app: Any, req: Req) -> Resp:
     except Exception:
         prefill = {}
     vm = view.setup_vm(profile, answers, _mvp.stack_words(app.store, profile), prefill, engine.profile_exists(),
-                       browser_state(), getattr(app, "setup_fix", None), _mvp.setup_missing(app.store, profile, answers))
+                       _mvp.setup_missing(app.store, profile, answers), skills=_mvp.skills(app.store, profile),
+                       extension=_shared.extension_vm(app.store, _shared.take(app, PAIR_CODE), _shared.port_note(req)))
     return Resp(200, view.render(app._ctx(req.path), vm), headers={"Cache-Control": "no-store"})
 
 
@@ -67,10 +54,10 @@ def setup_post(app: Any, req: Req) -> Resp:
     profile.families = engine.clean_families(req.fl("families"))
     profile.locations = split_list(req.f("locations"))[:20]
     profile.allow_remote = bool(req.f("allow_remote"))
-    if new:
-        engine.set_auto_mode(profile, "review")                 # a new profile starts in Review: jobwatch fills, you submit
     words = _mvp.split_words(req.f("stack_words"))
     _mvp.set_stack_words(app.store, profile, words)
+    if "skills" in req.form:
+        _mvp.set_skills(app.store, profile, _mvp.split_words(req.f("skills"))[:_mvp.SKILLS_MAX])
     engine.save_profile(profile)
     warn = []
     if words and not _mvp.STACK_MIN <= len(words) <= _mvp.STACK_MAX:
@@ -103,10 +90,9 @@ def setup_post(app: Any, req: Req) -> Resp:
         if app.scheduler:
             app.scheduler.run_now("watch")
             app.scheduler.run_now("market")
-    kicked = kick_apply(app, profile, "setup saved")
     missing = _mvp.setup_missing(app.store, profile, _mvp.load_answers())
-    text = "Saved." + (" Still needed for Auto mode: %s." % ", ".join(missing) if missing else " Setup is complete.")
-    app.flash(" ".join([text] + warn) + kicked, "warn" if warn else "ok")
+    text = "Saved." + (" Still to fill: %s." % ", ".join(missing) if missing else " Setup is complete.")
+    app.flash(" ".join([text] + warn), "warn" if warn else "ok")
     return redirect("/" if new and not warn else "/setup")
 
 
@@ -134,9 +120,10 @@ def resume_prefill(path: str) -> Dict[str, Any]:
         out["current_title"] = facts.roles[0].title
     if facts.city and facts.city.value:
         out["locations"] = str(facts.city.value)
-    skills = sorted(facts.skills.values(), key=lambda s: (-(s.years or 0), -s.confidence, s.name))
-    if skills:
-        out["stack_words"] = ", ".join(_skill_name(s.name) for s in skills[:_mvp.STACK_MAX])
+    ranked = sorted(facts.skills.values(), key=lambda s: (-(s.years or 0), -s.confidence, s.name))
+    if ranked:
+        out["stack_words"] = ", ".join(_skill_name(s.name) for s in ranked[:_mvp.STACK_MAX])
+        out["skills"] = ", ".join(_skill_name(s.name) for s in list(facts.skills.values())[:_mvp.SKILLS_MAX])   # resume order
     return out
 
 
@@ -185,91 +172,8 @@ def resume_post(app: Any, req: Req) -> Resp:
     return redirect("/setup#looking")
 
 
-# ---------------------------------------------------------------------------------------------------------------- browser
-PIP = ("Playwright for Python", "about 40 MB", [sys.executable, "-m", "pip", "install", "playwright"])
-CHROMIUM = ("its Chromium browser", "about 150 MB", [sys.executable, "-m", "playwright", "install", "chromium"])
-RESTART_TEXT = "Playwright went to your user folder, which this running jobwatch does not see yet: restart jobwatch to use it."
-
-
-def allowed_steps() -> Dict[str, Any]:
-    """The only commands Fix may run, by the command line the person is shown and confirms: {line: (name, argv)}."""
-    return {" ".join(argv): (name, argv) for name, _size, argv in (PIP, CHROMIUM)}
-
-
-def _chrome_found() -> bool:
-    try:
-        return any(os.path.isfile(p) for p in engine._browser_paths())
-    except Exception:
-        return False
-
-
-def fix_plan(state: str) -> Optional[Dict[str, Any]]:
-    """What Fix would install for this browser state, said exactly: {"question", "commands" (the command lines), "steps"};
-    None when nothing is missing. Chromium only when no Chrome is on this computer (jobwatch drives your own Chrome)."""
-    if state == "playwright":
-        steps = [PIP] + ([] if _chrome_found() else [CHROMIUM])
-    elif state == "browser":
-        steps = [CHROMIUM]
-    else:
-        return None
-    what = " and ".join("%s (%s)" % (name, size) for name, size, _argv in steps)
-    return {"question": "Install %s?" % what, "commands": [" ".join(argv) for _n, _s, argv in steps],
-            "steps": [(name, argv) for name, _size, argv in steps]}
-
-
-def _start_fix(app: Any, plan: Dict[str, Any]) -> None:
-    steps = plan["steps"]
-    state: Dict[str, Any] = {"running": True, "step": 1, "total": len(steps), "label": steps[0][0], "ok": None, "text": "",
-                             "commands": plan["commands"], "started": time.strftime("%H:%M")}
-    app.setup_fix = state
-
-    def run() -> None:
-        restart = False
-        for i, (name, argv) in enumerate(steps, 1):
-            state.update(step=i, label=name)
-            try:
-                done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
-            except Exception as e:
-                state.update(running=False, ok=False, text="%s: %s" % (name, type(e).__name__))
-                return
-            if done.returncode != 0:
-                tail: List[str] = (done.stderr or done.stdout or "").strip().splitlines()[-2:]
-                state.update(running=False, ok=False, text="%s: %s" % (name, " ".join(tail)[:300] or "it stopped with an error"))
-                return
-            if argv == PIP[2]:          # pip falls back to a user install, which this process may not see until it restarts
-                importlib.invalidate_caches()
-                restart = importlib.util.find_spec("playwright") is None
-        state.update(running=False, ok=True, text=RESTART_TEXT if restart else "")
-    threading.Thread(target=run, name="jobwatch-setup-fix", daemon=True).start()
-
-
-def browser_post(app: Any, req: Req) -> Resp:
-    """Check again; Fix (action=ask) only says what it would install; Install (action=fix with confirm=yes and the commands it
-    showed, after Fix) runs exactly those, each one of allowed_steps. Nothing is ever installed without that second press."""
-    state, action = browser_state(), req.f("action")
-    current = getattr(app, "setup_fix", None) or {}
-    plan = fix_plan(state)
-    if action == "ask" and plan and not current.get("running"):
-        app.setup_fix = {"asked": True, "question": plan["question"], "commands": plan["commands"]}
-    elif action == "fix":
-        cmds, allowed = req.fl("cmd"), allowed_steps()
-        confirmed = (bool(cmds) and cmds == list(current.get("commands") or ()) and len(set(cmds)) == len(cmds)
-                     and all(c in allowed for c in cmds))
-        if plan and current.get("asked") and req.f("confirm") == "yes" and confirmed and not current.get("running"):
-            _start_fix(app, {"commands": cmds, "steps": [allowed[c] for c in cmds]})     # exactly what was shown and confirmed
-        elif not current.get("running"):
-            app.flash("Nothing was installed. Press Fix, read what it installs, then press Install.", "info")
-    elif action == "cancel" and not current.get("running"):
-        app.setup_fix = None
-    elif state == "ok":
-        app.setup_fix = None
-        app.flash("Your browser is ready: jobwatch can fill forms on this computer.", "ok")
-    return redirect("/setup#browser")
-
-
 ROUTES = [
     ("GET", "/setup", setup_get),
     ("POST", "/setup", setup_post),
     ("POST", "/setup/resume", resume_post),
-    ("POST", "/setup/browser", browser_post),
 ]

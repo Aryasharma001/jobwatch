@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 VIAS = ("server", "extension", "you")
 KINDS = ("queued", "started", "opened", "filled", "answer_summary", "needs_you", "blocked", "submitted", "confirmation",
-         "unconfirmed", "not_sent", "failed", "skipped", "not_interested", "restored", "released", "outcome")
+         "unconfirmed", "not_sent", "failed", "skipped", "not_interested", "restored", "released", "outcome", "closed_unsent")
 MAX_VALUE = 120
 MAX_LABEL = 160
 MAX_ASKED_LABEL = 1000      # a question that needs the person keeps its whole wording: its answer is saved for that wording

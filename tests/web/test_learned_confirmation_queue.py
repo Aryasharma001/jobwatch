@@ -88,26 +88,6 @@ class LearnedQueueBase(QueueBase):
         return jid
 
 
-class Setting(LearnedQueueBase):
-    def test_off_by_default_a_switch_logged_and_in_the_status(self):
-        self.assertEqual(engine.get_pacing(self.store)["trust_seen_vendors"], 0)
-        self.assertEqual(self.trust(True)["trust_seen_vendors"], 1)
-        self.assertEqual(engine.save_pacing(self.store, self.profile, trust_seen_vendors="off")["trust_seen_vendors"], 0)
-        with self.assertRaises(ValueError) as e:
-            engine.save_pacing(self.store, self.profile, trust_seen_vendors=2)
-        self.assertEqual(str(e.exception), "Trust the sites you completed by hand must be on (1) or off (0).")
-        self.assertIn(engine.trust_text(True), self.events())
-        self.assertIn(engine.trust_text(False), self.events())
-        self.assertIn("Breezy and Workable", engine.trust_text(True))
-        from jobwatch.web.server import App
-        app = App(self.store, scheduler=None)
-        self.assertEqual(app.status()["learned"], {"trust": False, "promoted": []})
-        self.learn_breezy()
-        self.trust(True)
-        self.assertEqual(app.status()["learned"], {"trust": True, "promoted": [{"source": "breezy", "label": "Breezy",
-                                                                                  "since": date.today().isoformat()}]})
-
-
 class Capture(LearnedQueueBase):
     def test_an_application_you_completed_teaches_the_confirmation(self):
         jid = self.learn_breezy()
@@ -249,17 +229,6 @@ class Verdicts(LearnedQueueBase):
         self.by_hand(self.strong(2, "Globex", source="breezy"))
         self.trust(True)
         self.assertEqual(engine.fresh_verdict(self.store, self.store.get_job(jid))["apply_reason"], checkbox)
-
-    def test_kick_queues_a_promoted_vendor_for_the_unattended_pool(self):
-        self.by_hand(self.strong(1, "Acme Corp", source="breezy"))
-        self.trust(True)
-        jid = self.strong(2, "Globex", source="breezy")
-        self.store.set_verdict(jid, "assist", runner.ASSIST_ONLY_SOURCES["breezy"])
-        learned.reset()                                         # a fresh process: the queueing pass reads the store again
-        engine.kick_auto_apply(self.store, self.profile, wait=None)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual(self.store.get_job(jid)["app_status"], "SUBMITTED")
-        self.assertIn({"job_id": jid, "source": "breezy", "auto_submit": True, "unattended": True}, self.runner.calls)
 
 
 if __name__ == "__main__":

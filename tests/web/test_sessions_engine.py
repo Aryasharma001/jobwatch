@@ -1,9 +1,8 @@
 """The signed-in sites' wiring: the apply queue's routing, Auto mode's candidate selection (every fit tier, the owner's filters
-kept), LinkedIn's wider fit scope for the jobs Auto mode queues, the one notification per site, pasted links, and /api/status.
+kept), LinkedIn's wider fit scope for the jobs Auto mode queues, the one notification per site, and pasted links.
 Every page is a fake of tests/apply/session_fakes.py or a fake LinkedIn runner: no browser, no network."""
 from __future__ import annotations
 
-import json
 import threading
 import time
 from unittest import mock
@@ -12,7 +11,7 @@ from jobwatch import engine, linkedinlane, net, notify, sessions
 from jobwatch.apply import linkedin as li
 from jobwatch.models import Fit, Profile
 
-from tests.web.helpers import WebBase, mk_job
+from tests.web.helpers import mk_job
 from tests.web.test_sessions_lane import LaneBase
 
 
@@ -74,16 +73,6 @@ class Routing(Wiring):
         self.wait()
         self.assertEqual(len(self.flow.calls), 1)
         self.assertEqual(self.apply.runs, [])
-
-    def test_a_job_you_answered_goes_back_to_its_sites_lane(self):
-        self.on()
-        jid = self.job(1)
-        self.store.set_application(jid, "NEEDS_HUMAN", "missing: Notice period [unknown question]")
-        out = engine.requeue_answered(self.store, [(jid, [])])
-        self.assertEqual(out["queued"], [jid])
-        self.wait()
-        self.assertEqual(self.flow.calls[0]["job_id"], jid)
-        self.assertTrue(self.flow.calls[0]["auto_submit"])
 
 
 class Candidates(Wiring):
@@ -160,27 +149,6 @@ class Candidates(Wiring):
 
 
 class Notifications(Wiring):
-    def test_one_notification_per_waiting_site_and_never_twice(self):
-        self.job(1)
-        self.job(2, company="Globex")
-        for i in (3, 5, 6):         # a host site asks once sessions.HOST_ASK_MIN jobs wait there
-            self.job(i, site="host:acme.wd5.myworkdayjobs.com", company="Firm %d" % i)
-        self.job(4, "Sales Executive", site="indeed")
-        pending = {p["key"]: p for p in sessions.pending(self.store)}
-        self.assertEqual(set(pending), {"naukri", "host:acme.wd5.myworkdayjobs.com"})
-        self.assertEqual(pending["naukri"]["jobs"], 2)
-        self.assertEqual(pending["naukri"]["sign_in_url"], sessions.SITES["naukri"].sign_in_url)
-        self.assertIn(pending["host:acme.wd5.myworkdayjobs.com"]["sign_in_url"],
-                      ["https://acme.wd5.myworkdayjobs.com/x/job/%d" % i for i in (3, 5, 6)])
-        self.assertEqual(sorted(engine.session_alerts(self.store, force=True)), ["host:acme.wd5.myworkdayjobs.com", "naukri"])
-        alerts = session_alerts(self.store)
-        self.assertEqual(len(alerts), 2)
-        naukri = next(a for a in alerts if a["title"] == "Sign in to Naukri")
-        self.assertTrue(naukri["message"].startswith("2 jobs wait on Naukri. Sign in there once in jobwatch's Naukri window "
-                                                     "and jobwatch applies to them for you."))
-        self.assertEqual(sessions.get(self.store, "naukri")["state"], "asked")
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-        self.assertEqual(len(session_alerts(self.store)), 2)
 
     def test_nothing_is_asked_while_applying_is_off_or_for_a_dismissed_site(self):
         self.job(1)
@@ -203,80 +171,3 @@ class Notifications(Wiring):
         self.store.suppress_company("Firm 3")
         self.job(3, company="Firm 3")
         self.assertEqual(sessions.pending(self.store), [])
-
-    def test_an_on_site_asks_again_once_it_is_signed_out(self):
-        self.on()
-        self.job(1)
-        self.assertEqual(sessions.pending(self.store), [])
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-        sessions.mark_signed_out(self.store, "naukri")
-        self.assertEqual([p["key"] for p in sessions.pending(self.store)], ["naukri"])
-        self.assertEqual(engine.session_alerts(self.store, force=True), ["naukri"])
-        self.assertIn("not signed in any more", session_alerts(self.store)[0]["message"])
-        self.assertEqual(sessions.get(self.store, "naukri")["state"], "on")
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-
-    def test_the_minute_tick_raises_them_at_most_every_few_minutes(self):
-        self.job(1)
-        engine.apply_tick(self.store)
-        self.assertEqual(len(session_alerts(self.store)), 1)
-        sessions.turn_off(self.store, "naukri")
-        with mock.patch.object(sessions, "ask_due", return_value=True):
-            engine.apply_tick(self.store)
-        self.assertEqual(len(session_alerts(self.store)), 1)
-
-
-class PastedLinks(Wiring):
-    def test_a_link_to_an_on_board_is_stored_without_a_request_and_queued(self):
-        self.on()
-        boom = AssertionError("fetched")
-        with mock.patch.object(net, "http_get", side_effect=boom), mock.patch.object(net, "get_json", side_effect=boom):
-            out = engine.add_leads(self.store, engine.load_profile(), "https://www.naukri.com/job-listings-backend-acme-12")
-        self.assertEqual(len(out), 1)
-        r = out[0]
-        self.assertEqual(r["status"], "found", r)
-        row = self.store.get_job(r["jobs"][0]["id"])
-        self.assertEqual((row["source"], row["url"], row["company"]), ("naukri", "https://www.naukri.com/job-listings-backend-acme-12", ""))
-        self.wait()
-        self.assertEqual(self.flow.calls[0]["job_id"], row["id"])
-
-    def test_an_off_board_stores_the_link_without_a_request_and_asks(self):
-        score = self.match.score            # the real matcher's answer for a placeholder title
-        p = mock.patch.object(self.match, "score", side_effect=lambda j, pr, *a: Fit("excluded", 0, reasons=[
-            "not a software engineering role"]) if j.title == "Naukri job" else score(j, pr))
-        p.start()
-        self.addCleanup(p.stop)
-        boom = AssertionError("fetched")
-        with mock.patch.object(net, "http_get", side_effect=boom), mock.patch.object(net, "get_json", side_effect=boom):
-            r = engine.add_leads(self.store, engine.load_profile(), "https://www.naukri.com/job-listings-x-1")[0]
-            li_r = engine.add_leads(self.store, engine.load_profile(), "https://www.linkedin.com/jobs/view/1234567890/")[0]
-        self.assertEqual(r["status"], "found", r)
-        self.assertEqual(r["message"], "Added the Naukri job. jobwatch never fetches Naukri pages itself: sign in to Naukri once "
-                                       "under Settings, Signed-in sites, and jobwatch applies to it in its own Naukri window.")
-        row = self.store.get_job(r["jobs"][0]["id"])
-        self.assertEqual((row["source"], row["title"], row.get("app_status") or ""), ("naukri", "Naukri job", ""))
-        self.assertEqual([(p["key"], p["jobs"]) for p in sessions.pending(self.store)], [("naukri", 1)])
-        self.assertEqual(engine.session_alerts(self.store, force=True), ["naukri"])
-        self.assertEqual((self.flow.calls, self.lanes.live_ids()), ([], set()))
-        self.assertEqual(li_r["status"], "off_limits")      # LinkedIn while off: nothing stored (docs/LINKEDIN.md)
-        self.assertIn("LinkedIn pages are never fetched by jobwatch.", li_r["message"])
-        self.assertTrue(li_r["message"].endswith("You can sign in to LinkedIn once under Settings, Signed-in sites, and "
-                                                 "jobwatch then applies there for you."), li_r["message"])
-        sessions.dismiss(self.store, "naukri")
-        again = engine.add_leads(self.store, engine.load_profile(), "https://www.naukri.com/job-listings-x-2")[0]
-        self.assertEqual((again["status"], again["jobs"]), ("off_limits", []))     # Not this site: nothing more is stored
-
-
-class Status(WebBase):
-    def test_api_status_lists_the_sites_without_private_data(self):
-        sessions.accept(self.store, "host:acme.wd5.myworkdayjobs.com")
-        s, _h, body = self.get("/api/status")
-        self.assertEqual(s, 200)
-        data = json.loads(body)
-        rows = {r["key"]: r for r in data["sessions"]}
-        self.assertEqual(list(rows)[:7], list(sessions.SITES))
-        self.assertEqual((rows["host:acme.wd5.myworkdayjobs.com"]["state"], rows["naukri"]["state"]), ("on", "off"))
-        for r in rows.values():
-            self.assertTrue({"label", "state", "state_text", "cap", "today", "hold", "queued", "running"} <= set(r))
-        self.assertNotIn(self.tmp, body)
-        self.assertNotIn("site-browsers", body)

@@ -83,7 +83,7 @@ class QuietSummary(unittest.TestCase):
         notify.set_quiet(False)
         at = time.strftime("%H:%M", time.localtime(datetime(2026, 12, 27, 22, 0).timestamp()))
         self.assertEqual(self.sent, [("jobwatch: alerts while quiet", "251 alerts arrived while alerts were quiet since %s: 250 "
-                                      "are about jobs that need you. Every one is in jobwatch's alert list and in Needs you."
+                                      "are new strong matches or dream company roles. Every one is in jobwatch's alert list."
                                       % at, True)])
         feed = notify.alerts_since(0, limit=5000)
         self.assertEqual(len(feed), 252, "every alert and the summary stay in the feed")
@@ -107,7 +107,7 @@ class QuietSummary(unittest.TestCase):
 
     def test_one_alert_and_soft_ones_are_worded_plainly(self):
         self.assertEqual(notify.quiet_summary_text(1, 1, self.now[0]).split(": ", 1)[1],
-                         "it is about a job that needs you. Every one is in jobwatch's alert list and in Needs you.")
+                         "it is a new strong match or dream company role. Every one is in jobwatch's alert list.")
         self.assertTrue(notify.quiet_summary_text(3, 0, self.now[0]).endswith("since %s. Every one is in jobwatch's alert list."
                                                                              % time.strftime("%H:%M",
                                                                                              time.localtime(self.now[0]))))

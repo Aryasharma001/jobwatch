@@ -784,8 +784,7 @@ def apply_page(page, job: Any, answers: Dict[str, Any], *, auto_submit: bool, pr
     every field verified and the page still on the job's site (`expected_url`, else the page it started on), walk its steps and
     submit it. Practice and review mode fill the page that shows and press nothing. Returns (APP_STATUS, note); never raises.
     on_record: "answers" (record.answer_row lines), "submitting" right before every press of a step or the final control
-    (False / raising: not pressed), "confirmation". store: required questions a plan misses are first answered from the
-    owner's data or by their AI model (ai.answer.plan_again)."""
+    (False / raising: not pressed), "confirmation". store: the job store of the run (kept for the lanes that pass it)."""
     on_event = on_event or _quiet
     start = str(expected_url or getattr(page, "url", "") or "")
     watch = runner._Watch(lambda addr: same_site(addr, start), "")
@@ -900,10 +899,6 @@ def _apply(page, job, answers, watch, state, submit: bool, practice: bool, on_ev
                 break
             planned.update(_key(q) for q in fresh)
             plan = build_plan(job, answers, questions=fresh)
-            if plan.missing and state.get("store") is not None:
-                from ..ai import answer as _ai
-                plan, answers = _ai.plan_again(state["store"], job, plan, answers,
-                                               lambda more, fresh=fresh: build_plan(job, more, questions=fresh))
             if plan.missing:
                 labels = "; ".join(q.label[:50] for q in plan.missing)
                 cats = ", ".join(sorted({plan.why.get(q.label, "unknown question") for q in plan.missing}))

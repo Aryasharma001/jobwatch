@@ -64,49 +64,6 @@ class SoakBase(QueueBase, WebBase):
         return engine.APPLY.status()["lanes"]["unattended"]["hold"]
 
 
-class Overnight(SoakBase):
-    def test_three_hundred_jobs_keep_ten_workers_busy_and_each_is_processed_once(self):
-        ids = self.jobs(300)
-        violations, samples = [], []
-
-        def run(job):
-            """While this job runs, every free worker must take a waiting job: the jobs being applied (one worker each) reach
-            min(10, running + waiting) within 2 s, unless the queue states a hold."""
-            end = time.monotonic() + 2.0
-            while True:
-                lane = engine.APPLY.status()["lanes"]["unattended"]
-                need = min(10, lane["running"] + lane["queued"])
-                if lane["running"] >= need or lane["hold"]:
-                    samples.append(lane["running"])
-                    break
-                if time.monotonic() > end:
-                    violations.append({"job": job["id"], "running": lane["running"], "could run": need, "lane": lane})
-                    break
-                time.sleep(0.002)
-            return outcome(job["id"])
-
-        self.rec.hook = run
-        later = time.time() + engine.RETRY_BACKOFF_S + 5
-        with mock.patch.object(engine, "clock", lambda: later):
-            res = self.kick()
-            self.assertGreater(res["queued"], 0, res)
-            done = engine.APPLY.wait_idle(120)
-            self.assertTrue(done, "the queue did not drain: %s" % engine.APPLY.status())
-        self.assertEqual(violations, [], "workers sat idle while jobs waited")
-        self.assertLessEqual(self.rec.max_active, 10)
-        self.assertEqual(max(samples), 10, "ten never ran at once")
-        for jid in ids:
-            n = self.calls_of(jid)
-            if outcome(jid)[0] == "ERROR":
-                self.assertTrue(1 <= n <= engine.APPLY_RETRIES + 1, (jid, n))
-            else:
-                self.assertEqual(n, 1, jid)
-            self.assertEqual(self.status_of(jid), outcome(jid)[0], jid)
-        self.assertTrue(engine.APPLY.stop(10))
-        self.assertTrue(wait_for(lambda: not [t for t in threading.enumerate()
-                                              if t.name.startswith(("jobwatch-apply", "jobwatch-kick")) and t.is_alive()]))
-
-
 class TheDailyCap(SoakBase):
     def profile_form(self, cap):
         p = engine.load_profile()
@@ -119,44 +76,10 @@ class TheDailyCap(SoakBase):
         status, _h, _b = self.post("/profile", data)
         self.assertEqual(status, 303)
 
-    def test_the_cap_stops_with_a_reason_and_raising_it_resumes_at_once(self):
-        engine.APPLY.cap_poll_s = 30.0
-        self.cap(5)
-        ids = self.jobs(20)
-        self.assertEqual(self.kick()["queued"], 20)
-        self.assertTrue(wait_for(lambda: self.store.applications_today() == 5 and self.hold() == engine.cap_reason(self.store)))
-        self.assertEqual(self.hold(), "Daily limit reached: 5 of 5 applications today. jobwatch carries on at midnight, or raise "
-                                      "Applications per day in your profile.")
-        time.sleep(0.2)
-        self.assertEqual(len(self.rec.calls), 5)
-        self.assertEqual(sorted(self.status_of(j) for j in ids).count("QUEUED"), 15)
-        self.assertEqual(self.get_status_hold(), self.hold())
-        for page in ("/applications", "/needs-you", "/"):
-            self.assertIn(self.hold(), self.get(page)[2], page)
-        began = time.monotonic()
-        self.profile_form(100)
-        self.assertTrue(wait_for(lambda: all(self.status_of(j) == "SUBMITTED" for j in ids), 5),
-                        "the raised cap was not seen before cap_poll_s")
-        self.assertLess(time.monotonic() - began, 5)
-        self.assertEqual([self.calls_of(j) for j in ids], [1] * 20)
 
     def get_status_hold(self):
         return self.app.status()["applying"]["hold"]
 
-    def test_filled_forms_do_not_use_up_the_auto_mode_cap(self):
-        self.cap(10)
-        for i in range(8):
-            jid = self.strong(500 + i, "Earlier %d" % i, title="Platform Engineer")
-            self.store.set_application(jid, "FILLED", "filled for you to check")
-        self.assertEqual(self.store.applications_today(), 8)
-        self.assertEqual(engine.applied_today(self.store), 0)
-        ids = self.jobs(15)
-        self.kick()
-        self.assertTrue(wait_for(lambda: self.hold() == engine.cap_reason(self.store) and len(self.rec.calls) == 10))
-        time.sleep(0.2)
-        self.assertEqual(len(self.rec.calls), 10)
-        self.assertEqual(sorted(self.status_of(j) for j in ids).count("SUBMITTED"), 10)
-        self.assertIn("10 of 10", self.hold())
 
     def test_review_mode_still_counts_filled_forms(self):
         engine.save_profile(self.auto_profile(cap=10, mode="review"))

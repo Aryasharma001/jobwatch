@@ -16,12 +16,12 @@ from jobwatch.web.views import profile as view
 from jobwatch.web.views._profile_fields import ANSWER_BOOL, ANSWER_MORE, ANSWER_TEXT, AnswersForm, ProfileForm, domains_form
 
 from tests.web.helpers import HOSTILE, WebBase
-from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
+from tests.web.pages.pagekit import assert_ledger_page, scenario_pages
 from tests.web.ui.lint import assert_clean_page, assert_no_injection, hostile
 
 LABELS = {"fintech": "Fintech", "health": "Health", "gaming": "Gaming"}
 PROFILE_FIELDS = ("current_title", "yoe", "past_employers", "families", "locations", "allow_remote", "allow_intern", "exclude_words",
-                  "auto_mode", "max_apply_per_day", "ans_present", "ans_resume_path", "ans_cover_letter_path", "ans_consent")
+                  "stack_words", "skills", "ans_present", "ans_resume_path", "ans_cover_letter_path", "ans_consent")
 
 
 class ProfileScenarios(unittest.TestCase):
@@ -37,7 +37,8 @@ class ProfileScenarios(unittest.TestCase):
 
     def test_sections_index_and_fields(self):
         body = self.pages[("full", "/profile")][2]
-        for anchor in ("about", "looking", "applying", "answers", "background", "rules"):
+        for anchor in ("about", "looking", "facts", "answers", "background", "rules"):
+            self.assertNotIn('id="applying"', body)
             self.assertIn('href="#%s"' % anchor, body)
             self.assertIn('id="%s"' % anchor, body)
         self.assertRegex(body, r'<nav class="index" data-spy')
@@ -122,19 +123,23 @@ class ProfileFlow(WebBase):
 
     def test_save_round_trip(self):
         s, h, _ = self.post("/profile", {"yoe": "5.5", "families": ["backend", "data"], "locations": "Pune, Remote",
-                                         "allow_intern": "1", "exclude_words": "Sales, PHP", "auto_mode": "review",
-                                         "max_apply_per_day": "7", "ans_present": "1", "ans_city": "Pune",
+                                         "allow_intern": "1", "exclude_words": "Sales, PHP", "stack_words": "Go, Kafka, SQL",
+                                         "skills": "Go, Kafka, SQL, Docker", "ans_present": "1", "ans_city": "Pune",
                                          "ans_authorized_to_work": "yes", "ans_needs_sponsorship": "no", "ans_adult": ""})
         self.assertEqual((s, h["Location"]), (303, "/profile"))
         p = engine.load_profile()
-        self.assertEqual((p.yoe, p.families, p.locations, p.allow_remote, p.allow_intern, p.exclude_words, p.max_apply_per_day),
-                         (5.5, ["backend", "data"], ["Pune", "Remote"], False, True, ["sales", "php"], 7))
+        self.assertEqual((p.yoe, p.families, p.locations, p.allow_remote, p.allow_intern, p.exclude_words),
+                         (5.5, ["backend", "data"], ["Pune", "Remote"], False, True, ["sales", "php"]))
+        from jobwatch.web.routes import _mvp
+        self.assertEqual((_mvp.stack_words(self.store, p), _mvp.skills(self.store, p)),
+                         (["Go", "Kafka", "SQL"], ["Go", "Kafka", "SQL", "Docker"]))
+        self.rescore.assert_called()
         a = self.apply.answers
         self.assertEqual((a["city"], a["authorized_to_work"], a["needs_sponsorship"], a["adult"], a["consent"]),
                          ("Pune", True, False, None, False))
         self.assertEqual(self.page_flash(), "Saved.")
         body = self.get("/profile")[2]
-        self.assertRegex(body, r'name="auto_mode" value="review" checked')
+        self.assertIn("Go, Kafka, SQL, Docker", body)
         self.assertRegex(body, r'<input type="checkbox" name="allow_intern" value="1" checked>')
 
     def test_work_status_and_minimum_pay_round_trip(self):
@@ -192,18 +197,24 @@ class ProfileFlow(WebBase):
         self.assertEqual((self.apply.answers["available_from"], self.apply.answers["postal_code"]), ("2031-01-15", ""))
         self.assertEqual(self.apply.answers["preferred_work_mode"], ["remote", "hybrid"])          # short form leaves it alone
 
-    def test_review_mode_does_not_kick_but_auto_does(self):
-        self.complete_setup()                 # Auto mode is refused until Setup is complete
-        with mock.patch.object(engine, "kick_auto_apply", create=True, return_value={"queued": 1, "reason": "Queued 1 job(s).",
-                                                                                      "started": True}) as kick:
-            self.post("/profile", {"yoe": "3", "auto_mode": "review"})
-            self.assertEqual(kick.call_count, 0)
-            self.post("/profile", {"yoe": "3", "auto_mode": "auto"})
-            self.assertEqual(kick.call_count, 1)
-        self.assertEqual(self.page_flash(), "Saved. Queued 1 job(s).")
-        with mock.patch.object(engine, "kick_auto_apply", create=True, side_effect=RuntimeError("secret")):
-            self.post("/profile", {"yoe": "3", "auto_mode": "auto"})
-        self.assertEqual(self.page_flash(), "Saved.")
+    def test_no_apply_mode_fields(self):
+        body = self.get("/profile")[2]
+        for gone in ("auto_mode", "max_apply_per_day", "auto_min_score", "auto_scope", "max_posting_age_days"):
+            self.assertNotIn('name="%s"' % gone, body)
+
+    def test_a_learned_answer_waits_for_your_ok(self):
+        self.apply.answers["pending_rules"] = [{"match": "shift", "answer": "Night", "label": "Which shift?",
+                                                "company": "Acme Corp", "learned": "2026-12-29"}]
+        body = self.get("/profile")[2]
+        assert_ledger_page(self, body)
+        self.assertIn("Learned from your answers (1)", body)
+        self.assertIn('action="/answers/learned/0/approve"', body)
+        s, h, _ = self.post("/answers/learned/0/approve", {})
+        self.assertEqual((s, h["Location"]), (303, "/profile#learned"))
+        self.assertEqual(self.apply.answers["pending_rules"], [])
+        self.assertEqual(self.apply.answers["rules"][-1]["answer"], "Night")
+        self.post("/answers/learned/0/discard", {})
+        self.assertIn("no longer waiting", self.page_flash())
 
     def test_domain_actions_from_the_profile_page(self):
         nxt = "/profile#background"

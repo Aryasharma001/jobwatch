@@ -1,378 +1,373 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY_TIMEOUT_MS, LEARN_CLOSE_GRACE_MS, LEARN_WINDOW_MS, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
+import { EMPTY_TIMEOUT_MS, LEARN_WINDOW_MS, MAX_TASKS, TASK_PREFIX, TASK_TIMEOUT_MS, createTasks } from "../../extension/src/background/tasks.js";
 import { clock, fakeBrowser, fakeServer, fakeStorage } from "./_fakes.mjs";
 import { ns } from "./_ns.mjs";
 
 const { cleanReport } = ns.messages;
 
 const ORIGIN = "https://jobs.example.com/*";
-const JOB = { id: 41, url: "https://jobs.example.com/acme/41/apply", title: "Backend Engineer", company: "Acme Corp", source: "lever", reason: "Strong match", resume: "default" };
+// The jobwatch tab the person pressed Assisted apply in: tab 7, third in window 3.
+const JOBWATCH = { id: 7, index: 2, windowId: 3 };
+const urlOf = (id) => `https://jobs.example.com/acme/${id}/apply`;
 
-function world({ job = JOB, granted = [ORIGIN], serverOverrides = {}, frames } = {}) {
+function world({ granted = [ORIGIN], serverOverrides = {}, frames, loaded = false } = {}) {
   const storage = fakeStorage();
-  let queue = job ? [job] : [];
-  const server = fakeServer({ next: () => queue.shift() ?? null, ...serverOverrides });
-  const browser = fakeBrowser({ granted, frames: frames ?? [{ frameId: 0, origin: ORIGIN }] });
+  const server = fakeServer(serverOverrides);
+  const browser = fakeBrowser({ granted, frames: frames ?? [{ frameId: 0, origin: ORIGIN }], loaded });
   const c = clock();
   const boot = () => createTasks({ storage, server, browser, now: c.now });
-  return { storage, server, browser, c, boot, push: (j) => queue.push(j) };
+  const task = (tabId) => storage.session.data[`${TASK_PREFIX}${tabId}`];
+  const results = () => server.callsOf("result").map(([b]) => b);
+  return { storage, server, browser, c, boot, task, results };
 }
 
-const sender = (tabId, frameId = 0, url = JOB.url) => ({ tab: { id: tabId }, frameId, url });
+const sender = (tabId, frameId = 0, url = urlOf(41)) => ({ tab: { id: tabId }, frameId, url });
+const report = (tasks, tabId, r, url) => tasks.onReport(sender(tabId, 0, url), cleanReport(r));
 
-test("a claimed job opens a background tab, reports opened, and keeps all state in session storage", async () => {
+test("Assisted apply opens the job right after the jobwatch tab, in its window, active, and binds the tab to the job", async () => {
+  const w = world();
+  const res = await w.boot().assist(41, JOBWATCH);
+  assert.deepEqual(res, { ok: true, opened: true, reason: "Filling in a new tab." });
+  assert.deepEqual(w.browser.calls.find((c) => c[0] === "openTab"), ["openTab", { url: urlOf(41), windowId: 3, index: 3, openerTabId: 7 }]);
+  assert.deepEqual(w.server.callsOf("job"), [[41]]);
+  const task = w.task(100);
+  assert.deepEqual([task.tabId, task.phase, task.job], [100, "running", { id: 41, url: urlOf(41), title: "Backend Engineer", company: "Acme Corp" }]);
+  assert.deepEqual(w.results()[0], { job_id: 41, stage: "opened", note: "" });
+  const hello = await w.boot().onHello(sender(100));
+  assert.deepEqual(hello, { action: "apply", job: { id: 41, url: urlOf(41), title: "Backend Engineer", company: "Acme Corp" } });
+});
+
+test("the real tab create call carries exactly windowId, index + 1, openerTabId and active", async () => {
+  const { createBrowser } = await import("../../extension/src/background/injector.js");
+  const made = [];
+  const chrome = { tabs: { create: async (p) => (made.push(p), { id: 55 }) } };
+  assert.equal(await createBrowser(chrome).openTab({ url: urlOf(41), windowId: 3, index: 3, openerTabId: 7 }), 55);
+  assert.deepEqual(made, [{ url: urlOf(41), windowId: 3, index: 3, openerTabId: 7, active: true }]);
+});
+
+test("the job page opens when it has no application page of its own", async () => {
+  const w = world({ serverOverrides: { job: (id) => ({ id, title: "SRE", company: "Globex", url: "https://jobs.example.com/globex/9", apply_url: "" }) } });
+  await w.boot().assist(9, JOBWATCH);
+  assert.equal(w.browser.calls.find((c) => c[0] === "openTab")[1].url, "https://jobs.example.com/globex/9");
+});
+
+test("three tabs at once each stay bound to their own job, across a worker restart", async () => {
+  const w = world({ serverOverrides: { job: (id) => ({ id, title: `Role ${id}`, company: "Acme Corp", url: urlOf(id), apply_url: urlOf(id) }) } });
+  const first = w.boot();
+  for (const id of [41, 42, 43]) assert.equal((await first.assist(id, JOBWATCH)).ok, true);
+  const restarted = w.boot();
+  for (const [tab, id] of [[100, 41], [101, 42], [102, 43]]) {
+    assert.equal((await restarted.onHello(sender(tab, 0, urlOf(id)))).job.id, id);
+    await restarted.onPlan(sender(tab, 0, urlOf(id)), { job_id: 999, url: urlOf(id), fields: [] });
+  }
+  assert.deepEqual(w.server.callsOf("plan").map(([b]) => b.job_id), [41, 42, 43], "the worker pins each tab's job, never the page's");
+  await w.boot().onReport(sender(101, 0, urlOf(42)), cleanReport({ stage: "filled", note: "Filled 4 field(s).", detail: { filled: 4, unconfirmed: [], missing: [] } }));
+  assert.deepEqual([w.task(100).phase, w.task(101).phase, w.task(102).phase], ["running", "handed", "running"]);
+  assert.deepEqual(w.results().filter((r) => r.stage === "filled").map((r) => r.job_id), [42]);
+  assert.deepEqual((await w.boot().status()).tasks.map((t) => [t.tabId, t.job.id, t.phase]), [[100, 41, "running"], [101, 42, "handed"], [102, 43, "running"]]);
+});
+
+test("at most ten tabs are bound; the eleventh is refused with a plain reason and opens nothing", async () => {
+  const w = world({ serverOverrides: { job: (id) => ({ id, title: "x", company: "y", url: urlOf(id), apply_url: "" }) } });
+  const tasks = w.boot();
+  for (let i = 0; i < MAX_TASKS; i++) assert.equal((await tasks.assist(200 + i, JOBWATCH)).ok, true);
+  const res = await tasks.assist(300, JOBWATCH);
+  assert.deepEqual([res.ok, res.opened], [false, false]);
+  assert.match(res.reason, /10 applications are already open/);
+  assert.equal(w.browser.calls.filter((c) => c[0] === "openTab").length, MAX_TASKS);
+  await tasks.onTabRemoved(100);
+  assert.equal((await tasks.assist(300, JOBWATCH)).ok, true, "closing one makes room");
+});
+
+test("two clicks at the same moment still open at most ten tabs", async () => {
+  const w = world({ serverOverrides: { job: (id) => ({ id, title: "x", company: "y", url: urlOf(id), apply_url: "" }) } });
+  const tasks = w.boot();
+  const all = await Promise.all(Array.from({ length: MAX_TASKS + 2 }, (_v, i) => tasks.assist(500 + i, JOBWATCH)));
+  assert.equal(all.filter((r) => r.opened).length, MAX_TASKS);
+});
+
+test("pressing Assisted apply again for an open job switches to its tab instead of opening another", async () => {
   const w = world();
   const tasks = w.boot();
-  assert.equal(await tasks.tick(), "claimed");
-  const task = w.storage.session.data.task;
-  assert.equal(task.phase, "running");
-  assert.equal(task.tabId, 100);
-  const order = w.browser.calls.filter((c) => c[0] === "openTab" || c[0] === "navigate");
-  assert.deepEqual(order, [["openTab"], ["navigate", 100, JOB.url]], "the tab is navigated only after the task stored its id");
-  assert.deepEqual(w.server.callsOf("result")[0], [{ job_id: 41, stage: "opened", note: "", confirmation: false }]);
-  assert.deepEqual(w.server.callsOf("next")[0], [20], "long-poll wait is 20 s");
-  assert.equal(w.storage.session.data.pollLock, undefined, "the poll lock is released");
+  await tasks.assist(41, JOBWATCH);
+  const again = await tasks.assist(41, JOBWATCH);
+  assert.deepEqual([again.ok, again.opened], [true, false]);
+  assert.deepEqual(w.browser.calls.filter((c) => c[0] === "openTab" || c[0] === "focusTab").map((c) => c[0]), ["openTab", "focusTab"]);
+  w.browser.close(100);
+  assert.equal((await tasks.assist(41, JOBWATCH)).opened, true, "a tab that is gone is opened again");
 });
 
-test("resume after a worker restart: a fresh instance continues the same task from storage", async () => {
-  const w = world();
-  await w.boot().tick();
-  const restarted = w.boot();
-  const hello = await restarted.onHello(sender(100));
-  assert.equal(hello.action, "apply");
-  assert.deepEqual(hello.job, { id: 41, url: JOB.url, title: "Backend Engineer", company: "Acme Corp" });
-  const plan = await restarted.onPlan(sender(100), { job_id: 999, url: JOB.url, fields: [] });
-  assert.equal(plan.verdict, "assist");
-  assert.equal(w.server.callsOf("plan")[0][0].job_id, 41, "the worker pins the job id, not the page");
-  const again = w.boot();
-  const res = await again.onReport(sender(100), cleanReport({ stage: "submitted", note: "ok", confirmation: true }));
-  assert.equal(res.final, true);
-  assert.deepEqual(w.server.callsOf("result").at(-1), [{ job_id: 41, stage: "submitted", note: "ok", confirmation: true, detail: { filled: 0, unconfirmed: 0 } }]);
-  assert.equal(w.storage.session.data.task, undefined);
-  assert.equal(w.storage.session.data.last.stage, "submitted");
-});
-
-test("a confirmed submission sends the page's confirmation wording and address with the result", async () => {
-  const w = world();
-  await w.boot().tick();
-  const res = await w.boot().onReport(sender(100), cleanReport({ stage: "submitted", note: "ok", confirmation: true, proof: { text: "Thank you for applying", url: "https://jobs.example.com/acme/thanks" } }));
-  assert.equal(res.final, true);
-  const body = w.server.callsOf("result").at(-1)[0];
-  assert.equal(body.confirmation_text, "Thank you for applying");
-  assert.equal(body.final_url, "https://jobs.example.com/acme/thanks");
-  const failed = world();
-  await failed.boot().tick();
-  await failed.boot().onReport(sender(100), cleanReport({ stage: "needs_human", note: "x", proof: { text: "Thank you", url: "https://jobs.example.com/a" } }));
-  assert.equal("confirmation_text" in failed.server.callsOf("result").at(-1)[0], false, "only a submission carries proof");
-});
-
-test("without site access the job is handed to Needs you at once and the helper moves on", async () => {
+test("without site access the tab still opens, the page gets a plain reason, and Allow fills that tab", async () => {
   const w = world({ granted: [] });
   const tasks = w.boot();
-  assert.equal(await tasks.tick(), "idle", "nothing else is waiting");
-  assert.equal(w.storage.session.data.task, undefined, "no task holds the helper");
-  assert.ok(w.browser.calls.some((c) => c[0] === "setBadge" && c[1] === "!"));
-  assert.ok(!w.browser.calls.some((c) => c[0] === "openTab"));
-  const result = w.server.callsOf("result")[0][0];
-  assert.deepEqual([result.job_id, result.stage], [41, "needs_human"]);
-  assert.match(result.note, /Needs site access for jobs\.example\.com/);
-  assert.deepEqual(w.storage.local.data.parked.map((p) => [p.job.id, p.origins]), [[41, [ORIGIN]]]);
+  const res = await tasks.assist(41, JOBWATCH);
+  assert.deepEqual([res.ok, res.opened], [false, true]);
+  assert.match(res.reason, /^Opened in a new tab\. To fill it, click the jobwatch icon in the toolbar and press Allow for jobs\.example\.com\.$/);
+  assert.equal(w.task(100).phase, "permission");
+  assert.deepEqual(await tasks.onHello(sender(100)), { action: "none" }, "nothing runs there before the Allow click");
+  assert.deepEqual((await tasks.status()).tasks[0].origins, [ORIGIN]);
+  assert.ok(w.browser.calls.some((c) => c[0] === "setBadge" && c[1] === "!" && c[2] === 100));
+  assert.equal(await tasks.resumePermitted(), 0, "still not allowed");
   w.browser.grant(ORIGIN);
-  assert.equal(await w.boot().tick(), "resumed");
-  assert.equal(w.storage.session.data.task.phase, "running");
-  assert.equal(w.storage.local.data.parked.length, 0);
-  assert.equal((await w.boot().status()).task.phase, "running");
+  w.browser.tabs.set(100, { status: "complete", url: urlOf(41) });
+  assert.equal(await w.boot().resumePermitted(), 1);
+  assert.equal(w.task(100).phase, "running");
+  assert.ok(w.browser.calls.some((c) => c[0] === "injectFrames" && c[1] === 100));
+  assert.equal((await w.boot().onHello(sender(100))).action, "apply");
 });
 
-test("deny-listed and non-https jobs are refused without opening anything", async () => {
-  for (const url of ["https://www.linkedin.com/jobs/view/1", "https://in.indeed.com/viewjob?jk=2", "http://jobs.example.com/plain"]) {
-    const w = world({ job: { ...JOB, url } });
-    await w.boot().tick();
-    assert.equal(w.storage.session.data.task, undefined, url);
-    assert.ok(!w.browser.calls.some((c) => c[0] === "openTab"), url);
-    assert.equal(w.server.callsOf("result")[0][0].stage, "failed", url);
+test("deny-listed and plain http jobs open in a tab but are never bound or filled", async () => {
+  for (const [url, why] of [["https://www.linkedin.com/jobs/view/1", /never fills forms on www\.linkedin\.com/], ["http://jobs.example.com/plain", /only https pages/]]) {
+    const w = world({ serverOverrides: { job: (id) => ({ id, title: "x", company: "y", url, apply_url: "" }) } });
+    const res = await w.boot().assist(41, JOBWATCH);
+    assert.deepEqual([res.ok, res.opened], [false, true], url);
+    assert.match(res.reason, why);
+    assert.equal(w.task(100), undefined, url);
+    assert.equal(w.results().length, 0);
   }
 });
 
-test("pausing stops new claims; unpaired and offline states are reported", async () => {
+test("an unknown job, a job with no address, a stranger's tab and an unpaired extension open nothing", async () => {
+  const gone = world({ serverOverrides: { job: () => { throw Object.assign(new Error("jobwatch answered 404."), { code: "http", status: 404 }); } } });
+  assert.match((await gone.boot().assist(41, JOBWATCH)).reason, /no longer has this job/);
+  const blank = world({ serverOverrides: { job: (id) => ({ id, title: "", company: "", url: "javascript:alert(1)", apply_url: "" }) } });
+  assert.equal((await blank.boot().assist(41, JOBWATCH)).reason, "This job has no web address to open.");
+  const w = world();
+  for (const [id, tab] of [[0, JOBWATCH], [-1, JOBWATCH], [1.5, JOBWATCH], ["41", JOBWATCH], [41, null], [41, { id: 7 }]]) {
+    assert.equal((await w.boot().assist(id, tab)).opened, false, JSON.stringify([id, tab]));
+  }
+  const unpaired = world({ serverOverrides: { isPaired: false } });
+  assert.match((await unpaired.boot().assist(41, JOBWATCH)).reason, /not connected/);
+  for (const x of [gone, blank, w, unpaired]) assert.ok(!x.browser.calls.some((c) => c[0] === "openTab"));
+});
+
+test("a tab that finished loading before its task was stored is filled at once", async () => {
+  const w = world({ loaded: true });
+  await w.boot().assist(41, JOBWATCH);
+  assert.deepEqual(w.browser.calls.filter((c) => c[0] === "injectFrames"), [["injectFrames", 100, null]]);
+});
+
+test("the end of a fill hands the tab to the person; their Submit press and the confirmation are recorded once", async () => {
   const w = world();
   const tasks = w.boot();
-  await tasks.setPaused(true);
-  assert.equal(await tasks.tick(), "paused");
-  assert.equal(w.server.callsOf("next").length, 0);
-  await tasks.setPaused(false);
-  assert.equal(await tasks.tick(), "claimed");
-
-  const u = world({ serverOverrides: { isPaired: false } });
-  assert.equal(await u.boot().tick(), "unpaired");
-  assert.equal(u.storage.session.data.status.paired, false);
-
-  const gone = world({ serverOverrides: { ping: { ok: true, paired: false } } });
-  assert.equal(await gone.boot().tick(), "unpaired");
-  assert.ok(gone.server.callsOf("unpair").length === 1, "the server forgetting us unpairs locally");
-
-  const off = world({ serverOverrides: { ping: () => { throw Object.assign(new Error("Jobwatch is not reachable on this computer."), { code: "offline" }); } } });
-  assert.equal(await off.boot().tick(), "error");
-  assert.equal(off.storage.session.data.status.online, false);
-  assert.equal(off.storage.session.data.pollLock, undefined);
+  await tasks.assist(41, JOBWATCH);
+  await report(tasks, 100, { stage: "filled", note: "Filled 5 field(s). Needs your answer: Notice period.", detail: { filled: 5, unconfirmed: [], missing: ["Notice period"] } });
+  assert.equal(w.task(100).phase, "handed");
+  assert.deepEqual(w.results().at(-1), { job_id: 41, stage: "filled", note: "Filled 5 field(s). Needs your answer: Notice period.", detail: { filled: 5, unconfirmed: 0 } });
+  assert.deepEqual(w.browser.calls.filter((c) => c[0] === "setBadge").at(-1), ["setBadge", "!", 100]);
+  assert.equal((await tasks.onHello(sender(100, 2, "https://frames.example.net/x"))).action, "apply", "a frame that loads later is still filled");
+  await report(tasks, 100, { stage: "submitted_by_you" });
+  await report(tasks, 100, { stage: "submitted_by_you" });
+  assert.equal(w.results().filter((r) => r.stage === "submitted_by_you").length, 1);
+  assert.equal(w.task(100).phase, "submitted");
+  assert.equal(w.task(100).submittedUrl, urlOf(41));
+  assert.deepEqual(await tasks.onHello(sender(100, 0, "https://jobs.example.com/acme/41/thanks")),
+    { action: "outcome", job: { id: 41, url: urlOf(41), title: "Backend Engineer", company: "Acme Corp" }, before: { url: urlOf(41) } });
+  const res = await report(tasks, 100, { stage: "confirmed", proof: { text: "Thank you for applying", url: "https://jobs.example.com/acme/41/thanks" } });
+  assert.deepEqual(res, { ok: true, final: true });
+  assert.deepEqual(w.results().at(-1), { job_id: 41, stage: "confirmed", note: "", confirmation_text: "Thank you for applying", final_url: "https://jobs.example.com/acme/41/thanks" });
+  assert.equal(w.task(100), undefined, "a confirmed tab is free again");
+  assert.equal(w.storage.session.data.last.stage, "confirmed");
+  await tasks.onTabRemoved(100);
+  assert.ok(!w.results().some((r) => r.stage === "closed"), "a tab closed after the confirmation asks nothing");
 });
 
-test("overlapping ticks are guarded by a lock stored in session storage", async () => {
+test("closing a bound tab with no Submit seen reports closed; after a press it reports nothing", async () => {
+  for (const [before, expect] of [[[], "closed"], [["filled"], "closed"], [["filled", "submitted_by_you"], null]]) {
+    const w = world();
+    const tasks = w.boot();
+    await tasks.assist(41, JOBWATCH);
+    for (const stage of before) await report(tasks, 100, { stage, note: "x" });
+    await tasks.onTabRemoved(100);
+    assert.equal(w.task(100), undefined);
+    const closed = w.results().filter((r) => r.stage === "closed");
+    assert.deepEqual(closed, expect ? [{ job_id: 41, stage: "closed", note: "" }] : [], before.join(","));
+  }
+  const waiting = world({ granted: [] });
+  await waiting.boot().assist(41, JOBWATCH);
+  await waiting.boot().onTabRemoved(100);
+  assert.equal(waiting.results().at(-1).stage, "closed", "a tab that waited for site access counts too");
+  const other = world();
+  await other.boot().assist(41, JOBWATCH);
+  await other.boot().onTabRemoved(99);
+  assert.ok(other.task(100), "another tab closing changes nothing");
+});
+
+test("a tab that vanished without a close event is reported closed on the next beat", async () => {
   const w = world();
-  w.storage.session.data.pollLock = w.c.now() + 10_000;
-  assert.equal(await w.boot().tick(), "busy");
-  assert.equal(w.server.callsOf("ping").length, 0);
-  w.c.advance(10_001);
-  assert.equal(await w.boot().tick(), "claimed", "a stale lock from a dead worker expires");
+  await w.boot().assist(41, JOBWATCH);
+  w.browser.close(100);
+  assert.equal(await w.boot().tick(), "tasks");
+  assert.equal(w.results().at(-1).stage, "closed");
+  assert.equal(w.task(100), undefined);
 });
 
-test("content messages from other tabs or with no task are ignored", async () => {
-  const w = world();
-  const tasks = w.boot();
-  assert.deepEqual(await tasks.onHello(sender(5)), { action: "none" });
-  await tasks.tick();
-  assert.deepEqual(await tasks.onHello(sender(5)), { action: "none" });
-  assert.deepEqual(await tasks.onHello(sender(100, 0, "https://www.linkedin.com/x")), { action: "none" }, "a frame on a denied host gets nothing");
-  await assert.rejects(tasks.onPlan(sender(5), {}), /No active task/);
-  assert.deepEqual(await tasks.onReport(sender(5), cleanReport({ stage: "submitted" })), { ok: false });
-  assert.equal(w.storage.session.data.task.phase, "running");
-});
-
-test("filled is relayed as an intermediate stage; final stages close the task and badge needs_human", async () => {
-  const w = world();
-  const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onReport(sender(100), cleanReport({ stage: "filled", note: "Filled 5 field(s).", detail: { filled: 5, unconfirmed: [], missing: ["Gender"] } }));
-  assert.equal(w.storage.session.data.task.detail.missing[0], "Gender");
-  assert.deepEqual(w.server.callsOf("result").at(-1), [{ job_id: 41, stage: "filled", note: "Filled 5 field(s).", confirmation: false }]);
-  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "Needs your answer: Gender.", confirmation: true, detail: { filled: 5, unconfirmed: ["Phone"], missing: ["Gender"] } }));
-  const last = w.server.callsOf("result").at(-1)[0];
-  assert.deepEqual([last.stage, last.confirmation], ["needs_human", false], "confirmation only accompanies submitted");
-  assert.deepEqual(last.detail, { filled: 5, unconfirmed: 1 }, "only counts reach the server, never the labels");
-  assert.deepEqual(w.browser.calls.at(-1), ["setBadge", "!"]);
-});
-
-test("resume bytes are served to the task tab in 512 KB base64 chunks", async () => {
-  const big = "A".repeat(512 * 1024 * 2 + 8);
-  const w = world({ serverOverrides: { resume: { name: "Test_User.pdf", type: "application/pdf", size: 800000, data_b64: big } } });
-  const tasks = w.boot();
-  await tasks.tick();
-  const meta = await tasks.onResumeMeta(sender(100));
-  assert.deepEqual(meta, { name: "Test_User.pdf", type: "application/pdf", size: 800000, chunks: 3 });
-  await w.boot().onResumeMeta(sender(100));
-  assert.equal(w.server.callsOf("resume").length, 1, "fetched once per job and cached in session storage");
-  const parts = [];
-  for (let i = 0; i < meta.chunks; i++) parts.push((await w.boot().onResumeChunk(sender(100), i)).data);
-  assert.equal(parts.join(""), big);
-  await assert.rejects(tasks.onResumeChunk(sender(100), 3), /No such resume chunk/);
-  await assert.rejects(tasks.onResumeChunk(sender(7), 0), /No active task/);
-  await tasks.onReport(sender(100), cleanReport({ stage: "failed", note: "x" }));
-  assert.equal(w.storage.session.data.resume, undefined, "the cached resume is dropped with the task");
-});
-
-test("the resume download names the job, and the next job downloads its own file", async () => {
+test("filling never counts as applied: no stage the extension sends for a fill says submitted", async () => {
   const w = world();
   const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onResumeMeta(sender(100));
-  await tasks.onResumeMeta(sender(100));
-  assert.deepEqual(w.server.callsOf("resume"), [[41]]);
-  await tasks.onReport(sender(100), cleanReport({ stage: "failed", note: "x" }));
-  const second = { ...JOB, id: 42, url: "https://jobs.example.com/acme/42/apply" };
-  w.push(second);
-  assert.equal(await w.boot().tick(), "claimed");
-  const tab = w.storage.session.data.task.tabId;
-  await w.boot().onResumeMeta(sender(tab, 0, second.url));
-  assert.deepEqual(w.server.callsOf("resume"), [[41], [42]]);
-  assert.equal(w.storage.session.data.resume.jobId, 42);
+  await tasks.assist(41, JOBWATCH);
+  for (const stage of ["filled", "needs_human", "failed"]) await report(tasks, 100, { stage, note: "x" });
+  assert.ok(w.results().every((r) => ["opened", "filled", "needs_human", "failed"].includes(r.stage)), JSON.stringify(w.results()));
+  assert.equal(cleanReport({ stage: "submitted", confirmation: true }), null, "the old stage of a helper submit does not exist");
 });
 
-test("a cached resume of another job is never reused", async () => {
-  const w = world();
-  await w.boot().tick();
-  await w.storage.session.set({ resume: { jobId: 7, name: "other.pdf", type: "application/pdf", size: 3, data: "AAEC" } });
-  const meta = await w.boot().onResumeMeta(sender(100));
-  assert.equal(meta.name, "resume.pdf");
-  assert.deepEqual(w.server.callsOf("resume"), [[41]]);
-});
-
-test("closing the tab, skipping, and timeouts end the task", async () => {
-  const a = world();
-  await a.boot().tick();
-  await a.boot().onTabRemoved(99);
-  assert.ok(a.storage.session.data.task, "another tab closing changes nothing");
-  await a.boot().onTabRemoved(100);
-  assert.equal(a.server.callsOf("result").at(-1)[0].stage, "needs_human");
-
-  const b = world();
-  await b.boot().tick();
-  await b.boot().skip();
-  assert.match(b.server.callsOf("result").at(-1)[0].note, /Skipped/);
-
-  const c = world();
-  await c.boot().tick();
-  c.c.advance(TASK_TIMEOUT_MS + 1);
-  await c.boot().tick();
-  assert.equal(c.server.callsOf("result").at(-1)[0].stage, "failed");
-});
-
-test("a page whose frames all report no fields becomes needs_human after a grace period", async () => {
+test("a new page of the form in a handed tab starts a new fill run; the form moving to another site stops it there", async () => {
   const w = world();
   const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onHello(sender(100, 0));
-  await tasks.onReport(sender(100, 0), cleanReport({ stage: "empty" }));
-  await w.boot().tick();
-  assert.ok(w.storage.session.data.task, "still within the grace period");
-  w.c.advance(EMPTY_TIMEOUT_MS + 1);
-  await w.boot().tick();
-  assert.match(w.server.callsOf("result").at(-1)[0].note, /No application form/);
+  await tasks.assist(41, JOBWATCH);
+  await report(tasks, 100, { stage: "filled", note: "Filled 2 field(s)." });
+  await tasks.onNavigated(100, 0, "https://jobs.example.com/acme/41/apply?step=2");
+  assert.equal(w.task(100).phase, "running");
+  const left = await tasks.onNavigated(100, 0, "https://apply.other-hiring.example/form/1");
+  assert.deepEqual(left, { injected: [], blocked: [], left: "apply.other-hiring.example" });
+  assert.equal(w.task(100).phase, "handed");
+  assert.match(w.results().at(-1).note, /apply\.other-hiring\.example/);
+  assert.deepEqual(await tasks.onHello(sender(100, 0, "https://apply.other-hiring.example/form/1")), { action: "none" });
 });
 
-test("iframes on origins without access are recorded and injected once access is granted", async () => {
-  const frameOrigin = "https://boards.example.net/*";
-  const w = world({ frames: [{ frameId: 0, origin: ORIGIN }, { frameId: 3, origin: frameOrigin }] });
-  const tasks = w.boot();
-  await tasks.tick();
-  const res = await tasks.onNavigated(100, 0, JOB.url);
-  assert.deepEqual(res, { injected: [0], blocked: [frameOrigin] });
-  assert.deepEqual(w.storage.session.data.task.blocked, [frameOrigin]);
-  assert.deepEqual((await tasks.status()).task.blocked, [frameOrigin]);
-  assert.equal(await tasks.onNavigated(55, 0, JOB.url), null, "other tabs are ignored");
-  w.browser.grant(frameOrigin);
-  await w.boot().tick();
-  assert.deepEqual(w.storage.session.data.task.blocked, []);
-});
-
-test("an Apply click that lands on another site ends the task as needs_human naming it and never runs there", async () => {
+test("an Apply click that lands on another site never runs there", async () => {
   for (const there of ["https://apply.other-hiring.example/form/1", "https://www.linkedin.com/jobs/view/1",
     "https://jobs.example.com:8443/apply", "https://example.com.evil.example/apply"]) {
     const w = world();
     const tasks = w.boot();
-    await tasks.tick();
+    await tasks.assist(41, JOBWATCH);
     const before = w.browser.calls.filter((c) => c[0] === "injectFrames").length;
     const res = await tasks.onNavigated(100, 0, there);
     assert.deepEqual(res.injected, [], there);
     assert.equal(w.browser.calls.filter((c) => c[0] === "injectFrames").length, before, "nothing is injected there");
-    const last = w.server.callsOf("result").at(-1)[0];
-    assert.deepEqual([last.job_id, last.stage], [41, "needs_human"]);
-    assert.match(last.note, new RegExp(new URL(there).hostname.replace(/\./g, "\\.")));
-    assert.equal(w.storage.session.data.task, undefined);
-    assert.deepEqual(await tasks.onHello(sender(100, 0, there)), { action: "none" });
+    assert.deepEqual([w.results().at(-1).job_id, w.results().at(-1).stage], [41, "needs_human"]);
   }
 });
 
-test("the same site, a vendor host and a frame of another site keep the task running", async () => {
+test("the same site, a vendor host and a frame of another site keep the run going", async () => {
   for (const [frameId, there] of [[0, "https://careers.example.com/acme/41"], [0, "https://jobs.lever.co/acme/41/apply"],
     [0, "https://job-boards.greenhouse.io/acme/jobs/41"], [3, "https://captcha.example.org/frame"]]) {
     const w = world();
     const tasks = w.boot();
-    await tasks.tick();
+    await tasks.assist(41, JOBWATCH);
     await tasks.onNavigated(100, frameId, there);
-    assert.equal(w.storage.session.data.task?.phase, "running", there);
+    assert.equal(w.task(100).phase, "running", there);
   }
+});
+
+test("content messages from tabs without a job, and plans for them, are refused", async () => {
   const w = world();
   const tasks = w.boot();
-  await tasks.tick();
-  assert.equal((await tasks.onHello(sender(100, 0, "https://apply.other-hiring.example/1"))).action, "none");
-  assert.equal((await tasks.onHello(sender(100, 0, JOB.url))).action, "apply");
+  assert.deepEqual(await tasks.onHello(sender(5)), { action: "none" });
+  await tasks.assist(41, JOBWATCH);
+  assert.deepEqual(await tasks.onHello(sender(5)), { action: "none" });
+  assert.deepEqual(await tasks.onHello(sender(100, 0, "https://www.linkedin.com/x")), { action: "none" }, "a frame on a denied host gets nothing");
+  await assert.rejects(tasks.onPlan(sender(5), {}), /No job is bound to this tab/);
+  assert.deepEqual(await tasks.onReport(sender(5), cleanReport({ stage: "submitted_by_you" })), { ok: false });
+  assert.equal(w.task(100).phase, "running");
 });
 
-test("followable: shared hosts, downgrades and other ports are other sites", () => {
-  const { followable, siteOf } = ns.denylist;
-  assert.equal(followable("https://acme.github.io/jobs", "https://evil.github.io/apply"), false);
-  assert.equal(followable("https://acme.netlify.app/jobs", "https://phish.netlify.app/apply"), false);
-  assert.equal(followable("https://acme.firm.in/jobs", "https://evil.firm.in/apply"), false);
-  assert.equal(followable("https://acme.co.uk/jobs", "https://evil.co.uk/apply"), false);
-  assert.equal(followable("https://careers.acme.com/1", "http://apply.acme.com/1"), false);
-  assert.equal(followable("https://careers.acme.com/1", "https://apply.acme.com:8443/1"), false);
-  assert.equal(followable("https://careers.acme.com/1", "https://boards.greenhouse.io.evil.example/1"), false);
-  assert.equal(followable("https://careers.acme.com/1", "https://evilgreenhouse.io/1"), false);
-  assert.equal(followable("https://careers.acme.com/1", "https://apply.acme.com/1"), true);
-  assert.equal(followable("https://acme.github.io/jobs", "https://acme.github.io/jobs/apply"), true);
-  assert.equal(followable("https://careers.acme.co.uk/1", "https://apply.acme.co.uk/1"), true);
-  assert.equal(followable("https://careers.acme.com/1", "https://jobs.ashbyhq.com/acme/1"), true);
-  assert.equal(siteOf("a.b.acme.com"), "acme.com");
-});
-
-test("followable: two tenants of a multi-tenant job or site host are two sites; the supported vendors still follow", () => {
-  const { followable } = ns.denylist;
-  for (const host of ["myworkdayjobs.com", "sharepoint.com", "wordpress.com", "zohorecruit.com", "zohorecruit.in", "bamboohr.com",
-    "breezy.hr", "personio.de", "personio.com", "teamtailor.com", "smartrecruiters.com", "jobvite.com", "icims.com", "taleo.net",
-    "successfactors.com", "oraclecloud.com", "ultipro.com", "paylocity.com", "applytojob.com", "jazz.co"]) {
-    assert.equal(followable(`https://acme.${host}/jobs`, `https://evil.${host}/apply`), false, host);
-    assert.equal(followable(`https://acme.${host}/jobs`, `https://acme.${host}/jobs/apply`), true, host);
-  }
-  for (const to of ["https://boards.greenhouse.io/acme/jobs/1", "https://job-boards.greenhouse.io/acme/jobs/1", "https://jobs.lever.co/acme/1",
-    "https://jobs.ashbyhq.com/acme/1", "https://apply.workable.com/acme/j/1", "https://acme.recruitee.com/o/x"]) {
-    assert.equal(followable("https://acme.myworkdayjobs.com/jobs", to), true, to);
-  }
-});
-
-test("followable: every hosted name is its own site, and odd characters are refused before parsing", () => {
-  const { followable, siteOf } = ns.denylist;
-  for (const s of ["amazonaws.com", "s3.amazonaws.com", "s3.us-east-1.amazonaws.com", "notion.site", "webflow.io",
-    "cloudfront.net", "appspot.com", "uc.r.appspot.com", "azurestaticapps.net", "2.azurestaticapps.net", "vercel.app", "now.sh",
-    "ghost.io", "carrd.co", "glitch.me", "repl.co", "surge.sh", "fly.dev", "railway.app", "up.railway.app"]) {
-    assert.equal(followable(`https://acme.${s}/jobs`, `https://evil.${s}/apply`), false, s);
-    assert.equal(followable(`https://acme.${s}/jobs`, `https://acme.${s}/jobs/apply`), true, s);
-    assert.equal(siteOf(`acme.${s}`), `acme.${s}`, s);
-  }
-  const here = "https://boards.greenhouse.io/acme/jobs/1";
-  for (const there of ["https://evil.example\\@boards.greenhouse.io/", "https://boards.greenhouse.io\\evil",
-    "https://jobs.lever.co\n/acme/1", "https://jobs.lever.co/acme/1\t", "https://jobs.lever.co\r/acme",
-    "https://jobs.lever.co/\u0000acme", "https://jobs.lever.co/acme\u007f", "https://jobs.lever.co\u001b/acme"]) {
-    assert.equal(followable(here, there), false, JSON.stringify(there));
-  }
-  assert.equal(followable("https://careers.acme.com/1\n", "https://careers.acme.com/2"), false);
-  assert.equal(followable("https://careers.acme.co.uk/1", "https://apply.acme.co.uk/2"), true);
-});
-
-test("status says whether every https site is allowed, so the popup can offer that one click", async () => {
-  const w = world({ job: null });
+test("a page whose frames all report no fields is handed over after a grace period", async () => {
+  const w = world();
   const tasks = w.boot();
-  assert.equal((await tasks.status()).allSites, false);
-  w.browser.grant("https://*/*");
-  assert.equal((await tasks.status()).allSites, true);
+  await tasks.assist(41, JOBWATCH);
+  await tasks.onHello(sender(100, 0));
+  await report(tasks, 100, { stage: "empty" });
+  await w.boot().tick();
+  assert.equal(w.task(100).phase, "running", "still within the grace period");
+  w.c.advance(EMPTY_TIMEOUT_MS + 1);
+  await w.boot().tick();
+  assert.equal(w.task(100).phase, "handed");
+  assert.match(w.results().at(-1).note, /No application form/);
 });
 
-test("a frame of another site is not offered for Allow while the page's own form is being filled", async () => {
-  const frameOrigin = "https://captcha.example.org/*";
+test("a page where the extension never started is handed over; a slow fill ends as failed", async () => {
+  const quiet = world();
+  await quiet.boot().assist(41, JOBWATCH);
+  quiet.c.advance(EMPTY_TIMEOUT_MS + 1);
+  await quiet.boot().tick();
+  assert.match(quiet.results().at(-1).note, /could not start on this page/);
+  const slow = world();
+  await slow.boot().assist(41, JOBWATCH);
+  await slow.boot().onHello(sender(100));
+  slow.c.advance(TASK_TIMEOUT_MS + 1);
+  await slow.boot().tick();
+  assert.deepEqual([slow.results().at(-1).stage, slow.task(100).phase], ["failed", "handed"]);
+});
+
+test("a form inside a frame of a site without access waits for Allow with that site named, then fills", async () => {
+  const frameOrigin = "https://boards.example.net/*";
   const w = world({ frames: [{ frameId: 0, origin: ORIGIN }, { frameId: 3, origin: frameOrigin }] });
   const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onNavigated(100, 0, JOB.url);
+  await tasks.assist(41, JOBWATCH);
+  assert.deepEqual(await tasks.onNavigated(100, 0, urlOf(41)), { injected: [0], blocked: [frameOrigin] });
   await tasks.onHello(sender(100, 0));
-  assert.deepEqual((await tasks.status()).task.blocked, []);
-  await tasks.onReport(sender(100, 0), cleanReport({ stage: "empty" }));
-  assert.deepEqual((await tasks.status()).task.blocked, [frameOrigin], "with no form of its own the page may hold it in that frame");
+  assert.deepEqual((await tasks.status()).tasks[0].blocked, [], "beside a form of its own the frame is not asked for");
+  await report(tasks, 100, { stage: "empty" });
+  assert.deepEqual((await tasks.status()).tasks[0].blocked, [frameOrigin]);
+  w.c.advance(EMPTY_TIMEOUT_MS + 1);
+  await w.boot().tick();
+  assert.deepEqual([w.task(100).phase, w.task(100).origins], ["permission", [frameOrigin]]);
+  w.browser.grant(frameOrigin);
+  await w.boot().resumePermitted();
+  assert.equal(w.task(100).phase, "running");
 });
 
-test("results that fail to send are kept in an outbox and flushed on the next tick", async () => {
+test("resume bytes are served to a bound tab in 512 KB chunks, never another job's file", async () => {
+  const big = "A".repeat(512 * 1024 * 2 + 8);
+  const w = world({ serverOverrides: { resume: (id) => ({ name: `cv-${id}.pdf`, type: "application/pdf", size: 800000, data_b64: id === 41 ? big : "QkJC" }),
+    job: (id) => ({ id, title: "x", company: "y", url: urlOf(id), apply_url: "" }) } });
+  const tasks = w.boot();
+  await tasks.assist(41, JOBWATCH);
+  await tasks.assist(42, JOBWATCH);
+  const meta = await tasks.onResumeMeta(sender(100));
+  assert.deepEqual(meta, { name: "cv-41.pdf", type: "application/pdf", size: 800000, chunks: 3 });
+  await w.boot().onResumeMeta(sender(100));
+  assert.equal(w.server.callsOf("resume").length, 1, "fetched once per job and kept in session storage");
+  const parts = [];
+  for (let i = 0; i < meta.chunks; i++) parts.push((await w.boot().onResumeChunk(sender(100), i)).data);
+  assert.equal(parts.join(""), big);
+  await assert.rejects(tasks.onResumeChunk(sender(101, 0, urlOf(42)), 0), /No such resume chunk/, "tab 101 never reads job 41's file");
+  assert.equal((await tasks.onResumeMeta(sender(101, 0, urlOf(42)))).name, "cv-42.pdf");
+  await assert.rejects(tasks.onResumeChunk(sender(7), 0), /No job is bound/);
+});
+
+test("results that fail to send are kept in an outbox and sent on the next beat; refused ones are dropped", async () => {
   let down = true;
   const w = world({ serverOverrides: { result: () => { if (down) throw Object.assign(new Error("offline"), { code: "offline" }); return { ok: true }; } } });
-  await w.boot().tick();
+  await w.boot().assist(41, JOBWATCH);
   assert.equal(w.storage.session.data.outbox.length, 1);
   down = false;
   await w.boot().tick();
   assert.deepEqual(w.storage.session.data.outbox, []);
-  assert.equal(w.server.callsOf("result").filter((c) => c[0].stage === "opened").length, 2, "retried once");
+  assert.equal(w.results().filter((r) => r.stage === "opened").length, 2, "sent again once");
+  const refused = world({ serverOverrides: { result: () => { throw Object.assign(new Error("gone"), { code: "http", status: 404 }); } } });
+  await refused.boot().assist(41, JOBWATCH);
+  assert.equal(refused.storage.session.data.outbox, undefined);
 });
 
-test("a job that arrives while a task is open is handed back as needs_human", async () => {
+test("the beat pings and reports unpaired and offline states; overlapping beats share one run", async () => {
   const w = world();
-  const tasks = w.boot();
-  w.server.next = async () => {
-    w.storage.session.data.task = { job: JOB, phase: "running", tabId: 1, startedAt: w.c.now(), updatedAt: w.c.now() };
-    return { ...JOB, id: 42 };
-  };
-  assert.equal(await tasks.tick(), "task");
-  assert.match(w.server.callsOf("result").at(-1)[0].note, /busy/);
+  assert.equal(await w.boot().tick(), "idle");
+  const t = w.boot();
+  await Promise.all([t.tick(), t.tick(), t.tick()]);
+  assert.equal(w.server.callsOf("ping").length, 2);
+  const u = world({ serverOverrides: { isPaired: false } });
+  assert.equal(await u.boot().tick(), "unpaired");
+  assert.equal(u.storage.session.data.status.paired, false);
+  const gone = world({ serverOverrides: { ping: { ok: true, paired: false } } });
+  assert.equal(await gone.boot().tick(), "unpaired");
+  assert.equal(gone.server.callsOf("unpair").length, 1, "the server forgetting us unpairs locally");
+  const off = world({ serverOverrides: { ping: () => { throw Object.assign(new Error("jobwatch is not running on this computer."), { code: "offline" }); } } });
+  assert.equal(await off.boot().tick(), "error");
+  assert.equal(off.storage.session.data.status.online, false);
+});
+
+test("the beat never asks jobwatch for work: there is no queue to poll", async () => {
+  const w = world();
+  await w.boot().tick();
+  assert.deepEqual(Object.keys(w.server).includes("next"), false);
+  assert.deepEqual(w.server.calls.map((c) => c[0]).filter((n) => n !== "isPaired"), ["ping"]);
 });
 
 test("harvest: scan only search pages, accept hits only from that tab's top frame, filter the deny list, send on request", async () => {
-  const w = world({ job: null });
+  const w = world();
   const tasks = w.boot();
   assert.equal((await tasks.harvestScan(7, "https://jobs.example.com/acme")).ok, false);
   assert.equal((await tasks.harvestScan(7, "https://www.linkedin.com/search?q=x")).ok, false);
@@ -388,69 +383,45 @@ test("harvest: scan only search pages, accept hits only from that tab's top fram
     { url: "https://boards.greenhouse.io/acme/jobs/1", title: "Dup", snippet: "" },
   ];
   assert.deepEqual(await tasks.onHarvestHits(sender(7, 0), { engine: "google", query: "backend jobs", hits }), { ok: true, count: 1 });
-  const status = await tasks.status();
-  assert.equal(status.harvest.count, 1);
+  assert.equal((await tasks.status()).harvest.count, 1);
   assert.equal(w.server.callsOf("harvest").length, 0, "nothing is sent before the user clicks Send");
-  assert.deepEqual(await tasks.onHello(sender(7, 0)), { action: "none" }, "a finished scan does not re-run");
   const sent = await tasks.harvestSend();
   assert.deepEqual(w.server.callsOf("harvest")[0], [{ engine: "google", query: "backend jobs", hits: [{ url: "https://boards.greenhouse.io/acme/jobs/1", title: "Backend Engineer", snippet: "s" }] }]);
   assert.equal(sent.added, 1);
-  assert.equal(w.storage.session.data.harvest, undefined);
   assert.equal((await tasks.harvestSend()).ok, false);
 });
 
-test("status never exposes the token", async () => {
+test("status never exposes the token and says whether every https site is allowed", async () => {
   const w = world();
   w.storage.local.data.token = "tok-secret";
-  await w.boot().tick();
+  await w.boot().assist(41, JOBWATCH);
   const s = await w.boot().status();
   assert.ok(!JSON.stringify(s).includes("tok-secret"));
-  assert.equal(s.paired, true);
+  assert.equal(s.allSites, false);
+  w.browser.grant("https://*/*");
+  assert.equal((await w.boot().status()).allSites, true);
+});
+
+test("Show focuses a bound tab only", async () => {
+  const w = world();
+  await w.boot().assist(41, JOBWATCH);
+  assert.deepEqual(await w.boot().showTab(100), { ok: true });
+  assert.deepEqual(await w.boot().showTab(5), { ok: false });
+  assert.deepEqual(w.browser.calls.filter((c) => c[0] === "focusTab"), [["focusTab", 100]]);
 });
 
 const ANSWERS = [{ label: "Preferred shift", kind: "select", options: ["Day", "Evening"], values: ["Day"] }];
 
-test("answers the user typed are forwarded only for the tab whose application was handed back, and only for a while", async () => {
+test("answers the person typed are forwarded only for a tab handed to them, and only for a while", async () => {
   const w = world();
   const tasks = w.boot();
-  await tasks.tick();
-  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false }, "not while the helper is still working");
-  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "Needs your answer." }));
+  await tasks.assist(41, JOBWATCH);
+  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false }, "not while the extension is still filling");
+  await report(tasks, 100, { stage: "filled", note: "Needs your answer: Preferred shift." });
   assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: true, queued: 1 });
   assert.deepEqual(w.server.callsOf("learn")[0], [{ job_id: 41, answers: ANSWERS }], "the worker pins the job, not the page");
   assert.deepEqual(await tasks.onLearn(sender(7), { answers: ANSWERS }), { ok: false }, "another tab");
   assert.deepEqual(await tasks.onLearn(sender(100, 0, "https://www.linkedin.com/jobs/1"), { answers: ANSWERS }), { ok: false }, "a denied host");
-  assert.deepEqual(await tasks.onLearn(sender(100), { answers: [{ label: "x", kind: "file", values: ["a"] }] }), { ok: true, queued: 0 });
-  assert.equal(w.server.callsOf("learn").length, 1, "an empty cleaned list is never sent");
-});
-
-test("the learning window closes with time, with the tab, and never opens after a submission", async () => {
-  const w = world();
-  const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
   w.c.advance(LEARN_WINDOW_MS + 1);
-  assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
-
-  const w2 = world();
-  const t2 = w2.boot();
-  await t2.tick();
-  await t2.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
-  await t2.onTabRemoved(100);
-  w2.c.advance(LEARN_CLOSE_GRACE_MS + 1);
-  assert.deepEqual(await t2.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
-
-  const w3 = world();
-  const t3 = w3.boot();
-  await t3.tick();
-  await t3.onReport(sender(100), cleanReport({ stage: "submitted", confirmation: true }));
-  assert.equal(w3.storage.session.data.learn, undefined);
-});
-
-test("a server failure while forwarding answers is swallowed", async () => {
-  const w = world({ serverOverrides: { learn: () => { throw new Error("down"); } } });
-  const tasks = w.boot();
-  await tasks.tick();
-  await tasks.onReport(sender(100), cleanReport({ stage: "needs_human", note: "x" }));
   assert.deepEqual(await tasks.onLearn(sender(100), { answers: ANSWERS }), { ok: false });
 });

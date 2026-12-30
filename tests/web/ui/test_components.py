@@ -19,7 +19,7 @@ def ctx() -> Ctx:
 
 def hostile_job(i: int = 1, **over) -> c.WireJob:
     base = dict(id=i, title=H("title"), company=H("company"), location=H("loc"), source=H("src"), score=87, tier="strong",
-                age=H("age"), age_title=H("agetitle"), is_new=True, state="new", verdict="alert", verdict_reason=H("reason"),
+                age=H("age"), age_title=H("agetitle"), is_new=True, state="new",
                 app_status="UNCONFIRMED", url="https://example.com/jobs/1?a=1&b=" + H("u"), chips=(c.chip(H("chip")),))
     base.update(over)
     return c.WireJob(**base)
@@ -37,8 +37,6 @@ def all_hostile_renders():
                                    confirm=H("sure"), key_action="save")
     yield "stamp", c.stamp(H("stamp"), "signal", title=H("title"))
     yield "tier", c.tier_stamp(H("tier"), 50)
-    yield "verdict", c.verdict_stamp("assist", H("reason"))
-    yield "verdict_note", c.verdict_note("alert", H("reason"))
     yield "status", c.status_stamp(H("status"))
     yield "fit", c.fit_meter(42, H("tier"))
     yield "chip", c.chip(H("chip"), H("title"), True)
@@ -73,7 +71,6 @@ def all_hostile_renders():
     yield "meta_list", c.meta_list([(H("k"), H("v"))])
     yield "sweep", c.sweep({"scheduler": {"state": "checking", "what": H("what"), "progress": [1, 2],
                                           "last_watch": {"summary": H("sum")}}, "applying": {}}, "panel")
-    yield "sweep_apply", c.sweep({"applying": {"current": {"label": H("label")}, "detail": H("detail"), "queued": 2}})
     yield "wire", c.wire(x, [hostile_job(1), hostile_job(2, state="saved", is_new=False)], "/jobs?" + H("next"),
                          label=H("label"), selected_id=2, preview=True)
     yield "reject_menu", c.reject_menu(x, 4, H("title"), H("company"), "/jobs?" + H("next"))
@@ -118,8 +115,7 @@ class StampTest(unittest.TestCase):
         self.assertIn("stamp--signal", c.status_stamp("NEEDS_HUMAN"))
         self.assertIn("Not confirmed", c.status_stamp("UNCONFIRMED"))
         self.assertNotIn("stamp--ok", c.status_stamp("UNCONFIRMED"))
-        self.assertIn("stamp--signal", c.verdict_stamp("alert"))
-        self.assertEqual(c.verdict_stamp("bogus"), "")
+        self.assertEqual(c.verdict_stamp("alert"), "", "the old apply verdicts are not shown any more")
         self.assertIn("Excellent fit 91", c.tier_stamp("strong", 91))
         self.assertEqual(c.state_stamp("new"), "")
         with self.assertRaises(ValueError):
@@ -133,11 +129,10 @@ class StampTest(unittest.TestCase):
         self.assertEqual(c.fit_label("strong", None), "Strong fit")
         self.assertEqual((c.fit_label("stretch", 69), c.fit_label("other", 20)), ("Stretch", "Other SDE job"))
 
-    def test_stretch_says_when_it_is_applied_automatically(self):
+    def test_stretch_has_no_title(self):
         out = c.tier_stamp("stretch", 64)
         self.assertIn("Stretch 64", out)
-        self.assertIn('title="Applied automatically unless your profile says strong fits only"', out)
-        self.assertNotIn("title=", c.tier_stamp("strong", 64))
+        self.assertNotIn("title=", out)
 
     def test_count_badge(self):
         self.assertIn("hidden", c.count_badge(0, "needs"))
@@ -182,7 +177,7 @@ class RejectTest(unittest.TestCase):
         self.assertNotIn('name="company"', forms[0])
         self.assertIn('name="company" value="1"', forms[1])
         self.assertIn("Not interested in Acme Corp", forms[1])
-        self.assertIn('data-confirm="Stop applying to Acme Corp', forms[1])
+        self.assertIn('data-confirm="Not interested in any job at Acme Corp?', forms[1])
         for f in forms:
             self.assertIn('action="/job/9/not-interested"', f)
             self.assertIn('name="next" value="/applications?status=QUEUED"', f)
@@ -277,10 +272,10 @@ class SweepTest(unittest.TestCase):
     def test_states_match_live_js(self):
         now = 1000.0
         cases = [
-            (None, "paused", "Paused"),
+            (None, "paused", "Not checking"),
             ({"scheduler": {"running": True, "next_watch_at": now + 75}}, "waiting", "Next check in 01:15"),
             ({"scheduler": {"state": "checking", "progress": [3, 312], "what": "the whole market"}}, "checking", "Checking 3 / 312"),
-            ({"applying": {"current": {"label": "X"}}, "scheduler": {}}, "applying", "Applying..."),
+            ({"applying": {"current": {"label": "X"}}, "scheduler": {}}, "paused", "Not checking"),
             ({"scheduler": {"running": True, "next_watch_at": now + 5}, "network": {"ok": False, "message": "m"}}, "error", "No connection"),
             ({"scheduler": {}, "network": {"ok": False}}, "error", "No connection"),
         ]

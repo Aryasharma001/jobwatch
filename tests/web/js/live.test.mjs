@@ -20,18 +20,10 @@ test("hhmm pads local time", () => {
 
 const clock = () => "14:05";
 
-test("deriveView: applying wins over everything", () => {
-  const v = deriveView({ applying: { current: { label: "Acme Corp: Engineer" }, queued: 2, detail: "filling form" },
-                         scheduler: { state: "checking" } }, 0, { clock });
-  assert.equal(v.state, "applying");
-  assert.equal(v.text, "Applying...");
-  assert.equal(v.big, "Applying: Acme Corp: Engineer");
-  assert.equal(v.detail, "filling form (2 more waiting)");
-});
-
-test("deriveView: applying without detail uses default wording", () => {
-  const v = deriveView({ applying: { current: { label: "X" } }, scheduler: {} }, 0, { clock });
-  assert.equal(v.detail, "working in your browser");
+test("deriveView: an old status with an applying block reads as checking or waiting, never applying", () => {
+  const v = deriveView({ applying: { current: { label: "Acme Corp: Engineer" } }, scheduler: { state: "checking" } }, 0,
+                       { clock });
+  assert.equal(v.state, "checking");
 });
 
 test("deriveView: checking with and without progress", () => {
@@ -52,13 +44,13 @@ test("deriveView: waiting counts down against server-adjusted now", () => {
   assert.equal(v.state, "waiting");
   assert.equal(v.text, "Next check in 01:00");
   assert.equal(v.count, "01:00");
-  assert.equal(v.detail, "Next check at 14:05. Whole-market sweep in 1:01:00");
+  assert.equal(v.detail, "Next check at 14:05. Whole-market search in 1:01:00");
   assert.equal(deriveView(st, 1500, { clock }).count, "00:00");
 });
 
 test("deriveView: paused, offline, network error, empty", () => {
   assert.equal(deriveView({ scheduler: { running: false } }, 0, { clock }).state, "paused");
-  assert.equal(deriveView({ scheduler: { running: false } }, 0, { clock }).text, "Paused");
+  assert.equal(deriveView({ scheduler: { running: false } }, 0, { clock }).text, "Not checking");
   assert.equal(deriveView({ scheduler: {} }, 0, { offline: true }).state, "error");
   assert.equal(deriveView({ scheduler: {} }, 0, { offline: true }).text, "Cannot reach jobwatch");
   const net = deriveView({ scheduler: { running: true, next_watch_at: 100 }, network: { ok: false, message: "dns" } }, 0, { clock });

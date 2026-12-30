@@ -585,14 +585,5 @@ class SignInWindowTests(HomeTestCase):
         self.assertTrue(ok)
 
 
-class LocatorTableTests(unittest.TestCase):
-    def test_every_landmark_is_documented(self):
-        from pathlib import Path
-        doc = (Path(__file__).resolve().parents[2] / "docs" / "LINKEDIN.md").read_text(encoding="utf-8")
-        self.assertIn("UNVERIFIED", doc)
-        for key in li.LOCATORS:
-            self.assertTrue("`%s`" % key in doc, key)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -313,10 +313,14 @@ class TestScoreUnusual(unittest.TestCase):
         p = prof(families=["generic"])
         j = job("Technologist", "\n".join(_ENG["backend"]) + "\n3 years of experience.")
         v = classify_by_description(j.title, j.description)
-        with mock.patch.object(matching, "STRONG_VERDICT", v.strength + 0.01):
-            self.assertEqual(score(j, p).tier, "stretch")
-        with mock.patch.object(matching, "STRONG_VERDICT", v.strength - 0.01):
-            self.assertEqual(score(j, p).tier, "strong")
+        with mock.patch.object(matching, "STRONG_VERDICT", v.strength + 0.01), \
+                mock.patch.object(matching, "TIER_FLOORS", (("strong", 20), ("stretch", 10), ("other", 0))):
+            capped = score(j, p)
+        with mock.patch.object(matching, "STRONG_VERDICT", v.strength - 0.01), \
+                mock.patch.object(matching, "TIER_FLOORS", (("strong", 20), ("stretch", 10), ("other", 0))):
+            free = score(j, p)
+        self.assertEqual((capped.tier, free.tier), ("stretch", "strong"))
+        self.assertLessEqual(capped.score, 19)
         weak = job("Technologist", "Write code in our codebase and review pull requests. 3 years of experience.")
         self.assertLess(classify_by_description(weak.title, weak.description).strength, matching.STRONG_VERDICT)
         self.assertNotEqual(score(weak, p).tier, "strong")

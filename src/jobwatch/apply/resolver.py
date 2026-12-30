@@ -569,14 +569,11 @@ def _skill_years_rule(q: Question, label: str, answers: Dict[str, Any]) -> Tuple
 def _stated_skill_years(label: str, name: str, declared: Dict[str, float], answers: Dict[str, Any],
                         threshold: bool) -> Optional[float]:
     """The owner's stated years for a plain years (or threshold) wording about `name`: a known technology through
-    ai.answer.stated_years (its own name, so AngularJS is not Angular; above 0 and at most the total experience + 1), a
+    wording.stated_years (its own name, so AngularJS is not Angular; above 0 and at most the total experience + 1), a
     name the owner declared themselves (resume_infer.skills_named) by the same rules; None otherwise."""
     from . import resume_infer   # here, not at the top: resume_infer imports this module
     if name in resume_infer.SKILLS:
-        try:
-            from ..ai.answer import stated_years
-        except Exception:
-            return None
+        from .wording import stated_years
         hit = stated_years(label, answers, threshold)
         return hit[1] if hit else None
     years, yoe = declared.get(name), _to_float(answers.get("yoe"))
@@ -586,13 +583,9 @@ def _stated_skill_years(label: str, name: str, declared: Dict[str, float], answe
 
 
 def _plain_skill(label: str, skill: str, threshold: bool = False) -> bool:
-    """The whole label is a plain years-with-one-technology wording about `skill` (ai.answer.plain_skill_question); False
-    when that cannot be read."""
-    try:
-        from ..ai.answer import plain_skill_question
-        return plain_skill_question(label, skill, threshold)
-    except Exception:
-        return False
+    """The whole label is a plain years-with-one-technology wording about `skill` (wording.plain_skill_question)."""
+    from .wording import plain_skill_question
+    return plain_skill_question(label, skill, threshold)
 
 
 def _skill_rule_skill(rule: Dict[str, Any]) -> str:
@@ -756,30 +749,10 @@ def resolve_scored(question: Any, answers: Dict[str, Any], company: str = "", po
     """resolve() with every answer that reached options.ACCEPT, whatever its band (Fill.confidence)."""
     q = _as_question(question)
     rules = answers.get("rules") or []
-    if any(isinstance(r, dict) and "ai" in r for r in rules):
-        answers = dict(answers, rules=_ai_allowed(q, rules, company, answers))
+    if any(isinstance(r, dict) and "ai" in r for r in rules):    # an answer an older jobwatch made for you is never used
+        answers = dict(answers, rules=[r for r in rules if not (isinstance(r, dict) and "ai" in r)])
     f = _resolve(q, answers, company, posting_pay, job_country)
     return f if f is not None else _similar_rule(q, answers.get("rules") or [], company)
-
-
-def _ai_allowed(q: Question, rules: Sequence[Any], company: str, answers: Any = None) -> List[Any]:
-    """`rules` with an AI rule (rule["ai"]) kept only when ai.answer.usable says it may answer this question now (the same
-    gate as when it was made, checked again against the owner's data in `answers`); none when that cannot be read."""
-    try:
-        from ..ai.answer import usable
-    except Exception:
-        return [r for r in rules if not (isinstance(r, dict) and "ai" in r)]
-    question = {"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}
-    return [r for r in rules if not (isinstance(r, dict) and "ai" in r) or usable(question, r, company, answers)]
-
-
-def _ai_barred(q: Question, company: str) -> bool:
-    """No AI rule may answer this question (ai.answer.eligible says no, or it cannot be read)."""
-    try:
-        from ..ai.answer import eligible
-        return not eligible({"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}, company)
-    except Exception:
-        return True
 
 
 _LEGAL_RE = re.compile(r"non-?compete|non-?solicit|restrictive covenant|litigation|lawsuit|\bsued\b|terminat|dismiss|debar|disciplin|"
@@ -1280,7 +1253,7 @@ def _own_text(q: Question, label: str, answers: Dict[str, Any], company: str) ->
     """(decided, fill) for the owner's About me, Why I am looking and Projects texts: decided when the whole label is one of
     their plain wordings (_ABOUT_ME_RE, _why_re, _PROJECTS_RE); filled only when the text exists (at most 2000 characters),
     fits a length limit the label sets, names no company but the asking one, and the label passes every sensitive check of
-    ai.answer.sensitive."""
+    wording.sensitive."""
     s = re.sub(r"[\s?.!]+$", "", label)
     m = _TEXT_LIMIT_RE.search(s)
     if m:
@@ -1296,11 +1269,8 @@ def _own_text(q: Question, label: str, answers: Dict[str, Any], company: str) ->
         n = int(m.group(1)) if m.group(1).isdigit() else _SMALL_NUMBERS.get(m.group(1))
         if n is None or not _fits(text, n, m.group(2)):
             return True, None
-    try:
-        from ..ai.answer import sensitive
-        if sensitive({"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}, company):
-            return True, None
-    except Exception:
+    from .wording import sensitive
+    if sensitive({"label": q.label, "kind": q.kind, "options": [str(o) for o in q.options]}, company):
         return True, None
     return True, _fill(q, text, f"profile: {key}")
 

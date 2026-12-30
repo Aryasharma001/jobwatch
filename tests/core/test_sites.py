@@ -137,15 +137,16 @@ class Derivation(unittest.TestCase):
         gate = (ROOT / "extension" / "src" / "content" / "gate.js").read_text(encoding="utf-8")
         for needle in ("CAPTCHA_TEXT", "CODE_TEXT", "hcaptcha", "recaptcha", "detectChallenge"):
             self.assertIn(needle, captcha)
-        for needle in ("captcha", "codeGate", "submitAllowed"):
+        for needle in ("captcha", "codeGate"):
             self.assertIn(needle, gate)
+        self.assertNotIn("submitAllowed", gate, "the extension only fills: nothing in it decides to press Submit")
 
     def test_the_extension_claim_for_alert_sites_is_true(self):
         job = {"id": 1, "source": "workday", "token": "acme/wd5/x", "job_id": "9", "company": "Acme",
                "url": "https://acme.wd5.myworkdayjobs.com/x/job/1", "apply_url": "https://acme.wd5.myworkdayjobs.com/x/job/1"}
         body = {"url": job["apply_url"], "fields": [{"ref": "f1", "kind": "text", "required": True, "label": "First name",
                                                      "signals": {"label": "First name"}}]}
-        got = ext_plan.build(job, body, {"first_name": "Ada"}, "auto")
+        got = ext_plan.build(job, body, {"first_name": "Ada"})
         self.assertEqual((got["verdict"], got["submit_allowed"]), ("assist", False))
         self.assertIn("never submits", one("workday").notes)
 

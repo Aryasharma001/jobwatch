@@ -28,8 +28,8 @@ class ProfileAnswersLock(WebBase):
 class SetupCliAnswersLock(WebBase):
     def test_setup_cli_asks_first_then_reads_and_writes_the_bank_under_the_lock(self):
         seen = []
-        typed = iter(["Engineer", "4", "Acme Corp", "backend", "Pune", "y", "off",
-                      "Test", "User", "test@example.com", "+91 90000 00000", "Pune", ""])
+        typed = iter(["Engineer", "4", "Acme Corp", "backend", "Pune", "y",
+                      "Test", "User", "test@example.com", "+1 555 0100", "Pune", ""])
 
         def ask(prompt=""):
             seen.append(("ask", held_elsewhere()))

@@ -1,10 +1,9 @@
-"""The send-to-extension queue and GET /api/ext/next (long-poll, leases, off-limits exclusion)."""
+"""The old send-to-extension queue (ext.queue), which other modules still read; nothing serves it to the extension any more."""
 from __future__ import annotations
 
-import os
 import unittest
 
-from jobwatch.ext import guard, queue
+from jobwatch.ext import queue
 from jobwatch.models import Job, Profile
 
 from tests.ext.base import ExtBase
@@ -64,84 +63,6 @@ class Queue(NextBase):
         self.store.set_setting(queue.QUEUE_KEY, ["x", None, a, a, -3])
         self.assertEqual(queue.list(self.store), [a])
         self.store.set_setting(queue.QUEUE_KEY, {"bad": 1})
-        self.assertEqual(queue.list(self.store), [])
-
-
-class Next(NextBase):
-    def test_empty_queue_returns_null_without_waiting(self):
-        s, _h, b = self.ext("GET", "/api/ext/next")
-        self.assertEqual((s, b), (200, {"job": None}))
-        self.assertEqual(self.clock.slept, 0)
-
-    def test_long_poll_waits_in_one_second_steps_and_is_clamped(self):
-        self.assertEqual(self.ext("GET", "/api/ext/next?wait=5")[2], {"job": None})
-        self.assertEqual(self.clock.slept, 5)
-        self.clock.slept = 0
-        self.assertEqual(self.ext("GET", "/api/ext/next?wait=999")[2], {"job": None})
-        self.assertEqual(self.clock.slept, 20)
-        self.clock.slept = 0
-        for bad in ("-4", "abc", ""):
-            self.assertEqual(self.ext("GET", "/api/ext/next?wait=" + bad)[2], {"job": None})
-        self.assertEqual(self.clock.slept, 0)
-
-    def test_long_poll_returns_a_job_queued_while_waiting(self):
-        jid = self.add_job(1, "Backend Engineer")
-        real = self.clock.sleep
-
-        def sleep(s):
-            real(s)
-            if self.clock.slept >= 3:
-                queue.add(self.store, jid)
-        self.st.sleep = sleep
-        s, _h, b = self.ext("GET", "/api/ext/next?wait=20")
-        self.assertEqual(b["job"]["id"], jid)
-        self.assertEqual(self.clock.slept, 3)
-
-    def test_job_shape(self):
-        resume = os.path.join(self.tmp, "resume.pdf")
-        with open(resume, "wb") as f:
-            f.write(b"%PDF-1.4 test")
-        self.apply.answers["resume_path"] = resume
-        jid = self.add_job(1, "Backend Engineer")
-        queue.add(self.store, jid)
-        job = self.ext("GET", "/api/ext/next")[2]["job"]
-        self.assertEqual(set(job), {"id", "url", "title", "company", "source", "reason", "resume"})
-        self.assertEqual((job["id"], job["title"], job["company"], job["source"], job["resume"]),
-                         (jid, "Backend Engineer", "Acme Corp", "greenhouse", True))
-        self.assertEqual(job["url"], "https://job-boards.greenhouse.io/acme/jobs/1")
-        self.assertTrue(job["reason"])
-
-    def test_resume_flag_false_without_a_file(self):
-        queue.add(self.store, self.add_job(1, "Backend Engineer"))
-        self.assertIs(self.ext("GET", "/api/ext/next")[2]["job"]["resume"], False)
-
-    def test_lease_hands_each_job_out_once_per_lease(self):
-        a, b = self.add_job(1, "Backend Engineer"), self.add_job(2, "Platform Engineer")
-        queue.add(self.store, a)
-        queue.add(self.store, b)
-        self.assertEqual(self.ext("GET", "/api/ext/next")[2]["job"]["id"], a)
-        self.assertEqual(self.ext("GET", "/api/ext/next")[2]["job"]["id"], b)
-        self.assertIsNone(self.ext("GET", "/api/ext/next")[2]["job"])
-        self.clock.t += guard.LEASE_S - 1
-        self.assertIsNone(self.ext("GET", "/api/ext/next")[2]["job"])
-        self.clock.t += 2
-        self.assertEqual(self.ext("GET", "/api/ext/next")[2]["job"]["id"], a)
-
-    def test_off_limits_jobs_are_never_handed_out(self):
-        bad = [self.add_url_job(10, "https://www.linkedin.com/jobs/view/1"),
-               self.add_url_job(11, "https://www.naukri.com/job-listings-1", source="greenhouse"),
-               self.add_url_job(12, "https://in.indeed.com/viewjob?jk=1")]
-        good = self.add_job(1, "Backend Engineer")
-        self.store.set_setting(queue.QUEUE_KEY, bad + [good])
-        self.assertEqual(self.ext("GET", "/api/ext/next")[2]["job"]["id"], good)
-        self.assertIsNone(self.ext("GET", "/api/ext/next")[2]["job"])
-        self.assertEqual(queue.list(self.store), [good])
-
-    def test_submitted_and_deleted_jobs_drop_out(self):
-        done = self.add_job(1, "Backend Engineer")
-        self.store.set_application(done, "SUBMITTED", "applied")
-        self.store.set_setting(queue.QUEUE_KEY, [done, 4242])
-        self.assertIsNone(self.ext("GET", "/api/ext/next")[2]["job"])
         self.assertEqual(queue.list(self.store), [])
 
 

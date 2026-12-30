@@ -1,6 +1,6 @@
 """Descriptions are read before ranking and queueing: a first scan of an applyable board fetches the descriptions of its strong
-and stretch jobs (strong first, within the cycle's budget), and the market sweep backfills stored strong/stretch rows of applyable
-sources that still have none (newest first). Fakes only: no network."""
+and stretch jobs (strong first, within the cycle's budget), and the market sweep spends its budget on the best-ranked stored rows
+that still have none. Fakes only: no network."""
 from __future__ import annotations
 
 from unittest import mock
@@ -74,22 +74,23 @@ class FirstScanTests(DescribeFirst):
 
 
 class BackfillTests(DescribeFirst):
-    def test_stored_matches_without_a_description_are_backfilled_newest_first(self):
-        newest = self.stored(1, "Backend Engineer", ago(days=1))
-        older = self.stored(2, "Software Engineer II, Backend", ago(days=3))
-        self.stored(3, "Backend Engineer", ago(days=1), desc=DESC)
-        self.stored(4, "Backend Engineer", ago(days=1), state="dismissed")
-        self.stored(5, "Backend Engineer", ago(days=1), source="lever")
-        self.stored(6, "Frontend Engineer", ago(days=1))
+    def test_stored_jobs_without_a_description_are_backfilled_best_ranked_first(self):
+        ids = {1: self.stored(1, "Backend Engineer", ago(days=1)),
+               2: self.stored(2, "Software Engineer II, Backend", ago(days=3)),
+               3: self.stored(3, "Backend Engineer", ago(days=1), desc=DESC),
+               4: self.stored(4, "Backend Engineer", ago(days=1), state="dismissed"),
+               5: self.stored(5, "Backend Engineer", ago(days=1), source="lever"),
+               6: self.stored(6, "Frontend Engineer", ago(days=1))}
+        score = {k: self.store.get_job(v)["score"] for k, v in ids.items()}
         with mock.patch.object(engine, "DESC_BUDGET", 1):
-            engine.run_market_sweep(self.store, self.profile)
-        self.assertEqual(self.calls, ["greenhouse:greenhouse:1"])
-        self.assertEqual((self.store.get_job(newest)["description"], self.store.get_job(newest)["tier"]), (DESC, "strong"))
-        engine.run_market_sweep(self.store, self.profile)
-        self.assertEqual(self.calls, ["greenhouse:greenhouse:1", "greenhouse:greenhouse:2"])
-        self.assertEqual(self.store.get_job(older)["description"], DESC)
-        engine.run_market_sweep(self.store, self.profile)
-        self.assertEqual(len(self.calls), 2)
+            for _ in range(5):
+                engine.run_market_sweep(self.store, self.profile)
+        got = [int(k.rsplit(":", 1)[1]) for k in self.calls]
+        self.assertEqual(len(got), len(set(got)))                               # each read once
+        self.assertFalse({3, 4} & set(got))                                     # described already, or dismissed
+        self.assertTrue({1, 2, 5} <= set(got))                                  # every source with descriptions counts
+        self.assertEqual([score[i] for i in got], sorted((score[i] for i in got), reverse=True))
+        self.assertEqual(self.store.get_job(ids[1])["description"], DESC)
 
     def test_an_empty_answer_is_not_asked_again_soon(self):
         self.src.get_description = lambda job: (self.calls.append(job.key), "")[1]

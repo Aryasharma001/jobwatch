@@ -5,7 +5,7 @@ import { ns } from "./_ns.mjs";
 const { collapse, foldText, hasRequiredMarker, isRequired, looseEqual, normalizeLabel, sameText } = ns.labels;
 const { DENIED_BRANDS, isDeniedHost } = ns.denylist;
 const { acceptsFile, classify, exclusionReason, isHoneypot, makeRef, orderActions, pickFileInput } = ns.fields;
-const { MSG, cleanReport, routeFor } = ns.messages;
+const { JOBWATCH_ORIGINS, MSG, RUN_END, STAGES, cleanReport, routeFor } = ns.messages;
 
 test("labels: whitespace and required markers are normalised", () => {
   assert.equal(collapse("  First\n\tName  "), "First Name");
@@ -136,19 +136,42 @@ test("messages: only our own extension may talk, content only from tabs, UI neve
   assert.equal(routeFor({ type: MSG.STATUS }, { id: "other" }, id), null);
   assert.equal(routeFor({ type: "nope" }, { id }, id), null);
   assert.equal(routeFor(null, { id }, id), null);
+  assert.equal(routeFor({ type: "ui:pause" }, { id }, id), null, "there is no pause and no skip");
+  assert.equal(routeFor({ type: "ui:skip" }, { id }, id), null);
+});
+
+test("messages: bridge requests come only from the top frame of a jobwatch page, which is never a form to fill", () => {
+  const id = "ext-1";
+  const page = (url, extra = {}) => ({ id, tab: { id: 4 }, frameId: 0, url, origin: new URL(url).origin, ...extra });
+  assert.deepEqual(JOBWATCH_ORIGINS, ["http://127.0.0.1:8765", "http://localhost:8765"]);
+  for (const type of [MSG.BRIDGE_HELLO, MSG.BRIDGE_ASSIST, MSG.BRIDGE_PAIR]) {
+    assert.equal(routeFor({ type }, page("http://127.0.0.1:8765/jobs/1"), id), "bridge", type);
+    assert.equal(routeFor({ type }, page("http://localhost:8765/"), id), "bridge", type);
+    assert.equal(routeFor({ type }, page("http://localhost:8765/", { origin: undefined }), id), "bridge", "older Chrome gives no origin");
+    for (const bad of [page("https://127.0.0.1:8765/"), page("http://127.0.0.1:8080/"), page("https://jobs.example.com/"), page("http://127.0.0.1:8765/", { frameId: 2 }),
+      page("http://127.0.0.1:8765/", { origin: "https://jobs.example.com" }), page("http://127.0.0.1:8765/", { tab: undefined }), page("http://127.0.0.1:8765/", { id: "x" })]) {
+      assert.equal(routeFor({ type }, bad, id), null, JSON.stringify(bad));
+    }
+  }
+  assert.equal(routeFor({ type: MSG.HELLO }, page("http://127.0.0.1:8765/"), id), null);
+  assert.equal(routeFor({ type: MSG.REPORT }, page("http://localhost:8765/"), id), null);
 });
 
 test("messages: reports are cleaned to the contract shape", () => {
   assert.equal(cleanReport({ stage: "bogus" }), null);
-  const r = cleanReport({ stage: "submitted", note: "x".repeat(3000), confirmation: "yes", detail: { filled: 3, unconfirmed: [1], missing: "no" } });
+  assert.equal(cleanReport({ stage: "submitted" }), null, "the extension never submits, so it has no such stage");
+  assert.equal(cleanReport({ stage: "closed" }), null, "only the worker reports a closed tab");
+  assert.deepEqual(STAGES, ["opened", "filled", "needs_human", "failed", "submitted_by_you", "confirmed"]);
+  assert.deepEqual(RUN_END, ["filled", "needs_human", "failed"]);
+  const r = cleanReport({ stage: "filled", note: "x".repeat(3000), confirmation: true, detail: { filled: 3, unconfirmed: [1], missing: "no" } });
   assert.equal(r.note.length, 2000);
-  assert.equal(r.confirmation, false, "only boolean true counts");
+  assert.equal("confirmation" in r, false);
   assert.deepEqual(r.detail, { filled: 3, unconfirmed: ["1"], missing: [] });
   assert.equal(cleanReport({ stage: "empty" }).stage, "empty");
 });
 
 test("messages: the confirmation proof is flattened and capped", () => {
-  const r = cleanReport({ stage: "submitted", confirmation: true, proof: { text: `Thank   you\n${"x".repeat(900)}`, url: `https://x.example/${"p".repeat(900)}` } });
+  const r = cleanReport({ stage: "confirmed", proof: { text: `Thank   you\n${"x".repeat(900)}`, url: `https://x.example/${"p".repeat(900)}` } });
   assert.equal(r.proof.text.length, 300);
   assert.ok(r.proof.text.startsWith("Thank you x"));
   assert.equal(r.proof.url.length, 500);

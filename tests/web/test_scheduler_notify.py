@@ -46,7 +46,9 @@ class SchedulerTests(Base):
 
         kw.setdefault("jitter", 0)
         kw.setdefault("first_market_delay", 9999)
-        s = Scheduler(self.store, load_profile=lambda: Profile(interval_minutes=60), watch_fn=watch, market_fn=market, tick=0.02, **kw)
+        s = Scheduler(self.store, load_profile=lambda: Profile(interval_minutes=60), watch_fn=watch, market_fn=market,
+                      feeds_fn=lambda *a, **k: CycleResult(kind="feeds"), first_feeds_delay=9999, rescore_at_start=False,
+                      tick=0.02, **kw)
         self.addCleanup(s.stop)
         return s
 
@@ -58,17 +60,17 @@ class SchedulerTests(Base):
         self.assertTrue(wait_for(lambda: s.status()["state"] == "waiting"))
         st = s.status()
         self.assertTrue(st["running"])
-        self.assertGreater(st["next_watch_at"], time.time() + 3000)     # about 60 min away
-        self.assertLess(st["next_watch_at"], time.time() + 3700)
+        self.assertGreater(st["next_watch_at"], time.time() + 290)     # 5 minutes after it started, whatever the profile says
+        self.assertLess(st["next_watch_at"], time.time() + 301)
         self.assertEqual(self.calls["watch"], 1)
-        self.assertIn("Watchlist check", st["last_watch"]["summary"])
+        self.assertIn("Dream companies check", st["last_watch"]["summary"])
 
     def test_checking_state_and_progress_visible(self):
         s = self.make()
         self.gate = threading.Event()
         s.start()
         self.assertTrue(wait_for(lambda: s.status()["state"] == "checking"))
-        self.assertEqual(s.status()["what"], "your watchlist")
+        self.assertEqual(s.status()["what"], "your dream companies")
         self.gate.set()
         self.assertTrue(wait_for(lambda: s.status()["state"] == "waiting"))
 
@@ -98,7 +100,7 @@ class SchedulerTests(Base):
             if n["i"] == 1:
                 raise RuntimeError("network on fire")
             return CycleResult(kind="watch")
-        s._watch = flaky
+        s._fns["dream"] = flaky
         s.start()
         self.assertTrue(wait_for(lambda: n["i"] == 1 and s.status()["state"] == "waiting"))
         self.assertIn("RuntimeError", s.status()["last_error"])
@@ -120,7 +122,7 @@ class SchedulerTests(Base):
         s = self.make(jitter=30)
         for _ in range(50):
             d = s._next("watch") - time.time()
-            self.assertTrue(3600 - 31 <= d <= 3600 + 31)
+            self.assertTrue(300 - 31 <= d <= 300 + 31)
 
 
 class NotifyTests(unittest.TestCase):

@@ -69,7 +69,7 @@ class RateLimit(AlertCase):
         self.assertEqual(len(self.sent), 4)
         title, message, loud = self.sent[-1]
         self.assertTrue(loud)
-        self.assertIn("497 more jobs need you since", message)
+        self.assertIn("497 more new jobs since", message)
         self.assertEqual(notify.limit_stats()["held"], 0)
 
     def test_after_a_summary_the_next_one_waits_fifteen_minutes(self):
@@ -84,7 +84,7 @@ class RateLimit(AlertCase):
         self.now[0] += 840
         self.timers[-1].fn()
         self.assertEqual(len(self.sent), 5)
-        self.assertIn("2 more jobs need you", self.sent[-1][1])
+        self.assertIn("2 more new jobs", self.sent[-1][1])
 
     def test_never_more_than_three_loud_alerts_in_any_ten_minutes(self):
         times = []

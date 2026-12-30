@@ -5,15 +5,20 @@
 
   const SUBMIT_TEXT = /^(?:submit|send|apply|finish|complete)(?: (?:my |your |the )?(?:application|now))?!?$/i;
   const NEXT_TEXT = /^(?:next|continue|next step|save (?:and|&) continue|proceed)\b/i;
+  const STEP_TEXT = /^(?:back|previous|prev|cancel|close|save(?: (?:as )?draft| for later)?|upload|attach|add|remove|delete)\b/i;
+  const EDIT_TEXT = /^edit\b/i;
+  const REVIEW_TEXT = /^review\b/i;
+  const SEND_WORDS = /\b(?:submit|send|apply|finish|complete)\b/i;
   const MAX_SHADOW_ROOTS = 50;
   const MAX_SHADOW_DEPTH = 4;
   const APPLY_TEXT = /^(?:apply|apply now|apply here|apply online|apply today|apply for (?:this|the) (?:job|position|role|opening)|apply to (?:this )?(?:job|position|role)|start (?:your |my )?application|i(?:'|’)?m interested)!?$/i;
   const APPLY_PATH = /^\/(?:apply|application|applications\/new|candidate\/apply)(?:[/?#]|$)/i;
-  const APPLY_CONTROLS = 'a[href], button, input[type="button"], [role="button"], [role="link"]';
+  const APPLY_CONTROLS = "a[href], button, input";
   const APPLY_CHROME = 'nav, footer, aside, [role="navigation"], [role="contentinfo"], [role="complementary"]';
   const MAX_SAME_BUTTONS = 2;
   const FORM_FRAME = { width: 300, height: 200 };
-  // Greenhouse's emailed code step (its own job-board front end): the fieldset and the first of its eight code boxes.
+  // Greenhouse's emailed code step (its own job-board front end): the fieldset and the first of its eight code boxes. The
+  // extension stops filling there; the person types the code.
   const CODE_STEP = ["fieldset#email-verification", "#security-input-0"];
   const CLOSED_TEXT = [
     /no longer (?:accepting|taking) (?:applications|applicants|candidates)/i,
@@ -54,19 +59,7 @@
     return { ...found, codeGate: true, hit: true, note };
   }
 
-  function decideSubmit({ submitAllowed = false, verdict = "assist", requiredEmpty = [], unconfirmed = [], missing = [], captcha = false, codeGate = false } = {}) {
-    const blockers = [];
-    if (captcha) blockers.push("a CAPTCHA is on the page");
-    if (codeGate) blockers.push("the page asks for a code sent to you");
-    if (submitAllowed !== true) blockers.push("Jobwatch did not allow submitting this one");
-    else if (verdict !== "auto") blockers.push(`the plan verdict is ${verdict}`);
-    if (unconfirmed.length) blockers.push(`${unconfirmed.length} field(s) did not keep their value`);
-    if (requiredEmpty.length) blockers.push(`${requiredEmpty.length} required field(s) are empty`);
-    if (missing.length) blockers.push(`${missing.length} field(s) still need your answer`);
-    return { submit: blockers.length === 0, blockers };
-  }
-
-  // Buttons are looked up only inside the form that holds the application's fields, so a second form on the page is never submitted.
+  // The form that holds the application's fields, so a press in a second form on the page is never taken for its Submit.
   function formScope(elements) {
     if (!elements.length) return { scope: null, reason: "no filled field shows which form to submit" };
     const forms = new Set(elements.map((el) => el.closest("form")));
@@ -87,17 +80,15 @@
     return dom.isVisible(el) && !el.hasAttribute("disabled") && el.getAttribute("aria-disabled") !== "true";
   }
 
-  function findButton(root, dom, pattern) {
-    const candidates = [...root.querySelectorAll('button, input[type="submit"], [role="button"]')].filter((el) => usable(el, dom));
-    return candidates.find((el) => pattern.test(buttonText(el))) ?? null;
-  }
-
-  function findSubmit(root, dom) {
-    return findButton(root, dom, SUBMIT_TEXT);
-  }
-
-  function findNext(root, dom) {
-    return findButton(root, dom, NEXT_TEXT);
+  // A control the person presses to send the form: its words say submit, send, apply, finish or complete, or it is an explicit
+  // submit button, and it is not a step button (Next, Continue, Back, Save draft). The extension itself never presses one.
+  function sendControl(el) {
+    const control = el?.closest?.('button, input[type="submit"], input[type="button"], [role="button"]');
+    if (!control) return null;
+    const text = buttonText(control);
+    if ([NEXT_TEXT, STEP_TEXT, EDIT_TEXT, REVIEW_TEXT].some((re) => re.test(text))) return null;
+    const type = String(control.getAttribute("type") ?? "").toLowerCase();
+    return type === "submit" || SEND_WORDS.test(text) ? control : null;
   }
 
   // Evidence of a form that is sent somewhere: a disabled or not yet visible Submit still counts.
@@ -149,13 +140,37 @@
     return { el, kind: own ? "follow" : "elsewhere", url: url.href, host: url.hostname, key };
   }
 
-  // The one Apply control of a posting page, outside navigation, footers and other forms; several different targets mean none.
+  const typeOf = (el) => String(el.getAttribute("type") ?? "").toLowerCase();
+
+  // A submit or image input, or a <button> that is not type=button (one without a type submits), that belongs to a form.
+  function sender(control) {
+    const tag = String(control.tagName).toLowerCase();
+    const type = typeOf(control);
+    const native = tag === "input" ? type === "submit" || type === "image" : tag === "button" && type !== "button";
+    return native && Boolean(control.closest("form") || control.getAttribute("form"));
+  }
+
+  // A press here would send (or reset) a form: the control itself, anything inside it, or a label of it. Only the person presses
+  // such a control.
+  function sendsForm(el) {
+    if (!el?.closest) return false;
+    const label = el.closest("label");
+    const forId = label?.getAttribute("for");
+    const labelled = label ? (forId ? label.ownerDocument?.getElementById?.(forId) : label.querySelector("button, input")) : null;
+    return [el.closest("button, input"), labelled].some((c) => c && sender(c));
+  }
+
+  // Only a link or an explicit type=button control outside every form can be followed: anything else could send a form.
+  function followable(el) {
+    if (el.closest("form") || el.getAttribute("form") || el.parentElement?.closest("button") || sendsForm(el)) return false;
+    return String(el.tagName).toLowerCase() === "a" || typeOf(el) === "button";
+  }
+
+  // The one Apply control of a posting page, outside navigation, footers and forms; several different targets mean none.
   function findApply(root, dom, location) {
     const found = [];
     for (const el of root.querySelectorAll(APPLY_CONTROLS)) {
-      if (!usable(el, dom) || !APPLY_TEXT.test(buttonText(el)) || el.closest(APPLY_CHROME)) continue;
-      const form = el.closest("form");
-      if (form && [...form.querySelectorAll("input, select, textarea")].some((c) => String(c.getAttribute("type") ?? "").toLowerCase() !== "hidden")) continue;
+      if (!followable(el) || !usable(el, dom) || !APPLY_TEXT.test(buttonText(el)) || el.closest(APPLY_CHROME)) continue;
       const target = applyTarget(el, location);
       if (target) found.push(target);
     }
@@ -163,11 +178,6 @@
     if (keys.size !== 1) return null;
     const first = found[0];
     return first.kind === "in_page" && found.length > MAX_SAME_BUTTONS ? null : first;
-  }
-
-  function stepSignature(root, dom, location, records) {
-    const headings = [...root.querySelectorAll('h1, h2, h3, h4, legend, [role="heading"]')].filter((h) => dom.isVisible(h)).map((h) => collapse(h.textContent));
-    return JSON.stringify([String(location.href), headings, records.map((r) => r.ref)]);
   }
 
   function snapshot(root, dom, location) {
@@ -186,7 +196,7 @@
   }
 
   ns.gate = Object.freeze({
-    pageChallenge, decideSubmit, formScope, findButton, findSubmit, findNext, hasSubmitControl, snapshot, awaitOutcome, visiblePassword, holdsFormFrame,
-    postingClosed, findApply, stepSignature,
+    pageChallenge, formScope, sendControl, hasSubmitControl, snapshot, awaitOutcome, visiblePassword, holdsFormFrame,
+    postingClosed, findApply, sendsForm,
   });
 })((globalThis.JobwatchHelper ??= {}));

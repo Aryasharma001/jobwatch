@@ -1,19 +1,36 @@
-"""Pieces the four places share: a fold (a closed group the page keeps out of the way), the one tag of a job, the Copy answers
-button and the line that says what Setup still needs."""
+"""Small pieces several pages share: the status note as a page shows it, the Copy answers button and the line that says what Setup
+still needs."""
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, Optional, Sequence
 
-from ..ui.components import icon, link_button, notice, stamp
+from ..ui.components import link_button, notice
 from ..ui.html import Markup, el
 
-TAG_VARIANT = {"Auto apply": "ok", "Manual": "muted", "Checking": "", "Waiting for Setup": "stretch"}
-CHECKING_WHY = "jobwatch reads the description first, then decides whether Auto may apply."
-PAUSED_WHY = "Paused: it goes when you resume."
-AUTO_WAITS = "Auto is waiting for Setup: finish it to start applying."
 _SHOT_RX = re.compile(r"screenshot: [^;\n<>\"]*?\.(?:png|jpe?g)", re.I)
 _PATH_RX = re.compile(r"(?:\b[A-Za-z]:\\|(?<![\w.:/])/(?=[^\s/]+/[^\s/]+/))[^\s;,\"'<>()]*")
+# Old data from lanes jobwatch no longer has (sending applications without you, the job sites you logged in to in its own
+# window, answers from your own model, the overnight runs) stays in the data folder but is never shown: these are its words.
+_OLD_WORDS = re.compile(r"\bAI (?:model|key|answers?|provider)|\bauto[ -]?(?:mode|appl\w*|submit\w*)|\bfor Auto\b|"
+                        r"\bautomat(?:ic|ically)\b|\bby (?:itself|themselves)\b|\bsign(?:ed|s)?[ -]?(?:in|out)\b|overnight|"
+                        r"last night|\bawake\b|\bsitting\b|applying (?:hours|paused|resumed|again|looks stalled)|"
+                        r"daily limit reached|\bpacing\b|apply watchdog|application\(s\) released", re.I)
+_OLD_SITES = re.compile(r"\b(?:LinkedIn|Naukri|Indeed|Instahyre|Wellfound|Cutshort)\b", re.I)
+OLD_LOG_KINDS = frozenset(("queued", "started", "released", "not_sent", "blocked", "skipped"))   # the old apply queue's steps
+OLD_STATUSES = frozenset(("QUEUED", "STALLED", "NO_BROWSER", "SKIPPED"))                       # nothing works on these now
+
+
+def old_event(message: Any) -> bool:
+    """An events-log line of a lane jobwatch no longer has (Settings, Recent events leaves it out)."""
+    text = str(message or "")
+    return bool(_OLD_WORDS.search(text) or _OLD_SITES.search(text))
+
+
+def old_log_entry(kind: Any, text: Any) -> bool:
+    """An application-log entry of a lane jobwatch no longer has. A confirmation is the site's own words and always stays."""
+    kind = str(kind or "")
+    return kind in OLD_LOG_KINDS or (kind != "confirmation" and bool(_OLD_WORDS.search(str(text or ""))))
 
 
 def note_text(note: Any) -> str:
@@ -23,38 +40,16 @@ def note_text(note: Any) -> str:
     return _PATH_RX.sub("a file on this computer", text)
 
 
-def setup_waits(missing: Sequence[str]) -> str:
-    """What an Auto profile with Setup incomplete does (engine.setup_gap: nothing is applied), and what Setup still needs."""
-    return AUTO_WAITS + (" Still needed: %s." % ", ".join(missing) if missing else "")
-BUCKETS: Sequence[Tuple[str, str]] = (("applied", "Applied with proof"), ("sent_unconfirmed", "Sent, no confirmation seen"),
-                                      ("waiting", "Waiting for you"), ("manual", "Manual"), ("failed", "Failed"))
-
-
-def fold(title: str, note: str, *body: object, id: Optional[str] = None, open_: bool = False) -> Markup:
-    """details.fold: a quiet heading row that opens the rest."""
-    summary = el("summary", icon("chevron-right"), el("span", el("span", title, class_="fold__title"),
-                                                      el("span", note, class_="fold__note") if note else None,
-                                                      class_="fold__text"), class_="fold__summary")
-    return el("details", summary, el("div", list(body), class_="fold__body"), class_="fold", id=id, open=open_)
-
-
-def tag(text: str, why: str = "") -> Markup:
-    """The one tag of a match: Auto apply, Needs N answers, Checking, Waiting for Setup or Manual."""
-    return stamp(text, TAG_VARIANT.get(text, "stretch" if text.startswith("Needs") else ""), title=why)
-
-
 def copy_button(text: str, label: str = "Copy answers", id: Optional[str] = None) -> Markup:
     """A button that puts `text` on the clipboard (modules/copy.js); the text is also there to select by hand."""
-    return el("span", el("button", el("span", label, class_="btn__label"), type="button", class_="btn btn--secondary btn--sm",
+    return el("span", el("button", el("span", label, class_="btn__label"), type="button", class_="btn btn--sm",
                          data_copy=True),
-              el("textarea", text, readonly=True, rows="4", class_="control copy__text", aria_label=label), class_="copy", id=id)
+              el("textarea", text, readonly=True, rows="6", class_="control copy__text", aria_label=label), class_="copy", id=id)
 
 
-def setup_needed(missing: Sequence[str], mode: str = "review") -> Optional[Markup]:
-    """What Setup still needs. In Auto mode nothing is applied until it is complete; in Review mode Auto cannot be switched on."""
+def setup_needed(missing: Sequence[str]) -> Optional[Markup]:
+    """What Setup still needs; those questions wait for you in each form until it is filled."""
     if not missing:
         return None
-    text = (setup_waits(missing) + " " if mode == "auto" else
-            "Setup is not finished: %s. Until it is, Auto cannot be switched on; Review fills forms and you press Submit. "
-            % ", ".join(missing))
+    text = "Setup is not finished: %s. Until it is, those questions wait for you in each form. " % ", ".join(missing)
     return notice(Markup("") + text + link_button("/setup", "Finish Setup", "primary", "sm"), "warn")

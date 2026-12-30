@@ -83,14 +83,6 @@ class InboxTest(FlowBase):
         self.assertEqual(checks, {code: "code", captcha: "captcha", opened: "opened"})
         self.assertEqual({engine.bucket(self.row(j)) for j in (code, captcha, opened)}, {"waiting"})
 
-    def test_a_job_the_ai_model_is_answering_is_left_out(self):
-        jid = self.waiting(1, ["Notice period"])
-        from jobwatch.ai import answer as ai
-        with mock.patch.object(ai, "pending_ids", lambda store: {jid}, create=True):
-            self.assertEqual(engine.inbox(self.store)["groups"], [])
-            self.assertEqual(engine.bucket(self.row(jid)), "in_progress")     # the AI answers it: not yours to apply by hand
-            self.assertEqual(engine.bucket_counts(self.store)["in_progress"], 1)
-
     def test_the_inbox_scope_is_the_one_auto_takes(self):
         stretch = self.waiting(1, ["Notice period"], title="Platform Engineer")
         self.assertEqual(self.store.get_job(stretch)["tier"], "stretch")
@@ -119,25 +111,6 @@ class CompleteFormsOnlyTest(FlowBase):
         self.assertEqual((self.rec.calls, self.attempts(), self.needs_alerts()), ([], 0, []))
         self.assertEqual([g["label"] for g in engine.inbox(self.store)["groups"]], ["Notice period"])
 
-    def test_a_site_you_submit_yourself_is_manual_from_the_start_in_auto_mode(self):
-        jid = self.strong(1, COMPANIES[0])
-        row = dict(self.store.get_job(jid), apply_verdict="assist", apply_reason="you check and submit there")
-        notify.clear_feed()
-        with mock.patch.object(engine, "fresh_verdict", lambda store, r: None):
-            self.assertEqual(engine._send(self.store, row, "auto"), "manual")        # no Needs you alert either
-        self.assertEqual(self.needs_alerts(), [])
-        note = self.store.get_job(jid)["app_note"]
-        self.assertTrue(note.startswith(engine.MANUAL_PREFIX), note)
-        self.assertEqual((self.rec.calls, self.attempts()), ([], 0))
-        self.assertEqual(engine.bucket(self.row(jid)), "manual")
-        self.assertEqual(engine._needs_count(self.store), 0)
-        box = self.strong(2, COMPANIES[1])                       # a CAPTCHA box you tick: a check at the form instead
-        row = dict(self.store.get_job(box), apply_verdict="assist", apply_reason="the form has a visible CAPTCHA checkbox "
-                   "(recaptcha): you tick it and click Submit")
-        with mock.patch.object(engine, "fresh_verdict", lambda store, r: None):
-            self.assertEqual(engine._send(self.store, row, "auto"), "needs")
-        self.assertEqual([(c["job_id"], c["kind"]) for c in engine.inbox(self.store)["checks"]], [(box, "captcha")])
-        self.assertEqual((engine.bucket(self.row(box)), self.attempts()), ("waiting", 0))
 
     def test_an_answered_manual_job_is_never_sent_again_by_itself(self):
         jid = self.strong(1, COMPANIES[0])
@@ -212,19 +185,6 @@ class ExpiryTest(FlowBase):
 
 
 class PauseTest(FlowBase):
-    def test_pause_holds_waiting_jobs_refuses_the_kick_and_resume_starts_them(self):
-        self.store.set_setting("apply_workers", 1)
-        engine.set_paused(self.store, True)
-        self.assertTrue(engine.paused(self.store))
-        jid = self.strong(1, COMPANIES[0])
-        out = engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)
-        self.assertEqual((out["queued"], out["started"], out["reason"]), (0, False, engine.PAUSED_TEXT))
-        self.assertTrue(self.auto(jid))
-        self.assertTrue(wait_for(lambda: engine.APPLY.status()["lanes"]["unattended"]["hold"] == engine.PAUSED_TEXT))
-        self.assertEqual((self.rec.calls, self.status_of(jid)), ([], "QUEUED"))
-        engine.set_paused(self.store, False)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual(self.status_of(jid), "SUBMITTED")
 
     def test_an_automatic_run_waiting_in_the_visible_lane_holds_your_own_run_goes_resume_runs_it(self):
         engine.set_paused(self.store, True)
@@ -239,19 +199,6 @@ class PauseTest(FlowBase):
         self.assertTrue(engine.APPLY.wait_idle(10))
         self.assertEqual([c["job_id"] for c in self.rec.calls], [mine, auto])
         self.assertEqual(self.status_of(auto), "FILLED")
-
-    def test_pause_shows_in_the_blockers_holds_the_extension_and_no_stall_is_told(self):
-        from jobwatch.web.routes import ext
-        engine.set_paused(self.store, True)
-        self.assertEqual(engine.queue_blockers(self.store)["code"], "paused")
-        self.assertEqual(ext._window_hold(self.store), engine.PAUSED_TEXT)
-        self.strong(1, COMPANIES[0])
-        engine._stall.update(since=engine.clock() - 10 * engine.STALL_S, told=False)
-        with mock.patch.object(self.store, "log_event", wraps=self.store.log_event) as log:
-            engine._watch_stall(self.store, engine.load_profile())
-        self.assertFalse([c for c in log.call_args_list if engine.STALL_TEXT[:20] in str(c)])
-        engine.set_paused(self.store, False)
-        self.assertEqual(ext._window_hold(self.store), "")
 
 
 class OffByDefaultTest(FlowBase):
@@ -324,36 +271,6 @@ class AutoOkTest(FlowBase):
     def refuse(self, why_by_id):
         self.match.auto_ok = lambda job, profile, now=None: (not why_by_id.get(job["id"]), why_by_id.get(job["id"], "found: Go"))
 
-    def test_the_queueing_pass_takes_only_accepted_jobs_and_says_why_not(self):
-        ok, old = self.strong(1, COMPANIES[0]), self.strong(2, COMPANIES[1])
-        self.refuse({old: "posted 30 days ago (Auto takes jobs up to 21 days old)"})
-        r = engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual((r["queued"], self.rec.order(), self.status_of(old)), (1, [ok], ""))
-        self.refuse({ok: "x", old: "posted 30 days ago (Auto takes jobs up to 21 days old)"})
-        self.store.set_application(ok, "SUBMITTED", "auto-submitted")
-        r = engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)
-        self.assertIn("posted 30 days ago", r["reason"])
-        review = self.auto_profile(cap=50, mode="review")       # Review mode: you submit, auto_ok does not hold it
-        engine.save_profile(review)
-        self.assertEqual(engine.kick_auto_apply(self.store, review, wait=None)["queued"], 1)
-
-    def test_at_take_time_a_missing_description_waits_and_any_other_refusal_is_manual(self):
-        wait, other = self.strong(1, COMPANIES[0]), self.strong(2, COMPANIES[1])
-        self.refuse({wait: engine.AUTO_DESC_WAIT, other: "location not stated"})
-        for jid in (wait, other):
-            self.assertTrue(self.auto(jid))
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual(self.rec.calls, [])
-        w, o = self.store.get_job(wait), self.store.get_job(other)
-        self.assertEqual((w["app_status"], w["app_note"]), ("ERROR", STALE_QUEUED_NOTE))     # no attempt, not queued again
-        self.assertEqual(engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)["queued"], 0)
-        self.assertEqual((o["app_status"], engine.bucket(self.row(other))), ("SKIPPED", "manual"))
-        self.assertIn("location not stated", o["app_note"])
-        self.refuse({other: "location not stated"})               # the description was read
-        self.assertEqual(engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)["queued"], 1)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual(self.status_of(wait), "SUBMITTED")
 
     def test_the_real_auto_ok_on_a_stored_row(self):
         from jobwatch import matching
@@ -369,19 +286,6 @@ class AutoOkTest(FlowBase):
             profile.stack_words = ["Go"]
             self.assertEqual(engine.auto_refusal(row, profile), "")
 
-    def test_the_queueing_pass_ends_a_refused_row_manual_and_a_description_wait_reaches_the_backfill(self):
-        far, wait = self.strong(1, COMPANIES[0]), self.strong(2, COMPANIES[1])
-        for jid in (far, wait):
-            self.store.set_application(jid, "ERROR", STALE_QUEUED_NOTE)          # released earlier: back at once
-        self.refuse({far: "location not stated", wait: engine.AUTO_DESC_WAIT})
-        engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        f = self.store.get_job(far)
-        self.assertEqual((f["app_status"], engine.bucket(self.row(far))), ("SKIPPED", "manual"))
-        self.assertIn("location not stated", f["app_note"])
-        self.assertEqual(self.store.get_job(wait)["app_note"], STALE_QUEUED_NOTE)
-        self.assertIn(wait, [r["id"] for r in self.store.fits_without_description(["greenhouse"], 50)])
-        self.assertEqual(self.rec.calls, [])
 
     def test_the_candidate_window_does_not_grow_over_refused_rows_without_end(self):
         ids = [self.strong(i, "Firm %d" % i) for i in range(100)]
@@ -429,7 +333,6 @@ class MarkAppliedTest(WebBase):
         job = self.store.get_job(jid)
         self.assertEqual((job["app_status"], job["app_note"], job["state"]),
                          ("SUBMITTED", "marked as applied by you", "applied_manually"))
-        self.assertTrue(self.store.proofs_for([jid]).get(jid))
         self.assertEqual(engine.bucket({"status": job["app_status"], "note": job["app_note"], "state": job["state"]}), "applied")
         self.assertEqual(engine.requeue_answered(self.store, [(jid, [])])["queued"], [])
 
@@ -440,20 +343,6 @@ class SetupGateTest(FlowBase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_auto_with_setup_incomplete_queues_nothing_and_a_queued_job_waits(self):
-        jid = self.strong(1, COMPANIES[0])
-        self.gap(["your resume file"])
-        r = engine.kick_auto_apply(self.store, engine.load_profile(), wait=None)
-        self.assertEqual((r["queued"], r["started"]), (0, False))
-        self.assertIn("your resume file", r["reason"])
-        self.assertEqual(engine.queue_blockers(self.store)["code"], "setup")
-        self.assertTrue(self.auto(jid))                                    # queued before (a CLI, an old profile)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual((self.status_of(jid), self.store.get_job(jid)["app_note"], self.rec.calls),
-                         ("ERROR", STALE_QUEUED_NOTE, []))
-        review = self.auto_profile(cap=50, mode="review")                  # Review mode: you submit, Setup does not hold it
-        engine.save_profile(review)
-        self.assertEqual(engine.kick_auto_apply(self.store, review, wait=None)["queued"], 1)
 
     def test_the_real_gate_reads_setup(self):
         self.assertTrue(REAL_SETUP_GAP(self.store, engine.load_profile()))  # this profile never went through Setup
@@ -488,40 +377,6 @@ class RealBase(FlowBase):
         return r
 
 
-class ReleasedRowsTest(RealBase):
-    def test_released_rows_go_again_and_one_auto_refuses_is_never_dropped_silently(self):
-        sent = [self.real(i, rows=[("QUEUED", ""), ("NEEDS_HUMAN", note)]) for i, note in
-                enumerate((engine.NO_RUNNER_NOTE, engine.EXT_SILENT_NOTE, engine.EXT_PAUSED_NOTE), 1)]
-        self.assertEqual(engine.auto_refusal(self.store.get_job(sent[0]), self.profile), "")
-        old = self.real(5, days=40, rows=[("QUEUED", ""), ("NEEDS_HUMAN", engine.NO_RUNNER_NOTE)])
-        bare = self.real(6, desc=None, rows=[("QUEUED", ""), ("NEEDS_HUMAN", engine.EXT_SILENT_NOTE)])
-        self.kick()
-        self.assertEqual(sorted(self.rec.order()), sorted(sent))
-        self.assertEqual({self.status_of(j) for j in sent}, {"SUBMITTED"})
-        o = self.store.get_job(old)
-        self.assertEqual((o["app_status"], engine.bucket(self.row(old))), ("SKIPPED", "manual"))
-        self.assertIn("days ago", o["app_note"])
-        b = self.store.get_job(bare)                                              # waits for its description, visibly
-        self.assertEqual((b["app_status"], b["app_note"]), ("ERROR", STALE_QUEUED_NOTE))
-        self.assertIn(bare, [r["id"] for r in self.store.fits_without_description(["greenhouse"], 50)])
-
-
-class TerminalRowsTest(RealBase):
-    def test_every_retry_row_is_in_progress_while_a_retry_remains_and_ends_within_14_days(self):
-        once = self.real(1, rows=[("QUEUED", ""), ("ERROR", "timeout: the page did not load")])
-        spent = self.real(2, rows=[("QUEUED", ""), ("ERROR", INTERRUPTED_NOTE)] * 3)
-        old = self.real(3, days=25, rows=[("QUEUED", ""), ("ERROR", INTERRUPTED_NOTE)])        # Auto never picks it again
-        self.assertEqual([engine.bucket(self.row(j), retrying=engine.retrying_ids(self.store)) for j in (once, spent, old)],
-                         ["in_progress", "failed", "in_progress"])
-        with mock.patch.object(engine, "clock", lambda: datetime.now().timestamp() + engine.RETRY_BACKOFF_S + 60):
-            self.kick()
-        self.assertEqual((self.status_of(once), self.rec.order()), ("SUBMITTED", [once]))
-        self.assertEqual(self.status_of(old), "ERROR")
-        self.assertEqual(engine.expire_waiting(self.store, engine.clock() + 15 * DAY, force=True), [old])
-        self.assertEqual(self.store.get_job(old)["app_note"], engine.EXPIRED_STUCK_NOTE)
-        self.assertEqual(engine.bucket(self.row(spent)), "failed")
-
-
 class WaitingIsListedTest(RealBase):
     def test_every_waiting_row_is_a_question_a_check_or_a_form_to_finish(self):
         q = self.real(1, rows=[("QUEUED", ""), ("NEEDS_HUMAN", "missing: Notice period [question]")])
@@ -542,22 +397,3 @@ class WaitingIsListedTest(RealBase):
         self.assertEqual(engine.bucket_counts(self.store)["waiting"], 4)
 
 
-class AnsweredJobsTest(RealBase):
-    def test_an_answered_job_waiting_for_room_goes_as_answered(self):
-        jid = self.real(1, desc="We build services in Java.", rows=[("QUEUED", ""), ("NEEDS_HUMAN", engine.ANSWERED_NOTE)])
-        self.assertTrue(engine.auto_refusal(self.store.get_job(jid), self.profile))  # Auto alone would not take it
-        self.kick()
-        self.assertEqual((self.status_of(jid), self.rec.order()), ("SUBMITTED", [jid]))
-
-    def test_a_setup_gap_holds_an_answered_job_answered_and_it_goes_once_setup_is_complete(self):
-        jid = self.real(1, rows=[("QUEUED", ""), ("NEEDS_HUMAN", engine.ANSWERED_NOTE)])
-        notify.clear_feed()
-        with mock.patch.object(engine, "setup_gap", lambda store, profile, answers=None: ["your resume file"]):
-            self.assertTrue(engine.APPLY.submit(self.store, jid, auto_submit=True, origin="answered", priority=True))
-            self.assertTrue(engine.APPLY.wait_idle(10))
-            job = self.store.get_job(jid)
-            self.assertEqual((job["app_status"], job["app_note"], self.rec.calls), ("NEEDS_HUMAN", engine.ANSWERED_NOTE, []))
-            self.assertEqual(self.needs_alerts(), [])
-            self.assertEqual(self.kick()["queued"], 0)
-        self.kick()
-        self.assertEqual(self.status_of(jid), "SUBMITTED")

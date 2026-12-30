@@ -33,7 +33,11 @@ class CrossSourceTests(Base):
         self.src.boards[("greenhouse", "acme")] = self.board
 
     def sweep(self):
-        return engine.run_market_sweep(self.store, Profile())
+        """The market lane, then the feeds lane, as one result (each has its own lane now)."""
+        from types import SimpleNamespace
+        m, f = engine.run_market_sweep(self.store, Profile()), engine.run_feeds(self.store, Profile())
+        both = {k: getattr(m, k) + getattr(f, k) for k in ("duplicates", "new", "strong", "errors")}
+        return SimpleNamespace(summary=lambda: m.summary() + "; " + f.summary(), **both)
 
     def rows(self):
         return self.store.list_jobs(tiers=["strong", "stretch", "other", "excluded"])
@@ -48,7 +52,7 @@ class CrossSourceTests(Base):
         self.assertEqual(rows[0]["apply_url"], "https://example.com/acme/1/apply")
         self.assertEqual((res.duplicates, res.new), (1, 0))
         self.assertIn("1 duplicates merged", res.summary())
-        self.assertEqual(self.store.get_setting("last_market")["duplicates"], 1)
+        self.assertEqual(self.store.get_setting("last_feeds")["duplicates"], 1)
 
     def test_feed_copy_in_a_later_sweep_is_not_new(self):
         self.sweep()

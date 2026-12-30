@@ -1,8 +1,7 @@
-"""Round 3b web tests: leads box, bulk import, pacing settings and no key fields, Needs-you groups, verdict badge/filter, UNCONFIRMED,
-honest stats card. The engine functions are faked, so these pass whether or not the engine side has landed."""
+"""Round 3b web tests: leads results, bulk import, no key fields in Settings, the Unconfirmed label, the CSRF of the newer routes.
+The engine functions are faked, so these pass whether or not the engine side has landed."""
 from __future__ import annotations
 
-import re
 import unittest
 from unittest import mock
 
@@ -12,7 +11,6 @@ from tests.web.helpers import HOSTILE, WebBase
 
 ESC = "&lt;script&gt;alert(1)&lt;/script&gt;"
 SECRET = "k3y-SECRET-9f8e7d"
-STATS = {"auto_submitted": 3, "filled_waiting": 2, "needs_you": 1, "alert_only": 5, "unconfirmed": 4, "total": 15}
 
 
 def patch_engine(**fns):
@@ -20,14 +18,6 @@ def patch_engine(**fns):
 
 
 class LeadsTests(WebBase):
-    def test_add_leads_box_on_dashboard_and_jobs_with_honest_copy(self):
-        for path in ("/", "/jobs"):
-            _, _, body = self.get(path)
-            self.assertIn('action="/leads/add"', body, path)
-            self.assertIn('name="leads"', body, path)
-            self.assertIn("never opened by jobwatch", body, path)
-            self.assertIn(f'name="csrf" value="{self.app.token}"', body, path)
-
     def test_results_are_escaped_and_off_limits_is_explained_without_any_fetch(self):
         calls = []
 
@@ -49,7 +39,7 @@ class LeadsTests(WebBase):
         self.assertIn("LinkedIn pages are never fetched by jobwatch", body)
         self.assertIn("employer", body)
         self.assertIn('href="/job/7"', body)
-        self.assertIn("Auto", body)
+        self.assertNotIn(">Auto<", body, "no apply verdicts any more")
         self.assertIn("1 of 4 lines", body)
         self.assertEqual((self.src.fetch_calls, self.src.desc_calls), (0, []))     # the web layer itself fetches nothing
 
@@ -88,7 +78,7 @@ class ImportTests(WebBase):
             s, _, body = self.post("/companies/import", {"names": "Acme Corp\nOld Co"})
         self.assertEqual(s, 200)
         self.assertIn("greenhouse:acme", body)
-        self.assertIn("Already on your watchlist", body)
+        self.assertIn("Already a dream company", body)
         self.assertIn("No public job board found", body)
         self.assertIn(ESC, body)
         self.assertNotIn(HOSTILE, body)
@@ -129,146 +119,19 @@ class SettingsTests(WebBase):
         s, _, _ = self.post("/settings/adzuna", {"app_id": "abcd1234", "app_key": SECRET})
         self.assertEqual(s, 404)
 
-    def test_pacing_form_values_and_save(self):
-        _, _, body = self.get("/settings")
-        for k, v in self.pacing.items():
-            tag = re.search(rf'<input[^>]*\bname="{k}"[^>]*>', body).group(0)
-            self.assertIn(f'value="{v}"', tag, k)
-        s, h, _ = self.post("/settings/pacing", {"company_cooldown_days": "3", "apply_gap_min": "30", "apply_gap_max": "90",
-                                                 "max_apply_per_day": "5"})
-        self.assertEqual((s, h["Location"]), (303, "/settings#pacing"))
-        self.assertEqual(self.saved["pacing"], {"company_cooldown_days": 3, "apply_gap_min": 30, "apply_gap_max": 90, "max_apply_per_day": 5})
-
-    def test_pacing_validation_errors_are_shown_escaped(self):
-        self.post("/settings/pacing", {"apply_gap_min": "100", "apply_gap_max": "10"})
-        self.assertIn("minimum gap is above the maximum", self.page_flash())
-        self.post("/settings/pacing", {"apply_gap_min": "<b>"})
-        self.assertIn("whole numbers", self.page_flash())
-
     def test_settings_page_renders_when_engine_lacks_the_new_functions(self):
         with patch_engine(get_pacing=None):
             self.assertEqual(self.get("/settings")[0], 200)
 
 
-class NeedsGroupTests(WebBase):
-    def test_grouped_by_category_with_reasons_and_in_order(self):
-        notes = [("Essay job", "missing: Why us? [essay / free text (never invented)]"),
-                 ("Captcha job", f"a CAPTCHA page is showing {HOSTILE}"),
-                 ("Code job", "waiting for the security code step"),
-                 ("Question job", "missing: Notice period [unknown question]"),
-                 ("Other job", "something odd")]
-        for i, (t, note) in enumerate(notes, 1):
-            jid = self.add_job(i, f"Backend {t}")
-            self.store.set_application(jid, "NEEDS_HUMAN", note)
-        _, _, body = self.get("/needs-you")
-        order = [body.index(f'id="needs-{k}"') for k in ("captcha", "code", "essay", "question", "other")]
-        self.assertEqual(order, sorted(order))
-        self.assertIn("Why us?", body)
-        self.assertIn("CAPTCHA only you can solve", body)
-        self.assertIn(ESC, body)
-        self.assertNotIn(HOSTILE, body)
-        self.assertIn("Reopen and apply", body)
-
-    def test_stored_reason_is_shown(self):
-        jid = self.add_job(1, "Backend Engineer")
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
-        real = self.store.get_job
-        self.store.get_job = lambda i: dict(real(i) or {}, apply_reason="visible CAPTCHA checkbox on the form")
-        _, _, body = self.get("/needs-you")
-        self.assertIn("Why: visible CAPTCHA checkbox on the form", body)
-        self.assertIn('id="needs-captcha"', body)
-
-
-class VerdictTests(WebBase):
-    def _patch_store(self, support_filter=True):
-        orig_list, orig_count = self.store.list_jobs, self.store.count_jobs
-
-        def verdict_of(r):
-            return "alert" if "Platform" in r["title"] else "auto"
-
-        def lj(**kw):
-            v = kw.pop("verdict", None)
-            if v is not None and not support_filter:
-                raise TypeError("unexpected keyword verdict")
-            rows = [dict(r, apply_verdict=verdict_of(r), apply_reason=f"why <{verdict_of(r)}>") for r in orig_list(**kw)]
-            return [r for r in rows if not v or r["apply_verdict"] == v]
-
-        def cj(**kw):
-            v = kw.pop("verdict", None)
-            if v is not None and not support_filter:
-                raise TypeError("unexpected keyword verdict")
-            kw = {k: x for k, x in kw.items() if k not in ("sort", "limit", "offset")}
-            return len(lj(verdict=v, **kw)) if v else orig_count(**kw)
-
-        self.store.list_jobs, self.store.count_jobs = lj, cj
-
-    def _jobs(self):
-        self.add_job(1, "Backend Engineer")
-        self.add_job(2, "Platform Engineer")
-
-    def test_badge_with_reason_title_and_filter(self):
-        self._jobs()
-        self._patch_store()
-        _, _, body = self.get("/jobs?tier=all")
-        self.assertIn('class="stamp stamp--ok" title="jobwatch can fill this form: why &lt;auto&gt;">Auto<', body)     # verdict stamp with the reason
-        self.assertIn(">Apply yourself<", body)
-        self.assertIn('name="verdict"', body)
-        _, _, body = self.get("/jobs?tier=all&verdict=alert")
-        self.assertIn("Platform Engineer", body)
-        self.assertNotIn("Backend Engineer</a>", body)
-        self.assertIn("Showing 1-1 of 1", body)
-
-    def test_filter_falls_back_when_store_lacks_verdict_support(self):
-        self._jobs()
-        self._patch_store(support_filter=False)
-        _, _, body = self.get("/jobs?tier=all&verdict=auto")
-        self.assertIn("Backend Engineer", body)
-        self.assertNotIn("Platform Engineer</a>", body)
-
-    def test_unknown_verdict_is_ignored(self):
-        self._jobs()
-        self.assertEqual(self.get("/jobs?verdict=%3Cscript%3E")[0], 200)
-        self.assertNotIn("<script>", self.get("/jobs?verdict=%3Cscript%3E")[2])
-
-
 class UnconfirmedTests(WebBase):
-    def test_unconfirmed_is_labelled_with_what_to_check(self):
+    def test_a_submit_with_no_confirmation_says_what_to_check(self):
         jid = self.add_job(1, "Backend Engineer")
-        self.store.set_application(jid, "UNCONFIRMED", "no confirmation page seen")
-        _, _, body = self.get("/applications?status=")
-        self.assertIn("Not confirmed", body)
-        self.assertIn("check the confirmation email or the employer", body.replace("Check", "check"))
-        _, _, body = self.get("/applications?bucket=sent_unconfirmed")
-        self.assertIn("check your email or the employer's site", body.replace("&#x27;", "'").replace("&#39;", "'"))
+        self.store.set_application(jid, "UNCONFIRMED", "submitted by you", via="you")
+        _, _, body = self.get("/applications")
+        self.assertIn("Submitted by you", body)
+        self.assertIn("no confirmation page yet. Check your email.", body)
         self.assertIn('href="/job/%d"' % jid, body)
-        _, _, body = self.get("/applications?status=UNCONFIRMED")
-        self.assertIn("no confirmation page seen", body)
-        self.assertIn("Check the confirmation email", self.get(f"/job/{jid}")[2])
-
-
-class StatsCardTests(WebBase):
-    def test_card_on_dashboard_and_start_with_honest_wording(self):
-        with patch_engine(apply_stats=lambda store: dict(STATS)):
-            for path in ("/", "/start"):
-                _, _, body = self.get(path)
-                self.assertIn("Where your applications stand", body, path)
-                for k in ("auto_submitted", "filled_waiting", "needs_you", "unconfirmed", "alert_only"):
-                    self.assertIn(f"<strong>{STATS[k]}</strong>", body, (path, k))
-                self.assertIn("stay with you", body)
-                card = body.split('id="stats-card"')[1].split("</section>")[0]
-                self.assertNotIn("98", card)     # (scoped to the card: content-hashed asset URLs may contain any digits)
-                self.assertNotIn("%", re.sub(r"%[0-9A-Fa-f]{2}", "", card))
-
-    def test_card_left_out_when_engine_lacks_it_or_fails(self):
-        with patch_engine(apply_stats=None):
-            self.assertNotIn("Where your applications stand", self.get("/")[2])
-
-        def boom(store):
-            raise RuntimeError("x")
-        with patch_engine(apply_stats=boom):
-            s, _, body = self.get("/start")
-            self.assertEqual(s, 200)
-            self.assertNotIn("Where your applications stand", body)
 
 
 class CsrfTests(WebBase):

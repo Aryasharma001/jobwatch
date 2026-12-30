@@ -49,24 +49,6 @@
   .status-card__line { color: var(--ink-2); }
   .status-card__act { flex: none; }
 
-  /* the signed-in sites' notification (Dashboard, Needs you): a lead line, then one ruled line per site with its two actions */
-  .sessions-card { flex-direction: column; gap: var(--s-2); }
-  .sessions-card__head { max-inline-size: var(--prose); font-weight: 560; }
-  .sessions-card__list { display: grid; inline-size: 100%; list-style: none; }
-
-  .sessions-card__site {
-    display: grid;
-    gap: var(--s-1);
-    padding-block: var(--s-2);
-    border-block-start: 1px solid var(--rule);
-
-    & > .actions { margin-block-start: var(--s-1); }
-  }
-
-  .sessions-card__line { max-inline-size: var(--prose); }
-  .sessions-card__terms { max-inline-size: var(--prose); color: var(--ink-2); font-size: var(--t-s); }
-  .sessions-card__more { font-size: var(--t-s); }
-
   .flash__text { max-width: var(--prose); }
   .flash__undo { margin-inline-start: auto; }
 

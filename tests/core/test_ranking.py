@@ -73,12 +73,12 @@ class TestNewGraduate(unittest.TestCase):
                       "Campus Hire - Software Engineer", "New Graduate Backend Engineer"]:
             for yoe in (2.0, 3.0):
                 f = score(job(title, desc=None), prof(yoe=yoe))
-                self.assertEqual(f.tier, "other", (title, yoe))
+                self.assertEqual(f.tier, "excluded", (title, yoe))
                 self.assertTrue(f.reasons[0].startswith("too junior: "), (title, f.reasons))
                 self.assertTrue(has_hard_mismatch(f.reasons), title)
 
     def test_below_two_years_and_other_entry_words_are_unchanged(self):
-        self.assertNotEqual(score(job("New Grad Software Engineer", desc=None), prof(yoe=1.0)).tier, "other")
+        self.assertNotEqual(score(job("New Grad Software Engineer", desc=None), prof(yoe=1.0)).tier, "excluded")
         f = score(job("Junior Backend Engineer", desc=None), prof(yoe=3.0))
         self.assertFalse(has_hard_mismatch(f.reasons), f.reasons)
 
@@ -112,18 +112,20 @@ class TestStackHits(unittest.TestCase):
 
 
 class TestRankOrder(unittest.TestCase):
-    def test_tier_then_stack_hits_then_equal_scores(self):
+    def test_core_skills_then_freshness_then_a_language_gap_then_a_related_role(self):
         p = prof()
         two = score(job(desc="3+ years of experience with Go and Postgres, code reviews."), p)
         one = score(job(desc="3+ years of experience with Go, code reviews."), p)
         one_b = score(job(desc="3+ years of experience with Go, code reviews.", posted=days_ago(9)), p)
         none = score(job(desc="3+ years of experience with Rust, code reviews."), p)
-        stretch_all = score(job(title="Full Stack Engineer", desc="3+ years with Go, Java and Postgres."), p)
-        self.assertEqual([f.tier for f in (two, one, none, stretch_all)], ["strong", "strong", "strong", "stretch"])
+        related = score(job(title="Full Stack Engineer", desc="3+ years with Go, Java and Postgres."), p)
+        self.assertEqual([two.tier, one.tier], ["strong", "strong"])
+        self.assertEqual([f.score for f in (two, one, one_b, none, related)],
+                         sorted((f.score for f in (two, one, one_b, none, related)), reverse=True))
         self.assertGreater(two.score, one.score)
-        self.assertGreater(one.score, none.score)
-        self.assertEqual(one.score, one_b.score)     # same hits: the list's next key (newest posting) decides
-        self.assertGreater(none.score, stretch_all.score)
+        self.assertGreater(one.score, one_b.score)      # the same skills: the fresher posting first
+        self.assertGreater(one_b.score, none.score)     # the job's language is not one of yours
+        self.assertGreater(none.score, related.score)   # a related role counts less than a language gap
 
     def test_without_stack_words_closeness_still_ranks_inside_the_tier(self):
         desc = "3+ years of experience with Go, code reviews."
@@ -149,9 +151,9 @@ class TestAutoOk(unittest.TestCase):
         self.assertEqual(self.ok(j, prof(auto_scope="stretch")), (True, "found: Go, Postgres"))
 
     def test_other_tiers_say_the_first_reason(self):
-        ok, why = self.ok(job(title="Senior Backend Engineer"), prof(yoe=2.0))
+        ok, why = self.ok(job(title="Senior Backend Engineer"), prof(yoe=1.0))
         self.assertFalse(ok)
-        self.assertIn("too senior", why)
+        self.assertEqual(why, "not a match: asks 3+ yrs, you have 1")
 
     def test_needs_a_description(self):
         self.assertEqual(self.ok(job(desc=None)), (False, "description not read yet"))
@@ -168,8 +170,9 @@ class TestAutoOk(unittest.TestCase):
         self.assertEqual(self.ok(job(posted="")), (False, "posting date unknown"))
 
     def test_needs_stack_words_and_a_hit(self):
-        self.assertEqual(self.ok(job(), prof(stack_words=[])), (False, "add your stack words in Setup"))
-        self.assertEqual(self.ok(job(), prof(stack_words=["Rust", "Elixir", "Scala"])),
+        strong = score(job(), prof())
+        self.assertEqual(self.ok(job(), prof(stack_words=[]), fit=strong), (False, "add your stack words in Setup"))
+        self.assertEqual(self.ok(job(), prof(stack_words=["Rust", "Elixir", "Scala"]), fit=strong),
                          (False, "none of your stack words in the job text"))
 
     def test_a_stored_row_uses_its_stored_fit(self):
@@ -193,12 +196,19 @@ class TestExplain(unittest.TestCase):
     def test_level_open_years_and_misses(self):
         j = job(title="Senior Backend Engineer", desc="6+ years of experience with Rust.", posted=days_ago(0))
         self.assertEqual(explain(j, prof(yoe=3.5), now=NOW),
-                         ["none of your stack words found", "asks 6+ years, you have 3.5", "title level: senior",
+                         ["none of your skills found", "asks 6+ years, you have 3.5", "title level: senior",
                           "Bengaluru, India", "posted today"])
 
     def test_unknowns(self):
         self.assertEqual(explain(job(location="", desc=None, posted=""), prof(stack_words=[]), now=NOW),
                          ["years not stated", "location not stated", "posting date unknown"])
+        self.assertEqual(explain(job(desc=None), prof(), now=NOW)[0], "description not read yet")
+        self.assertEqual(explain(job(title="Golang Engineer", desc=None), prof(), now=NOW)[0], "found: Go")
+
+    def test_every_resume_skill_core_words_first(self):
+        j = job(desc="Go, PostgreSQL, Docker and Kubernetes in production. 3+ years of experience.")
+        self.assertEqual(explain(j, prof(skills=["Kubernetes", "Docker", "Python"]), now=NOW)[0],
+                         "found: Go, Postgres, Kubernetes, Docker")
         self.assertEqual(explain(job(location="", remote=True, posted=days_ago(1)), prof(), now=NOW)[2:],
                          ["Remote", "posted 1 day ago"])
 

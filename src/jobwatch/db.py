@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Set
 from . import dedupe as _dedupe
 from . import diagnostics as _diagnostics
 from . import paths, perf as _perf, posting_time, record
-from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants
+from .matching import HARD_FIRST_REASON_LIKES, TIER_RANK, location_variants, place_facets
 from .models import (APP_STATUSES, FINAL_APP_STATUSES, JOB_STATES, NOT_INTERESTED_REASONS, TIERS, Company, Fit, Job)
 
 SCHEMA_VERSION = 8
@@ -58,6 +58,11 @@ _TABLES = [
     "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, level TEXT NOT NULL, "
     "message TEXT NOT NULL)",
+    # one row per board or careers page read (market sweep, dream lane): the coverage line and the sweep plan read these
+    """CREATE TABLE IF NOT EXISTS board_checks(
+        key TEXT PRIMARY KEY, source TEXT NOT NULL, token TEXT NOT NULL, company TEXT NOT NULL DEFAULT '',
+        last_try REAL NOT NULL DEFAULT 0, last_ok REAL NOT NULL DEFAULT 0, first_ok REAL NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT '', jobs INTEGER NOT NULL DEFAULT 0)""",
 ]
 VERDICTS = ("auto", "assist", "alert")
 STALE_QUEUED_NOTE = "not started: jobwatch was closed or restarted"
@@ -74,7 +79,14 @@ _ADDED_COLUMNS: List[tuple] = [("jobs", "domains", "TEXT NOT NULL DEFAULT '[]'")
                                ("jobs", "dismissed_from", "TEXT NOT NULL DEFAULT ''"),   # v6: the state to restore it to
                                ("jobs", "outcome", "TEXT NOT NULL DEFAULT ''"),          # v8: what the person says happened
                                ("jobs", "outcome_at", "TEXT NOT NULL DEFAULT ''"),       # v8: when they recorded it
-                               ("jobs", "outcome_note", "TEXT NOT NULL DEFAULT ''")]     # v8: their short note
+                               ("jobs", "outcome_note", "TEXT NOT NULL DEFAULT ''"),     # v8: their short note
+                               ("companies", "dream", "INTEGER NOT NULL DEFAULT 0"),     # a dream company (scouted every 5 min)
+                               ("companies", "careers_url", "TEXT"),                     # the link the person pasted
+                               ("companies", "page_kind", "TEXT"),                       # ats | page | script_only | ""
+                               ("companies", "last_scout", "TEXT"),                      # ISO time of the last read
+                               ("companies", "scout_note", "TEXT"),                      # why the last read failed, "" when fine
+                               ("board_checks", "base_jobs", "INTEGER NOT NULL DEFAULT -1"),   # jobs stored by its first read
+                               ("jobs", "places", "TEXT NOT NULL DEFAULT ''")]           # location facets (JSON), '' = not set
 _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_jobs_newest ON jobs(sort_date DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_score ON jobs(score DESC, sort_date DESC, id DESC)",
@@ -95,10 +107,13 @@ _INDEXES = [
 _JOB_FIELDS = ("id, key, source, company, token, job_id, title, location, url, apply_url, posted, remote, salary, description, "
                "tier, score, level, families, required_yoe, reasons, needs_description, state, first_seen, last_seen, "
                "app_status, app_note, domains, apply_verdict, apply_reason, posted_ts, posted_conf, outcome, outcome_at, "
-               "outcome_note")
+               "outcome_note, places")
 _FIT_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, needs_description=?, domains=? "
                "WHERE id=?")
-_DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (not an engineering role) is shown only when asked for
+_FIT_PLACES_UPDATE = ("UPDATE jobs SET tier=?, score=?, level=?, families=?, required_yoe=?, reasons=?, needs_description=?, "
+                      "domains=?, places=? WHERE id=?")
+_DEFAULT_TIERS = ("strong", "stretch", "other")  # "excluded" (a hard mismatch or not software) is shown only when asked for
+UNKNOWN_DOMAIN = "unknown"                       # the Domain filter's option for jobs with no domain found
 _REMOTE_RX = re.compile(r"\bremote\b|work from home|\bwfh\b|anywhere", re.I)
 _MAX_EVENTS = 5000
 # Lifecycle events (sleep, keep-awake, restart, start, stop, not running) are what the morning report and report.coverage_of_period
@@ -137,6 +152,12 @@ def _as_list(v: Any) -> Optional[List[str]]:
 
 def _like(s: str) -> str:
     return "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _places_json(location: Any, remote: Any) -> str:
+    """jobs.places: the job's location facets as JSON (a job whose location text says remote is remote)."""
+    loc = str(location or "")
+    return json.dumps(place_facets(loc, bool(remote) or bool(_REMOTE_RX.search(loc))))
 
 
 def norm_company(name: Any) -> str:
@@ -366,10 +387,14 @@ class Store:
             before = int(c.execute("PRAGMA user_version").fetchone()[0])
             for ddl in _TABLES:
                 c.execute(ddl)
+            had_dream = "dream" in {r["name"] for r in c.execute("PRAGMA table_info(companies)")}
             for table, col, definition in _ADDED_COLUMNS:
                 have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+            self._backfill_places(c)
+            if not had_dream:       # the old watchlist is the dream list now
+                c.execute("UPDATE companies SET dream=1, page_kind='ats' WHERE tier='watch'")
             rows = c.execute("SELECT id, posted, first_seen FROM jobs WHERE posted_conf = ''").fetchall()
             c.executemany("UPDATE jobs SET posted_ts=?, posted_conf=?, sort_date=? WHERE id=?",
                           [_posted_cols(r["posted"], r["first_seen"]) + (r["id"],) for r in rows])
@@ -383,6 +408,12 @@ class Store:
         except BaseException:
             c.execute("ROLLBACK")
             raise
+
+    @staticmethod
+    def _backfill_places(c: sqlite3.Connection) -> None:
+        """Location facets (matching.place_facets) for rows stored before the places column, or written without it."""
+        rows = c.execute("SELECT id, location, remote FROM jobs WHERE places = ''").fetchall()
+        c.executemany("UPDATE jobs SET places=? WHERE id=?", [(_places_json(r["location"], r["remote"]), r["id"]) for r in rows])
 
     @staticmethod
     def _backfill_not_interested(c: sqlite3.Connection) -> None:
@@ -419,15 +450,81 @@ class Store:
         d["remote"] = bool(d.get("remote"))
         d["needs_description"] = bool(d.get("needs_description"))
         d["domains"] = json.loads(d.get("domains") or "[]")
+        if "places" in d:
+            d["places"] = json.loads(d.get("places") or "[]")
         return d
 
     # ------------------------------------------------------------------------------------------------ companies
     def add_company(self, c: Company) -> int:
-        """Insert (ats, token) if new; an existing entry keeps its enabled flag. Returns the row id."""
+        """Insert (ats, token) if new; an existing entry keeps its enabled flag. Returns the row id. A "watch" company is a dream
+        company (the watchlist became the dream list)."""
+        self._dream_cache = None
         with self._tx() as db:
-            db.execute("INSERT OR IGNORE INTO companies(name, ats, token, enabled, tier) VALUES(?,?,?,?,?)",
-                       (c.name, c.ats, c.token, int(c.enabled), c.tier))
+            db.execute("INSERT OR IGNORE INTO companies(name, ats, token, enabled, tier, dream, page_kind) VALUES(?,?,?,?,?,?,?)",
+                       (c.name, c.ats, c.token, int(c.enabled), c.tier, int(c.tier == "watch"),
+                        "ats" if c.tier == "watch" else ""))
             return db.execute("SELECT id FROM companies WHERE ats=? AND token=?", (c.ats, c.token)).fetchone()["id"]
+
+    def add_dream(self, c: Company, careers_url: str = "", page_kind: str = "ats") -> int:
+        """Add or update one dream company row (enabled, tier "watch", dream=1) with the link pasted and the page kind
+        ("ats" | "page" | "script_only" | ""). Returns the row id."""
+        self._dream_cache = None
+        kind = page_kind if page_kind in ("ats", "page", "script_only") else ""
+        with self._tx() as db:
+            db.execute("INSERT INTO companies(name, ats, token, enabled, tier, dream, careers_url, page_kind) "
+                       "VALUES(?,?,?,1,'watch',1,?,?) ON CONFLICT(ats, token) DO UPDATE SET name=excluded.name, enabled=1, "
+                       "tier='watch', dream=1, careers_url=COALESCE(NULLIF(excluded.careers_url, ''), careers_url), "
+                       "page_kind=excluded.page_kind", (c.name[:200], c.ats, c.token, str(careers_url or "")[:2000], kind))
+            return db.execute("SELECT id FROM companies WHERE ats=? AND token=?", (c.ats, c.token)).fetchone()["id"]
+
+    def dream_companies(self, enabled_only: bool = False) -> List[Dict[str, Any]]:
+        """Every dream company row: {name, ats, token, enabled, careers_url, page_kind, last_scout, scout_note, open_roles (in its
+        last read), new_roles (jobs stored since its first read), last_ok (epoch, 0 = never read)}, by name."""
+        q = ("SELECT c.name, c.ats, c.token, c.enabled, c.careers_url, c.page_kind, c.last_scout, c.scout_note, "
+             "b.jobs AS open_roles, b.last_ok, b.base_jobs FROM companies c LEFT JOIN board_checks b "
+             "ON b.key = c.ats || ':' || c.token WHERE c.dream = 1" + (" AND c.enabled = 1" if enabled_only else "")
+             + " ORDER BY c.name COLLATE NOCASE, c.id")
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(q).fetchall()]
+            for r in rows:
+                base = r.pop("base_jobs")
+                stored = int(self._conn.execute("SELECT COUNT(*) FROM jobs WHERE source=? AND token=?",
+                                                (r["ats"], r["token"])).fetchone()[0]) if base is not None and base >= 0 else 0
+                r["new_roles"] = max(0, stored - int(base)) if base is not None and base >= 0 else 0
+        for r in rows:
+            r["enabled"] = bool(r["enabled"])
+            r["open_roles"] = int(r["open_roles"] or 0)
+            r["last_ok"] = float(r["last_ok"] or 0)
+            for k in ("careers_url", "page_kind", "last_scout", "scout_note"):
+                r[k] = str(r[k] or "")
+        return rows
+
+    def _dream_set(self) -> tuple:
+        hit = getattr(self, "_dream_cache", None)
+        if hit is not None:
+            return hit
+        with self._lock:
+            rows = self._conn.execute("SELECT name, ats, token FROM companies WHERE dream = 1").fetchall()
+        hit = ({(str(r["ats"]), str(r["token"]).lower()) for r in rows},
+               {" ".join(str(r["name"]).split()).casefold() for r in rows if str(r["name"]).strip()})
+        self._dream_cache = hit
+        return hit
+
+    def is_dream(self, company: str = "", source: str = "", token: str = "") -> bool:
+        """True when a dream company row has this source + token, or its name equals `company` (case-insensitive). Cached until
+        the companies table changes through this store."""
+        boards, names = self._dream_set()
+        if source and token and (str(source), str(token).lower()) in boards:
+            return True
+        name = " ".join(str(company or "").split()).casefold()
+        return bool(name) and name in names
+
+    def set_scout(self, ats: str, token: str, note: str = "", when: Optional[str] = None) -> None:
+        """Record one read of a dream company: the time (ISO, local; now when None, "" for a row that is not read) and why it
+        failed or is not read ("" when it worked)."""
+        with self._tx() as db:
+            db.execute("UPDATE companies SET last_scout=?, scout_note=? WHERE ats=? AND token=?",
+                       (_now() if when is None else str(when), str(note or "")[:300], ats, token))
 
     def list_companies(self, enabled_only: bool = True, tier: Optional[str] = None) -> List[Company]:
         q, args = "SELECT name, ats, token, enabled, tier FROM companies WHERE 1=1", []
@@ -441,12 +538,64 @@ class Store:
         return [Company(r["name"], r["ats"], r["token"], bool(r["enabled"]), r["tier"]) for r in rows]
 
     def remove_company(self, ats: str, token: str) -> None:
+        self._dream_cache = None
         with self._tx() as db:
             db.execute("DELETE FROM companies WHERE ats=? AND token=?", (ats, token))
 
     def set_company_enabled(self, ats: str, token: str, enabled: bool) -> None:
         with self._tx() as db:
             db.execute("UPDATE companies SET enabled=? WHERE ats=? AND token=?", (int(bool(enabled)), ats, token))
+
+    # ------------------------------------------------------------------------------------------------ board checks (coverage)
+    def record_board_checks(self, rows: List[Dict[str, Any]]) -> None:
+        """One read per row: {source, token, company, at (epoch), ok (bool), error ("" when ok), jobs (roles read)}. A failed
+        read keeps the last good time and count."""
+        params = []
+        for r in rows or ():
+            at, ok = float(r.get("at") or time.time()), bool(r.get("ok"))
+            params.append((f"{r['source']}:{r['token']}", str(r["source"]), str(r["token"]), str(r.get("company") or "")[:200],
+                           at, at if ok else 0.0, at if ok else 0.0, "" if ok else str(r.get("error") or "failed")[:300],
+                           int(r.get("jobs") or 0) if ok else 0))
+        if not params:
+            return
+        with self._tx() as db:
+            db.executemany(
+                "INSERT INTO board_checks(key, source, token, company, last_try, last_ok, first_ok, error, jobs) "
+                "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET company=excluded.company, last_try=excluded.last_try, "
+                "last_ok=CASE WHEN excluded.last_ok > 0 THEN excluded.last_ok ELSE board_checks.last_ok END, "
+                "first_ok=CASE WHEN board_checks.first_ok > 0 THEN board_checks.first_ok ELSE excluded.first_ok END, "
+                "error=excluded.error, jobs=CASE WHEN excluded.last_ok > 0 THEN excluded.jobs ELSE board_checks.jobs END",
+                params)
+            firsts = [p[0] for p in params if p[6] > 0]
+            for i in range(0, len(firsts), 500):
+                part = firsts[i:i + 500]
+                db.execute("UPDATE board_checks SET base_jobs = (SELECT COUNT(*) FROM jobs WHERE jobs.source = "
+                           "board_checks.source AND jobs.token = board_checks.token) WHERE base_jobs < 0 AND first_ok > 0 "
+                           "AND key IN (%s)"
+                           % ",".join("?" * len(part)), part)
+
+    def board_checks(self) -> Dict[str, Dict[str, Any]]:
+        """{"source:token": {source, token, company, last_try, last_ok, first_ok, error, jobs}} of every board ever read."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM board_checks").fetchall()
+        return {r["key"]: dict(r) for r in rows}
+
+    def hot_boards(self, fit_days: int = 60, new_days: int = 7) -> Set[tuple]:
+        """{(source, lower-cased token)} of the boards a sliced market sweep reads every time: a job that passed the profile's
+        filters (strong or stretch, or other without a hard mismatch and not waiting for its description) first seen in the last
+        `fit_days` days, or a job new in the last `new_days` days (stored after the board's first read)."""
+        fit_since = (datetime.now() - timedelta(days=max(0, int(fit_days)))).isoformat(timespec="seconds")
+        new_since = (datetime.now() - timedelta(days=max(0, int(new_days)))).isoformat(timespec="seconds")
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT DISTINCT source, token FROM jobs WHERE first_seen >= ? AND (tier IN ('strong','stretch') OR "
+                f"(tier = 'other' AND needs_description = 0 AND NOT {_HARD_SQL}))",
+                [fit_since] + list(HARD_FIRST_REASON_LIKES)).fetchall()
+            fresh = self._conn.execute(
+                "SELECT DISTINCT j.source, j.token FROM jobs j JOIN board_checks b ON b.key = j.source || ':' || j.token "
+                "WHERE j.first_seen >= ? AND b.first_ok > 0 AND replace(j.first_seen, 'T', ' ') > "
+                "datetime(b.first_ok, 'unixepoch', 'localtime')", (new_since,)).fetchall()
+        return {(str(r[0]), str(r[1]).lower()) for r in list(rows) + list(fresh)}
 
     # ------------------------------------------------------------------------------------------------ jobs
     @staticmethod
@@ -474,10 +623,10 @@ class Store:
                 cur = db.execute(
                     "INSERT OR IGNORE INTO jobs(key, source, company, token, job_id, title, location, url, apply_url, posted, "
                     "posted_ts, posted_conf, sort_date, remote, salary, description, tier, score, level, families, required_yoe, "
-                    "reasons, needs_description, domains, state, first_seen, last_seen) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?)",
+                    "reasons, needs_description, domains, state, first_seen, last_seen, places) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?,?,?)",
                     (j.key, j.source, j.company, j.token, j.id, j.title, j.location, j.url, j.apply_url or j.url, j.posted)
-                    + pc + (remote, j.salary, j.description) + fp + (now, now))
+                    + pc + (remote, j.salary, j.description) + fp + (now, now, _places_json(j.location, remote)))
                 if cur.rowcount:
                     new_ids.append(cur.lastrowid)
                     continue
@@ -548,12 +697,37 @@ class Store:
                     del app["job_id"]
                 put(("job", jid), (jobs[jid], app) if jid in jobs else None)
 
+    def _hidden_companies(self) -> List[str]:
+        """The company names, as stored on jobs, whose normalised name is on the suppressed list (Not this company)."""
+        with self._lock:
+            have = set(self._suppressed_locked(self._conn))
+            if not have:
+                return []
+            rows = self._conn.execute("SELECT DISTINCT company FROM jobs").fetchall()
+        return [str(r[0]) for r in rows if norm_company(r[0]) in have]
+
     def _where(self, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None, family=None,
-               remote=None, since=None, domain=None, verdict=None, **_ignored) -> tuple:
+               remote=None, since=None, domain=None, verdict=None, place=None, dream=None, hide_applied=None,
+               hide_suppressed=None, role_open=None, _role_pick=False, **_ignored) -> tuple:
         where, args = [], []
         tl = _as_list(tiers) or list(_DEFAULT_TIERS)
-        where.append("tier IN (%s)" % ",".join("?" * len(tl)))
+        tier_sql = "tier IN (%s)" % ",".join("?" * len(tl))
         args += tl
+        if role_open and (_as_list(family) or _as_list(domain) or _role_pick) and "excluded" not in tl:
+            # hard reasons come first in the stored JSON and the role family one holds no quote: the first reason is that one
+            # and the second (from just after the first '", "') is not a hard one
+            second = "substr(reasons, instr(reasons, '\", \"') + 3)"
+            tier_sql = ("(%s OR (tier = 'excluded' AND reasons LIKE ? AND (instr(reasons, '\", \"') = 0 OR NOT (%s))))"
+                        % (tier_sql, " OR ".join(second + " LIKE ?" for _ in HARD_FIRST_REASON_LIKES)))
+            args += ['["role family %'] + [p[1:] for p in HARD_FIRST_REASON_LIKES]
+        where.append(tier_sql)
+        if hide_applied:
+            where.append("state != 'applied_manually' AND app_status NOT IN ('SUBMITTED','UNCONFIRMED')")
+        if hide_suppressed:
+            hidden = list(hide_suppressed) if isinstance(hide_suppressed, (list, tuple)) else self._hidden_companies()
+            if hidden:
+                where.append("company NOT IN (%s)" % ",".join("?" * len(hidden)))
+                args += hidden
         sl = _as_list(states)
         if sl:
             where.append("state IN (%s)" % ",".join("?" * len(sl)))
@@ -587,22 +761,38 @@ class Store:
             args.append(_local_to_utc_text(str(since)) or str(since)[:10])
         dl = _as_list(domain)
         if dl:
-            where.append("(" + " OR ".join("domains LIKE ?" for _ in dl) + ")")
-            args += ['%"' + d.replace('"', "") + '"%' for d in dl]
+            parts = ["domains = '[]'" if d == UNKNOWN_DOMAIN else "domains LIKE ? ESCAPE '\\'" for d in dl]
+            where.append("(" + " OR ".join(parts) + ")")
+            args += [_like('"' + d.replace('"', "") + '"') for d in dl if d != UNKNOWN_DOMAIN]
         vl = _as_list(verdict)
         if vl:
             where.append("apply_verdict IN (%s)" % ",".join("?" * len(vl)))
             args += vl
+        pl = _as_list(place)
+        if pl:
+            where.append("(" + " OR ".join("places LIKE ? ESCAPE '\\'" for _ in pl) + ")")
+            args += [_like('"' + str(p).replace('"', "") + '"') for p in pl]
+        if dream in (True, 1, "1", "true", "yes", "on"):
+            where.append("EXISTS (SELECT 1 FROM companies c WHERE c.dream = 1 AND ((c.ats = jobs.source AND "
+                         "c.token = jobs.token) OR (c.name != '' AND c.name = jobs.company COLLATE NOCASE)))")
         return " AND ".join(where), args
 
     def list_jobs(self, *, tiers=None, states=None, q=None, company=None, source=None, location=None, level=None,
-                  family=None, remote=None, since=None, domain=None, verdict=None, sort: str = "newest", limit: int = 100,
+                  family=None, remote=None, since=None, domain=None, verdict=None, place=None, dream=None, hide_applied=None,
+                  hide_suppressed=None, role_open=None, sort: str = "newest", limit: int = 100,
                   offset: int = 0) -> List[Dict[str, Any]]:
-        """Filtered, sorted, paginated job rows. `tiers=None` means strong+stretch+other (not 'excluded'). `since` is an ISO
-        date or date-time (naive = local time): jobs posted at/after that instant (first_seen when the posting time is
-        unknown). sort 'newest' = posting time (else first_seen) then id; 'score' = fit score then newest. `domain` = a domains.DOMAINS key (or a list of keys): the job's stored
-        domains contain it. `verdict` = an apply preflight verdict ("auto" | "assist" | "alert", or a list of them)."""
-        where, args = self._where(tiers, states, q, company, source, location, level, family, remote, since, domain, verdict)
+        """Filtered, sorted, paginated job rows. `tiers=None` means strong+stretch+other (not 'excluded': a hard mismatch or not
+        a software job). `since` is an ISO date or date-time (naive = local time): jobs posted at/after that instant
+        (first_seen when the posting time is unknown). sort 'newest' = posting time (else first_seen) then id; 'score' = fit
+        score then newest. `family`, `domain` and `place` each take one value or a list (any of them; filters combine with
+        AND): a models.FAMILIES key, a domains.DOMAINS key or UNKNOWN_DOMAIN (no domain found), a matching.place_facets string.
+        `dream=True`: only jobs of a dream company (Store.is_dream's rule). `verdict` = an apply preflight verdict.
+        `hide_applied=True`: no job you applied to (state applied_manually, or app_status SUBMITTED or UNCONFIRMED).
+        `hide_suppressed=True`: no job of a company on the suppressed list (Not this company, compared as norm_company).
+        `role_open=True`: once a `family` or `domain` is picked, also the 'excluded' jobs whose ONLY hard mismatch is their
+        role family (matching's "role family X not in your targets")."""
+        where, args = self._where(tiers, states, q, company, source, location, level, family, remote, since, domain, verdict,
+                                  place, dream, hide_applied, hide_suppressed, role_open)
         order = ("score DESC, sort_date DESC, id DESC" if sort == "score" else "sort_date DESC, id DESC")
         sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
         args += [max(0, int(limit)), max(0, int(offset))]
@@ -614,6 +804,41 @@ class Store:
         where, args = self._where(**{k: v for k, v in filters.items() if k not in ("sort", "limit", "offset")})
         with self._lock:
             return self._conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {where}", args).fetchone()[0]
+
+    def new_dream_jobs(self, since: str, limit: int = 6, **filters: Any) -> List[Dict[str, Any]]:
+        """The jobs at a dream company (list_jobs' `dream` rule) first seen at or after `since` (a naive local ISO time, the
+        form first_seen is stored in) that pass list_jobs' other `filters`, newest first. Read only."""
+        where, args = self._where(**dict({k: v for k, v in filters.items() if k not in ("sort", "limit", "offset")}, dream=True))
+        sql = f"SELECT {_JOB_FIELDS} FROM jobs WHERE {where} AND first_seen >= ? ORDER BY first_seen DESC, id DESC LIMIT ?"
+        with self._lock:
+            rows = self._conn.execute(sql, args + [str(since)[:19], max(0, int(limit))]).fetchall()
+        return [self._row(r) for r in rows]
+
+    def facet_counts(self, **filters: Any) -> Dict[str, Dict[str, int]]:
+        """{"family": {key: n}, "domain": {key: n}, "place": {facet: n}} for the dashboard's option lists, largest first. Each
+        facet counts the jobs that match every other filter (its own selection is left out, so its other options stay
+        choosable); "domain" also counts UNKNOWN_DOMAIN, the jobs with no domain found. With `role_open`, a Role or Domain option
+        counts what picking it would list (list_jobs)."""
+        base = {k: v for k, v in filters.items() if k not in ("sort", "limit", "offset")}
+        if base.get("hide_suppressed") is True:
+            base["hide_suppressed"] = tuple(self._hidden_companies()) or False
+        out: Dict[str, Dict[str, int]] = {}
+        for facet, col in (("family", "families"), ("domain", "domains"), ("place", "places")):
+            where, args = self._where(**{k: v for k, v in base.items() if k != facet}, _role_pick=facet != "place")
+            with self._lock:
+                rows = self._conn.execute(f"SELECT {col}, COUNT(*) FROM jobs WHERE {where} GROUP BY {col}", args).fetchall()
+            counts: Dict[str, int] = {}
+            for value, n in rows:
+                try:
+                    keys = json.loads(value or "[]")
+                except ValueError:
+                    keys = []
+                if facet == "domain" and not keys:
+                    keys = [UNKNOWN_DOMAIN]
+                for key in dict.fromkeys(str(k) for k in keys if isinstance(k, str) and k):
+                    counts[key] = counts.get(key, 0) + int(n)
+            out[facet] = dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+        return out
 
     def set_job_state(self, job_id: int, state: str) -> None:
         if state not in JOB_STATES:
@@ -818,9 +1043,10 @@ class Store:
             db.execute("UPDATE jobs SET " + ", ".join(f"{k}=?" for k in sets) + " WHERE id=?", list(sets.values()) + [int(job_id)])
 
     def rescore_all(self, score_fn, chunk: int = 500) -> int:
-        """Re-score every stored job with `score_fn(Job) -> Fit` (e.g. after the profile changed). Keeps state, applications
-        and first_seen. Fits are computed outside the lock and written in chunks, so the UI stays responsive meanwhile.
-        Returns the number of rows updated."""
+        """Re-score every stored job with `score_fn(Job) -> Fit` (e.g. after the profile changed or a new matching.SCORE_VERSION)
+        and refresh its location facets. Keeps state, applications and first_seen; the Job gets the stored posting time and a
+        `first_seen` attribute (freshness of an undated job). Fits are computed outside the lock and written in chunks, so the UI
+        stays responsive meanwhile. Every fit is written, whatever tier was stored. Returns the number of rows updated."""
         with self._lock:
             ids = [r[0] for r in self._conn.execute("SELECT id FROM jobs ORDER BY id").fetchall()]
         n, step = 0, max(1, int(chunk))
@@ -828,18 +1054,32 @@ class Store:
             part = ids[i:i + step]
             with self._lock:
                 rows = self._conn.execute("SELECT id, source, company, token, job_id, title, location, url, apply_url, posted, "
-                                          "description, remote, salary FROM jobs WHERE id IN (%s)" % ",".join("?" * len(part)),
-                                          part).fetchall()
+                                          "posted_ts, first_seen, description, remote, salary FROM jobs WHERE id IN (%s)"
+                                          % ",".join("?" * len(part)), part).fetchall()
             params = []
             for r in rows:
                 j = Job(source=r["source"], company=r["company"], token=r["token"], id=r["job_id"], title=r["title"],
-                        location=r["location"], url=r["url"], apply_url=r["apply_url"], posted=r["posted"],
+                        location=r["location"], url=r["url"], apply_url=r["apply_url"], posted=r["posted_ts"] or r["posted"],
                         description=r["description"], remote=bool(r["remote"]), salary=r["salary"])
-                params.append(self._fit_params(score_fn(j)) + (r["id"],))
+                j.first_seen = r["first_seen"]
+                params.append(self._fit_params(score_fn(j)) + (_places_json(r["location"], r["remote"]), r["id"]))
             with self._tx() as db:
-                db.executemany(_FIT_UPDATE, params)
+                db.executemany(_FIT_PLACES_UPDATE, params)
             n += len(params)
         return n
+
+    def set_fit(self, job_id: int, fit: Fit, places: Optional[List[str]] = None) -> None:
+        """Write one job's fit whatever tier was stored (a rescore), and its location facets (`places`; None = from the stored
+        location)."""
+        with self._tx() as db:
+            if places is None:
+                r = db.execute("SELECT location, remote FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+                if r is None:
+                    return
+                text = _places_json(r["location"], r["remote"])
+            else:
+                text = json.dumps([str(p) for p in places])
+            db.execute(_FIT_PLACES_UPDATE, self._fit_params(fit) + (text, int(job_id)))
 
     # ------------------------------------------------------------------------------------------------ domains support
     def company_names(self) -> List[str]:
@@ -1095,6 +1335,29 @@ class Store:
         skip, out = set(skip_keys or ()), []
         with self._lock:
             cur = self._conn.execute(sql, [STALE_QUEUED_NOTE] + names)
+            for r in cur:
+                if r["key"] in skip:
+                    continue
+                out.append(self._row(r))
+                if limit is not None and len(out) >= int(limit):
+                    break
+            cur.close()
+        return out
+
+    def unread_best(self, sources, limit: Optional[int] = None, *, skip_keys=()) -> List[Dict[str, Any]]:
+        """The market sweep's description budget: rows of `sources` with no description yet, not excluded, not a hard mismatch of
+        the profile's filters, not waiting for the unusual-title check (unusual_pending has its own budget), not dismissed or
+        applied to, best ranked first (score, then newest), at most `limit`; rows whose key is in `skip_keys` are left out."""
+        names = [s for s in (sources or ()) if s]
+        if not names or (limit is not None and int(limit) <= 0):
+            return []
+        sql = (f"SELECT {_JOB_FIELDS} FROM jobs WHERE description IS NULL AND tier IN ('strong','stretch','other') "
+               f"AND NOT (tier = 'other' AND ({_HARD_SQL} OR needs_description = 1)) "
+               "AND state NOT IN ('dismissed','applied_manually') "
+               "AND source IN (%s) ORDER BY score DESC, sort_date DESC, id DESC" % ",".join("?" * len(names)))
+        skip, out = set(skip_keys or ()), []
+        with self._lock:
+            cur = self._conn.execute(sql, list(HARD_FIRST_REASON_LIKES) + names)
             for r in cur:
                 if r["key"] in skip:
                     continue
@@ -1470,6 +1733,53 @@ class Store:
                 except OSError:
                     pass
         return out
+
+    APPLIED_CSV_COLUMNS = ("applied_at", "company", "title", "location", "remote", "role", "level", "domain", "relevance",
+                           "dream_company", "source", "posting_url", "apply_url", "recorded_how", "confirmation_text", "posted",
+                           "first_seen", "outcome", "notes")
+
+    def export_applied_csv(self) -> bytes:
+        """/applied.csv: one row per job you applied to (its latest status Submitted or Unconfirmed, or marked applied), oldest
+        first, as UTF-8 with a BOM (so Excel reads it) and every text cell a spreadsheet could run as a formula neutralised.
+        recorded_how: "confirmed" (the site's confirmation page was seen), "submit pressed" (your Submit press was seen, no
+        confirmation) or "marked by you" (I applied)."""
+        sql = ("SELECT j.id, j.company, j.title, j.location, j.remote, j.families, j.level, j.domains, j.score, j.source, "
+               "j.token, j.url, j.apply_url, j.app_status, j.app_note, j.state, j.posted, j.first_seen, j.outcome, "
+               "j.outcome_note, "
+               "(SELECT MIN(a.time) FROM applications a WHERE a.job_id = j.id AND a.status IN ('SUBMITTED', 'UNCONFIRMED')), "
+               "(SELECT e.text FROM application_events e WHERE e.job_id = j.id AND e.kind = 'confirmation' ORDER BY e.id DESC "
+               "LIMIT 1) FROM jobs j WHERE j.app_status IN ('SUBMITTED', 'UNCONFIRMED') OR j.state = 'applied_manually'")
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+        dream = getattr(self, "is_dream", None)
+
+        def how(status: str, note: str) -> str:
+            if status == "UNCONFIRMED":
+                return "submit pressed"
+            if status == "SUBMITTED" and not str(note or "").startswith("marked as applied by you"):
+                return "confirmed"
+            return "marked by you"
+
+        def guard(v: Any) -> Any:
+            return ("'" + v) if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+        out = []
+        for r in rows:
+            try:
+                is_dream = bool(dream(company=r[1] or "", source=r[9] or "", token=r[10] or "")) if dream else False
+            except Exception:
+                is_dream = False
+            out.append([r[20] or r[17] or "", r[1], r[2], r[3], "yes" if r[4] else "no", ", ".join(json.loads(r[5] or "[]")),
+                        r[6] or "", ", ".join(json.loads(r[7] or "[]")), r[8], "yes" if is_dream else "no", r[9], r[11], r[12],
+                        how(r[13] or "", r[14] or ""), r[21] or "", r[16], r[17], r[18] or "", r[19] or ""])
+        out.sort(key=lambda row: (str(row[0]), str(row[2])))
+        import io
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(self.APPLIED_CSV_COLUMNS)
+        for row in out:
+            w.writerow([guard(c) for c in row])
+        return buf.getvalue().encode("utf-8-sig")
 
     # ------------------------------------------------------------------------------------------------ settings + events
     def get_setting(self, key: str, default: Any = None) -> Any:

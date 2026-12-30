@@ -19,13 +19,13 @@ RESUME_PATH_HREF = "/profile#resume_path"
 HIGH = 0.85                       # the engine's own fill threshold, so "High" means what it uses without asking
 LOW = 0.5                         # under this the resume barely supports the value (a place found only in a job entry)
 AUTO_NOTE = ("Answers from your resume need your OK first: none is used until you accept it here, unless \"Use answers from "
-             "my resume without asking me\" is on; then high-confidence ones fill required questions by themselves.")
+             "my resume without asking me\" is on; then high-confidence ones fill required questions without asking.")
 NEVER_NOTE = ("Questions about work authorisation, visas, demographics and essays are never answered from your resume, with or "
               "without your OK.")
 AUTO_ACTION = "/settings/resume/auto"
 AUTO_LABEL = "Use answers from my resume without asking me"
 AUTO_HINT = ("Off: answers from your resume are suggestions you confirm below. On: high-confidence ones fill required "
-             "questions by themselves, and a resume can be misread (for example a skill you only want to learn).")
+             "questions without asking, and a resume can be misread (for example a skill you only want to learn).")
 
 
 @dataclass(frozen=True)

@@ -130,19 +130,6 @@ class AwakeHoursTest(unittest.TestCase):
         self.assertEqual(awake.hours(st)[0], 8)
 
 
-class AwakeSettingsTest(WebBase):
-    def test_settings_shows_and_saves_the_awake_hours(self):
-        from jobwatch import awake
-        body = self.get("/settings")[2]
-        self.assertIn('name="awake_from"', body)
-        self.assertIn('name="awake_to"', body)
-        self.assertIn("usually awake from", body)
-        s, _h, _b = self.post("/settings/pacing", {"awake_from": "7", "awake_to": "22"})
-        self.assertEqual(s, 303)
-        self.assertEqual(awake.hours(self.store), (7, 22))
-        self.assertRegex(self.get("/settings")[2], r'<option value="7" selected>07:00</option>')
-
-
 class FollowUpTest(QueueBase):
     """A headless unattended run that ends at Greenhouse's code step gets ONE visible follow-up run in the awake hours."""
 
@@ -267,12 +254,3 @@ class Review8QueueTest(QueueBase):
             self.assertTrue(runner._GH_HOLD.locked())
         finally:
             runner._GH_HOLD.release()
-
-
-class AwakeSettingsMessagesTest(WebBase):
-    def test_same_hour_means_all_day_and_one_hour_alone_is_refused_plainly(self):
-        from jobwatch import awake
-        self.assertIn("same hour", self.get("/settings")[2])
-        self.post("/settings/pacing", {"awake_from": "7"})
-        self.assertIn("both", self.app._flash[0])
-        self.assertEqual(awake.hours(self.store), awake.DEFAULT)

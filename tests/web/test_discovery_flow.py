@@ -76,7 +76,7 @@ class DiscoveryBase(QueueBase):
 
 
 class PastedResultsTests(DiscoveryBase):
-    def test_pasted_results_are_stored_scored_and_strong_ones_auto_applied_newest_first(self):
+    def test_pasted_results_are_stored_and_scored_and_nothing_is_applied(self):
         with no_network():
             out = engine.discover_text(self.store, self.auto_profile(scope="strong"), PASTED, careers=self.careers)
             engine.APPLY.wait_idle(10)
@@ -87,8 +87,8 @@ class PastedResultsTests(DiscoveryBase):
         self.assertTrue(any("1 link(s) to sites jobwatch never fetches were skipped" in n for n in out["notes"]))
         tiers = {t: self.row(t, i)["tier"] for t, i in (("acmecorp", 101), ("globex", 202), ("vandelay", 404), ("initech", 303))}
         self.assertEqual(tiers, {"acmecorp": "strong", "globex": "other", "vandelay": "strong", "initech": "stretch"})
-        self.assertEqual(self.rec.order(), [self.row("vandelay", 404)["id"], self.row("acmecorp", 101)["id"]])
-        self.assertTrue(all(c["unattended"] for c in self.rec.calls))
+        self.assertEqual(self.rec.calls, [])                                          # assisted apply only
+        self.assertEqual(self.store.list_applications(), [])
         self.assertEqual(self.store.count_jobs(), 4)
         self.assertNotIn("linkedin", json.dumps(out).lower() + repr(self.store.recent_events(50)).lower())
 

@@ -41,11 +41,6 @@ def answers_path() -> Path:
     return home() / "answers.json"
 
 
-def ai_path() -> Path:
-    """The owner's AI keys (jobwatch.ai.keys); stays in place only on --new-profile --keep-history."""
-    return home() / "ai.json"
-
-
 TRACKER_CSV_NAME = "applications.csv"
 
 

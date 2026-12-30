@@ -1,5 +1,6 @@
-"""Companies page (views/companies.py, routes/companies.py): registry list, market switch, add company / leads / bulk import forms, the
-two result pages, company actions with `next`, hostile data and the CSS coverage of every class the pages emit."""
+"""Dream companies page (views/companies.py, routes/companies.py): the dream list, market switch, add a dream company / leads /
+several companies forms, the two result pages, company actions with `next`, hostile data and the CSS coverage of every class the
+pages emit."""
 from __future__ import annotations
 
 import re
@@ -46,13 +47,14 @@ class CompaniesPreviewTest(unittest.TestCase):
         assert_no_injection(self.body, expect_amp=False)
         assert_classes_styled(self, self.body)
 
-    def test_registry_lists_exactly_the_watchlist(self):
-        watch = self.p.store.list_companies(enabled_only=False, tier="watch")
+    def test_page_lists_exactly_the_dream_companies(self):
+        dream = self.p.store.dream_companies()
         region = self.body.split('id="watchlist"', 1)[1].split("</section>", 1)[0]
-        self.assertEqual(region.count('action="/companies/remove"'), len(watch))
-        for c in watch:
-            self.assertIn(c.token, region)
-        self.assertIn("%d on your list, %d being checked" % (len(watch), sum(1 for c in watch if c.enabled)), region)
+        self.assertEqual(region.count('action="/companies/remove"'), len(dream))
+        for c in dream:
+            self.assertIn('name="token" value="%s"' % c["token"], region)
+        self.assertIn("%d on your list, %d read every 5 minutes" % (len(dream), sum(1 for c in dream if c["enabled"])), region)
+        self.assertIn("<title>Dream companies", self.body)
 
     def test_market_switch_shows_registry_size_and_state(self):
         self.assertIn('<strong class="fig">312 companies</strong>', self.body)
@@ -69,11 +71,11 @@ class CompaniesPreviewTest(unittest.TestCase):
         self.assertIn('name="next" value="/companies"', self.body.split('action="/leads/add"', 1)[1].split("</form>", 1)[0])
 
     def test_leads_panel_states_the_honest_limit(self):
-        self.assertIn("Indeed, Naukri and similar pages are never opened by jobwatch", self.body)
+        self.assertIn("Indeed, Naukri, LinkedIn and similar pages are never opened by jobwatch", self.body)
 
     def test_enable_disable_remove_forms_are_in_place_and_removal_asks(self):
         self.assertRegex(self.body, r'<form method="post" action="/companies/(disable|enable)" class="inline-form" data-enhance>')
-        self.assertIn('data-confirm="Remove this company from your watchlist?"', self.body)
+        self.assertIn('data-confirm="Remove this company from your dream companies?"', self.body)
 
 
 class CompaniesOtherScenariosTest(unittest.TestCase):
@@ -88,7 +90,7 @@ class CompaniesOtherScenariosTest(unittest.TestCase):
     def test_empty_watchlist_shows_an_empty_state_with_a_way_to_add(self):
         out = str(view.render(Ctx(token="t", path="/companies"), view.CompaniesVM((), None, False)))
         assert_clean_page(out)
-        self.assertIn("Your personal watchlist is empty.", out)
+        self.assertIn("You have no dream companies yet.", out)
         self.assertIn("a registry of companies", out)
         self.assertIn('<span class="stamp stamp--muted">OFF</span>', out)
         self.assertIn("Turn the market sweep on", out)
@@ -97,13 +99,43 @@ class CompaniesOtherScenariosTest(unittest.TestCase):
 
 
 class CompaniesRoutesTest(WebBase):
+    def test_each_page_is_a_link_and_a_page_jobwatch_does_not_read_says_why(self):
+        why = "Its job list is on another site that asks tools like jobwatch not to read it. Open it yourself."
+        self.store.add_dream(Company("Globex", "careers", "jobs.example.com/globex"), "https://jobs.example.com/globex", "")
+        self.store.set_scout("careers", "jobs.example.com/globex", why, when="")
+        self.store.add_dream(Company("Initech", "careers", "initech.example.com/careers"), "https://initech.example.com/careers",
+                             "page")
+        self.store.add_dream(Company("Acme Corp", "greenhouse", "acme"), "https://boards.example.com/acme", "ats")
+        self.store.add_dream(Company("Firm 1", "careers", "firm1.example.com/jobs"), "javascript:alert(1)", "script_only")
+        body = self.get("/companies")[2]
+        region = body.split('id="watchlist"', 1)[1].split("</section>", 1)[0]
+        for url, label in (("https://jobs.example.com/globex", "Open their job list"),
+                           ("https://initech.example.com/careers", "Open careers page"),
+                           ("https://boards.example.com/acme", "Open careers page")):
+            with self.subTest(url=url):
+                self.assertRegex(region, r'<a href="%s" target="_blank" rel="noopener" class="co__link">%s'
+                                 % (re.escape(url), label))
+        self.assertIn(why, region)
+        self.assertNotIn("javascript:", region, "only a web address becomes a link")
+        assert_classes_styled(self, body)
+
+    def test_the_copy_says_what_happens_and_the_market_interval_is_the_settings_one(self):
+        from jobwatch import scheduler
+        self.store.set_setting(scheduler.MARKET_SETTING, 60)
+        body = self.get("/companies")[2]
+        self.assertNotIn("goes to the top", body)
+        self.assertIn("pinned at the top of Jobs for a day", body)
+        self.assertIn("every 60 minutes", body)
+        self.assertNotIn("essentially every", body)
+
     def test_disabled_rows_are_muted_and_offer_turn_on(self):
         self.store.add_company(Company("Acme Corp", "greenhouse", "acme", enabled=False))
         self.store.add_company(Company("Market Co", "greenhouse", "mkt", tier="market"))
         body = self.get("/companies")[2]
         self.assertIn('<tr class="is-muted">', body)
         self.assertIn('action="/companies/enable"', body)
-        self.assertIn('<span class="stamp stamp--muted">Off</span>', body)
+        self.assertIn('<span class="co__token">off</span>', body)
+        self.assertIn("Greenhouse board", body)
         self.assertNotIn("mkt", body.split('id="watchlist"', 1)[1].split("</section>", 1)[0])
 
     def test_actions_redirect_to_next_and_refuse_open_redirects(self):
@@ -118,14 +150,16 @@ class CompaniesRoutesTest(WebBase):
         s, h, _ = self.post("/companies/remove", {"ats": "lever", "token": "acme"})
         self.assertEqual((s, h["Location"]), (303, "/companies"))
         self.assertEqual(self.store.list_companies(enabled_only=False), [])
-        self.assertEqual(self.app._flash[0], "Removed from your watchlist.")
+        self.assertEqual(self.app._flash[0], "Removed from your dream companies.")
 
     def test_add_company_flashes_and_schedules_a_check(self):
         self.app.scheduler = mock.Mock()
         self.src.detected = [Company("Acme Corp", "greenhouse", "acme")]
         s, h, _ = self.post("/companies/add", {"text": "Acme Corp", "next": "/companies"})
         self.assertEqual((s, h["Location"]), (303, "/companies"))
-        self.assertIn("Added: Acme Corp (greenhouse)", self.app._flash[0])
+        self.assertIn("Added Acme Corp. Greenhouse board found: 0 open roles. Checked every 5 minutes.", self.app._flash[0])
+        self.assertEqual(self.app._flash[1], "ok")
+        self.assertTrue(self.store.is_dream(source="greenhouse", token="acme"))
         self.app.scheduler.run_now.assert_called_once_with("watch")
         self.post("/companies/add", {"text": "  "})
         self.assertIn("Type a company name", self.app._flash[0])
@@ -176,8 +210,7 @@ class CompaniesRoutesTest(WebBase):
             self.assertIn(">%s</span>" % word, body)
         self.assertIn("LinkedIn pages are never fetched by jobwatch", body)
         self.assertIn('href="/job/7"', body)
-        self.assertIn('<span class="stamp stamp--ok" title="jobwatch can fill this form">Auto</span>', body)
-        self.assertIn('aria-current="page"', body.split('href="/matches"', 1)[1].split("</a>", 1)[0] + ">")   # rail: Matches
+        self.assertNotIn(">Auto</span>", body)
         assert_classes_styled(self, body)
         self.assertEqual((self.src.fetch_calls, self.src.desc_calls), (0, []))
 
@@ -216,7 +249,7 @@ class CompaniesRoutesTest(WebBase):
         assert_no_injection(body)
         self.assertNotIn(HOSTILE, body)
         self.assertIn("1 of 3 companies added", body)
-        for word in ("Added", "Already on your watchlist", "No public job board found"):
+        for word in ("Added", "Already a dream company", "No public job board found"):
             self.assertIn(">%s</span>" % word, body)
         self.assertIn("greenhouse:acme", body)
         self.app.scheduler.run_now.assert_called_once_with("watch")

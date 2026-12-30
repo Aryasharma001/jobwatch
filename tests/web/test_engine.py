@@ -50,7 +50,7 @@ class WatchCycleTests(Base):
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer")]
         engine.run_watch_cycle(self.store, self.profile)
         self.assertEqual(self.store.stats()["last_cycle"]["kind"], "watch")
-        self.assertIn("Watchlist check", self.store.get_setting("last_cycle")["summary"])
+        self.assertIn("Dream companies check", self.store.get_setting("last_cycle")["summary"])
 
     def test_new_jobs_alert_by_tier(self):
         self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer")]
@@ -61,16 +61,13 @@ class WatchCycleTests(Base):
         res = engine.run_watch_cycle(self.store, self.profile)
         self.assertEqual((res.strong, res.stretch), (1, 1))
         a = self.alerts()
-        self.assertEqual(len(a), 2)
-        strong = [x for x in a if x["loud"]]
-        soft = [x for x in a if not x["loud"]]
-        self.assertEqual(len(strong), 1)
-        self.assertIn("STRONG", strong[0]["title"])
-        self.assertEqual(len(soft), 1)
-        self.assertTrue(strong[0]["link"].startswith("/job/"))
+        self.assertEqual(len(a), 3)         # a dream company: every engineering role that does not break your filters
+        self.assertTrue(all(x["title"] == "New role at your dream company: Acme Corp" and x["loud"] for x in a), a)
+        self.assertNotIn("Sales Manager", " ".join(x["message"] for x in a))
+        self.assertTrue(a[0]["link"].startswith("/job/"))
         # a third pass sees nothing new: no duplicate alerts
         engine.run_watch_cycle(self.store, self.profile)
-        self.assertEqual(len(self.alerts()), 2)
+        self.assertEqual(len(self.alerts()), 3)
 
     def test_source_error_never_aborts_cycle(self):
         self.store.add_company(Company("Beta Inc", "lever", "beta"))
@@ -117,103 +114,6 @@ class WatchCycleTests(Base):
         self.assertEqual(len(self.alerts()), 7 + 1)
 
 
-class AutoApplyTests(Base):
-    def setUp(self):
-        super().setUp()
-        self.store.add_company(acme())
-        self.profile = Profile(auto_apply=True, auto_submit=False, max_apply_per_day=2)
-        self.src.boards[("greenhouse", "acme")] = [mk_job(0, "Seed Platform")]
-        engine.run_watch_cycle(self.store, self.profile)   # baseline
-
-    def cycle(self, jobs, source="greenhouse", profile=None):
-        self.src.boards[("greenhouse", "acme")] = [mk_job(0, "Seed Platform")] + jobs
-        res = engine.run_watch_cycle(self.store, profile or self.profile)
-        engine.APPLY.wait_idle(10)
-        return res
-
-    def test_strong_applyable_auto_applies(self):
-        res = self.cycle([mk_job(1, "Backend Engineer")])
-        self.assertEqual(res.queued_apply, 1)
-        self.assertEqual(len(self.apply.runs), 1)
-        self.assertFalse(self.apply.runs[0]["auto_submit"])
-        job = self.store.list_jobs(q="Backend")[0]
-        self.assertEqual(self.store.get_job(job["id"])["app_status"], "FILLED")
-
-    def test_auto_submit_flag_is_passed_only_in_auto_mode(self):
-        self.profile.auto_submit = True
-        self.cycle([mk_job(1, "Backend Engineer")])
-        self.assertTrue(self.apply.runs[0]["auto_submit"])
-
-    def test_off_means_no_apply(self):
-        self.profile.auto_apply = False
-        res = self.cycle([mk_job(1, "Backend Engineer")])
-        self.assertEqual(res.queued_apply, 0)
-        self.assertEqual(self.apply.runs, [])
-        self.assertEqual(res.strong, 1)   # still alerts
-
-    def test_stretch_is_never_auto_applied_in_scope_strong(self):
-        self.profile.auto_scope = "strong"
-        res = self.cycle([mk_job(1, "Platform Engineer")])
-        self.assertEqual((res.stretch, res.queued_apply), (1, 0))
-
-    def test_alert_only_source_is_not_auto_applied(self):
-        self.store.add_company(Company("Beta Inc", "lever", "beta"))
-        self.src.boards[("lever", "beta")] = [mk_job(0, "Seed Platform", source="lever", token="beta", company="Beta Inc")]
-        engine.run_watch_cycle(self.store, self.profile)
-        self.src.boards[("lever", "beta")].append(mk_job(1, "Backend Engineer", source="lever", token="beta", company="Beta Inc"))
-        res = engine.run_watch_cycle(self.store, self.profile)
-        engine.APPLY.wait_idle(10)
-        self.assertEqual((res.strong, res.queued_apply), (1, 0))
-        self.assertEqual(self.apply.runs, [])
-        self.assertIn("Open the posting", [a for a in notify.alerts_since(0) if a["loud"]][-1]["message"])
-
-    def test_daily_cap(self):
-        for i in (11, 12):   # two applications already filled today
-            jid = self.add_job(i, f"Backend Engineer {i}", token="other")
-            self.store.set_application(jid, "FILLED", "x")
-        res = self.cycle([mk_job(1, "Backend Engineer")])
-        self.assertEqual(res.queued_apply, 0)
-        self.assertEqual(self.apply.runs, [])
-
-    def test_cap_counts_queued_auto_applies_in_same_cycle(self):
-        res = self.cycle([mk_job(i, f"Backend Engineer {i}") for i in range(1, 6)])
-        self.assertLessEqual(res.queued_apply, 2)
-        self.assertLessEqual(len(self.apply.runs), 2)
-
-    def test_missing_answers_queue_needs_human_quietly(self):
-        self.apply.missing = [Q("Notice period?")]
-        notify.clear_feed()
-        self.cycle([mk_job(1, "Backend Engineer")])
-        self.assertEqual(self.apply.runs, [])           # never filled or submitted
-        job = self.store.list_jobs(q="Backend")[0]
-        self.assertEqual(self.store.get_job(job["id"])["app_status"], "NEEDS_HUMAN")
-        loud = [a for a in notify.alerts_since(0) if a["loud"] and a["kind"] == "needs"]
-        self.assertEqual(len(loud), 0)                  # MVP flow: it waits in the inbox (or Manual), no alert, no attempt
-
-    def test_apply_exception_becomes_error_status_and_worker_survives(self):
-        def boom(*a, **k):
-            raise RuntimeError("browser exploded")
-        self.apply.run_apply = boom
-        self.cycle([mk_job(1, "Backend Engineer")])
-        job = self.store.list_jobs(q="Backend")[0]
-        self.assertEqual(self.store.get_job(job["id"])["app_status"], "ERROR")
-        self.apply.run_apply = lambda *a, **k: ("FILLED", "ok")
-        j2 = self.add_job(77, "Backend Another")
-        self.assertTrue(engine.APPLY.submit(self.store, j2, origin="ui"))
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(self.store.get_job(j2)["app_status"], "FILLED")
-
-    def test_duplicate_submit_is_ignored(self):
-        import threading
-        gate = threading.Event()
-        self.apply.run_apply = lambda *a, **k: (gate.wait(5), ("FILLED", "ok"))[1]
-        jid = self.add_job(5, "Backend Engineer Z")
-        self.assertTrue(engine.APPLY.submit(self.store, jid))
-        self.assertFalse(engine.APPLY.submit(self.store, jid))
-        gate.set()
-        engine.APPLY.wait_idle(10)
-
-
 class MarketSweepTests(Base):
     def test_threads_bounded_baseline_and_feeds(self):
         comps = [Company(f"Co{i}", "greenhouse", f"co{i}", tier="market") for i in range(24)]
@@ -225,15 +125,18 @@ class MarketSweepTests(Base):
         p = Profile()
         res = engine.run_market_sweep(self.store, p)
         self.assertEqual(res.kind, "market")
-        self.assertLessEqual(self.src.max_active, 6)
+        self.assertLessEqual(self.src.max_active, engine.MARKET_WORKERS)
         self.assertGreater(self.src.max_active, 1)
-        self.assertEqual(res.baselined, 25)
+        self.assertEqual(res.baselined, 24)
+        self.assertEqual(engine.run_feeds(self.store, p).baselined, 1)        # the feeds have their own lane
         self.assertEqual(notify.alerts_since(0), [])
         self.src.boards[("greenhouse", "co3")].append(mk_job(2, "Backend Engineer Two", token="co3", company="Co3"))
         self.src.feed_jobs.append(mk_job(10, "Platform Engineer", source="remoteok", token="remoteok", company="Remote Co"))
         res = engine.run_market_sweep(self.store, p)
-        self.assertEqual((res.strong, res.stretch), (1, 1))
+        self.assertEqual((res.strong, res.stretch), (1, 0))
         self.assertEqual(self.store.get_setting("last_market")["strong"], 1)
+        res = engine.run_feeds(self.store, p)
+        self.assertEqual((res.kind, res.strong, res.stretch), ("feeds", 0, 1))
 
     def test_should_stop_ends_sweep_early(self):
         comps = [Company(f"Co{i}", "greenhouse", f"co{i}", tier="market") for i in range(30)]
@@ -247,7 +150,7 @@ class MarketSweepTests(Base):
         def bad(profile, on_error=None):
             raise RuntimeError("feed down")
         self.src.fetch_market_feeds = bad
-        res = engine.run_market_sweep(self.store, Profile())
+        res = engine.run_feeds(self.store, Profile())
         self.assertEqual(res.errors, 1)
 
 
@@ -491,7 +394,7 @@ class JourneyTests(Base):
             self.assertEqual(sum(1 for i in items.values() if not i["ok"]), 1, over)
             self.assertEqual(items[key]["fix_url"], "/profile#answers")
 
-    def test_stages_from_welcome_to_applying(self):
+    def test_stages_from_welcome_to_ready(self):
         p = Profile(max_apply_per_day=5, auto_scope="strong")
         j = engine.journey(self.store, p)
         self.assertEqual((j["stage"], j["profile_done"], j["sweep_done"], j["sweep_running"]), ("welcome", False, False, False))
@@ -513,14 +416,7 @@ class JourneyTests(Base):
         self.assertEqual(j["apply"], {"started": False, "queued": 0, "done_today": 0, "cap": 5, "remaining": 5, "stats": zero,
                                       "applying_now": 0, "waiting": 0, "parallel": 10})
         self.assertIsNone(j["progress"])
-        engine.set_auto_mode(p, "review")
-        self.apply.answers = ready_answers(self.tmp)
-        self.assertTrue(engine.journey(self.store, p)["ready_to_apply"])
-        self.assertEqual(engine.start_initial_apply(self.store, p)["queued"], 1)
-        engine.APPLY.wait_idle(10)
-        j = engine.journey(self.store, p)
-        self.assertEqual(j["stage"], "applying")
-        self.assertEqual((j["apply"]["started"], j["apply"]["done_today"], j["counts"]["applyable_strong"]), (True, 1, 0))
+        self.assertEqual(engine.start_initial_apply(self.store, p)["queued"], 0)      # assisted apply only: nothing is sent
 
     def test_live_progress_while_sweeping(self):
         engine.save_profile(Profile())
@@ -588,168 +484,8 @@ class JourneyTests(Base):
 
     def test_feeds_alone_count_as_fetched(self):
         self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        engine.run_market_sweep(self.store, Profile())
+        engine.run_feeds(self.store, Profile())
         self.assertTrue(self.store.get_setting("first_sweep_done", False))
-
-
-class InitialApplyTests(Base):
-    def setUp(self):
-        super().setUp()
-        self.store.set_setting("company_cooldown_days", 0)     # every job here is Acme Corp; the cooldown has its own tests
-        self.apply.answers = ready_answers(self.tmp)
-        self.profile = Profile(max_apply_per_day=10, auto_scope="strong")
-        engine.set_auto_mode(self.profile, "review")
-        jobs = [mk_job(i, f"Backend Engineer {i}") for i in range(1, 6)]
-        fits = [engine.matching().score(j, self.profile) for j in jobs]
-        for k, f in enumerate(fits):
-            f.score = 90 - k                                   # job 1 best ... job 5 worst
-        self.ids = self.store.upsert_jobs(jobs, fits)
-        self.add_job(20, "Platform Engineer")                  # stretch: never queued
-        self.add_job(21, "Backend Engineer L", source="lever", token="lv")   # alert-only source
-        self.store.set_job_state(self.ids[1], "dismissed")
-
-    def run_start(self, **kw):
-        r = engine.start_initial_apply(self.store, self.profile, **kw)
-        engine.APPLY.wait_idle(10)
-        return r
-
-    def applied(self):
-        return [r["job_id"] for r in self.apply.runs]
-
-    def test_off_mode_refuses(self):
-        engine.set_auto_mode(self.profile, "off")
-        r = self.run_start()
-        self.assertEqual(r["queued"], 0)
-        self.assertIn("off", r["reason"].lower())
-        self.assertEqual(self.apply.runs, [])
-        self.assertFalse(self.store.get_setting("initial_apply_started", False))
-
-    def test_incomplete_checklist_refuses(self):
-        self.apply.answers = ready_answers(self.tmp, phone="")
-        r = self.run_start()
-        self.assertEqual(r["queued"], 0)
-        self.assertIn("Phone", r["reason"])
-        self.assertEqual(self.apply.runs, [])
-
-    def test_review_mode_queues_best_first_without_submitting(self):
-        r = self.run_start(limit=2)
-        self.assertEqual(r["queued"], 2)
-        self.assertEqual(self.applied(), [self.ids[0], self.ids[2]])     # dismissed job 2 skipped
-        self.assertTrue(all(run["auto_submit"] is False for run in self.apply.runs))
-        self.assertTrue(self.store.get_setting("initial_apply_started"))
-
-    def test_auto_mode_submits(self):
-        engine.set_auto_mode(self.profile, "auto")
-        self.run_start(limit=1)
-        self.assertEqual([run["auto_submit"] for run in self.apply.runs], [True])
-
-    def test_idempotent_and_exhausts_candidates(self):
-        self.assertEqual(self.run_start(limit=2)["queued"], 2)
-        self.assertEqual(self.run_start(limit=2)["queued"], 2)
-        r = self.run_start()
-        self.assertEqual(r["queued"], 0)
-        self.assertEqual(sorted(self.applied()), sorted([self.ids[0], self.ids[2], self.ids[3], self.ids[4]]))
-        self.assertEqual(len(set(self.applied())), len(self.applied()))       # nothing applied twice
-
-    def test_daily_cap_counts_today_and_pending(self):
-        self.profile.max_apply_per_day = 3
-        other = self.add_job(30, "Backend Engineer Done", token="done")
-        self.store.set_application(other, "FILLED", "earlier today")
-        self.assertEqual(self.run_start()["queued"], 2)
-        r = self.run_start()
-        self.assertEqual(r["queued"], 0)
-        self.assertIn("limit", r["reason"].lower())
-
-    def test_cap_includes_jobs_already_in_the_apply_queue(self):
-        self.profile.max_apply_per_day = 2
-        gate = threading.Event()
-        self.apply.run_apply = lambda *a, **k: (gate.wait(5), ("FILLED", "ok"))[1]
-        extra = self.add_job(40, "Backend Engineer Manual", token="m")
-        self.assertTrue(engine.APPLY.submit(self.store, extra))
-        try:
-            r = engine.start_initial_apply(self.store, self.profile)
-            self.assertEqual(r["queued"], 1)
-        finally:
-            gate.set()
-            engine.APPLY.wait_idle(10)
-
-    def test_already_queued_job_is_not_queued_again(self):
-        gate = threading.Event()
-        self.apply.run_apply = lambda *a, **k: (gate.wait(5), ("FILLED", "ok"))[1]
-        try:
-            r1 = engine.start_initial_apply(self.store, self.profile, limit=1)
-            r2 = engine.start_initial_apply(self.store, self.profile, limit=1)
-        finally:
-            gate.set()
-            engine.APPLY.wait_idle(10)
-        self.assertEqual((r1["queued"], r2["queued"]), (1, 1))
-        rows = [self.store.get_job(i) for i in (self.ids[0], self.ids[2])]
-        self.assertTrue(all(r["app_status"] == "FILLED" for r in rows))
-
-    def test_nothing_to_apply(self):
-        for i in self.ids:
-            self.store.set_job_state(i, "dismissed")
-        r = self.run_start()
-        self.assertEqual(r["queued"], 0)
-        self.assertFalse(self.store.get_setting("initial_apply_started", False))
-
-
-class AutoStartTests(Base):
-    def setUp(self):
-        super().setUp()
-        self.src.market = [Company("Acme Corp", "greenhouse", "acme", tier="market")]
-        self.src.boards[("greenhouse", "acme")] = [mk_job(1, "Backend Engineer"), mk_job(2, "Backend Developer"),
-                                                    mk_job(3, "Platform Engineer")]
-        self.apply.answers = ready_answers(self.tmp)
-        self.store.set_setting("company_cooldown_days", 0)     # one company; the cooldown has its own tests
-
-    def sweep(self, p):
-        res = engine.run_market_sweep(self.store, p)
-        engine.APPLY.wait_idle(10)
-        return res
-
-    def test_auto_mode_starts_once_after_first_sweep(self):
-        p = Profile(max_apply_per_day=10)
-        engine.set_auto_mode(p, "auto")
-        engine.save_profile(p)
-        res = self.sweep(p)
-        self.assertEqual(res.queued_apply, 3)                      # scope "all": the stretch job too
-        self.assertEqual(len(self.apply.runs), 3)
-        self.assertTrue(all(r["auto_submit"] for r in self.apply.runs))
-        self.assertEqual([a for a in notify.alerts_since(0) if "STRONG" in a["title"]], [])   # first sweep is a baseline
-        self.assertTrue(self.store.get_setting("initial_apply_started"))
-        self.sweep(p)
-        self.assertEqual(len(self.apply.runs), 3)                  # never again
-
-    def test_review_mode_never_starts_by_itself(self):
-        p = Profile()
-        engine.set_auto_mode(p, "review")
-        res = self.sweep(p)
-        self.assertEqual((res.queued_apply, self.apply.runs), (0, []))
-        self.assertFalse(self.store.get_setting("initial_apply_started", False))
-
-    def test_off_mode_never_starts(self):
-        res = self.sweep(Profile())
-        self.assertEqual((res.queued_apply, self.apply.runs), (0, []))
-
-    def test_auto_waits_for_checklist_then_starts_on_a_later_sweep(self):
-        p = Profile()
-        engine.set_auto_mode(p, "auto")
-        self.apply.answers = ready_answers(self.tmp, resume_path="")
-        self.sweep(p)
-        self.assertEqual(self.apply.runs, [])
-        self.assertFalse(self.store.get_setting("initial_apply_started", False))
-        self.apply.answers = ready_answers(self.tmp)
-        self.sweep(p)
-        self.assertEqual(len(self.apply.runs), 3)
-
-    def test_stopped_sweep_does_not_start(self):
-        p = Profile()
-        engine.set_auto_mode(p, "auto")
-        engine.run_market_sweep(self.store, p, should_stop=lambda: True)
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(self.apply.runs, [])
-
 
 
 # ------------------------------------------------------------------------------------------------ round 3b
@@ -829,132 +565,6 @@ class PostedConfTests(Base):
         self.assertEqual([(r["posted_ts"], r["posted_conf"]) for r in rows],
                          [("2026-12-10T00:00:00Z", "date_only"), ("", "unknown"), ("2026-12-10T08:30:00Z", "exact")])
         self.assertEqual(Job("greenhouse", "Acme Corp", "acme", "9", "Backend Engineer").posted_conf, "")
-
-
-class VerdictIngestTests(Round3bBase):
-    def setUp(self):
-        super().setUp()
-        self.store.add_company(acme())
-        self.store.add_company(Company("Beta Inc", "greenhouse", "beta"))
-        self.profile = Profile(auto_apply=True, auto_submit=False, max_apply_per_day=10)
-        self.boards = {"acme": [mk_job(0, "Seed Platform")], "beta": [mk_job(0, "Seed Platform", token="beta", company="Beta Inc")]}
-        self.cycle()
-
-    def cycle(self):
-        for tok, jobs in self.boards.items():
-            self.src.boards[("greenhouse", tok)] = list(jobs)
-        res = engine.run_watch_cycle(self.store, self.profile)
-        engine.APPLY.wait_idle(10)
-        return res
-
-    def test_verdicts_stored_for_strong_and_stretch_only(self):
-        self.boards["acme"] += [mk_job(1, "Backend Engineer"), mk_job(2, "Platform Engineer"), mk_job(3, "Senior Thing")]
-        self.cycle()
-        rows = {r["title"]: r for r in self.store.list_jobs()}
-        self.assertEqual(rows["Platform Engineer"]["apply_verdict"], "auto")
-        self.assertEqual(rows["Senior Thing"]["apply_verdict"], "")
-        self.assertEqual(rows["Seed Platform"]["apply_verdict"], "auto")       # baseline jobs get a verdict too
-
-    def test_alert_verdict_strong_job_is_not_applied_and_raises_apply_now(self):
-        notify.clear_feed()
-        self.boards["acme"].append(mk_job(1, "Backend ALERTSITE"))
-        res = self.cycle()
-        self.assertEqual((res.strong, res.queued_apply), (1, 0))
-        self.assertEqual(self.apply.runs, [])
-        loud = [a for a in notify.alerts_since(0) if a["loud"]]
-        self.assertEqual(len(loud), 1)
-        self.assertIn("APPLY NOW", loud[0]["title"])
-        self.assertEqual(loud[0]["link"], "https://example.com/acme/1/apply")
-        self.assertIn(DEEP, loud[0]["message"])
-        row = self.store.list_jobs(verdict="alert")[0]
-        self.assertEqual(row["title"], "Backend ALERTSITE")
-        self.assertIn("needs an account", row["apply_reason"])
-        self.assertEqual(engine.apply_stats(self.store)["alert_only"], 1)
-
-    def test_company_cooldown(self):
-        old = self.add_job(50, "Backend Engineer Old", token="acme-old")
-        self.store.set_application(old, "SUBMITTED", "earlier")
-        self.backdate_apps(2)
-        self.boards["acme"].append(mk_job(1, "Backend Engineer"))
-        self.boards["beta"].append(mk_job(1, "Backend Engineer", token="beta", company="Beta Inc"))
-        res = self.cycle()
-        self.assertEqual(res.queued_apply, 1)
-        self.assertEqual([self.store.get_job(r["job_id"])["company"] for r in self.apply.runs], ["Beta Inc"])
-        self.backdate_apps(8)                                     # older than the 7 day default: Acme is allowed again
-        self.boards["acme"].append(mk_job(2, "Backend Developer"))
-        self.assertEqual(self.cycle().queued_apply, 1)
-
-    def test_one_application_per_company_per_cycle(self):
-        self.boards["acme"] += [mk_job(1, "Backend Engineer"), mk_job(2, "Backend Developer")]
-        res = self.cycle()
-        self.assertEqual((res.strong, res.queued_apply), (2, 1))
-
-    def test_cross_board_duplicate_is_skipped(self):
-        dup = self.add_job(60, "Backend Engineer", source="ashby", token="acme-ashby")
-        self.store.set_application(dup, "SKIPPED", "")
-        self.store.set_setting("company_cooldown_days", 0)
-        self.boards["acme"] += [mk_job(1, "Backend  ENGINEER"), mk_job(2, "Backend Developer")]
-        res = self.cycle()
-        self.assertEqual(res.queued_apply, 1)
-        self.assertEqual(self.store.get_job(self.apply.runs[0]["job_id"])["title"], "Backend Developer")
-
-    def test_new_jobs_are_queued_in_apply_order(self):
-        self.store.set_setting("company_cooldown_days", 0)
-        old = mk_job(1, "Backend Engineer Old")
-        old.posted = days_ago(25)
-        new = mk_job(2, "Backend Engineer New")
-        new.posted = days_ago(0)
-        self.boards["acme"] += [old, new]
-        self.cycle()
-        self.assertEqual([self.store.get_job(r["job_id"])["title"] for r in self.apply.runs],
-                         ["Backend Engineer New", "Backend Engineer Old"])
-
-
-class InitialApplyRulesTests(Round3bBase):
-    def setUp(self):
-        super().setUp()
-        self.profile = Profile(max_apply_per_day=10)
-        engine.set_auto_mode(self.profile, "review")
-
-    def job(self, i, title, company, posted, score):
-        j = mk_job(i, title, token=company.lower().replace(" ", ""), company=company)
-        j.posted = posted
-        f = self.match.score(j, self.profile)
-        f.score = score
-        return self.store.upsert_jobs([j], [f])[0]
-
-    def test_best_fit_first_alert_cooldown_and_duplicates(self):
-        a = self.job(1, "Backend Engineer", "Acme Corp", days_ago(20), 95)
-        b = self.job(2, "Backend Engineer", "Globex", days_ago(0), 90)
-        c = self.job(3, "Backend ALERTSITE", "Example Labs", days_ago(0), 99)        # alert verdict computed lazily: skipped
-        d = self.job(4, "Backend Developer", "Acme Corp", days_ago(28), 60)     # ranks below a, same company: cooldown
-        e = self.job(5, "Backend Engineer", "Sample Co", days_ago(0), 70)
-        dup = mk_job(6, "Backend Engineer", source="ashby", token="umb", company="Sample Co")
-        self.store.set_job_state(self.store.upsert_jobs([dup], [self.match.score(dup, self.profile)])[0], "applied_manually")
-        r = engine.start_initial_apply(self.store, self.profile)
-        engine.APPLY.wait_idle(10)
-        self.assertEqual(r["queued"], 2)
-        self.assertEqual([x["job_id"] for x in self.apply.runs], [a, b])          # best fit first, whatever the posting date
-        self.assertEqual(self.store.get_job(c)["apply_verdict"], "alert")
-        self.assertEqual(self.store.get_job(d)["app_status"], "")
-        self.assertEqual(self.store.get_job(e)["app_status"], "")
-
-    def test_random_gaps_between_automatic_applications(self):
-        self.store.set_setting("apply_gap_min", 5)
-        self.store.set_setting("apply_gap_max", 7)
-        slept = []
-        engine.APPLY.sleep = slept.append
-        engine.APPLY.rng = __import__("random").Random(7)
-        try:
-            for i, co in enumerate(["Acme Corp", "Globex", "Example Labs"]):
-                self.job(i + 1, "Backend Engineer", co, days_ago(0), 90 - i)
-            self.assertEqual(engine.start_initial_apply(self.store, self.profile)["queued"], 3)
-            engine.APPLY.wait_idle(10)
-        finally:
-            engine.APPLY.sleep = lambda seconds: None
-        self.assertEqual(len(self.apply.runs), 3)
-        self.assertEqual(len(slept), 2)                       # no wait before the first one
-        self.assertTrue(all(4 <= x <= 7 for x in slept), slept)
 
 
 class WorkerOutcomeTests(Round3bBase):
@@ -1051,13 +661,13 @@ class KeylessEngineTests(Base):
             raise RuntimeError("upstream is down")
         self.src.fetch_market_feeds = feeds
         events = []
-        res = engine.run_market_sweep(self.store, Profile(), on_event=lambda lvl, msg: events.append(msg))
+        res = engine.run_feeds(self.store, Profile(), on_event=lambda lvl, msg: events.append(msg))
         self.assertEqual(res.errors, 1)
-        self.assertTrue(any("market feeds failed: RuntimeError: upstream is down" in m for m in events), events)
+        self.assertTrue(any("job feeds failed: RuntimeError: upstream is down" in m for m in events), events)
 
     def test_sweep_with_feed_jobs_only(self):
         self.src.feed_jobs = [mk_job(9, "Backend Engineer", source="remoteok", token="remoteok", company="Remote Co")]
-        engine.run_market_sweep(self.store, Profile())
+        engine.run_feeds(self.store, Profile())
         self.assertTrue(self.store.get_setting("first_sweep_done", False))
 
 
@@ -1095,7 +705,7 @@ class LeadTests(Round3bBase):
         self.assertTrue(all(r["message"] for r in out))
         jobs = out[0]["jobs"]
         self.assertEqual([(j["title"], j["tier"], j["verdict"]) for j in jobs],
-                         [("Backend Engineer", "strong", "auto"), ("Platform Engineer", "stretch", "auto")])
+                         [("Backend Engineer", "strong", ""), ("Platform Engineer", "stretch", "")])
         self.assertEqual(set(jobs[0]), {"id", "title", "company", "url", "tier", "score", "verdict"})
         self.assertEqual(self.store.get_job(jobs[0]["id"])["state"], "new")
         self.assertEqual(engine.add_leads(self.store, Profile(), "Backend Engineer at Acme Corp")[0]["jobs"][0]["id"],

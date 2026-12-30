@@ -1,7 +1,8 @@
 """The page shell (spec section 7): head, skip link, rail, stage with main#main, toasts, sound bar and the three dialogs.
 
 Hooks emitted: <meta name="csrf">, <meta name="last-alert">, nav.rail a[href] (aria-current="page" on the active one),
-[data-needs-count], the [data-live] sweep block (see components/sweep.py), main#main[data-region="main"], #toasts
+section[data-assist-prompt] (assist.js asks "Did you submit ...?" there), the [data-live] sweep block (see components/sweep.py),
+main#main[data-region="main"], #toasts
 (aria-live polite), #sound-bar (hidden), [data-theme-toggle] > [data-theme-label], [data-sound-toggle] > [data-sound-label],
 [data-sound-test], dialog#palette > input[data-palette-input] + ul[data-palette-list], dialog#shortcuts,
 dialog#confirm > [data-confirm-text] + [data-confirm-yes]. The shortcuts button opens its dialog natively through
@@ -15,36 +16,20 @@ from .components.buttons import post_form
 from .components.feedback import flash
 from .components.icons import icon
 from .components.layout import page_head
-from .components.stamps import count_badge
 from .components.sweep import sweep
 from .context import Ctx
 from .html import Markup, classes, el, join, tpl
 
-# (href, label, icon, in the bottom bar): the four places; every other page is listed under Settings, Advanced (MORE_PAGES)
+# (href, label, icon, in the bottom bar): the five places; Setup is reached from Settings and on the first run
 NAV: Sequence[Tuple[str, str, str, bool]] = (
-    ("/", "Today", "dashboard", True),
-    ("/matches", "Matches", "jobs", True),
-    ("/applications", "Applications", "applications", True),
+    ("/", "Jobs", "jobs", True),
+    ("/companies", "Dream companies", "companies", True),
+    ("/applications", "Applied", "applications", True),
+    ("/profile", "Profile", "profile", True),
     ("/settings", "Settings", "settings", True),
 )
-# (href, label, what it is) of the pages kept outside the navigation, in Settings, Advanced
-MORE_PAGES: Sequence[Tuple[str, str, str]] = (
-    ("/setup", "Setup", "Your browser, resume, target roles and the facts forms ask for."),
-    ("/needs-you", "Needs you", "Every question and check that waits for you."),
-    ("/jobs", "All jobs", "Every job found, with filters."),
-    ("/dashboard", "Full dashboard", "Every number in one place."),
-    ("/companies", "Companies", "Your watchlist and the companies jobwatch checks."),
-    ("/last-night", "Last night", "What happened during the last applying period."),
-    ("/before-tonight", "Before tonight", "What to answer before the next applying period."),
-    ("/search", "Search", "Job board searches and pasted links."),
-    ("/profile", "Profile & answers", "Everything jobwatch knows about you, and your saved answers."),
-    ("/welcome", "How it works", "What jobwatch does, step by step."),
-)
 # the place each other page belongs to
-ALIASES = {"/job": "/matches", "/jobs": "/matches", "/leads": "/matches", "/search": "/matches", "/needs-you": "/applications",
-           "/dashboard": "/", "/start": "/", "/last-night": "/", "/before-tonight": "/", "/companies": "/settings",
-           "/profile": "/settings", "/onboarding": "/settings", "/setup": "/settings", "/welcome": "/settings",
-           "/ai-answers": "/settings", "/diagnostics": "/settings"}
+ALIASES = {"/job": "/", "/setup": "/settings", "/diagnostics": "/settings"}
 
 SHORTCUTS = (
     (("j", "↓"), "Next item"), (("k", "↑"), "Previous item"), (("Enter",), "Open the selected item"),
@@ -86,16 +71,15 @@ def active_href(path: str) -> str:
     return ""
 
 
-def _link(href: str, label: str, glyph: str, current: bool, needs: int, cls: str) -> Markup:
-    badge = count_badge(needs, hook="needs") if href == "/applications" else None     # Waiting for you is in Applications
-    return el("a", icon(glyph), el("span", label, class_="rail__label"), badge, href=href, class_=cls, title=label,
+def _link(href: str, label: str, glyph: str, current: bool, cls: str) -> Markup:
+    return el("a", icon(glyph), el("span", label, class_="rail__label"), href=href, class_=cls, title=label,
               aria_current="page" if current else None)
 
 
 def rail(ctx: Ctx, active: str) -> Markup:
     items = []
     for href, label, glyph, main in NAV:
-        items.append(el("li", _link(href, label, glyph, href == active, ctx.needs_count, "rail__link"),
+        items.append(el("li", _link(href, label, glyph, href == active, "rail__link"),
                         class_=classes("rail__item", not main and "rail__item--extra")))
     tools = el("div",
                el("button", icon("sun", extra_class="tool__sun"), icon("moon", extra_class="tool__moon"),
@@ -173,7 +157,9 @@ def document(ctx: Ctx, title: str, body: Markup, active: Optional[str] = None, h
     sound_bar = el("div", icon("sound"),
                    el("p", "Browsers keep a tab silent until you click it. Click anywhere on this page once to hear alerts."),
                    id="sound-bar", class_="sound-bar", hidden=True)
-    app = el("div", rail(ctx, current), el("div", sound_bar, main, class_="stage"), class_="app")
+    prompt = el("section", id="assist-prompt", class_="assist-prompt", data_assist_prompt=True, aria_live="polite", hidden=True,
+                aria_label="Did you submit")
+    app = el("div", rail(ctx, current), el("div", sound_bar, prompt, main, class_="stage"), class_="app")
     toasts = el("div", id="toasts", class_="toasts", aria_live="polite")
     skip = el("a", "Skip to content", class_="skip", href="#main")
     return Markup(head + tpl("<body>\n{skip}\n{app}\n{toasts}\n{dialogs}\n</body>\n</html>\n",

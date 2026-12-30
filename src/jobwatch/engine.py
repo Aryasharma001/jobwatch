@@ -22,13 +22,16 @@ from typing import Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from . import domains as _domains
+from . import net
 from . import notify as _notify
 from . import paths
 from . import posting_time
 from .models import (AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES, FINAL_APP_STATUSES, MAX_APPLY_PER_DAY,
-                     POSTING_AGE_LIMITS, Profile)
+                     POSTING_AGE_LIMITS, Company, Profile)
 
-MAX_WORKERS = 6
+MAX_WORKERS = 12          # board reads in flight at once, at most (setting market_workers, MARKET_WORKERS by default)
+MARKET_WORKERS = 12       # measured 2026-12-30: a full sweep took 8.0 min at 12 workers and 12.4 min at 6, no HTTP 429 either way
+DREAM_WORKERS = 4
 DESC_BUDGET = 150         # description fetches per cycle for new jobs (DESC_WORKERS at a time, per-source limits below)
 EMPTY_BOARD_MIN = 3       # a board that returns nothing while this many of its jobs are stored is reported
 ALERT_OS_LIMIT = 3        # at most this many OS popups per cycle, then one summary
@@ -107,8 +110,8 @@ def profile_exists() -> bool:
     return paths.profile_path().exists()
 
 
-PROFILE_UNREADABLE_TEXT = ("Could not read your profile file (profile.json), so jobwatch uses no saved settings and applies to nothing "
-                           "by itself until it can be read")
+PROFILE_UNREADABLE_TEXT = ("Could not read your profile file (profile.json), so jobwatch uses the default settings until it "
+                           "can be read")
 _profile_problem = {"error": "", "told": ""}
 
 
@@ -222,27 +225,58 @@ def _takes_company_domains(fn) -> bool:
     return _accepts(fn, "company_domains")
 
 
-def _scorer(profile: Profile, cmap: Optional[dict]) -> Callable:
-    """`score(job)` bound to the profile and the company domain map (older/fake scorers without the parameter still work)."""
+def _companysignal():
+    try:
+        from . import companysignal as cs
+        return cs
+    except Exception:
+        return None
+
+
+def _signal_invalidate() -> None:
+    fn = getattr(_companysignal(), "invalidate", None)
+    if fn is not None:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def _scorer(profile: Profile, cmap: Optional[dict], store=None) -> Callable:
+    """`score(job)` bound to the profile, the company domain map and, with a `store`, each job's company signal
+    (companysignal.lookup: dream company, tier, rating). Older/fake scorers without those parameters still work."""
     fn = matching().score
-    if cmap and _takes_company_domains(fn):
-        return lambda job: fn(job, profile, company_domains=cmap)
-    return lambda job: fn(job, profile)
+    kw = {"company_domains": cmap} if cmap and _takes_company_domains(fn) else {}
+    look = getattr(_companysignal(), "lookup", None) if store is not None and _accepts(fn, "signal") else None
+    if look is None:
+        return lambda job: fn(job, profile, **kw)
+
+    def score(job):
+        try:
+            sig = look(store, job.company or "", job.source or "", job.token or "")
+        except Exception:
+            sig = None
+        return fn(job, profile, signal=sig, **kw)
+    return score
 
 
 _rescore_lock = threading.Lock()
+SCORE_VERSION_KEY = "score_version"     # settings: matching.SCORE_VERSION of the stored scores
 
 
 def rescore_async(store, profile: Profile) -> threading.Thread:
-    """Re-score every stored job after the profile or the domain map changed (Store.upsert_jobs only ever upgrades tiers).
-    Runs in a background thread (one re-score at a time); returns the thread."""
+    """Re-score every stored job after the profile, the domain map or the dream list changed, or the scorer's version
+    (Store.upsert_jobs only ever upgrades tiers). Runs in a background thread (one re-score at a time); returns the thread."""
     def work():
         with _rescore_lock:
             try:
-                score = _scorer(profile, company_domain_map(store))
+                version = getattr(matching(), "SCORE_VERSION", None)
+                score = _scorer(profile, company_domain_map(store), store)
                 n = store.rescore_all(score)
+                if version is not None:
+                    store.set_setting(SCORE_VERSION_KEY, version)
                 _coverage_cache.clear()
-                store.log_event("info", f"profile changed: re-scored {n} job(s)")
+                store.log_event("info", f"re-scored {n} job(s)")
             except Exception as e:
                 try:
                     store.log_event("warn", f"re-score failed: {type(e).__name__}")
@@ -251,6 +285,47 @@ def rescore_async(store, profile: Profile) -> threading.Thread:
     t = threading.Thread(target=work, name="jobwatch-rescore", daemon=True)
     t.start()
     return t
+
+
+def rescore_on_version(store, profile: Optional[Profile] = None, now: Optional[float] = None) -> Optional[threading.Thread]:
+    """At startup: one full re-score when matching.SCORE_VERSION differs from the version the stored scores were made with
+    (it counts as the day's re-score, RESCORED_AT_KEY). -> the re-score thread, None when nothing was due. Never raises."""
+    try:
+        version = getattr(matching(), "SCORE_VERSION", None)
+        if version is None or store.get_setting(SCORE_VERSION_KEY) == version:
+            return None
+        store.set_setting(RESCORED_AT_KEY, time.time() if now is None else float(now))
+        return rescore_async(store, profile or (load_profile() if profile_exists() else Profile()))
+    except Exception:
+        return None
+
+
+RESCORE_EVERY_S = 24 * 3600.0     # one full re-score a day: the freshness part of a stored score falls as its posting ages
+RESCORED_AT_KEY = "rescored_at"   # settings: when the latest daily (or score-version) re-score started, epoch seconds
+
+
+def rescore_if_stale(store, now: Optional[float] = None, every: float = RESCORE_EVERY_S) -> Optional[threading.Thread]:
+    """The scheduler's housekeeping: one full re-score when none started in the last `every` seconds (never, or a clock that
+    went back counts as due). -> the re-score thread, None when nothing was due. Never raises."""
+    try:
+        now = time.time() if now is None else float(now)
+        last = store.get_setting(RESCORED_AT_KEY)
+        if isinstance(last, (int, float)) and not isinstance(last, bool) and 0 <= now - float(last) < every:
+            return None
+        store.set_setting(RESCORED_AT_KEY, now)
+        return rescore_async(store, load_profile() if profile_exists() else Profile())
+    except Exception:
+        return None
+
+
+def dream_changed(store) -> Optional[threading.Thread]:
+    """A dream company was added or removed: the company signal forgets its cache and every stored job is scored again (a dream
+    company's jobs rank higher). Never raises."""
+    _signal_invalidate()
+    try:
+        return rescore_async(store, load_profile() if profile_exists() else Profile())
+    except Exception:
+        return None
 
 
 # ----------------------------------------------------------------------------------------------- domains
@@ -354,6 +429,19 @@ class CycleResult:
     error_messages: List[str] = field(default_factory=list)
     empty_boards: int = 0               # boards that returned no jobs although jobs of theirs are stored (changed or blocking us?)
     by_source: dict = field(default_factory=dict)   # source -> {companies, fetched, new, errors, empty}
+    seconds: float = 0.0                # the whole run
+    list_seconds: float = 0.0           # reading the boards (market sweep: without the description backlog)
+    bytes: int = 0                      # bytes on the wire (market sweep, metered)
+    boards_total: int = 0               # boards in the market registry (market sweep), dream rows read (dream lane)
+    boards_ok: int = 0
+    boards_failed: int = 0
+    boards_skipped: int = 0             # not asked: their site answered HTTP 429 earlier (net.Meter holds)
+    http_429: int = 0
+    http_403: int = 0
+    hosts: dict = field(default_factory=dict)       # host -> {requests, bytes, seconds, 429, 403, skipped}
+    mode: str = ""                      # market sweep: "full" or "sliced" (sweep_plan)
+    slice: Optional[int] = None
+    workers: int = 0
 
     def source_stat(self, source: str) -> dict:
         return self.by_source.setdefault(str(source), {"companies": 0, "fetched": 0, "new": 0, "errors": 0, "empty": 0})
@@ -362,21 +450,23 @@ class CycleResult:
         return asdict(self)
 
     def summary(self) -> str:
-        label = "Market sweep" if self.kind == "market" else "Watchlist check"
-        s = (f"{label}: {self.companies} companies, {self.fetched} jobs seen, {self.new} new "
-             f"({self.strong} strong, {self.stretch} stretch)")
+        label = {"market": "Market sweep", "feeds": "Job feeds"}.get(self.kind, "Dream companies check")
+        s = (f"{label}: {self.companies} {'feeds' if self.kind == 'feeds' else 'companies'}, {self.fetched} jobs seen, "
+             f"{self.new} new ({self.strong} strong, {self.stretch} stretch)")
         if self.baselined:
             s += f", {self.baselined} first-time scan(s) stored silently"
         if self.discovered:
             s += f", {self.discovered} found by discovery"
         if self.duplicates:
             s += f", {self.duplicates} duplicates merged"
-        if self.queued_apply:
-            s += f", {self.queued_apply} sent to apply"
         if self.errors:
             s += f", {self.errors} source error(s)"
+        if self.boards_skipped:
+            s += f", {self.boards_skipped} board(s) skipped because their site asked to slow down"
         if self.empty_boards:
             s += f", {self.empty_boards} board(s) returned no jobs"
+        if self.seconds:
+            s += f", {self.seconds:.0f} s"
         return s
 
 
@@ -548,6 +638,8 @@ class _Ctx:
         self.desc_blocked: set = set()      # sources left alone for the rest of the cycle (_fetch_descriptions)
         self.empty_names: List[str] = []
         self.alerted: set = set()
+        self.defer_desc = False             # market sweep: no description fetch while boards are read (_fit_backlog after)
+        self.meter = None                   # market sweep: net.Meter of every request
 
     def applyable(self, source: str) -> bool:
         if self.src_info is None:
@@ -782,25 +874,18 @@ def _room(store, profile: Profile, planned: int = 0) -> int:
 
 
 def _needs_count(store) -> int:
-    """Jobs in Needs you that need a person: the ones the AI model is still answering (ai.answer.pending_ids) are left out,
-    as every page and the nav badge leave them out."""
+    """Jobs in Needs you that need a person."""
     try:
         sets = queue_sets(store)
         ids = sets.needs_you_ids
     except Exception:
         return 0
-    try:
-        from .ai import answer as _ai
-        fn = getattr(_ai, "pending_ids", None)
-        pending = set(fn(store)) if callable(fn) else set()
-    except Exception:
-        pending = set()
     try:                            # a Manual job is yours to apply to: it takes no room in Needs you
         manual = {int(r["job_id"]) for r in sets.rows if r.get("status") == "NEEDS_HUMAN"
                   and str(r.get("note") or "").startswith(MANUAL_PREFIX)}
     except Exception:
         manual = set()
-    return len(set(ids) - pending - manual)
+    return len(set(ids) - manual)
 
 
 AUTO_TIERS = {"strong": ("strong",), "stretch": ("strong", "stretch"), "all": ("strong", "stretch", "other")}
@@ -920,7 +1005,7 @@ def auto_fit_block(profile: Profile, tier, score, pending: bool = False, hard: b
 
 def refit(store, profile: Profile, row: dict):
     """The Fit of a stored row scored again with `profile` as it is now, by the scorer the watch cycles use."""
-    return _scorer(profile, company_domain_map(store) if store is not None else None)(_row_job(row))
+    return _scorer(profile, company_domain_map(store) if store is not None else None, store)(_row_job(row))
 
 
 def company_block(store, row: dict) -> str:
@@ -930,27 +1015,8 @@ def company_block(store, row: dict) -> str:
 
 
 def _may_auto_apply(ctx: _Ctx, row: dict) -> bool:
-    """New job in the profile's scope (auto_fit_block) on an applyable board, without an excluded word in its title, not posted
-    before the profile's posting-age limit (too_old), in Review/Auto mode, not alert-only, not cooling down, not a duplicate, and
-    with room in the apply queue (counting what this cycle already cleared). Reserves the company/identity when it says yes."""
-    p = ctx.profile
-    if not p.auto_apply or not ctx.applyable(row.get("source", "")):
-        return False
-    if auto_fit_block(p, row.get("tier"), row.get("score"), undecided(row), hard_mismatch(row)) \
-            or excluded_word(p, row.get("title")) or too_old(row, p, clock()):
-        return False
-    if auto_mode(p) == "auto" and auto_refusal(row, p):
-        return False                # Auto takes only what matching.auto_ok accepts (a missing description waits for it)
-    try:
-        if ctx.pacer is None:
-            ctx.pacer = _Pacer(ctx.store)
-        if ctx.pacer.why_not(row) or _room(ctx.store, p, len(ctx.auto_rows)) <= 0:
-            return False
-        ctx.pacer.take(row)
-    except Exception as e:
-        ctx.emit("warn", f"auto-apply check failed: {type(e).__name__}")
-        return False
-    return True
+    """Always False: jobwatch never queues an application from a scan (assisted apply only)."""
+    return False
 
 
 def _needs_blocked(mode: str, row: dict, held: int, store=None) -> bool:
@@ -963,6 +1029,7 @@ def _needs_blocked(mode: str, row: dict, held: int, store=None) -> bool:
     return mode != "auto" or row.get("apply_verdict") == "assist" or (store is not None and bool(_no_runner_note(store, row)))
 
 
+_SENDING = False     # assisted apply only: no engine path queues or submits an application
 NO_RUNNER_NOTE = "Pair the browser extension (Settings, Browser extension) or install Playwright"
 NO_RUNNER_PAGE_NOTE = "The browser extension cannot take this job's page and no browser is installed for jobwatch: install Playwright"
 ANSWERED_NOTE = "Your answers are saved: this job waits for room in the apply queue"
@@ -985,7 +1052,10 @@ def _send(store, row: dict, mode: str, extra_rules: Optional[list] = None, prior
     recorded for a person, no worker spent) or "" (already queued or running in the apply queue, or waiting in the extension's
     queue where the server's browser must not start it too). `extra_rules`: answers for this run only (the server's browser; the extension uses saved ones).
     `priority`: a job you just answered: it starts before the waiting ones, without the pause between applications, in one of the
-    places the apply queue keeps for answered jobs. `origin`: the apply queue's origin for the run ("auto", or "answered")."""
+    places the apply queue keeps for answered jobs. `origin`: the apply queue's origin for the run ("auto", or "answered").
+    Assisted apply only: nothing is sent any more, so this always answers ""."""
+    if not _SENDING:
+        return ""
     try:
         if row["id"] in _ext_queue.list(store) or row["id"] in APPLY.live_ids():
             return ""
@@ -1193,7 +1263,9 @@ def reroute_ext_jobs(store, *, wait: bool = True) -> List[int]:
     """Take jobs jobwatch routed to the extension (latest row QUEUED) out of its queue once it cannot take them any more (silent for
     more than EXT_SILENT_S, unpaired, routing switched off) and send them again: to the server's browser, or to Needs you when
     this computer has none. Jobs you sent yourself are not touched. `wait` False skips the pass when a queueing pass is running
-    (it reroutes too). -> the rerouted job ids. Never raises."""
+    (it reroutes too). -> the rerouted job ids. Never raises. Assisted apply only: nothing is rerouted, always []."""
+    if not _SENDING:
+        return []
     try:
         if not _ext_health.queued_ids(store):
             return []
@@ -1209,8 +1281,10 @@ def reroute_ext_jobs(store, *, wait: bool = True) -> List[int]:
 
 
 def ext_refill(store) -> None:
-    """A job the extension finished freed room: ask for a queueing pass, at most once per EXT_REFILL_EVERY_S. Never raises."""
+    """Assisted apply only: a finished extension job asks for nothing more. Never raises."""
     global _ext_kicked_at
+    if not _SENDING:
+        return
     now = clock()
     if now - _ext_kicked_at < EXT_REFILL_EVERY_S:
         return
@@ -1227,9 +1301,20 @@ def apply_tick(store) -> None:
     retry became due, midnight passed, a job was restored) fills again without waiting for the next watch cycle. A pass already
     running makes the second step a no-op. Also writes PROFILE_UNREADABLE_TEXT to the event log once when the profile file
     cannot be read, keeps OS alerts quiet inside the applying hours (update_quiet), raises the signed-in sites' notifications
-    (session_alerts), starts the signed-in sites' due searches (session_searches) and, in Auto mode, the AI answers pass
-    (ai_answer_tick), watches for a stalled Auto mode (_watch_stall), and reads the learned confirmations again
-    (learned_refresh). Never raises."""
+    (session_alerts), starts the signed-in sites' due searches (session_searches) in Auto mode, watches for a stalled Auto mode
+    (_watch_stall), and reads the learned confirmations again
+    (learned_refresh). Never raises. Assisted apply only: the scheduler no longer calls it and it only reports an unreadable
+    profile file."""
+    if not _SENDING:
+        try:
+            load_profile() if profile_exists() else Profile()
+            problem = _profile_problem["error"]
+            if problem and problem != _profile_problem["told"]:
+                store.log_event("warn", f"{PROFILE_UNREADABLE_TEXT} ({problem}).")
+            _profile_problem["told"] = problem
+        except Exception:
+            pass
+        return
     try:
         APPLY.heal()
         learned_refresh(store)
@@ -1243,7 +1328,6 @@ def apply_tick(store) -> None:
         session_alerts(store)
         if auto_mode(profile) == "auto":
             session_searches(store)
-            ai_answer_tick(store)
         if auto_mode(profile) == "off" or daily_cap_reached(store):
             _stall["since"] = None
             return
@@ -1252,16 +1336,6 @@ def apply_tick(store) -> None:
         unpark_answered(store)
         kick_auto_apply(store, profile, reason="periodic check", wait=0)
         _watch_stall(store, profile)
-    except Exception:
-        pass
-
-
-def ai_answer_tick(store) -> None:
-    """Auto mode, each minute tick: the owner's AI model answers the questions jobs wait on in Needs you, in a background
-    thread when a pass is due (ai.answer.tick). Never raises."""
-    try:
-        from .ai import answer as _ai_answer
-        _ai_answer.tick(store)
     except Exception:
         pass
 
@@ -1276,7 +1350,9 @@ def session_alerts(store, force: bool = False) -> List[str]:
     of one vendor that are not on (sessions.family_of: every Workday tenant, every iCIMS tenant) share one notification
     (sessions.alert_family). The first time this runs in Auto mode, each known board jobwatch can search that was never asked
     about gets its one invitation (sessions.invite; no job needs to wait there; only the first is an OS popup), and never
-    again (sessions.INVITED_KEY). -> the sites asked now. Never raises."""
+    again (sessions.INVITED_KEY). -> the sites asked now. Never raises. Unhooked: always []."""
+    if not _SENDING:
+        return []
     now = time.monotonic()
     if not force and _session_alert["at"] is not None and now - _session_alert["at"] < SESSION_ALERT_EVERY_S:
         return []
@@ -1312,7 +1388,9 @@ def session_alerts(store, force: bool = False) -> List[str]:
 
 def session_searches(store) -> List[str]:
     """Start the searches of the signed-in sites that are due (sessionlane.Lanes.schedule_searches: a cheap check of the
-    settings and the profile; a window opens only for a site that is due). -> the sites started. Never raises."""
+    settings and the profile; a window opens only for a site that is due). -> the sites started. Never raises. Unhooked: []."""
+    if not _SENDING:
+        return []
     try:
         from . import sessionlane
         return sessionlane.LANES.schedule_searches(store)
@@ -1377,7 +1455,9 @@ def migrate_pacing(store) -> bool:
 
 
 def ext_startup(store) -> None:
-    """At the start of jobwatch: the extension gets EXT_SILENT_S to show up before its jobs are rerouted."""
+    """At the start of jobwatch: the extension gets EXT_SILENT_S to show up before its jobs are rerouted. Unhooked: nothing."""
+    if not _SENDING:
+        return
     try:
         if _ext_health.paired(store):
             _ext_health.mark_grace(store, clock())
@@ -1399,9 +1479,9 @@ def _needs_notice(store, n: int) -> None:
 def _queue_auto(ctx: _Ctx) -> None:
     """Send the cleared new jobs to the apply queue, best fit first (apply_order_key), while the queue has room and Needs
     you is not full; the queue places them by the same order among the waiting ones. Serialised with kick_auto_apply so two
-    queueing passes never both fill the same room."""
+    queueing passes never both fill the same room. Assisted apply only: nothing is queued."""
     rows, ctx.auto_rows = sorted(ctx.auto_rows, key=apply_order_key), []
-    if not rows or paused(ctx.store):
+    if not _SENDING or not rows or paused(ctx.store):
         return
     mode, needs = auto_mode(ctx.profile), 0
     if mode == "auto" and setup_gap(ctx.store, ctx.profile):
@@ -1419,7 +1499,7 @@ def _queue_auto(ctx: _Ctx) -> None:
     _needs_notice(ctx.store, needs)
 
 
-def _alert_for(ctx: _Ctx, row: dict, auto: bool) -> None:
+def _alert_for(ctx: _Ctx, row: dict, auto: bool = False, dream: bool = False) -> None:
     ctx.alerted.add(row.get("id"))
     strong = row.get("tier") == "strong"
     os_level = ctx.os_alerts < ALERT_OS_LIMIT
@@ -1427,24 +1507,24 @@ def _alert_for(ctx: _Ctx, row: dict, auto: bool) -> None:
         ctx.os_alerts += 1
     else:
         ctx.suppressed += 1
-    if strong and row.get("apply_verdict") == "alert":
-        _apply_now_alert(row, os_level=os_level)
-        return
     where = f" ({row['location']})" if row.get("location") else ""
+    if dream:
+        _notify.notify(f"New role at your dream company: {row.get('company', '')}", f"{row.get('title', '')}{where}.", True,
+                       "New role at a dream company.", link=f"/job/{row['id']}", job_id=row["id"], os_level=os_level,
+                       kind="dream")
+        return
     if strong:
-        tail = " Starting the application." if auto else (
-            "" if ctx.applyable(row.get("source", "")) else " Open the posting and apply now.")
-        title, loud = f"NEW STRONG MATCH: {row.get('company', '')}", True
+        title, loud, tail = f"NEW STRONG MATCH: {row.get('company', '')}", True, " Open it and use Assisted apply."
     else:
         tail, title, loud = " Worth a look.", f"New stretch role: {row.get('company', '')}", False
     msg = f"{row.get('title', '')}{where}.{tail}"
-    _notify.notify(title, msg, loud, "New strong job match. Apply now." if strong else "", link=f"/job/{row['id']}",
+    _notify.notify(title, msg, loud, "New strong job match." if strong else "", link=f"/job/{row['id']}",
                    job_id=row["id"], os_level=os_level)
 
 
 def _score_fn(ctx: _Ctx) -> Callable:
     if ctx.score is None:
-        ctx.score = _scorer(ctx.profile, company_domain_map(ctx.store))
+        ctx.score = _scorer(ctx.profile, company_domain_map(ctx.store), ctx.store)
     return ctx.score
 
 
@@ -1488,10 +1568,12 @@ def _gone(err) -> bool:
     return getattr(err, "status", None) in DESC_GONE_STATUSES
 
 
-def _description_of(src, job) -> tuple:
-    """(description, None) or (None, the error): the only part of a description fetch that runs on a pool thread."""
+def _description_of(src, job, meter=None) -> tuple:
+    """(description, None) or (None, the error): the only part of a description fetch that runs on a pool thread (metered in a
+    market sweep)."""
     try:
-        return src.get_description(job), None
+        with net.metering(meter):
+            return src.get_description(job), None
     except Exception as e:
         return None, e
 
@@ -1523,7 +1605,7 @@ def _fetch_descriptions(ctx: _Ctx, jobs: list, start: Callable, done: Callable, 
                     i += 1
                 elif start(waiting.pop(i)):
                     per[j.source] = per.get(j.source, 0) + 1
-                    running[ex.submit(_description_of, src, j)] = j
+                    running[ex.submit(_description_of, src, j, ctx.meter)] = j
             if not running or (should_stop and should_stop()):
                 return
             finished, _ = wait(list(running), timeout=0.2, return_when=FIRST_COMPLETED)
@@ -1583,6 +1665,8 @@ def _score_new(ctx: _Ctx, new_jobs: list, fetch_desc: bool, should_stop: Optiona
     rank = {id(j): FIT_FETCH_ORDER.get(f.tier, len(FIT_FETCH_ORDER)) for j, f in first}
 
     def start(j) -> bool:
+        if ctx.defer_desc:          # market sweep: the budget goes to the best-ranked unread jobs afterwards (_fit_backlog)
+            return False
         if ctx.unusual_budget > 0 and _unusual_title(j):
             unusual.add(id(j))
             return _unusual_start(ctx, j)
@@ -1617,23 +1701,10 @@ def _score_new(ctx: _Ctx, new_jobs: list, fetch_desc: bool, should_stop: Optiona
 
 
 def _store_fits(ctx: _Ctx, fits: list) -> list:
-    """Upsert (job, fit) pairs, store the apply preflight verdict of strong/stretch ones; returns the new row ids."""
+    """Upsert (job, fit) pairs; returns the new row ids."""
     if not fits:
         return []
-    ids = ctx.store.upsert_jobs([j for j, _ in fits], [f for _, f in fits])
-    api = ctx.apply()
-    if ids and api is not None and getattr(api, "preflight", None) is not None:
-        verdicts = {}
-        for j, f in fits:
-            if f.tier in ("strong", "stretch"):
-                v, why = _preflight(api, j)
-                if v:
-                    verdicts[j.key] = (v, why)
-        try:
-            ctx.store.set_verdicts_by_key(verdicts)
-        except Exception as e:
-            ctx.emit("warn", f"could not store apply verdicts: {type(e).__name__}")
-    return ids
+    return ctx.store.upsert_jobs([j for j, _ in fits], [f for _, f in fits])
 
 
 def _row_job(row: dict):
@@ -1649,19 +1720,34 @@ def _dedupe():
     return d
 
 
+def _is_dream_row(ctx: _Ctx, row: dict) -> bool:
+    fn = getattr(ctx.store, "is_dream", None)
+    if fn is None:
+        return False
+    try:
+        return bool(fn(company=row.get("company") or "", source=row.get("source") or "", token=row.get("token") or ""))
+    except Exception:
+        return False
+
+
+def _dream_alert(row: dict) -> bool:
+    """A new role at a dream company is alerted when it is an engineering role that does not break your own filters."""
+    return row.get("tier") in ("strong", "stretch", "other") and not hard_mismatch(row)
+
+
 def _alert_new(ctx: _Ctx, rows: list) -> None:
-    """Alert (and clear for auto-apply) the strong/stretch rows not alerted yet this cycle, best fit first."""
+    """Alert the strong/stretch rows not alerted yet this cycle, best fit first; at a dream company every engineering role that is
+    not a hard mismatch of your filters (_dream_alert)."""
     res = ctx.res
-    for row in sorted((r for r in rows if r.get("tier") in ("strong", "stretch") and r.get("id") not in ctx.alerted),
-                      key=apply_order_key):
-        auto = _may_auto_apply(ctx, row)
-        if row["tier"] == "strong":
+    for row in sorted((r for r in rows if r.get("id") not in ctx.alerted), key=apply_order_key):
+        dream = _is_dream_row(ctx, row)
+        if row.get("tier") not in ("strong", "stretch") and not (dream and _dream_alert(row)):
+            continue
+        if row.get("tier") == "strong":
             res.strong += 1
-        else:
+        elif row.get("tier") == "stretch":
             res.stretch += 1
-        _alert_for(ctx, row, auto)
-        if auto:
-            ctx.auto_rows.append(row)
+        _alert_for(ctx, row, False, dream=dream)
 
 
 def _promoted(ctx: _Ctx, before: dict, after: Optional[dict]) -> None:
@@ -1670,12 +1756,6 @@ def _promoted(ctx: _Ctx, before: dict, after: Optional[dict]) -> None:
         return
     if after.get("state") != "new" or after.get("app_status"):
         return
-    api = ctx.apply()
-    if not after.get("apply_verdict") and api is not None:
-        v, why = _preflight(api, after)
-        if v:
-            ctx.store.set_verdict(after["id"], v, why)
-            after["apply_verdict"], after["apply_reason"] = v, why
     _alert_new(ctx, [after])
 
 
@@ -1767,7 +1847,37 @@ def _ingest(ctx: _Ctx, source: str, token: str, jobs: list, should_stop: Optiona
     _alert_new(ctx, rows)
 
 
-def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _Ctx, ingest_extra=None) -> None:
+def _fail_reason(err) -> str:
+    """A board read that failed, in a few plain words for the coverage line."""
+    cause = err if isinstance(err, net.HttpError) else getattr(err, "__cause__", None)
+    status = getattr(cause, "status", None)
+    if status == 429 and getattr(cause, "reason", "") == net.HELD_REASON:
+        return "skipped: the site asked jobwatch to slow down"
+    if status == 429:
+        return "HTTP 429: too many requests"
+    if status == 404:
+        return "HTTP 404: the board is gone"
+    if status:
+        return f"HTTP {status}"
+    text = str(err)
+    if re.search(r"IncompleteRead|RemoteDisconnected|ConnectionReset|ConnectionAborted|BrokenPipe", text):
+        return "the connection was cut off while reading"
+    if re.search(r"timed? ?out|TimeoutError", text, re.I):
+        return "no answer in time"
+    text = text.split(": ", 1)[-1] if isinstance(err, Exception) else ""
+    return (text or type(err).__name__)[:160]
+
+
+def _held(err) -> bool:
+    cause = err if isinstance(err, net.HttpError) else getattr(err, "__cause__", None)
+    return getattr(cause, "status", None) == 429 and getattr(cause, "reason", "") == net.HELD_REASON
+
+
+def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _Ctx, ingest_extra=None,
+                checks: Optional[list] = None) -> None:
+    """Read `companies` on `workers` threads (metered by ctx.meter) and ingest each board on this thread as it arrives. Each read
+    is appended to `checks` (Store.record_board_checks rows). A board whose site is held (it answered 429 earlier in the sweep) is
+    skipped, not counted as an error."""
     res = ctx.res
     src = sources()
     res.companies = len(companies)
@@ -1776,11 +1886,13 @@ def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _C
 
     def one(c):
         try:
-            return c, src.fetch_company(c), None
+            with net.metering(ctx.meter):
+                return c, src.fetch_company(c), None
         except Exception as e:
             return c, None, e
 
     done = 0
+    held_told: set = set()
     with ThreadPoolExecutor(max_workers=max(1, min(workers, MAX_WORKERS, len(companies)))) as ex:
         futs = [ex.submit(one, c) for c in companies]
         try:
@@ -1792,7 +1904,20 @@ def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _C
                 if on_progress:
                     on_progress(done, len(companies))
                 if err is not None:
+                    why = _fail_reason(err)
+                    if checks is not None:
+                        checks.append({"source": c.ats, "token": c.token, "company": c.name, "ok": False, "error": why,
+                                       "at": time.time()})
+                    if _held(err):
+                        res.boards_skipped += 1
+                        host = net.host_of(getattr(getattr(err, "__cause__", None), "url", "") or "")
+                        if host not in held_told:
+                            held_told.add(host)
+                            ctx.emit("warn", f"{host or 'a site'} asked jobwatch to slow down: its other boards wait for the "
+                                             "next sweep")
+                        continue
                     res.errors += 1
+                    res.boards_failed += 1
                     res.source_stat(c.ats)["errors"] += 1
                     msg = f"{c.name} ({c.ats}): {type(err).__name__}: {str(err)[:100]}"
                     if len(res.error_messages) < 20:
@@ -1800,11 +1925,15 @@ def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _C
                     ctx.emit("warn", f"source error {msg}")
                     continue
                 ctx.fetched_ok += 1
+                res.boards_ok += 1
                 try:
                     _ingest(ctx, c.ats, c.token, list(jobs or []), should_stop)
                 except Exception as e:
                     res.errors += 1
                     ctx.emit("error", f"could not store jobs for {c.name}: {type(e).__name__}: {str(e)[:100]}")
+                if checks is not None:
+                    checks.append({"source": c.ats, "token": c.token, "company": c.name, "ok": True, "jobs": len(jobs or []),
+                                   "at": time.time()})
         finally:
             for f in futs:
                 f.cancel()
@@ -1812,6 +1941,7 @@ def _fetch_many(companies: list, workers: int, should_stop, on_progress, ctx: _C
 
 def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
     res.finished = time.time()
+    res.seconds = round(res.finished - res.started, 1)
     res.error_messages = [_redact(m, ctx.secrets) for m in res.error_messages]
     _save_baselines(ctx.store, ctx.new_baselines)
     if ctx.empty_names:
@@ -1822,7 +1952,7 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
         ctx.emit("error", f"every source failed this cycle ({res.errors} of {res.companies}): check your connection")
     if ctx.suppressed:
         _notify.notify("More new jobs", f"{ctx.suppressed} more new matches. Open jobwatch to see them.", False,
-                       link="/jobs", kind="summary")
+                       link="/", kind="summary")
     try:
         d = dict(res.asdict(), summary=res.summary())
         ctx.store.set_setting("last_" + res.kind, d)
@@ -1831,65 +1961,291 @@ def _finish(ctx: _Ctx, res: CycleResult) -> CycleResult:
             ctx.store.set_setting(UNUSUAL_LAST_KEY, {"fetched": ctx.unusual_fetched})
     except Exception:
         pass
+    _coverage_line.clear()
     ctx.emit("info", res.summary())
     return res
 
 
-def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = None,
+# ------------------------------------------------------------------------------------------------- dream companies
+DETAIL_READS_MAX = 20                # new roles of one careers page whose own page is read in one scout
+SCOUT_HTTP_KEY = "scout_http"        # settings: {careers page token: {"etag", "last_modified"}} for conditional GETs
+NAME_ONLY = "name"                   # companies.ats of a dream company known by its name only (no board or page found)
+
+
+def _careers():
+    from .sources import careers_page
+    return careers_page
+
+
+def _scouted(row: dict) -> bool:
+    """A dream row the dream lane reads: an ATS board, or a plain careers page (not a name only, nor a page that shows no
+    jobs until scripts run or whose robots.txt keeps jobwatch away)."""
+    if row.get("ats") == NAME_ONLY:
+        return False
+    if row.get("ats") == "careers":
+        return row.get("page_kind") == "page"
+    return row.get("page_kind") != "script_only"
+
+
+def _merge_detail(role, found):
+    if found is None:
+        return role
+    role.title = found.title or role.title
+    role.location = found.location or role.location
+    role.description = found.description if found.description else role.description
+    role.posted = found.posted or role.posted
+    return role
+
+
+def _scout_page(ctx: _Ctx, row: dict, checks: list, should_stop: Optional[Callable] = None) -> None:
+    """One read of a dream company's plain careers page: one conditional GET; a link not stored yet is a new role whose own page
+    is read (at most DETAIL_READS_MAX per scout); the first read is stored quietly."""
+    cp, store, token = _careers(), ctx.store, row["token"]
+    url = row.get("careers_url") or ("https://" + token)
+    http = _setting(store, SCOUT_HTTP_KEY, {})
+    http = dict(http) if isinstance(http, dict) else {}
+    prev = http.get(token) if isinstance(http.get(token), dict) else {}
+    known = store.known_keys(cp.SOURCE, token)
+    first = f"{cp.SOURCE}:{token}" not in ctx.baselines and not known
+    scan = cp.read(url, "" if first else str(prev.get("etag") or ""), "" if first else str(prev.get("last_modified") or ""))
+    at = time.time()
+    base = {"source": cp.SOURCE, "token": token, "company": row.get("name") or ""}
+    if scan.status == "not_modified":
+        checks.append(dict(base, ok=True, jobs=int(row.get("open_roles") or 0), at=at))
+        store.set_scout(cp.SOURCE, token, "")
+        return
+    if scan.status != "ok":
+        ctx.res.errors += 1
+        ctx.res.boards_failed += 1
+        checks.append(dict(base, ok=False, error=scan.note, at=at))
+        store.set_scout(cp.SOURCE, token, scan.note)
+        ctx.emit("warn", f"careers page of {row.get('name') or token}: {scan.note}")
+        return
+    ctx.fetched_ok += 1
+    ctx.res.boards_ok += 1
+    jobs, reads = [], 0
+    for role in scan.roles:
+        if should_stop and should_stop():
+            break
+        job = cp.to_job(role, row.get("name") or scan.company, token)
+        if not first and job.key not in known and role.description is None and reads < DETAIL_READS_MAX:
+            reads += 1
+            job = cp.to_job(_merge_detail(role, cp.detail(role.url, role.title)), row.get("name") or scan.company, token)
+        jobs.append(job)
+    _ingest(ctx, cp.SOURCE, token, jobs, should_stop)
+    http[token] = {"etag": scan.etag, "last_modified": scan.last_modified}
+    try:
+        store.set_setting(SCOUT_HTTP_KEY, http)
+    except Exception:
+        pass
+    checks.append(dict(base, ok=True, jobs=len(scan.roles), at=time.time()))
+    store.set_scout(cp.SOURCE, token, scan.note if not scan.roles else "")
+
+
+def run_dream_scout(store, profile: Profile, *, on_event: Optional[Callable] = None,
                     should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
+    """The dream lane (every 5 minutes): every enabled dream company that can be read, its ATS board or its plain careers page.
+    The first read of each is stored quietly; after it every new engineering role that does not break your filters is alerted
+    (_alert_new)."""
     res = CycleResult(kind="watch", started=time.time())
     ctx = _Ctx(store, profile, _emitter(store, on_event, ()), res, ())
+    checks: list = []
     try:
-        companies = [c for c in store.list_companies(enabled_only=True, tier="watch")]
-        _fetch_many(companies, 4, should_stop, on_progress, ctx)
-        if not (should_stop and should_stop()):
-            _queue_auto(ctx)
-            if auto_mode(profile) == "auto":     # keep the backlog moving (e.g. after the daily cap reset at midnight)
-                r = kick_auto_apply(store, profile, reason="watch cycle", wait=None)
-                res.queued_apply += int(r.get("queued") or 0)
+        rows = [r for r in store.dream_companies(enabled_only=True) if _scouted(r)]
+        pages = [r for r in rows if r["ats"] == "careers"]
+        boards = [Company(r["name"], r["ats"], r["token"]) for r in rows if r["ats"] != "careers"]
+        res.boards_total = len(rows)
+        _fetch_many(boards, DREAM_WORKERS, should_stop, on_progress, ctx, checks=checks)
+        res.companies = len(rows)
+        for r in pages:
+            if should_stop and should_stop():
+                break
+            try:
+                _scout_page(ctx, r, checks, should_stop)
+            except Exception as e:
+                res.errors += 1
+                ctx.emit("error", f"careers page of {r.get('name')}: {type(e).__name__}: {str(e)[:100]}")
         if res.baselined and not (should_stop and should_stop()):
             refresh_domains(store, profile)     # new companies were stored: their domains may change the picture
     except Exception as e:
         res.errors += 1
-        ctx.emit("error", f"watch cycle problem: {type(e).__name__}: {str(e)[:120]}\n{traceback.format_exc(limit=2)[-300:]}")
+        ctx.emit("error", f"dream companies check problem: {type(e).__name__}: {str(e)[:120]}\n"
+                          f"{traceback.format_exc(limit=2)[-300:]}")
+    finally:
+        try:
+            store.record_board_checks(checks)
+            for c in checks:
+                if c["source"] != "careers":
+                    store.set_scout(c["source"], c["token"], "" if c["ok"] else c.get("error", ""))
+        except Exception:
+            pass
     return _finish(ctx, res)
 
 
+def run_watch_cycle(store, profile: Profile, *, on_event: Optional[Callable] = None,
+                    should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
+    """The old name of the dream lane (the watchlist became the dream list)."""
+    return run_dream_scout(store, profile, on_event=on_event, should_stop=should_stop, on_progress=on_progress)
+
+
+def add_dream(store, text: str) -> dict:
+    """A pasted careers link or company name becomes a dream company, with the live verdict in plain words
+    (sources.careers_page.verdict). -> {"kind", "text", "added": [names], "ok": True when it will be read every 5 minutes}.
+    A name with no board found, a script-only page and a page robots.txt keeps jobwatch from are kept too (their jobs found
+    elsewhere still count as a dream company's) but not read. Never raises."""
+    from .models import Company as _Co
+    text = " ".join(str(text or "").split())[:300]
+    if not text:
+        return {"kind": "none", "text": "Paste a careers page link or type a company name.", "added": [], "ok": False}
+    try:
+        v = _careers().verdict(text, sources())
+    except Exception as e:
+        return {"kind": "error", "text": f"Could not look that up right now ({type(e).__name__}).", "added": [], "ok": False}
+    kind, added = v["kind"], []
+    try:
+        if kind == "ats":
+            for c, _n in v["boards"]:
+                store.add_dream(_Co(c.name, c.ats, c.token), v.get("url") or "", "ats")
+                added.append(c.name)
+        elif kind in ("page", "script_only", "robots"):
+            token = _careers().page_key(v["url"])
+            link = (v.get("list_url") or v["url"]) if kind == "robots" else v["url"]     # the list the person opens themselves
+            store.add_dream(_Co(v.get("name") or token, "careers", token), link,
+                            {"page": "page", "script_only": "script_only"}.get(kind, ""))
+            store.set_scout("careers", token, "" if kind == "page" else v["text"], when="")
+            added.append(v.get("name") or token)
+        elif kind == "none" and not re.match(r"https?://", text, re.I):
+            key = " ".join(text.lower().split())
+            store.add_dream(_Co(text, NAME_ONLY, key), "", "")
+            store.set_scout(NAME_ONLY, key, v["text"], when="")
+            added.append(text)
+    except Exception as e:
+        return {"kind": "error", "text": f"Could not save it ({type(e).__name__}).", "added": [], "ok": False}
+    if added:
+        dream_changed(store)
+        try:
+            store.log_event("info", f"dream company added: {', '.join(added)} ({kind})")
+        except Exception:
+            pass
+    return {"kind": kind, "text": v["text"], "added": added, "ok": kind in ("ats", "page")}
+
+
+def remove_dream(store, ats: str, token: str) -> None:
+    store.remove_company(ats, token)
+    dream_changed(store)
+
+
+# ---------------------------------------------------------------------------------------------------- market sweep
+SWEEP_FULL_MAX_S = 600.0     # review D1: a full sweep every 15 minutes while one takes at most this long with no HTTP 429
+SWEEP_SLICES = 4             # otherwise hot boards every sweep and the rest in this many rotating slices (each at least hourly)
+SWEEP_STATS_KEY = "sweep_stats"
+HOST_HOLD_KEY = "host_hold"  # settings: {host: epoch time} hosts that answered 429 with a Retry-After reaching past a sweep
+
+
+def market_workers(store) -> int:
+    try:
+        return max(1, min(MAX_WORKERS, int(store.get_setting("market_workers", MARKET_WORKERS))))
+    except Exception:
+        return MARKET_WORKERS
+
+
+def _slice_of(c) -> int:
+    import zlib
+    return zlib.crc32(f"{c.ats}:{str(c.token).lower()}".encode("utf-8")) % SWEEP_SLICES
+
+
+def sweep_plan(store, companies: list) -> tuple:
+    """(boards to read now, "full" | "sliced", slice number or None), by review D1's rule on the last sweep's numbers
+    (SWEEP_STATS_KEY): a full sweep while one is estimated at SWEEP_FULL_MAX_S or less and the last one met no HTTP 429; else the
+    hot boards (Store.hot_boards: a job that passed your filters in 60 days, or a board first read in 7 days) and one of
+    SWEEP_SLICES rotating slices of the rest."""
+    stats = _setting(store, SWEEP_STATS_KEY, {})
+    stats = stats if isinstance(stats, dict) else {}
+    est = stats.get("full_estimate_s")
+    if not isinstance(est, (int, float)) or (est <= SWEEP_FULL_MAX_S and not int(stats.get("http_429") or 0)):
+        return list(companies), "full", None
+    try:
+        hot = store.hot_boards()
+    except Exception:
+        hot = set()
+    k = (int(stats.get("slice", -1) if isinstance(stats.get("slice"), int) else -1) + 1) % SWEEP_SLICES
+    return [c for c in companies if (c.ats, str(c.token).lower()) in hot or _slice_of(c) == k], "sliced", k
+
+
+def _held_hosts(store, now: Optional[float] = None) -> dict:
+    holds = _setting(store, HOST_HOLD_KEY, {})
+    t = time.time() if now is None else now
+    return {str(h): float(u) - t for h, u in (holds.items() if isinstance(holds, dict) else ()) if _num(u) > t}
+
+
+def _save_holds(store, held: dict, now: Optional[float] = None) -> None:
+    t = time.time() if now is None else now
+    keep = {h: t + s for h, s in _held_hosts(store, t).items()}
+    for host, seconds in (held or {}).items():
+        if _num(seconds) > 0:
+            keep[host] = max(keep.get(host, 0.0), t + _num(seconds))
+    try:
+        store.set_setting(HOST_HOLD_KEY, keep)
+    except Exception:
+        pass
+
+
+def _save_sweep_stats(store, res: CycleResult, total: int, stopped: bool) -> None:
+    """The numbers sweep_plan decides on: the full sweep's estimated seconds (list time per board read times every board, plus
+    the description backlog) and the HTTP 429 count."""
+    if stopped:
+        return
+    old = _setting(store, SWEEP_STATS_KEY, {})
+    old = old if isinstance(old, dict) else {}
+    asked = res.boards_ok + res.boards_failed
+    backlog = max(0.0, res.seconds - res.list_seconds)
+    est = (res.list_seconds / asked * total if asked else res.list_seconds) + backlog
+    try:
+        store.set_setting(SWEEP_STATS_KEY, {
+            "at": res.started, "seconds": res.seconds, "list_seconds": round(res.list_seconds, 1), "boards_read": asked,
+            "boards_total": total, "boards_ok": res.boards_ok, "boards_failed": res.boards_failed,
+            "boards_skipped": res.boards_skipped, "bytes": res.bytes, "http_429": res.http_429, "http_403": res.http_403,
+            "full_estimate_s": round(est, 1), "mode": res.mode, "workers": res.workers,
+            "slice": res.slice if res.mode == "sliced" else old.get("slice", -1)})
+    except Exception:
+        pass
+
+
 def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = None,
-                     should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
+                     should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None,
+                     workers: Optional[int] = None, full: bool = False) -> CycleResult:
+    """The market lane (every 15 minutes): the registry boards that are not dream companies (sweep_plan: all of them, or hot
+    boards and a slice; `full` reads all), metered (seconds, bytes, boards ok and failed, HTTP 429/403 per host; a host that
+    answers 429 is skipped for the rest of the sweep and, with a Retry-After, until it ends), then the description budget on the
+    best-ranked unread jobs (_fit_backlog) and the unusual-title backlog. Records every board read (coverage)."""
     res = CycleResult(kind="market", started=time.time())
     ctx = _Ctx(store, profile, _emitter(store, on_event, ()), res, ())
+    ctx.defer_desc = True
+    ctx.meter = net.Meter(holds=_held_hosts(store))
+    checks: list = []
+    total = 0
     _sweep_begin()
 
-    def progress(done, total):
-        _sweep_progress(done, total)
+    def progress(done, total_):
+        _sweep_progress(done, total_)
         if on_progress:
-            on_progress(done, total)
+            on_progress(done, total_)
 
     try:
         src = sources()
-        companies = [c for c in src.market_companies() if getattr(c, "enabled", True)]
+        try:
+            dream = {(r["ats"], str(r["token"]).lower()) for r in store.dream_companies()}
+        except Exception:
+            dream = set()
+        registry = [c for c in src.market_companies() if getattr(c, "enabled", True)
+                    and (c.ats, str(c.token).lower()) not in dream]
+        total = res.boards_total = len(registry)
+        companies, res.mode, res.slice = (registry, "full", None) if full else sweep_plan(store, registry)
+        res.workers = int(workers or market_workers(store))
         _sweep_progress(0, len(companies))
-        _fetch_many(companies, MAX_WORKERS, should_stop, progress, ctx)
-        if not (should_stop and should_stop()):
-            try:
-                fetch = src.fetch_market_feeds
-                feed_jobs = list(fetch(profile) or [])
-                if feed_jobs:
-                    ctx.fetched_ok += 1
-            except Exception as e:
-                feed_jobs = []
-                res.errors += 1
-                ctx.emit("warn", f"market feeds failed: {type(e).__name__}: {str(e)[:100]}")
-            groups: dict = {}
-            for j in feed_jobs:
-                groups.setdefault((j.source, j.token), []).append(j)
-            for (s, t), js in groups.items():
-                try:
-                    _ingest(ctx, s, t, js, should_stop)
-                except Exception as e:
-                    res.errors += 1
-                    ctx.emit("error", f"could not store feed {s}: {type(e).__name__}: {str(e)[:100]}")
+        t0 = time.time()
+        _fetch_many(companies, res.workers, should_stop, progress, ctx, checks=checks)
+        res.list_seconds = time.time() - t0
         if not (should_stop and should_stop()):
             try:
                 _fit_backlog(ctx, should_stop)
@@ -1899,14 +2255,130 @@ def run_market_sweep(store, profile: Profile, *, on_event: Optional[Callable] = 
                 _unusual_backlog(ctx, should_stop)
             except Exception as e:
                 ctx.emit("warn", f"unusual-title descriptions failed: {type(e).__name__}")
-            _queue_auto(ctx)
             _after_sweep(ctx, res)
     except Exception as e:
         res.errors += 1
         ctx.emit("error", f"market sweep problem: {type(e).__name__}: {str(e)[:120]}")
     finally:
         _sweep_end()
+        snap = ctx.meter.snapshot()
+        res.bytes, res.http_429, res.http_403 = snap["bytes"], snap["http_429"], snap["http_403"]
+        res.hosts = snap["hosts"]
+        try:
+            store.record_board_checks(checks)
+        except Exception:
+            pass
+        _save_holds(store, snap["held"])
+    res = _finish(ctx, res)
+    _save_sweep_stats(store, res, total, bool(should_stop and should_stop()))
+    return res
+
+
+def run_feeds(store, profile: Profile, *, on_event: Optional[Callable] = None,
+              should_stop: Optional[Callable] = None, on_progress: Optional[Callable] = None) -> CycleResult:
+    """The feeds lane (every 15 minutes): the public job feeds (sources.fetch_market_feeds; each feed keeps its own limits,
+    Remotive one request per 6 hours), stored and alerted like boards."""
+    res = CycleResult(kind="feeds", started=time.time())
+    ctx = _Ctx(store, profile, _emitter(store, on_event, ()), res, ())
+    try:
+        src = sources()
+        try:
+            feed_jobs = list(src.fetch_market_feeds(profile) or [])
+            if feed_jobs:
+                ctx.fetched_ok += 1
+        except Exception as e:
+            feed_jobs = []
+            res.errors += 1
+            ctx.emit("warn", f"job feeds failed: {type(e).__name__}: {str(e)[:100]}")
+        groups: dict = {}
+        for j in feed_jobs:
+            groups.setdefault((j.source, j.token), []).append(j)
+        res.companies = len(groups)
+        for (s, t), js in groups.items():
+            if should_stop and should_stop():
+                break
+            try:
+                _ingest(ctx, s, t, js, should_stop)
+            except Exception as e:
+                res.errors += 1
+                ctx.emit("error", f"could not store feed {s}: {type(e).__name__}: {str(e)[:100]}")
+        if ctx.fetched_ok and not (should_stop and should_stop()):
+            store.set_setting("first_sweep_done", True)
+    except Exception as e:
+        res.errors += 1
+        ctx.emit("error", f"job feeds problem: {type(e).__name__}: {str(e)[:120]}")
     return _finish(ctx, res)
+
+
+# --------------------------------------------------------------------------------------------------------- coverage
+COVERAGE_WINDOW_S = 3600.0   # a board counts as checked when it was read in the last hour (every board at least hourly, D1)
+COVERAGE_LINE_TTL_S = 20.0
+COVERAGE_FAILED_MAX = 50
+_NEXT_SCAN: dict = {}        # lane -> epoch time of its next start (the scheduler writes it)
+_coverage_line: dict = {}
+
+
+def note_next_scan(lane: str, at: Optional[float]) -> None:
+    _NEXT_SCAN[lane] = at
+
+
+def coverage(store, profile=None) -> dict:
+    """The dashboard's coverage line: {"checked": boards read in the last COVERAGE_WINDOW_S, "total": registry boards plus dream
+    companies that are read, "oldest_minutes": the oldest last good read among them (None before any), "failed": [{"company",
+    "source", "why"}] whose latest read failed (at most COVERAGE_FAILED_MAX), "dream_checked_minutes": minutes since the dream
+    company read longest ago (None before any), "next_scan_minutes": until the next market sweep (None when unknown)}. Kept
+    COVERAGE_LINE_TTL_S per store. Never raises."""
+    out = {"checked": 0, "total": 0, "oldest_minutes": None, "failed": [], "dream_checked_minutes": None,
+           "next_scan_minutes": None}
+    now = time.time()
+    try:
+        hit = _coverage_line.get(id(store))
+        if hit is not None and 0 <= now - hit[0] < COVERAGE_LINE_TTL_S:
+            res = copy.deepcopy(hit[1])
+        else:
+            res = _coverage_now(store, now)
+            if len(_coverage_line) > 8:
+                _coverage_line.clear()
+            _coverage_line[id(store)] = (now, copy.deepcopy(res))
+        nxt = _NEXT_SCAN.get("market")
+        res["next_scan_minutes"] = max(0, int(round((nxt - now) / 60.0))) if isinstance(nxt, (int, float)) else None
+        return res
+    except Exception:
+        return out
+
+
+def _coverage_now(store, now: float) -> dict:
+    checks = {k.lower(): v for k, v in store.board_checks().items()}
+    boards: Dict[str, tuple] = {}
+    for c in sources().market_companies():
+        if getattr(c, "enabled", True):
+            boards[f"{c.ats}:{c.token}".lower()] = (c.name, c.ats)
+    dream_ages = []
+    for r in store.dream_companies(enabled_only=True):
+        if not _scouted(r):
+            continue
+        key = f"{r['ats']}:{r['token']}".lower()
+        boards[key] = (r["name"], r["ats"])
+        ok = _num((checks.get(key) or {}).get("last_ok"))
+        dream_ages.append((now - ok) / 60.0 if ok else None)
+    checked, oldest, failed = 0, None, []
+    for key, (name, ats) in boards.items():
+        c = checks.get(key)
+        if not c:
+            continue
+        ok = _num(c.get("last_ok"))
+        if ok and now - ok <= COVERAGE_WINDOW_S:
+            checked += 1
+        if ok:
+            oldest = ok if oldest is None else min(oldest, ok)
+        if c.get("error") and _num(c.get("last_try")) > ok:
+            failed.append({"company": name, "source": "Careers page" if ats == "careers" else ats, "why": str(c["error"])})
+    failed.sort(key=lambda f: (f["company"].lower(), f["source"]))
+    dream = None
+    if dream_ages and all(a is not None for a in dream_ages):
+        dream = int(max(dream_ages))
+    return {"checked": checked, "total": len(boards), "oldest_minutes": int((now - oldest) / 60.0) if oldest else None,
+            "failed": failed[:COVERAGE_FAILED_MAX], "dream_checked_minutes": dream, "next_scan_minutes": None}
 
 
 def _without_descriptions(src) -> set:
@@ -1954,18 +2426,20 @@ def _unusual_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
 
 
 def _fit_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
-    """Spend what is left of the cycle's description budget on stored strong/stretch rows of applyable sources that still have
-    no description (Store.fits_without_description, newest first: a first scan beyond the budget leaves them), so they are
-    ranked and judged for Auto on their text. Same pool, limits and retry memory as every other fetch; re-scored here."""
+    """Spend what is left of the cycle's description budget on the best-ranked stored jobs whose description is not read yet
+    (Store.unread_best: highest score first, so the top of the dashboard is ranked on its text first), from every source that
+    has descriptions (dream careers pages too). Same pool, limits and retry memory as every other fetch; re-scored here."""
     if ctx.desc_budget <= 0:
         return
     src = sources()
     skip = set(ctx.desc_blocked) | _without_descriptions(src)
+    ats = getattr(src, "ATS", None)
     try:
-        names = [n for n in src.list_sources() if n not in skip and ctx.applyable(n)]
+        pool = list(ats) if isinstance(ats, dict) else list(src.list_sources())
     except Exception:
-        names = []
-    rows = ctx.store.fits_without_description(names, ctx.desc_budget, skip_keys=_desc_retry_keys(ctx.store)) if names else []
+        pool = []
+    names = [n for n in pool if n not in skip] + ([] if "careers" in skip else ["careers"])
+    rows = ctx.store.unread_best(names, ctx.desc_budget, skip_keys=_desc_retry_keys(ctx.store)) if names else []
     ids: dict = {}
     fetched = 0
 
@@ -1993,7 +2467,7 @@ def _fit_backlog(ctx: _Ctx, should_stop: Optional[Callable] = None) -> None:
         jobs.append(job)
     _fetch_descriptions(ctx, jobs, start, done, should_stop)
     if fetched:
-        ctx.emit("info", f"descriptions read for {fetched} stored match(es)")
+        ctx.emit("info", f"descriptions read for {fetched} of the best-ranked job(s)")
 
 
 def unusual_status(store) -> dict:
@@ -2008,18 +2482,11 @@ def unusual_status(store) -> dict:
 
 
 def _after_sweep(ctx: _Ctx, res: CycleResult) -> None:
-    """Un-stopped sweep: mark the first sweep done (when anything was fetched), refresh domains, and in Auto mode queue every
-    waiting job in the profile's scope (kick_auto_apply; after every sweep, not only the first one)."""
+    """Un-stopped sweep: mark the first sweep done (when anything was fetched) and refresh the company domains."""
     store, profile = ctx.store, ctx.profile
     if ctx.fetched_ok:
         store.set_setting("first_sweep_done", True)
-    auto = auto_mode(profile) == "auto"
-    refresh_domains(store, profile, wait=auto and _checklist_ok())     # rank the backlog with the fresh domain scores
-    if auto:
-        r = kick_auto_apply(store, profile, reason="market sweep", wait=None)
-        res.queued_apply += int(r.get("queued") or 0)
-        if r.get("queued") or not r.get("started"):
-            ctx.emit("info", "auto mode: " + str(r.get("reason", "")))
+    refresh_domains(store, profile)
 
 
 # ------------------------------------------------------------------------------------- guided first run
@@ -2243,7 +2710,8 @@ def journey(store, profile: Profile, *, scheduler=None) -> dict:
 
 
 KICK_WAIT_S = 2.0
-_kick_lock = threading.Lock()          # one queueing pass at a time (kick_auto_apply and _queue_auto share the daily cap)
+NOTHING_QUEUED_TEXT = "jobwatch does not send applications. Open a job and press Assisted apply."
+_kick_lock = threading.Lock()         # one queueing pass at a time (kick_auto_apply and _queue_auto share the daily cap)
 _initial_lock = _kick_lock
 
 
@@ -2275,6 +2743,8 @@ def kick_auto_apply(store, profile: Optional[Profile] = None, *, reason: str = "
     -> {"queued": int, "reason": str (a plain sentence), "started": bool}. "started" is True when the queueing pass ran or is
     still running in the background (then "queued" is 0 and the reason says so), False when it was refused up front (applying
     off, checklist incomplete). Sets settings key "initial_apply_started" when it queued anything. Never raises."""
+    if not _SENDING:
+        return {"queued": 0, "reason": NOTHING_QUEUED_TEXT, "started": False}
     if profile is None:
         try:
             profile = load_profile() if profile_exists() else Profile()
@@ -2593,7 +3063,7 @@ def submit_clicked(store, job_id: int) -> bool:
 def opened_unconfirmed(store, job_id: int) -> bool:
     """The job's latest run opened it for the person and closed without a confirmation (applyqueue.OPENED_NOTE): they may
     have pressed Submit there, so, like a Submit click, nothing sends it again by itself (requeue_answered keeps it unless you
-    choose to apply again, unpark_answered and the AI answers pass leave it); only its card's Reopen or Mark applied moves it.
+    choose to apply again, unpark_answered leaves it); only its card's Reopen or Mark applied moves it.
     True when it cannot be told."""
     try:
         from .applyqueue import OPENED_NOTE
@@ -2716,6 +3186,10 @@ def requeue_answered(store, jobs, lock_timeout: float = 10, apply_again=(), why:
     def keep(jid, reason: str, where: str = "kept") -> None:
         out[where].append(jid)
         reasons[jid] = reason
+    if not _SENDING:            # assisted apply only: an answered job waits for you to open it
+        for jid, _extra in jobs:
+            keep(jid, "off")
+        return out
     again_ok = {int(j) for j in apply_again or ()}
     try:
         profile = load_profile() if profile_exists() else Profile()
@@ -2833,7 +3307,9 @@ def unpark_answered(store) -> List[int]:
     edited answers bank, an accepted resume suggestion, with the answers saved for that job alone) go out again by themselves, as
     requeue_answered sends them. Each job is tried once per state of the answers bank and its own answers
     (questions.job_fingerprint), so a job that parks again for a question the bank cannot really answer is not sent round and
-    round. -> the job ids sent. Never raises."""
+    round. -> the job ids sent. Never raises. Unhooked: always []."""
+    if not _SENDING:
+        return []
     try:
         profile = load_profile() if profile_exists() else Profile()
         if auto_mode(profile) != "auto":
@@ -2882,7 +3358,10 @@ def unpark_answered(store) -> List[int]:
 
 def refill_queue(store, lane: str) -> dict:
     """Called by the apply queue when `lane` ran dry: the unattended lane refills only in Auto mode, the assist lane only in
-    Review mode (in Auto mode a visible browser opens only when the user starts it). Uses the saved profile. Never raises."""
+    Review mode (in Auto mode a visible browser opens only when the user starts it). Uses the saved profile. Never raises.
+    Unhooked: nothing is refilled."""
+    if not _SENDING:
+        return {"queued": 0, "reason": "", "started": False}
     try:
         profile = load_profile() if profile_exists() else Profile()
     except Exception:
@@ -3088,7 +3567,7 @@ def apply_stats(store) -> dict:
     return d
 
 
-# (key, label, href) of engine.coverage, in the order a job is counted: the first row that fits it.
+# (key, label, href) of engine.apply_coverage, in the order a job is counted: the first row that fits it.
 COVERAGE_ROWS = (("auto_submitted", "sent by jobwatch", "/applications?status=SUBMITTED"),
                  ("by_you", "submitted by you", "/applications?status=SUBMITTED"),
                  ("unconfirmed", "sent but not confirmed", "/applications?status=UNCONFIRMED"),
@@ -3151,7 +3630,7 @@ def _split_open(store, profile: Profile, groups: dict, counts: dict) -> None:
             taken.setdefault(company, set()).add(ident)
 
 
-def coverage(store, profile: Optional[Profile] = None) -> List[dict]:
+def apply_coverage(store, profile: Optional[Profile] = None) -> List[dict]:
     """Where the stored software jobs went: every job that is not "excluded" (not a software engineering role) and that you have
     not marked not interested or applied to by hand counts in exactly one row of COVERAGE_ROWS, the first that fits it, so
     the counts add up to that number of jobs. Rows up to "skipped" go by the job's latest application row; the rest have no
@@ -3760,11 +4239,6 @@ def _store_lead_jobs(ctx: _Ctx, jobs: list) -> List[dict]:
             continue
         done.add(jid)
         row = store.get_job(jid)
-        if row and not row.get("apply_verdict") and row.get("tier") in ("strong", "stretch") and ctx.apply() is not None:
-            v, why = _preflight(ctx.apply(), row)
-            if v:
-                store.set_verdict(row["id"], v, why)
-                row["apply_verdict"], row["apply_reason"] = v, why
         if row:
             rows.append(row)
     return rows
@@ -3773,11 +4247,7 @@ def _store_lead_jobs(ctx: _Ctx, jobs: list) -> List[dict]:
 def add_leads(store, profile: Profile, blob: str) -> List[dict]:
     """Pasted leads (links or "Title at Company" lines) -> postings on the employer's own boards, stored and scored.
     One dict per lead: {"lead", "status": found|not_found|off_limits|error, "site", "message", "jobs": [...]}. Off-limits sites
-    are never fetched. A link to one job page of a signed-in board is stored as it is, without any request: LinkedIn's while
-    LinkedIn applying is on (linkedinlane.add_link, queued for jobwatch's LinkedIn window); any other board's
-    (sessionlane.add_link) queued for jobwatch's window there while the board is on, else it waits there and the board asks
-    you to sign in (sessions.pending); a board you chose Not this site for, and LinkedIn while it is off, keep the off-limits
-    answer and nothing is stored. Never raises; one bad lead does not stop the rest."""
+    are never fetched and nothing is stored for them. Never raises; one bad lead does not stop the rest."""
     try:
         src = sources()
         leads = list(_src_fn(src, "parse_leads")(blob or ""))
@@ -3796,24 +4266,10 @@ def add_leads(store, profile: Profile, blob: str) -> List[dict]:
         r = {"lead": lead, "status": "not_found", "site": "", "message": "", "jobs": []}
         try:
             site = off(lead)
-            if site == "LinkedIn" and _linkedin().enabled(store):
-                from . import linkedinlane
-                out.append(linkedinlane.add_link(store, profile, lead))
-                continue
-            board = _session_board(site)
-            on = bool(board) and sessions_mod().is_on(store, board)
-            if board and board != "linkedin" and (on or sessions_mod().get(store, board)["state"] != "dismissed"):
-                # stored without a request; a board that is not on keeps it waiting there and asks for it (sessions.pending)
-                from . import sessionlane
-                got = sessionlane.add_link(store, profile, lead, board, queue=on)
-                if on or got["status"] != "off_limits":
-                    out.append(got)
-                    continue
             if site:
                 r.update(status="off_limits", site=site,
                          message=f"{site} pages are never fetched by jobwatch. Paste the job as \"Title at Company\" or "
-                                 "use the employer's own job link instead."
-                                 + (" " + sessions_mod().SIGN_IN_HINT.format(label=site) if board else ""))
+                                 "use the employer's own job link instead.")
                 out.append(r)
                 continue
             resolve = src.resolve_lead
@@ -3882,8 +4338,9 @@ def _split_names(blob: str) -> List[str]:
 
 
 def import_companies(store, blob: str) -> List[dict]:
-    """Bulk watchlist import: one dict per name {"name", "status": added|exists|not_found, "boards": ["greenhouse:acme"],
-    "message"}. Uses sources.resolve_company; new boards are added as Company(tier="watch"). Never raises."""
+    """Several dream companies at once: one dict per name {"name", "status": added|exists|not_found, "boards":
+    ["greenhouse:acme"], "message"}. Uses sources.resolve_company; new boards are added as dream companies (tier "watch").
+    Never raises."""
     from .models import Company
     out = []
     try:
@@ -3915,7 +4372,7 @@ def import_companies(store, blob: str) -> List[dict]:
                     existing.add(ident)
                     added += 1
             r["status"] = "added" if added else "exists"
-            r["message"] = f"Added {added} board(s) to your watchlist." if added else "Already on your watchlist."
+            r["message"] = f"Added {added} board(s) to your dream companies." if added else "Already a dream company."
         except Exception as e:
             r.update(status="not_found", boards=[], message=_lead_error(e))
         out.append(r)
@@ -3923,6 +4380,8 @@ def import_companies(store, blob: str) -> List[dict]:
         store.log_event("info", f"company import: {sum(1 for r in out if r['status'] == 'added')} of {len(out)} added")
     except Exception:
         pass
+    if any(r["status"] == "added" for r in out):
+        dream_changed(store)
     return out
 
 
@@ -4005,7 +4464,7 @@ def expire_waiting(store, now: Optional[float] = None, force: bool = False) -> L
         cut = datetime.fromtimestamp(now - EXPIRE_DAYS * 86400).isoformat(timespec="seconds")
         out = []
         rows = queue_sets(store).rows
-        pending, retrying = _ai_pending(store), retrying_ids(store, rows)
+        pending, retrying = set(), retrying_ids(store, rows)
         for r in rows:
             note = _expires(r, pending, retrying) if str(r.get("time") or "") < cut else ""
             if note and int(r["job_id"]) not in APPLY.live_ids():
@@ -4023,16 +4482,8 @@ INBOX_MAX = 10
 INBOX_TTL_S = 20.0
 INBOX_SLOTS = 8                 # remembered inboxes, one per `cached` value
 _inbox_memo: dict = {}
-_last_pending: set = set()      # the jobs the AI model was answering at the latest inbox read (bucket's default)
+_last_pending: set = set()      # bucket's default `pending` (always empty now)
 _last_retrying: set = set()     # retrying_ids at the latest inbox read (bucket's default)
-
-
-def _ai_pending(store) -> set:
-    try:
-        from .ai import answer as _ai
-        return set(getattr(_ai, "pending_ids", lambda s: set())(store))
-    except Exception:
-        return set()
 
 
 def retrying_ids(store, rows=None) -> set:
@@ -4128,8 +4579,8 @@ def inbox(store, answers: Optional[dict] = None, cached: Optional[dict] = None) 
     {"key", "label", "kind", "options", "sensitive", "unlocks" (in-scope jobs it alone completes), "job_ids"}; "checks": jobs that
     wait for you at the form, [{"job_id", "kind": "code"|"captcha"|"signin"|"opened", "note"}]; "more": the question groups not
     shown (their jobs wait too); "ready": forms to finish, [{"job_id", "note"}] (filled for your Submit, or Submit could not be
-    clicked: Open); "own": the jobs whose open questions belong to no group (each answered on its own form)}. Jobs the AI model
-    is still answering and Manual jobs are left out. Remembered per `cached` value for INBOX_TTL_S while nothing is written
+    clicked: Open); "own": the jobs whose open questions belong to no group (each answered on its own form)}. Manual jobs are
+    left out. Remembered per `cached` value for INBOX_TTL_S while nothing is written
     (_inbox_stamp: a status poll reads nothing). Never raises (empty)."""
     global _last_pending, _last_retrying
     from .apply import runner as _runner
@@ -4146,7 +4597,7 @@ def inbox(store, answers: Optional[dict] = None, cached: Optional[dict] = None) 
         answers = answers if answers is not None else (apply_api().load_answers() or {})
         profile = load_profile() if profile_exists() else Profile()
         tiers = set(auto_ok_tiers(profile))
-        pending, retrying = _ai_pending(store), retrying_ids(store, sets.rows)
+        pending, retrying = set(), retrying_ids(store, sets.rows)
         checks, ready = [], []
         for r in sets.rows:
             if r.get("state") in ("dismissed", "applied_manually") or int(r["job_id"]) in pending:
@@ -4197,9 +4648,9 @@ def bucket(row: dict, inbox_ids: Optional[set] = None, pending: Optional[set] = 
     "applied" (sent and confirmed, or you applied), "sent_unconfirmed" (sent, no confirmation seen: never offered again),
     "waiting" (needs you, and inbox() lists it: waiting_kind), "manual" (only a job jobwatch cannot finish: a Manual note,
     "apply yourself", an alert-only site; jobwatch never sends it by itself), "failed" (with its reason: nothing picks it again),
-    "in_progress" (queued, running, answered and waiting for room, released until something can run it, the AI model answering
-    it, a company cooldown hold, a run with a retry left). "" for a job you turned down. `pending` / `retrying`: the AI model's
-    jobs and retrying_ids (default: as at the latest inbox() read). `inbox_ids` is accepted for callers that pass it."""
+    "in_progress" (queued, running, answered and waiting for room, released until something can run it, a company cooldown
+    hold, a run with a retry left). "" for a job you turned down. `pending` / `retrying`: jobs held for later (none now)
+    and retrying_ids (default: as at the latest inbox() read). `inbox_ids` is accepted for callers that pass it."""
     status = str(row.get("status", row.get("app_status")) or "")
     note = str(row.get("note", row.get("app_note")) or "")
     if row.get("state") == "dismissed" or status == "NOT_INTERESTED":

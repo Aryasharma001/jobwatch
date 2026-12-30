@@ -1,5 +1,5 @@
 import "../shared/messages.js";
-import { DISCLOSURE, describe } from "./view.js";
+import { DISCLOSURE, describe, jobLine } from "./view.js";
 import { bindAllow, renderAllow } from "./allow.js";
 
 const { MSG } = globalThis.JobwatchHelper.messages;
@@ -37,6 +37,17 @@ function renderHarvest(status) {
   } else if (sent) info.textContent = `Last send: ${sent.added} added, ${sent.skipped} skipped.`;
 }
 
+// One Show button per tab the extension filled, so a job is one click away among several open applications.
+function renderTabs(tasks) {
+  $("tabs").replaceChildren(...tasks.map((task) => {
+    const show = Object.assign(document.createElement("button"), { type: "button", textContent: "Show" });
+    show.addEventListener("click", () => send({ type: MSG.SHOW_TAB, tabId: task.tabId }));
+    const li = document.createElement("li");
+    li.append(`${jobLine(task.job)} `, show);
+    return li;
+  }));
+}
+
 function render(status) {
   current = status;
   const view = describe(status);
@@ -49,10 +60,8 @@ function render(status) {
   $("harvest").hidden = !paired;
   $("unpair").hidden = !paired;
   if (!paired) return;
-  $("pause").checked = Boolean(status.paused);
   renderAllow({ allow: $("allow"), allowAll: $("allow-all"), note: $("allow-all-note") }, status);
-  $("show-tab").hidden = status.task?.phase !== "running";
-  $("skip").hidden = !status.task;
+  renderTabs(status.tasks ?? []);
   renderHarvest(status);
 }
 
@@ -66,7 +75,7 @@ $("pair-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const res = await send({ type: MSG.PAIR, code: $("pair-code").value });
   if (res?.ok === false) {
-    $("headline").textContent = res.error || "Pairing failed.";
+    $("headline").textContent = res.error || "Connecting failed.";
     $("headline").className = "headline warn";
     return;
   }
@@ -74,15 +83,11 @@ $("pair-form").addEventListener("submit", async (e) => {
   refresh();
 });
 
-$("pause").addEventListener("change", (e) => send({ type: MSG.PAUSE, paused: e.target.checked }).then(refresh));
-
 bindAllow({
   allow: $("allow"), allowAll: $("allow-all"), getStatus: () => current, permissions: chrome.permissions,
   onGranted: () => send({ type: MSG.PERMISSION_GRANTED }).then(refresh),
 });
 
-$("show-tab").addEventListener("click", () => send({ type: MSG.SHOW_TAB }));
-$("skip").addEventListener("click", () => send({ type: MSG.SKIP }).then(refresh));
 $("unpair").addEventListener("click", () => send({ type: MSG.UNPAIR }).then(refresh));
 
 $("panel").addEventListener("click", () => {

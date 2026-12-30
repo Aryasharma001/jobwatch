@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
-from jobwatch.ext import queue, reasons
+from jobwatch.ext import reasons
 from jobwatch.ext.reasons import Observed
 
 from jobwatch import engine
@@ -255,14 +255,12 @@ class Summary(unittest.TestCase):
 
 
 class ExtReport(ExtBase):
-    """The real /api/ext/plan and /api/ext/result handlers record one attempt row per finished run."""
+    """The real /api/ext/plan and /api/ext/result handlers record one attempt row per fill that stopped for the person."""
 
     def setUp(self):
         super().setUp()
         self.pair()
-        self.set_mode("auto")
         self.jid = self.add_job(1, "Backend Engineer", source="greenhouse")
-        queue.add(self.store, self.jid)
 
     def plan(self, fields=None, jid=None, **extra):
         body = {"job_id": jid or self.jid, "url": "https://job-boards.greenhouse.io/acme/jobs/1", "captcha": False,
@@ -272,8 +270,8 @@ class ExtReport(ExtBase):
         self.assertEqual(s, 200, b)
         return b
 
-    def result(self, stage, note="", confirmation=False, detail=None, jid=None):
-        body = {"job_id": jid or self.jid, "stage": stage, "note": note, "confirmation": confirmation}
+    def result(self, stage, note="", detail=None, jid=None):
+        body = {"job_id": jid or self.jid, "stage": stage, "note": note}
         if detail is not None:
             body["detail"] = detail
         return self.ext("POST", "/api/ext/result", body)[2]
@@ -307,37 +305,32 @@ class ExtReport(ExtBase):
         for private in ("test@example.com", "Test", "+91 90000", "Example University", "Bengaluru"):
             self.assertNotIn(private, stored)
 
-    def test_review_mode_run_is_recorded_as_review_mode(self):
+    def test_an_old_mode_setting_is_never_a_reason(self):
         self.set_mode("review")
         self.plan(fields=[field("n", label="Full name")])
-        self.result("needs_human", "Not submitted because Jobwatch did not allow submitting this one.")
-        self.assertEqual(self.rows()[0]["reasons"], ["review_mode"])
+        self.result("needs_human", "x")
+        self.assertNotIn("review_mode", self.rows()[0]["reasons"])
 
     def test_captcha_flag_from_the_page_is_recorded(self):
         self.plan(fields=[field("n", label="Full name")], captcha=True)
         self.result("needs_human", "Not submitted because a CAPTCHA is on the page.")
         self.assertEqual(self.rows()[0]["reasons"], ["captcha"])
 
-    def test_confirmed_submission_counts_as_finished_without_you(self):
+    def test_your_press_and_the_confirmation_add_no_row_and_nothing_counts_as_finished_without_you(self):
         self.plan(fields=[field("n", label="Full name")])
-        self.result("submitted", "Submitted and the page confirmed it.", confirmation=True)
-        (row,) = self.rows()
-        self.assertEqual((row["completed"], row["reasons"], row["req_total"], row["req_done"]), (1, [], 1, 1))
-
-    def test_unconfirmed_submission_is_no_confirmation(self):
-        self.plan(fields=[field("n", label="Full name")])
-        self.result("submitted", "Submitted, but the page showed no confirmation.")
-        self.assertEqual((self.rows()[0]["completed"], self.rows()[0]["reasons"]), (0, ["no_confirmation"]))
+        for stage in ("filled", "submitted_by_you", "confirmed"):
+            self.result(stage)
+        self.assertEqual(self.rows(), [])
 
     def test_failed_without_a_plan_uses_the_note(self):
-        self.result("failed", "Refused: this site is on the helper's deny list.")
+        self.result("failed", "Refused: this site is on the extension's deny list.")
         self.assertEqual(self.rows()[0]["reasons"], ["off_limits_site"])
 
     def test_repeated_or_hand_finished_reports_add_no_row(self):
         self.plan(fields=[field("n", label="Full name")])
         self.result("needs_human", "x")
         self.assertTrue(self.result("needs_human", "x")["ignored"])
-        self.result("submitted", "by hand", confirmation=True)
+        self.result("confirmed", "by hand")
         self.assertEqual(len(self.rows()), 1)
 
     def test_opened_clears_what_an_earlier_run_observed(self):

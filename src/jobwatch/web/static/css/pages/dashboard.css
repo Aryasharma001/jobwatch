@@ -1,131 +1,261 @@
-/* Dashboard (/): setup banner, needs-you strip, the two-column ledger of fits, alerts, status and applying. Shared pieces
-   (briefing, stats, funnel, wire, sweep panel) are styled in components/; only placement and page-only blocks live here. */
+/* Jobs (/), the dashboard: coverage line, the Domain / Role / Level / Location facets, the toggles, the ranked rows with
+   their fact line, the Assisted apply copy panel, and the "Did you submit" question every page can show. The filter bar,
+   results row, pager and master-detail frame are in pages/jobs.css. */
 @layer pages {
-  .dash-setup {
+  /* ------------------------------------------------------------------------------------------------ coverage */
+  .coverage {
+    margin-block-end: var(--s-4);
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .coverage__line {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--s-1) var(--s-4);
+
+    & > span + span::before { content: "\00b7\00a0"; color: var(--ink-3); }
+  }
+
+  .coverage__main { color: var(--ink-2); }
+
+  .coverage__more {
+    margin-block-start: var(--s-1);
+
+    & > summary { inline-size: fit-content; cursor: pointer; }
+  }
+
+  .coverage__failed {
+    display: grid;
+    gap: 2px;
+    max-block-size: 14rem;
+    margin-block-start: var(--s-2);
+    overflow-y: auto;
+    list-style: none;
+    font-family: var(--font-body, inherit);
+    font-size: var(--t-s);
+  }
+
+  /* -------------------------------------------------------------------------------------------------- facets */
+  .dash-facets { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
+
+  .facet { position: relative; }
+
+  .facet__summary {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--s-3) var(--s-5);
-    margin-block-end: var(--s-6);
-    padding: var(--s-3) var(--s-4);
+    gap: var(--s-2);
+    min-block-size: var(--target);
+    padding-inline: var(--s-3);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-1);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: var(--t-s);
+    list-style: none;
+    cursor: pointer;
+    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+
+    &::-webkit-details-marker { display: none; }
+    &:hover { color: var(--ink); border-color: var(--ink-3); }
+    & .icon { color: var(--ink-3); transition: rotate var(--dur) var(--ease); }
+  }
+
+  .facet[open] > .facet__summary { color: var(--ink); border-color: var(--ink-2); }
+  .facet[open] > .facet__summary .icon { rotate: 180deg; }
+
+  .facet__name { font-weight: 600; }
+
+  .facet__on {
+    padding: 0 5px;
+    border: 1px solid var(--ink-2);
+    border-radius: var(--r-1);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .facet__list {
+    display: grid;
+    gap: 2px;
+    min-inline-size: 16rem;
+    max-block-size: 22rem;
+    margin-block-start: var(--s-1);
+    padding: var(--s-2);
+    overflow-y: auto;
     border: 1px solid var(--rule);
-    border-inline-start: 3px solid var(--ink);
     border-radius: var(--r-1);
     background: var(--surface);
   }
 
-  .dash-setup__text { max-width: var(--prose); font-size: var(--t-s); }
+  .facet__opt {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    min-block-size: 2rem;
+    padding-inline: var(--s-1);
+    border-radius: var(--r-1);
+    font-size: var(--t-s);
+    cursor: pointer;
 
-  /* ------------------------------------------------------------------------------------- needs-you strip */
-  .needs-strip {
+    &:hover { background: var(--wash); }
+  }
+
+  .facet__label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+
+  .facet__count {
+    color: var(--ink-3);
+    font-family: var(--font-mono);
+    font-size: var(--t-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .facet__other { margin-block-start: var(--s-2); padding-block-start: var(--s-2); border-block-start: 1px solid var(--rule); }
+
+  .dash-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-5); }
+
+  .dash-since { display: inline-flex; & .control { min-inline-size: 13rem; } }
+
+  .dash-picked { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
+
+  /* ---------------------------------------------------------------------------------------------------- rows */
+  .results__counts { display: grid; gap: 2px; }
+  .results__of { color: var(--ink-3); }
+  .results__filtered { color: var(--ink-3); font-size: var(--t-s); }
+  .results__tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-5); }
+
+  /* the dashboard rows: [fit | main | stamps | actions]; actions always shown, Assisted apply first */
+  .dash-wire { grid-template-columns: 96px minmax(0, 1fr) auto auto; }
+
+  @supports not (grid-template-columns: subgrid) {
+    .dash-wire .wire__row { grid-template-columns: 96px minmax(0, 1fr) auto auto; column-gap: var(--s-4); }
+  }
+
+  /* the fourth column exists only in a wide list; a narrow one (wire.css, max-width 760px) stacks the row and puts the actions
+     in its own grid area, which a column number here would override */
+  .dash-row .wire__actions { align-items: center; opacity: 1; }
+  .dash-row .wire__chips { max-inline-size: 14rem; }
+
+  @container (width > 760px) {
+    .dash-row .wire__actions { grid-column: 4; }
+  }
+
+  @container (max-width: 760px) {
+    .dash-row .wire__chips { max-inline-size: none; }
+    .dash-row .wire__actions { flex-wrap: wrap; justify-content: flex-end; }
+  }
+
+  /* "New at your dream companies", pinned above the ranked rows */
+  .dream-new {
+    margin-block-end: var(--s-4);
+    padding: var(--s-3) var(--s-4);
+    border: 1px solid var(--rule);
+    border-inline-start: 3px solid var(--signal);
+    border-radius: var(--r-1);
+  }
+
+  .dream-new__title { margin-block-end: var(--s-2); font-size: var(--t-m); }
+  .dream-new__list { display: grid; gap: var(--s-2); list-style: none; }
+
+  .dream-new__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-1) var(--s-3);
+  }
+
+  .dream-new__main { flex: 1 1 14rem; min-width: 0; }
+  .dream-new__job { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+  .dream-new__more { margin-block-start: var(--s-2); font-size: var(--t-s); }
+
+  .wire__facts { color: var(--ink-3); }
+  .wire__role { color: var(--ink-2); }
+  .wire__years.is-over { color: var(--signal); }
+  .wire__skills { color: var(--ink-2); }
+  .wire__domain { color: var(--ink-3); }
+  .wire__when { color: var(--ink-3); }
+
+  .dream-star { color: var(--signal); }
+
+  .btn.assist { white-space: nowrap; }
+
+  /* the compact Not interested menu of a row opens below its icon */
+  .reject--row { position: relative; }
+
+  .reject--row > .reject__panel {
+    position: absolute;
+    inset-block-start: calc(100% + 4px);
+    inset-inline-end: 0;
+    z-index: 5;
+    min-inline-size: 14rem;
+  }
+
+  /* ------------------------------------------------------------------------------- the copy panel (no extension) */
+  .assist-panel {
+    position: fixed;
+    inset-block-end: var(--s-4);
+    inset-inline-end: var(--s-4);
+    z-index: 20;
     display: grid;
-    grid-template-columns: minmax(10rem, auto) minmax(0, 1fr) auto;
-    align-items: start;
-    gap: var(--s-2) var(--s-6);
-    margin-block-start: var(--s-6);
-    padding: var(--s-4) var(--s-5);
+    gap: var(--s-2);
+    inline-size: min(26rem, calc(100vw - 2 * var(--s-4)));
+    padding: var(--s-4);
+    border: 1px solid var(--rule-strong);
+    border-inline-start: 3px solid var(--ink);
+    border-radius: var(--r-1);
+    background: var(--surface);
+
+    &[hidden] { display: none; }
+    & .copy__text { inline-size: 100%; }
+  }
+
+  .assist-panel__title { font-size: var(--t-m); }
+  .assist-panel__job { font-weight: 600; overflow-wrap: anywhere; }
+  .assist-panel__reason { color: var(--signal); font-size: var(--t-s); &:empty { display: none; } }
+  .assist-panel__hint { color: var(--ink-3); }
+
+  /* ------------------------------------------------------------------------- "Did you submit ...?" on every page */
+  .assist-prompt {
+    display: grid;
+    gap: var(--s-2);
+    margin: var(--s-3) var(--s-5) 0;
+    padding: var(--s-3) var(--s-4);
     border-inline-start: 3px solid var(--signal);
     background: var(--signal-wash);
+
+    &[hidden] { display: none; }
   }
 
-  .needs-strip__title-row { display: flex; align-items: baseline; gap: var(--s-2); font-size: var(--t-m); }
-
-  .needs-strip__count { color: var(--signal); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-
-  .needs-strip__list { display: grid; gap: var(--s-2); min-width: 0; list-style: none; }
-
-  .needs-strip__item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .9em; min-width: 0; font-size: var(--t-s); }
-
-  .needs-strip__title { font-weight: 600; overflow-wrap: anywhere; }
-
-  .needs-strip__company { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
-
-  .needs-strip__note { flex-basis: 100%; color: var(--ink-2); overflow-wrap: anywhere; }
-
-  .needs-strip__go { display: flex; flex-wrap: wrap; align-items: center; align-self: center; gap: var(--s-2); }
-
-  .briefing + .stats, .needs-strip + .stats { margin-block-start: var(--s-6); }
-
-  /* ------------------------------------------------------------------------- last night, tonight, practice */
-  .dash-night {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-    gap: var(--s-4) var(--s-6);
-    margin-block-start: var(--s-6);
+  .assist-prompt__item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-2) var(--s-4);
   }
+  .assist-prompt__text { overflow-wrap: anywhere; }
 
-  .dash-practice {
-    max-inline-size: var(--prose);
-    margin-block-end: var(--s-4);
-    padding: var(--s-2) var(--s-4);
-    border-inline-start: 3px solid var(--fit-stretch);
-    background: var(--surface);
-    font-size: var(--t-s);
-  }
+  /* ------------------------------------------------------------------------------------------ Applied list */
+  .applied__title { font-weight: 600; overflow-wrap: anywhere; }
+  .applied__meta { display: block; color: var(--ink-3); font-size: var(--t-s); }
+  .applied__confirm { margin-block-start: var(--s-1); color: var(--ink-3); font-size: var(--t-s); overflow-wrap: anywhere; }
 
-  /* ------------------------------------------------------------------------------------------ two columns */
-  .dash-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-    align-items: start;
-    gap: var(--s-8);
-    margin-block-start: var(--s-9);
-  }
+  /* ------------------------------------------------------------------------------- the extension, Setup step 1 */
+  .ext-steps { display: grid; gap: var(--s-1); max-width: var(--prose); margin-block: var(--s-3); padding-inline-start: 1.4em; }
+  .ext-connect { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+  .ext-status { &:empty { display: none; } }
+  .ext-install { margin-block-start: var(--s-3); & > summary { inline-size: fit-content; cursor: pointer; } }
+  .ext-origin { font-size: var(--t-xs); overflow-wrap: anywhere; }
+  .ext-port { max-width: var(--prose); padding-inline-start: var(--s-3); border-inline-start: 3px solid var(--signal); }
 
-  .dash-main, .dash-side, .dash-status { min-width: 0; }
+  /* Profile, skill years and fixed pay */
+  .once { max-inline-size: var(--prose); }
 
-  /* the top-fits wire reflows by the width of this column (see components/wire.css), not by the stage */
-  .dash-main { container-type: inline-size; }
-
-  .dash-main > .section + .section, .dash-side > * + * { margin-block-start: var(--s-8); }
-
-  .dash-status > .sweep--panel { padding-block-start: var(--s-4); border-block-start-color: var(--rule-strong); }
-
-  .dash-apply { display: grid; gap: var(--s-2); font-size: var(--t-s); }
-
-  .dash-apply .notice { margin: var(--s-2) 0 0; }
-
-  .dash-apply__mode { color: var(--ink); }
-
-  .dash-apply__status { color: var(--ink-2); font-size: var(--t-s); }
-
-  .dash-apply__line { color: var(--ink-2); font-variant-numeric: tabular-nums; }
-
-  .dash-day__why { margin-block-start: var(--s-2); overflow-wrap: anywhere; }
-
-  .dash-apply__now { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
-
-  /* ------------------------------------------------------------------------------ what jobwatch did itself */
-  .did { list-style: none; border-block-start: 1px solid var(--rule); }
-
-  .did__row { display: grid; gap: 2px; padding-block: var(--s-2); border-block-end: 1px solid var(--rule); }
-
-  .did__link {
-    color: var(--ink);
-    font-size: var(--t-s);
-    text-decoration-color: transparent;
-
-    &:hover { text-decoration-color: currentColor; }
-    & strong { display: inline-block; min-inline-size: 3ch; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-  }
-
-  .did__note { padding-inline-start: calc(3ch + .25em); color: var(--ink-3); font-size: var(--t-xs); }
-
-  /* -------------------------------------------------------------------------------------------------- foot */
-  .dash-foot { display: grid; gap: var(--s-8); margin-block-start: var(--s-9); }
-
-  .dash-foot > .section { margin-block-start: 0; }
-
-  .portals { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-2); margin-block-end: var(--s-3); list-style: none; }
-
-  @container stage (max-width: 980px) {
-    .dash-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
-    .dash-side { margin-block-start: var(--s-8); }
-  }
-
-  @container stage (max-width: 760px) {
-    .needs-strip { grid-template-columns: minmax(0, 1fr); padding-inline: var(--s-4); }
-    .needs-strip__go { align-self: start; }
+  @container stage (max-width: 560px) {
+    .assist-prompt { margin-inline: var(--s-3); }
   }
 }

@@ -5,7 +5,6 @@ import re
 import socket
 import threading
 import unittest
-import urllib.request
 from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest import mock
@@ -82,9 +81,9 @@ class RouteParity(WebBase):
 
     def test_get_routes_exist(self):
         self.seed()
-        for p in ["/", "/welcome", "/start", "/onboarding", "/jobs", f"/job/{self.jid}", "/needs-you", "/applications",
-                  "/companies", "/profile", "/settings", "/applications.csv", "/api/status", "/api/alerts", "/api/journey",
-                  "/static/app.css", "/static/js/main.js"]:
+        for p in ["/", "/setup", "/jobs", "/matches", "/today", f"/job/{self.jid}", "/applications", "/applied.csv",
+                  "/companies", "/profile", "/settings", "/applications.csv", "/api/status", "/api/alerts", "/diagnostics",
+                  "/static/app.css", "/static/js/main.js", "/static/js/modules/assist.js"]:
             self.assertIn(self.get(p)[0], (200, 303), p)
         self.assertEqual(self.get("/favicon.ico")[0], 204)
 
@@ -92,7 +91,7 @@ class RouteParity(WebBase):
         self.seed()
         for p in ["/nope", "/job/abc", "/job/1/x", "/jobs/", "/static", "/api", "/Jobs", "/_design"]:
             self.assertEqual(self.get(p)[0], 404, p)
-        for p in ["/jobs", "/needs-you", "/api/status", "/welcome", f"/job/{self.jid}", "/static/app.css", "/favicon.ico"]:
+        for p in ["/", "/jobs", "/needs-you", "/api/status", "/welcome", f"/job/{self.jid}", "/static/app.css", "/favicon.ico"]:
             self.assertEqual(self.post(p)[0], 404, "POST " + p)
         for p in ["/leads/add", "/profile/domains", "/start/apply", "/api/check-path", f"/job/{self.jid}/saved", "/settings/test-alert"]:
             self.assertEqual(self.get(p)[0], 404, "GET " + p)
@@ -112,8 +111,9 @@ class RouteParity(WebBase):
         self.assertEqual((s, body), (200, '{"exists": false, "empty": false}'))
 
     def test_exact_settings_routes_win_over_the_pattern(self):
-        s, h, _ = self.post("/settings/pacing", {"apply_gap_min": "x"})
-        self.assertEqual((s, h["Location"]), (303, "/settings#pacing"))
+        s, h, _ = self.post("/settings/extension/pair", {})
+        self.assertEqual((s, h["Location"]), (303, "/settings#extension"))
+        self.assertEqual(self.post("/settings/pacing", {"apply_gap_min": "x"})[0], 404, "the pattern takes only its own actions")
 
     def test_add_routes_from_another_module(self):
         seen = []
@@ -200,10 +200,9 @@ class PagesHaveNoInlineCode(WebBase):
     def test_no_inline_style_script_or_handlers(self):
         jid = self.add_job(1, "Backend Engineer")
         self.add_job(2, HOSTILE)
-        self.store.set_application(jid, "NEEDS_HUMAN", "missing: Expected salary")
+        self.store.set_application(jid, "UNCONFIRMED", "submitted by you", via="you")
         self.store.set_application(self.add_job(3, "Platform Engineer"), "FILLED", "form filled")
-        pages = ["/", "/jobs", "/jobs?tier=all", f"/job/{jid}", "/needs-you", "/applications", "/companies", "/profile", "/settings",
-                 "/onboarding", "/welcome", "/start", "/nope"]
+        pages = ["/", "/?outside=1", f"/job/{jid}", "/applications", "/companies", "/profile", "/settings", "/setup", "/nope"]
         for p in pages:
             s, _, body = self.get(p)
             self.assertIn(s, (200, 404), p)
@@ -214,22 +213,17 @@ class PagesHaveNoInlineCode(WebBase):
 
 class AppContext(WebBase):
     def test_ctx_is_the_shared_ui_context(self):
-        self.store.set_application(self.add_job(1, "Backend Engineer"), "NEEDS_HUMAN", "a CAPTCHA page")   # Waiting for you
+        self.add_job(1, "Backend Engineer")
         self.app.flash("hello", "ok")
-        c = self.app._ctx("/jobs")
+        c = self.app._ctx("/job/1")
         self.assertIsInstance(c, Ctx)
-        self.assertEqual((c.token, c.path, c.flash, c.flash_kind, c.needs_count), (self.app.token, "/jobs", "hello", "ok", 1))
+        self.assertEqual((c.token, c.path, c.flash, c.flash_kind), (self.app.token, "/job/1", "hello", "ok"))
         self.assertIn("scheduler", c.status)
-        self.assertEqual(c.status["counts"]["needs_you"], 1)
+        self.assertEqual(c.status["assist"], {"unsent": []})
+        self.assertEqual(c.status["counts"]["total"], 1)
+        self.assertNotIn("applying", c.status)
         self.assertRegex(c.asset("app.css"), r"^/static/app\.css\?v=[0-9a-f]{8}$")
         self.assertEqual(self.app._ctx().flash, "", "the flash is shown once")
-
-    def test_a_partial_refresh_of_the_dashboard_leaves_the_flash_for_the_next_page_view(self):
-        self.app.flash("Saved", "ok")
-        status, _, _ = self._do(urllib.request.Request(self.url("/"), headers={"X-JW-Partial": "top"}))
-        self.assertEqual(status, 200)
-        self.assertEqual(self.app._ctx("/jobs").flash, "Saved")
-        self.assertEqual(self.app._ctx("/jobs").flash, "")
 
     def test_a_plain_dashboard_view_shows_and_clears_the_flash(self):
         self.app.flash("Saved", "ok")

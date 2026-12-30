@@ -4,7 +4,7 @@ import { loadFixture, makeDom, parseHTML } from "./_dom.mjs";
 import { ns } from "./_ns.mjs";
 
 const { captchaText, codeGateText, confirmationSnippet, confirmationText, detectChallenge, isChallengeFrame, isConfirmation } = ns.captcha;
-const { awaitOutcome, decideSubmit, findNext, findSubmit, formScope, pageChallenge } = ns.gate;
+const { awaitOutcome, formScope, pageChallenge, sendControl } = ns.gate;
 
 const RECORDED = ["greenhouse_form", "ashby_form", "lever_form", "recruitee_form"];
 
@@ -61,40 +61,25 @@ test("synthetic captcha page: invisible badge, tiny frame and video do not count
   assert.deepEqual([pageChallenge(doc, dom).captcha, pageChallenge(doc, dom).codeGate], [false, true]);
 });
 
-test("submission gate truth table: only the all-clear row submits", () => {
-  const flags = ["submitAllowed", "requiredEmpty", "unconfirmed", "captcha", "codeGate"];
-  let submits = 0;
-  for (let mask = 0; mask < 32; mask++) {
-    const v = Object.fromEntries(flags.map((f, i) => [f, Boolean(mask & (1 << i))]));
-    const d = decideSubmit({
-      submitAllowed: v.submitAllowed, verdict: "auto", requiredEmpty: v.requiredEmpty ? [{ ref: "a" }] : [],
-      unconfirmed: v.unconfirmed ? [{ ref: "b" }] : [], captcha: v.captcha, codeGate: v.codeGate,
-    });
-    const expected = v.submitAllowed && !v.requiredEmpty && !v.unconfirmed && !v.captcha && !v.codeGate;
-    assert.equal(d.submit, expected, JSON.stringify(v));
-    assert.equal(d.blockers.length === 0, expected);
-    if (d.submit) submits++;
-  }
-  assert.equal(submits, 1);
-  assert.equal(decideSubmit({ submitAllowed: true, verdict: "assist" }).submit, false, "assist never submits");
-  assert.equal(decideSubmit({ submitAllowed: true, verdict: "alert" }).submit, false);
-  assert.equal(decideSubmit({ submitAllowed: "true", verdict: "auto" }).submit, false, "only boolean true allows");
-  assert.equal(decideSubmit().submit, false, "default is not to submit");
+test("the extension can press no Submit: the gate has no submit decision and no Submit or Next finder", () => {
+  for (const name of ["decideSubmit", "findSubmit", "findNext", "findButton"]) assert.equal(ns.gate[name], undefined, name);
 });
 
-test("submit and next buttons: visible, enabled and by text", () => {
+test("sendControl: the person's send press by its words or an explicit submit type, never a step or upload button", () => {
+  const doc = parseHTML(`<html><body><form>
+    <button type="submit" id="a">Submit application</button><button type="button" id="b">Apply now</button><button id="c">Send</button>
+    <input type="submit" id="d" value="Finish"><button type="submit" id="e">Go</button><div role="button" id="f"><span id="f1">Complete</span></div>
+    <button type="submit" id="n1">Next</button><button type="submit" id="n2">Continue</button><button type="submit" id="n3">Save and continue</button>
+    <button type="button" id="n4">Back</button><button type="submit" id="n5">Save draft</button><button type="button" id="n6">Upload resume</button>
+    <button type="button" id="n7">Add another</button><button type="button" id="n8">Help</button><a id="n9" href="/x">Submit</a>
+  </form></body></html>`);
+  const $ = (id) => doc.getElementById(id);
+  for (const id of ["a", "b", "c", "d", "e"]) assert.equal(sendControl($(id)), $(id), id);
+  assert.equal(sendControl($("f1")), $("f"), "a press inside the control counts as the control");
+  for (const id of ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"]) assert.equal(sendControl($(id)), null, id);
+  assert.equal(sendControl(null), null);
   const lever = loadFixture("lever_form.html");
-  const btn = findSubmit(lever, makeDom(lever));
-  assert.equal(btn.id, "btn-submit", "the hidden type=submit is ignored; the visible Submit application button is used");
-  assert.equal(findSubmit(lever, makeDom(lever)).textContent, "Submit application");
-  const rec = loadFixture("recruitee_form.html");
-  assert.equal(findSubmit(rec, makeDom(rec)).textContent, "Send");
-  const ashby = loadFixture("ashby_form.html");
-  assert.equal(findSubmit(ashby, makeDom(ashby)).textContent, "Submit Application");
-  assert.equal(findNext(ashby, makeDom(ashby)), null);
-  const gh = loadFixture("greenhouse_form.html");
-  gh.querySelector('button[type="submit"]').setAttribute("disabled", "");
-  assert.equal(findSubmit(gh, makeDom(gh)), null, "a disabled submit is not clicked");
+  assert.equal(sendControl(lever.getElementById("btn-submit"))?.id, "btn-submit");
 });
 
 test("confirmation detection by text and by URL", () => {
@@ -173,13 +158,6 @@ test("the shadow-root walk is bounded on pages with very many components", () =>
   assert.ok(walked <= 51, `read ${walked} roots`);
 });
 
-test("a field still waiting for the user's answer blocks submission", () => {
-  const clear = { submitAllowed: true, verdict: "auto" };
-  assert.equal(decideSubmit(clear).submit, true);
-  const d = decideSubmit({ ...clear, missing: [{ ref: "name:reloc" }] });
-  assert.deepEqual([d.submit, d.blockers], [false, ["1 field(s) still need your answer"]]);
-});
-
 test("formScope: one form, the nearest shared container without a form, refusal across forms", () => {
   const doc = parseHTML(`<html><body><form id="a"><input id="a1"><div><input id="a2"></div></form><form id="b"><input id="b1"></form>
     <div id="free"><div><input id="f1"></div><div><input id="f2"></div></div></body></html>`);
@@ -191,7 +169,7 @@ test("formScope: one form, the nearest shared container without a form, refusal 
   assert.equal(formScope([]).scope, null);
 });
 
-test("Greenhouse's real emailed code step and reCAPTCHA rejection stop the helper as a code step and a CAPTCHA", () => {
+test("Greenhouse's real emailed code step and reCAPTCHA rejection stop the extension as a code step and a CAPTCHA", () => {
   const legend = "A verification code was sent to test@example.com. To submit your application, "
     + "enter the 8-character code to confirm you're a human.";
   assert.ok(codeGateText(legend));
@@ -206,7 +184,6 @@ test("Greenhouse's real emailed code step and reCAPTCHA rejection stop the helpe
   const g = pageChallenge(doc, dom);
   assert.deepEqual([g.captcha, g.codeGate], [false, true]);
   assert.match(g.note, /code sent to you/);
-  assert.equal(decideSubmit({ submitAllowed: true, verdict: "auto", codeGate: g.codeGate }).submit, false);
   for (const box of doc.querySelectorAll("fieldset#email-verification legend, #email-verification-label")) box.textContent = "";
   assert.equal(pageChallenge(doc, dom).codeGate, true, "the step's boxes alone still count");
   doc.getElementById("code-step").hidden = true;

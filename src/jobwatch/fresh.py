@@ -1,14 +1,13 @@
 """`python run.py --new-profile`: start over with a new profile. Owner: web.
 
 By default everything in the data folder is moved (renamed, never deleted or copied) into old-profiles/<YYYYMMDD-HHMMSS>/ except
-old-profiles itself and the instance lock: profile, answers, job list and applications, settings, site sign-ins, screenshots,
-logs and AI keys. jobwatch then starts empty, a raw new session that does not know which jobs were applied to before.
+old-profiles itself and the instance lock: profile, answers, job list and applications, settings, screenshots and logs.
+jobwatch then starts empty, a raw new session that does not know which jobs were applied to before.
 
-With keep_history (`--keep-history`) the sign-in browser folders, the screenshots and the AI keys (ai.json) stay, and a new
-jobwatch.db keeps only the jobs that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a
-practice fill excepted, or state applied_manually) with all their application rows, attempts and application log, ids
-unchanged, so jobwatch never applies to them twice, and the companies you marked not interested (jobwatch never applies there
-by itself).
+With keep_history (`--keep-history`) the browser folders of older versions and the screenshots stay, and a new jobwatch.db
+keeps only the jobs that were sent or may have been sent (an application row SUBMITTED, UNCONFIRMED or FILLED, a practice fill
+excepted, or state applied_manually) with all their application rows, attempts and application log, ids unchanged, so
+jobwatch shows them as applied, and the companies you marked not interested.
 
 A failure moves everything back. cli.main calls start_over while it holds the instance lock (the lock file stays in place),
 then starts as usual.
@@ -28,8 +27,8 @@ from .engine import PRACTICE_NOTE
 BACKUP_DIR = "old-profiles"
 DB_NAME = "jobwatch.db"
 STAY = (BACKUP_DIR, instance.LOCK_NAME)
-HISTORY_STAY = STAY + ("browser", "linkedin-browser", "site-browsers", "screenshots", "ai.json")
-EVERYTHING = "your profile, answers, job list and applications, settings, site sign-ins and AI keys"
+HISTORY_STAY = STAY + ("browser", "linkedin-browser", "site-browsers", "screenshots")
+EVERYTHING = "your profile, answers, job list and applications, settings and screenshots"
 STARTS_EMPTY = "jobwatch starts empty and does not know which jobs were applied to before"
 SENT_STATUSES = ("SUBMITTED", "UNCONFIRMED")
 KEPT_SETTINGS = (SUPPRESSED_KEY,)
@@ -49,7 +48,7 @@ def start_over(home, *, yes: bool = False, keep_history: bool = False, ask: Opti
         question = f"Start over with a new profile? Your current profile, answers and job list move to {planned}."
     else:
         question = (f"Start over with a new profile? Everything moves to {planned}: {EVERYTHING}. {STARTS_EMPTY}: if this is "
-                    "still you, stop and use --keep-history instead, or it may apply to the same jobs again.")
+                    "still you, stop and use --keep-history instead, or the jobs you applied to show up as new again.")
     if not yes:
         try:
             reply = (ask or input)(question + " [y/N] ")
@@ -91,16 +90,15 @@ def start_over(home, *, yes: bool = False, keep_history: bool = False, ask: Opti
     if not keep_history:
         say(f"Everything moved to {backup}: {EVERYTHING}.")
         say(f"{STARTS_EMPTY}. If this is still you, undo this now and start over with --new-profile --keep-history "
-            "instead, or it may apply to the same jobs again.")
+            "instead, or the jobs you applied to show up as new again.")
         say(f"To undo: stop jobwatch, delete everything in {home} except the {BACKUP_DIR} folder, then move everything from "
             f"{backup} back into {home}.")
         return None
     say(f"Your old profile, answers and job list are in {backup}")
-    say(f"Kept {kept} job{'' if kept == 1 else 's'} you applied to (or that may have been sent), so jobwatch never applies "
-        "to them twice.")
-    say("Kept your sign-ins in jobwatch's site windows, your screenshots, your AI keys and the companies you marked not "
-        "interested. Turn your sites on again under Settings, Signed-in sites, and pair the browser extension again if you "
-        "use it.")
+    say(f"Kept {kept} job{'' if kept == 1 else 's'} you applied to (or that may have been sent), so jobwatch shows them as "
+        "applied.")
+    say("Kept your screenshots and the companies you marked not interested. Pair the jobwatch extension again if you use "
+        "it.")
     say(f"To undo: stop jobwatch, delete jobwatch.db, jobwatch.db-wal and jobwatch.db-shm in {home}, then move everything "
         f"from {backup} back into {home}.")
     return None

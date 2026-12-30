@@ -1,4 +1,9 @@
-"""POST /api/ext/result (stage -> application status, forward only) and POST /api/ext/harvest (search hits -> leads)."""
+"""POST /api/ext/result (stage -> application status, forward only) and POST /api/ext/harvest (search hits -> leads).
+
+The extension only fills; the person presses Submit. Stages: opened, filled, needs_human and failed report the helper's work;
+submitted_by_you (it saw your Submit press in a tab it filled) is UNCONFIRMED, via "you"; confirmed (the page then confirmed it)
+is SUBMITTED; closed (the tab was closed with no Submit seen) only logs a "closed_unsent" event. Filling alone never counts as
+applied."""
 from __future__ import annotations
 
 import re
@@ -8,10 +13,16 @@ from .. import record as app_record
 from . import queue, reasons
 from .guard import State
 
-STAGES = ("opened", "filled", "submitted", "needs_human", "failed")
-RANK = {"opened": 0, "filled": 1, "needs_human": 2, "failed": 2, "unconfirmed": 3, "submitted": 4}
-_STATUS = {"filled": "FILLED", "needs_human": "NEEDS_HUMAN", "failed": "ERROR", "unconfirmed": "UNCONFIRMED", "submitted": "SUBMITTED"}
-_FLOOR = {"UNCONFIRMED": RANK["unconfirmed"], "SUBMITTED": RANK["submitted"]}
+STAGES = ("opened", "filled", "needs_human", "failed", "submitted_by_you", "confirmed", "closed")
+RANK = {"opened": 0, "filled": 1, "needs_human": 2, "failed": 2, "submitted_by_you": 3, "confirmed": 4}
+_STATUS = {"filled": "FILLED", "needs_human": "NEEDS_HUMAN", "failed": "ERROR", "submitted_by_you": "UNCONFIRMED",
+           "confirmed": "SUBMITTED"}
+_FLOOR = {"UNCONFIRMED": RANK["submitted_by_you"], "SUBMITTED": RANK["confirmed"]}
+_YOURS = ("submitted_by_you", "confirmed")
+CLOSED_KIND = "closed_unsent"
+PRESSED_NOTE = "you pressed Submit in the tab jobwatch filled"
+CONFIRMED_NOTE = "the site confirmed your application"
+CLOSED_TEXT = "the tab jobwatch filled was closed with no Submit seen"
 MAX_NOTE = 500
 MAX_HITS = 100
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -38,11 +49,6 @@ def _log_summary(store, st: State, jid: int, detail: Any) -> None:
         return
     obs.logged = True
     rows = obs.summary(detail if isinstance(detail, dict) else {})
-    try:
-        from ..ai import answer as ai_answer
-        rows = ai_answer.mark_rows(store, jid, rows)
-    except Exception:
-        pass
     _log(store, jid, "answer_summary", app_record.summary_text(rows), app_record.summary_data(rows))
 
 
@@ -54,43 +60,37 @@ def _log_confirmation(store, st: State, jid: int, proof: Any) -> None:
          {"url": url} if url else {})
 
 
-def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, confirmation: Any, detail: Any = None,
-           proof: Any = None, auto: bool = False) -> Dict[str, Any]:
-    """`auto`: the run is meant to end by itself (Auto mode), so a filled form is only a step of it: it is logged, but the job stays
-    queued, outside the daily cap, until the run ends in a submit or in Needs you."""
+def record(store, st: State, job: Dict[str, Any], stage: Any, note: Any, detail: Any = None, proof: Any = None) -> Dict[str, Any]:
     if stage not in STAGES:
         raise BadRequest(f"stage must be one of {', '.join(STAGES)}")
-    step = "unconfirmed" if stage == "submitted" and confirmation is not True else stage
+    jid = job["id"]
+    if stage == "closed":
+        if st.stages.get(jid) in _YOURS:
+            return {"ok": True, "ignored": True}
+        _log(store, jid, CLOSED_KIND, CLOSED_TEXT)
+        return {"ok": True}
     floor = _FLOOR.get(str(job.get("app_status") or ""), -1)
-    if step == "opened":
-        st.observed.pop(job["id"], None)
-        if st.stages.get(job["id"]) in ("needs_human", "failed"):
-            st.stages.pop(job["id"], None)
-    prev = st.stages.get(job["id"], "")
-    if not st.advance(job["id"], step, RANK, floor):
+    if stage == "opened":
+        st.observed.pop(jid, None)
+        if st.stages.get(jid) not in _YOURS:
+            st.stages.pop(jid, None)
+    prev = st.stages.get(jid, "")
+    if not st.advance(jid, stage, RANK, floor):
         return {"ok": True, "ignored": True}
-    barred = job.get("state") == "dismissed" and step not in ("submitted", "unconfirmed")
-    if step == "opened":
+    barred = job.get("state") == "dismissed" and stage not in _YOURS
+    if stage == "opened":
         if not barred:
-            _log(store, job["id"], "opened", "the page was opened in your browser")
-    elif step == "filled" and auto:
-        if not barred:
-            _log(store, job["id"], "filled", clean_note(note) or "the form was filled")
-    else:
-        text = clean_note(note)
-        if step != "filled" and not barred:
-            _log_summary(store, st, job["id"], detail)
-        store.set_application(job["id"], _STATUS[step], "browser extension" + (f": {text}" if text else ""), via="extension")
-        if step == "submitted":
-            _log_confirmation(store, st, job["id"], proof)
-        if step in ("submitted", "unconfirmed"):
-            from .. import proof as _proof
-            _proof.capture(store, job["id"])
-        queue.remove(store, job["id"])
-        with st.lock:
-            st.leases.pop(job["id"], None)
-        if step != "filled":
-            reasons.ext_attempt(store, st, job, step, text, confirmation, detail, prev)
+            _log(store, jid, "opened", "the application was opened in a new tab next to jobwatch")
+        return {"ok": True}
+    text = clean_note(note) or {"submitted_by_you": PRESSED_NOTE, "confirmed": CONFIRMED_NOTE}.get(stage, "")
+    if not barred:
+        _log_summary(store, st, jid, detail)
+    store.set_application(jid, _STATUS[stage], "browser extension" + (f": {text}" if text else ""),
+                          via="you" if stage == "submitted_by_you" else "extension")
+    if stage == "confirmed":
+        _log_confirmation(store, st, jid, proof)
+    if stage in ("needs_human", "failed"):
+        reasons.ext_attempt(store, st, job, stage, text, False, detail, prev)
     return {"ok": True}
 
 

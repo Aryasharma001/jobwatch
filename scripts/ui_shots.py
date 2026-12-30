@@ -28,9 +28,8 @@ HERE = Path(__file__).resolve().parent
 PREVIEW = HERE / "ui_preview.py"
 DEFAULT_WIDTHS = (1440, 900, 390)
 DEFAULT_THEMES = ("light", "dark")
-BASE_PAGES = ("/", "/welcome", "/start", "/onboarding", "/jobs", "/job/{job}", "/needs-you", "/applications", "/companies",
-              "/search", "/profile", "/settings")
-FRESH_PAGES = ("/welcome", "/onboarding", "/jobs", "/needs-you", "/applications", "/companies", "/search", "/profile", "/settings")
+BASE_PAGES = ("/", "/?outside=1", "/job/{job}", "/companies", "/applications", "/profile", "/settings", "/setup")
+FRESH_PAGES = ("/setup", "/companies", "/applications", "/profile", "/settings")
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge")
 CHROME_PATHS = (
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",

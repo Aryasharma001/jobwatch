@@ -1,9 +1,12 @@
 import { hostLabel, pendingOrigins } from "./view.js";
 
 export const ALL_SITES = "https://*/*";
-export const ALL_SITES_NOTE = "Allow all job sites lets the helper read and fill any https page it opens for a job, instead of asking once per site. It still never acts on the job boards on its deny list, never adds anything to a page, and talks only to Jobwatch on this computer. Remove it any time on the browser's extensions page under Site access.";
+export const ALL_SITES_NOTE = "Allow all job sites lets the extension read and fill any https page it opens for a job when you "
+  + "press Assisted apply, instead of asking once per site. It still never fills the job boards on its deny list, never presses "
+  + "Submit, never adds anything to a page, and talks only to jobwatch on this computer. Remove it any time on the browser's "
+  + "extensions page under Site access.";
 
-// A paired helper that cannot reach every https site offers that one click from the start, so jobs on other sites never wait.
+// A paired extension that cannot reach every https site offers that one click from the start, so jobs on other sites never wait.
 const offerAll = (status) => status?.paired === true && status?.allSites === false;
 
 export function allowState(status) {

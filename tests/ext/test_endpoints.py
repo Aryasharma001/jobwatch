@@ -6,7 +6,7 @@ import json
 import os
 import unittest
 
-from jobwatch.ext import files, queue
+from jobwatch.ext import files
 
 from tests.ext.base import ExtBase
 
@@ -65,48 +65,41 @@ class Result(ExtBase):
         super().setUp()
         self.pair()
         self.jid = self.add_job(1, "Backend Engineer")
-        queue.add(self.store, self.jid)
 
-    def result(self, stage, note="", confirmation=False, jid=None):
-        s, _h, b = self.ext("POST", "/api/ext/result", {"job_id": self.jid if jid is None else jid, "stage": stage, "note": note,
-                                                        "confirmation": confirmation})
+    def result(self, stage, note="", jid=None, **extra):
+        body = {"job_id": self.jid if jid is None else jid, "stage": stage, "note": note, **extra}
+        s, _h, b = self.ext("POST", "/api/ext/result", body)
         return s, b
 
     def status(self):
         return self.store.get_job(self.jid).get("app_status")
 
-    def test_opened_changes_nothing_and_keeps_the_queue(self):
+    def test_opened_changes_no_status_and_each_assisted_apply_click_is_logged(self):
         self.assertEqual(self.result("opened"), (200, {"ok": True}))
         self.assertFalse(self.status())
         self.assertEqual(self.store.application_history(self.jid), [])
-        self.assertEqual(queue.list(self.store), [self.jid])
-        self.assertEqual(self.result("opened"), (200, {"ok": True, "ignored": True}))
+        self.assertEqual(self.result("opened"), (200, {"ok": True}))
+        self.assertEqual([e["kind"] for e in self.store.application_events(self.jid)], ["opened", "opened"])
 
-    def test_filled_then_submitted_with_confirmation(self):
+    def test_filled_then_your_press_then_the_confirmation(self):
         self.result("opened")
         self.assertEqual(self.result("filled"), (200, {"ok": True}))
         self.assertEqual(self.status(), "FILLED")
         self.assertEqual(self.result("filled"), (200, {"ok": True, "ignored": True}))
-        self.assertEqual(self.result("submitted", confirmation=True), (200, {"ok": True}))
-        self.assertEqual(self.status(), "SUBMITTED")
-        self.assertEqual(self.result("filled"), (200, {"ok": True, "ignored": True}))
-        self.assertEqual(self.result("needs_human"), (200, {"ok": True, "ignored": True}))
-        self.assertEqual(self.status(), "SUBMITTED")
-        self.assertEqual([h["status"] for h in self.store.application_history(self.jid)], ["SUBMITTED", "FILLED"])
-
-    def test_unconfirmed_submit_can_still_be_confirmed(self):
-        self.result("submitted")
+        self.assertEqual(self.result("submitted_by_you"), (200, {"ok": True}))
         self.assertEqual(self.status(), "UNCONFIRMED")
-        self.assertEqual(self.result("submitted"), (200, {"ok": True, "ignored": True}))
-        self.result("submitted", confirmation=True)
+        self.assertEqual(self.result("submitted_by_you"), (200, {"ok": True, "ignored": True}))
+        self.assertEqual(self.result("confirmed", confirmation_text="Thanks for applying"), (200, {"ok": True}))
         self.assertEqual(self.status(), "SUBMITTED")
+        for stage in ("filled", "needs_human", "submitted_by_you", "confirmed"):
+            self.assertEqual(self.result(stage), (200, {"ok": True, "ignored": True}), stage)
+        self.assertEqual([h["status"] for h in self.store.application_history(self.jid)], ["SUBMITTED", "UNCONFIRMED", "FILLED"])
 
-    def test_needs_human_keeps_the_note_and_leaves_the_queue(self):
+    def test_needs_human_keeps_the_note(self):
         self.result("needs_human", note="CAPTCHA\non the page")
         self.assertEqual(self.status(), "NEEDS_HUMAN")
         self.assertEqual(self.store.get_job(self.jid)["app_note"], "browser extension: CAPTCHA on the page")
-        self.assertEqual(queue.list(self.store), [])
-        self.result("submitted", confirmation=True)
+        self.result("confirmed")
         self.assertEqual(self.status(), "SUBMITTED")
 
     def test_failed_is_error(self):
@@ -114,17 +107,22 @@ class Result(ExtBase):
         self.assertEqual(self.status(), "ERROR")
         self.assertEqual(len(self.store.get_job(self.jid)["app_note"]), len("browser extension: ") + 500)
 
+    def test_a_closed_tab_changes_no_status(self):
+        self.result("filled")
+        self.assertEqual(self.result("closed"), (200, {"ok": True}))
+        self.assertEqual(self.status(), "FILLED")
+
     def test_already_submitted_jobs_are_never_moved_back(self):
         self.store.set_application(self.jid, "SUBMITTED", "applied")
-        for stage in ("opened", "filled", "needs_human", "failed"):
+        for stage in ("opened", "filled", "needs_human", "failed", "submitted_by_you"):
             self.assertEqual(self.result(stage), (200, {"ok": True, "ignored": True}))
         self.assertEqual(self.status(), "SUBMITTED")
 
     def test_validation(self):
         self.assertEqual(self.result("opened", jid=99999)[0], 404)
         self.assertEqual(self.result("opened", jid="1")[0], 404)
-        self.assertEqual(self.result("applied")[0], 400)
-        self.assertEqual(self.result(None)[0], 400)
+        for stage in ("applied", "submitted", None):
+            self.assertEqual(self.result(stage)[0], 400, stage)
 
 
 class Harvest(ExtBase):

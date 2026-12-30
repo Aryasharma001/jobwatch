@@ -1,14 +1,14 @@
 """Is the browser extension alive, and what is it doing? Read from what the extension's own requests left in the settings:
 
-  ext_seen_at     epoch seconds of the last authenticated request (ping or next), written at most every 30 s
+  ext_seen_at     epoch seconds of the last authenticated request, written at most every 30 s
   ext_beat        {phase, host, job} from the last ping: phase is idle, permission, running or paused
   ext_beat_since  epoch seconds when that beat last changed
-  ext_grace_until epoch seconds: after a start of jobwatch the extension has until then to show up before its jobs are rerouted
-  ext_routing     False turns routing of automatic jobs to the extension off (default on)
-  ext_need_access {host: epoch seconds}: sites the extension parked a job for because it has no access there yet; kept
-                  NEED_ACCESS_S, cleared when the extension is seen working on the site
+  ext_grace_until epoch seconds: after a start of jobwatch the extension has until then to show up
+  ext_routing     an older switch the engine still reads (default on)
+  ext_need_access {host: epoch seconds}: sites the extension had no access to yet; kept NEED_ACCESS_S, cleared when the
+                  extension is seen working on the site
 
-`alive` says whether automatic jobs may be handed to the extension, `health` is the one sentence the pages show."""
+`health` is the one sentence the pages show about the extension."""
 from __future__ import annotations
 
 import re
@@ -187,31 +187,24 @@ def _ago(seconds: float) -> str:
 
 
 def health(store, now: float) -> Dict[str, Any]:
-    """{"state", "text", "banner"}: banner is True when the person should see the sentence on the Applications, Needs you and
-    Dashboard pages (something is waiting on the extension or it needs a click)."""
+    """{"state", "text", "banner"}: banner is True when the person should see the sentence (the extension needs a click)."""
     if not paired(store):
         return {"state": "unpaired", "text": "Not paired", "banner": False}
     seen = seen_at(store)
-    waiting = len(queued_ids(store))
     fresh = seen is not None and now - seen <= WAITING_S
     beat = store.get_setting(BEAT_KEY)
     beat = beat if isinstance(beat, dict) else {}
     phase, host = str(beat.get("phase") or ""), str(beat.get("host") or "")
     if fresh and phase == "permission":
         return {"state": "permission", "banner": True,
-                "text": "Extension needs site access for %s: click Allow in its popup or side panel" % (host or "a job site")}
+                "text": "The extension needs site access for %s: click Allow in its popup" % (host or "a job site")}
     if fresh and phase == "running":
-        return {"state": "filling", "text": "Extension is filling %s" % (host or "a job form"), "banner": True}
-    hosts = sorted(need_access(store, now)) if fresh and phase in ("idle", "") else []
+        return {"state": "filling", "text": "The extension is filling a form on %s" % (host or "a job site"), "banner": False}
+    hosts = sorted(need_access(store, now)) if fresh else []
     if hosts:
         return {"state": "access", "banner": True,
-                "text": "Jobs on %s wait in Needs you for site access: click Allow all job sites (or Allow) in the extension's "
-                        "popup and it runs them again" % ", ".join(hosts[:3])}
-    if waiting and fresh and phase == "paused":
-        return {"state": "paused", "banner": True,
-                "text": "The extension is paused: open its popup and clear Pause to start the waiting jobs"}
-    if waiting and not fresh:
-        return {"state": "waiting", "text": "Waiting for the extension: open your browser", "banner": True}
+                "text": "The extension needs site access for %s: click Allow all job sites (or Allow) in its popup"
+                        % ", ".join(hosts[:3])}
     if seen is None:
         return {"state": "unseen", "text": "The extension has not been seen yet", "banner": False}
     if not fresh:

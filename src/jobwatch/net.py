@@ -8,6 +8,10 @@ Errors: HttpError(status) for HTTP >= 400 answers; it is raised immediately for 
 retries are used up for 5xx. Network failures (DNS, refused, timeout) are retried with backoff and the last exception is re-raised.
 A certificate failure switches to curl once (sticky for the process) and is otherwise raised without retrying.
 
+Metering: inside `with metering(Meter())` (per thread) every request adds its host's requests, bytes on the wire, seconds and
+HTTP 429/403 answers to the meter. A host that answers 429 there is held: it is not asked again while the meter lives (the rest
+of a market sweep), and its Retry-After is recorded so the next sweep waits for it too. get_page() is a conditional GET.
+
 Every hop (the first URL and each redirect, at most MAX_REDIRECTS, followed here and never by urllib or curl) must be http(s), must
 not be an off-limits job site and must resolve only to public addresses (ALLOW_PRIVATE / allow_private() lift the last rule for
 local fixture servers); a refused hop raises HttpError(BLOCKED) before it is requested. Bodies are capped at MAX_RESPONSE_BYTES,
@@ -29,7 +33,8 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from typing import Optional, Tuple
+from email.utils import parsedate_to_datetime
+from typing import Dict, NamedTuple, Optional, Tuple
 from urllib.parse import urljoin, urlparse, urlsplit
 
 UA = "Mozilla/5.0 (compatible; jobwatch-personal/0.3)"
@@ -51,9 +56,74 @@ _BAD_URL_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, url: str = "", retry_after: Optional[float] = None, reason: str = ""):
+    def __init__(self, status: int, url: str = "", retry_after: Optional[float] = None, reason: str = "",
+                 hold: Optional[float] = None):
         super().__init__(f"{reason or 'HTTP %d' % status} for {url}")
         self.status, self.url, self.retry_after, self.reason = status, url, retry_after, reason
+        self.hold = hold        # the server's whole Retry-After in seconds (retry_after is capped for in-request waits)
+
+
+HELD_REASON = "skipped: this site asked jobwatch to slow down earlier in this sweep"
+
+
+class Meter:
+    """Per-host counters of one sweep (thread-safe): requests, bytes, seconds, 429 and 403 answers, and the held hosts."""
+
+    def __init__(self, holds: Optional[Dict[str, float]] = None):
+        self._lock = threading.Lock()
+        self.hosts: Dict[str, dict] = {}
+        self.held: Dict[str, float] = dict(holds or {})     # host -> seconds its Retry-After asked for (0: none given)
+
+    def _host(self, host: str) -> dict:
+        return self.hosts.setdefault(host, {"requests": 0, "bytes": 0, "seconds": 0.0, "429": 0, "403": 0, "skipped": 0})
+
+    def note(self, host: str, *, nbytes: int = 0, seconds: float = 0.0, status: Optional[int] = None) -> None:
+        with self._lock:
+            h = self._host(host)
+            h["requests"] += 1
+            h["bytes"] += max(0, int(nbytes))
+            h["seconds"] += max(0.0, float(seconds))
+            if status in (429, 403):
+                h[str(status)] += 1
+
+    def hold(self, host: str, seconds: Optional[float] = None) -> None:
+        with self._lock:
+            self.held[host] = max(self.held.get(host, 0.0), float(seconds or 0.0))
+
+    def is_held(self, host: str) -> bool:
+        with self._lock:
+            if host in self.held:
+                self._host(host)["skipped"] += 1
+                return True
+            return False
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            hosts = {h: dict(v) for h, v in self.hosts.items()}
+            return {"hosts": hosts, "held": dict(self.held), "requests": sum(v["requests"] for v in hosts.values()),
+                    "bytes": sum(v["bytes"] for v in hosts.values()), "http_429": sum(v["429"] for v in hosts.values()),
+                    "http_403": sum(v["403"] for v in hosts.values())}
+
+
+_tls = threading.local()
+
+
+@contextlib.contextmanager
+def metering(meter: Optional[Meter]):
+    """Count this thread's requests in `meter` (None: no metering) until the block ends."""
+    old = getattr(_tls, "meter", None)
+    _tls.meter = meter
+    try:
+        yield meter
+    finally:
+        _tls.meter = old
+
+
+def host_of(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 @contextlib.contextmanager
@@ -221,7 +291,7 @@ def _run_curl(cmd, inp, timeout, url):
     return p.returncode, bytes(out), b"".join(err)
 
 
-def _via_curl(url, data, timeout, headers):
+def _via_curl(url, data, timeout, headers, meta=None):
     exe = _curl_bin()
     if not exe:
         raise RuntimeError("curl not found")
@@ -245,20 +315,31 @@ def _via_curl(url, data, timeout, headers):
         if code in _REDIRECT_CODES and loc.strip():
             url, data, headers = _next_hop(url, loc, code, data, headers)
             continue
-        if code >= 400:
+        if code >= 400 or code == 304:
             raise HttpError(code, url)
         if len(body) > MAX_RESPONSE_BYTES:
             raise _too_large(url)
+        if meta is not None:
+            meta.update(bytes=len(body), url=url)
         return body.decode("utf-8", "replace")
     raise HttpError(BLOCKED, url, reason="too many redirects")
 
 
-def _retry_after(headers) -> Optional[float]:
+def _retry_after(headers, cap: Optional[float] = MAX_RETRY_AFTER) -> Optional[float]:
+    """Retry-After in seconds (delta or HTTP-date), at most `cap` (None: the whole value); None when absent or unreadable."""
+    v = headers.get("Retry-After") if headers is not None else None
+    if v in (None, ""):
+        return None
     try:
-        v = headers.get("Retry-After") if headers is not None else None
-        return min(float(v), MAX_RETRY_AFTER) if v not in (None, "") else None
+        s = float(v)
     except (TypeError, ValueError):
-        return None  # an HTTP-date form: fall back to the normal backoff
+        try:
+            when = parsedate_to_datetime(str(v))
+            s = when.timestamp() - time.time()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+    s = max(0.0, s)
+    return min(s, cap) if cap is not None else s
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -266,7 +347,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _via_urllib(url, data, timeout, headers):
+def _via_urllib(url, data, timeout, headers, meta=None):
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=_ssl_ctx()))
     for hop in range(MAX_REDIRECTS + 1):
         _check_target(url, "redirect" if hop else "target")
@@ -280,6 +361,9 @@ def _via_urllib(url, data, timeout, headers):
                 raw = r.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise _too_large(url)
+                if meta is not None:
+                    meta.update(bytes=len(raw), url=url, etag=r.headers.get("ETag") or "",
+                                last_modified=r.headers.get("Last-Modified") or "")
                 enc = (r.headers.get("Content-Encoding") or "").lower()
                 if enc == "gzip" or raw[:2] == b"\x1f\x8b":
                     raw = _inflate(raw, 16 + zlib.MAX_WBITS, url)
@@ -288,27 +372,44 @@ def _via_urllib(url, data, timeout, headers):
                 return raw.decode(r.headers.get_content_charset() or "utf-8", "replace")
         except urllib.error.HTTPError as e:
             loc = e.headers.get("Location") if e.code in _REDIRECT_CODES and e.headers is not None else None
-            ra = _retry_after(e.headers)
+            ra, whole = _retry_after(e.headers), _retry_after(e.headers, cap=None)
             e.close()
             if not loc:
-                raise HttpError(e.code, url, ra) from None
+                raise HttpError(e.code, url, ra, hold=whole) from None
             url, data, headers = _next_hop(url, loc, e.code, data, headers)
     raise HttpError(BLOCKED, url, reason="too many redirects")
 
 
-def _request(url, data, timeout, retries, headers):
+def _request(url, data, timeout, retries, headers, meta=None):
     err: Optional[BaseException] = None
     attempt, retries, switched = 0, max(0, int(retries)), False
+    meter: Optional[Meter] = getattr(_tls, "meter", None)
+    host = host_of(url)
     while True:
+        if meter is not None and meter.is_held(host):
+            raise HttpError(429, url, reason=HELD_REASON)
         _space(url)
         wait = None
+        info: dict = {} if meta is None else meta
+        started = time.time()
         try:
-            return _via_curl(url, data, timeout, headers) if _force_curl() else _via_urllib(url, data, timeout, headers)
+            body = (_via_curl(url, data, timeout, headers, info) if _force_curl()
+                    else _via_urllib(url, data, timeout, headers, info))
+            if meter is not None:
+                meter.note(host, nbytes=info.get("bytes") or len(body), seconds=time.time() - started)
+            return body
         except HttpError as e:
-            if _NO_RETRY_4XX(e.status):
+            if meter is not None:
+                meter.note(host, seconds=time.time() - started, status=e.status)
+                if e.status == 429:         # skip this host for the rest of the sweep; the caller records its Retry-After
+                    meter.hold(host, e.hold)
+                    raise
+            if e.status == 304 or _NO_RETRY_4XX(e.status):
                 raise
             err, wait = e, e.retry_after
         except Exception as e:
+            if meter is not None:
+                meter.note(host, seconds=time.time() - started)
             if _is_ssl(e):
                 if not _force_curl() and not switched and _curl_bin():
                     _state["curl"], switched = True, True  # Python cannot verify certificates here; curl uses the OS store
@@ -323,6 +424,33 @@ def _request(url, data, timeout, retries, headers):
 
 def http_get(url: str, timeout: float = 30, retries: int = 3, headers: Optional[dict] = None) -> str:
     return _request(url, None, timeout, retries, headers)
+
+
+class Page(NamedTuple):
+    status: int             # 200, or 304 when the page did not change since `etag` / `last_modified`
+    text: str
+    etag: str = ""
+    last_modified: str = ""
+    url: str = ""           # the address the page was read from, after redirects
+
+
+def get_page(url: str, etag: str = "", last_modified: str = "", timeout: float = 20, retries: int = 1) -> Page:
+    """One conditional GET of an HTML page: If-None-Match / If-Modified-Since are sent when the server gave an ETag or a
+    Last-Modified before; a 304 answer is Page(304, ""). Every other rule (target checks, spacing, size cap, metering) is
+    http_get's. Raises HttpError for an error status."""
+    headers = {"Accept": "text/html, application/xhtml+xml;q=0.9, */*;q=0.5"}
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+    info: dict = {}
+    try:
+        text = _request(url, None, timeout, retries, headers, info)
+    except HttpError as e:
+        if e.status == 304:
+            return Page(304, "", etag, last_modified, url)
+        raise
+    return Page(200, text, str(info.get("etag") or ""), str(info.get("last_modified") or ""), str(info.get("url") or url))
 
 
 PROBE_MAX_BYTES = 1_000_000

@@ -1,12 +1,12 @@
 """Resume variants end to end: the Profile route (CSRF, add, remove, limits), the file each apply lane hands the runner, the
-answers log, the web preview, the extension and the Needs you lists. Fake apply API, fake LinkedIn runner, tiny fake files: no browser, no network."""
+answers log, the extension and the Needs you lists. Fake apply API, fake LinkedIn runner, tiny fake files: no browser, no
+network."""
 from __future__ import annotations
 
 import base64
 import html
 import os
 import re
-from types import SimpleNamespace
 from unittest import mock
 
 from jobwatch import engine
@@ -15,12 +15,11 @@ from jobwatch.apply import linkedin as li
 from jobwatch.apply import resolver
 from jobwatch.apply.forms import Question
 from jobwatch.ext import queue
-from jobwatch.web.routes import needs as needs_routes
 
 from tests.ext.base import ExtBase
 from tests.ext.fields import fixture_fields
 from tests.web.helpers import HOSTILE, WebBase
-from tests.web.pages.test_welcome import assert_ledger_page
+from tests.web.pages.pagekit import assert_ledger_page
 from tests.web.test_applyqueue import QueueBase
 from tests.web.test_linkedin_lane import LaneBase
 
@@ -75,7 +74,7 @@ class ProfileRoute(WebBase):
         self.assertEqual(self.flash(), "Added ML.")
         body = self.get("/profile")[2]
         self.assertIn('id="resume-variants"', body)
-        self.assertIn("Machine learning / AI", body)
+        self.assertIn("Machine learning", body)
         self.assertIn("&quot;machine learning&quot; in the title", body)
         self.assertIn('action="/profile/resume-variants"', body)
 
@@ -221,21 +220,6 @@ class LinkedInLane(LaneBase):
         self.assertEqual(seen, [self.apply.load_answers()])
 
 
-class Preview(WebBase):
-    def test_the_web_preview_plans_with_the_variant(self):
-        backend = fake_file(self.tmp, "backend.pdf")
-        self.apply.answers = {"rules": [], "resume_path": fake_file(self.tmp, "resume.pdf"),
-                              "resume_variants": [variant("Backend", backend, ["backend"])]}
-        got = []
-        self.apply.build_plan = lambda job, answers: got.append(answers) or SimpleNamespace(missing=[])
-        jid = self.add_job(1, "Backend Engineer")
-        self.app._plan_for(self.store.get_job(jid), self.app._answers())
-        self.assertEqual(got[0]["resume_path"], backend)
-        self.app.plan_cache.clear()
-        self.app._plan_for(self.store.get_job(jid), None)
-        self.assertIsNone(got[1])
-
-
 class Extension(ExtBase):
     """The extension asks for the resume of one job (GET /api/ext/resume?job_id=N): the same file its plan was built with."""
 
@@ -280,11 +264,8 @@ class Extension(ExtBase):
         row = rows_of(self.store, self.jid)[0]
         self.assertEqual((row["label"], row["basis"]), ("Resume/CV", "resume file (Backend)"))
 
-    def test_the_offer_says_resume_for_a_job_whose_variant_exists_without_a_default(self):
+    def test_the_plan_uploads_the_variant_of_a_job_that_has_one_without_a_default(self):
         self.apply.answers["resume_path"] = ""
-        queue.add(self.store, self.jid)
-        s, _h, b = self.ext("GET", "/api/ext/next?wait=0")
-        self.assertEqual((s, b["job"]["id"], b["job"]["resume"]), (200, self.jid, True))
         plan = self.plan(self.jid, fixture_fields("greenhouse"))
         self.assertIn("resume", [f["value"] for f in plan["fills"] if f["action"] == "upload"])
         self.assertEqual(self.ext("GET", "/api/ext/resume?job_id=%d" % self.other)[0], 400)
@@ -301,15 +282,3 @@ class Extension(ExtBase):
                                              "confirmation": False, "detail": {"filled": 1, "unconfirmed": 0}})
         row = rows_of(self.store, self.jid)[0]
         self.assertEqual((row["source"], row["basis"], row["answer"]), ("resume", "", "resume file"))
-
-
-class NeedsYouLists(WebBase):
-    def test_extension_questions_are_checked_against_the_jobs_resume(self):
-        backend = fake_file(self.tmp, "backend.pdf")
-        self.apply.answers = {"rules": [], "resume_path": fake_file(self.tmp, "resume.pdf"),
-                              "resume_variants": [variant("Backend", backend, ["backend"])]}
-        seen = []
-        with mock.patch.object(needs_routes.asked_mod, "open_questions", lambda store, job, answers: seen.append(answers) or []):
-            needs_routes._ext_questions(self.app, self.store.get_job(self.add_job(1, "Backend Engineer")), self.app._answers())
-            needs_routes._ext_questions(self.app, self.store.get_job(self.add_job(2, "Sales Platform Engineer")), self.app._answers())
-        self.assertEqual([a["resume_path"] for a in seen], [backend, self.apply.answers["resume_path"]])

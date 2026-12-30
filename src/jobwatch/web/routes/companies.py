@@ -1,4 +1,5 @@
-"""Companies: GET /companies, POST /companies/<action> (add, market, enable, disable, remove), POST /leads/add, POST /companies/import.
+"""Dream companies: GET /companies, POST /companies/<action> (add, market, enable, disable, remove), POST /leads/add,
+POST /companies/import.
 
 The leads and import handlers render their result page directly (200); every other POST flashes and redirects to `next`.
 The web layer never fetches anything itself: lookups go through the engine, which refuses off-limits sites.
@@ -6,9 +7,10 @@ The web layer never fetches anything itself: lookups go through the engine, whic
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any, List
 
-from ... import engine, sessions
+from ... import engine, scheduler
 from ..routing import Req, Resp, redirect, safe_next
 from ..views import companies as view
 
@@ -23,11 +25,40 @@ def _int(value: Any) -> int:
         return 0
 
 
-def companies_page(app: Any, req: Req) -> Resp:
+def ago(iso: str, now: datetime = None) -> str:
+    """'just now', '4 min ago', '3 h ago', '2 days ago' for an ISO local time; '' when there is none."""
+    try:
+        then = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return ""
+    minutes = max(0, int(((now or datetime.now()) - then).total_seconds() // 60))
+    if minutes < 1:
+        return "just now"
+    if minutes < 120:
+        return "%d min ago" % minutes
+    if minutes < 48 * 60:
+        return "%d h ago" % (minutes // 60)
+    return "%d days ago" % (minutes // 1440)
+
+
+def _rows(app: Any) -> tuple:
+    fn = getattr(app.store, "dream_companies", None)
+    if fn is not None:
+        out = []
+        for r in fn():
+            out.append(view.CompanyRow(str(r.get("name") or ""), str(r.get("ats") or ""), str(r.get("token") or ""),
+                                       bool(r.get("enabled", True)), str(r.get("page_kind") or ""), ago(r.get("last_scout")),
+                                       _int(r.get("open_roles")), _int(r.get("new_roles")), str(r.get("scout_note") or ""),
+                                       str(r.get("careers_url") or "")))
+        return tuple(out)
     comps = [c.asdict() if hasattr(c, "asdict") else dict(c) for c in app.store.list_companies(enabled_only=False)]
-    rows = tuple(view.CompanyRow(str(c.get("name") or ""), str(c.get("ats") or ""), str(c.get("token") or ""), bool(c.get("enabled", True)))
-                 for c in comps if c.get("tier", "watch") == "watch")
-    vm = view.CompaniesVM(rows, app.market_registry_size(), bool(app.store.get_setting("market_enabled", True)))
+    return tuple(view.CompanyRow(str(c.get("name") or ""), str(c.get("ats") or ""), str(c.get("token") or ""),
+                                 bool(c.get("enabled", True))) for c in comps if c.get("tier", "watch") == "watch")
+
+
+def companies_page(app: Any, req: Req) -> Resp:
+    vm = view.CompaniesVM(_rows(app), app.market_registry_size(), bool(app.store.get_setting("market_enabled", True)),
+                          scheduler.market_minutes(app.store))
     return Resp(200, view.render(app._ctx(req.path), vm), headers=_NO_STORE)
 
 
@@ -39,19 +70,16 @@ def company_action(app: Any, req: Req, action: str) -> Resp:
             app.flash("Type a company name or paste its careers page link.", "warn")
             return redirect(nxt)
         try:
-            found = list(engine.sources().detect(text) or [])
+            got = engine.add_dream(app.store, text)
         except Exception as e:
             app.flash(f"Could not look that up right now ({type(e).__name__}). Check your connection and try again.", "warn")
             return redirect(nxt)
-        if not found:
-            app.flash("No public job board found for that. Try pasting the link to the company's careers page.", "warn")
-            return redirect(nxt)
-        for c in found:
-            c.tier, c.enabled = "watch", True
-            app.store.add_company(c)
-        if app.scheduler:
+        if got.get("added") and app.scheduler:
             app.scheduler.run_now("watch")
-        app.flash("Added: " + ", ".join(f"{c.name} ({c.ats})" for c in found) + ". Checking it now (the first scan is stored quietly).", "ok")
+        added = ", ".join(got.get("added") or [])
+        text = str(got.get("text") or "")
+        app.flash((f"Added {added}. " if added else "") + text + (" The first read is stored quietly." if got.get("ok") else ""),
+                  "ok" if got.get("ok") else "warn")
         return redirect(nxt)
     if action == "market":
         on = req.f("enabled") == "1"
@@ -63,8 +91,8 @@ def company_action(app: Any, req: Req, action: str) -> Resp:
         app.store.set_company_enabled(ats, token, action == "enable")
         app.flash("Updated.")
     elif action == "remove":
-        app.store.remove_company(ats, token)
-        app.flash("Removed from your watchlist.")
+        engine.remove_dream(app.store, ats, token)
+        app.flash("Removed from your dream companies.")
     else:
         return app.not_found()
     return redirect(nxt)
@@ -85,16 +113,15 @@ def leads_add(app: Any, req: Req) -> Resp:
     except Exception as e:
         app.flash(f"Could not look those up right now ({type(e).__name__}). Check your connection and try again.", "warn")
         return redirect(safe_next(req.f("next", "/")))
-    app.plan_cache.clear()
+    cache = getattr(app, "plan_cache", None)
+    if cache is not None:
+        cache.clear()
     shown: List[view.LeadResult] = []
     for r in results[:200]:
         jobs = tuple(view.LeadJob(_int(j.get("id")), str(j.get("title") or ""), str(j.get("company") or ""), str(j.get("tier") or ""),
                                   j.get("score"), str(j.get("verdict") or "")) for j in (r.get("jobs") or [])[:10] if isinstance(j, dict))
-        site, msg = str(r.get("site") or ""), str(r.get("message") or "")
-        hint = sessions.SIGN_IN_HINT.format(label=site) if site and r.get("status") == "off_limits" else ""
-        hint = hint if hint and hint in msg else ""
-        shown.append(view.LeadResult(str(r.get("lead") or ""), str(r.get("status") or ""),
-                                     " ".join(msg.replace(hint, " ").split()) if hint else msg, site, jobs, hint))
+        shown.append(view.LeadResult(str(r.get("lead") or ""), str(r.get("status") or ""), str(r.get("message") or ""),
+                                     str(r.get("site") or ""), jobs))
     found = sum(1 for r in results if r.get("status") == "found")
     ctx = app._ctx(req.path)
     return Resp(200, view.render_leads(ctx, shown, found, len(results)), headers=_NO_STORE)
@@ -107,7 +134,7 @@ def companies_import(app: Any, req: Req) -> Resp:
         app.flash("Type or paste at least one company name.", "warn")
         return redirect("/companies")
     if fn is None:
-        app.flash("Bulk import is not available in this install.", "warn")
+        app.flash("Adding several companies is not available in this install.", "warn")
         return redirect("/companies")
     try:
         results = [r for r in (fn(app.store, names) or []) if isinstance(r, dict)]

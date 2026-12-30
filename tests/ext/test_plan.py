@@ -5,13 +5,7 @@ import json
 import os
 import unittest
 
-from unittest import mock
-
-from jobwatch import engine
-from jobwatch.ext import health, queue
 from jobwatch.ext import plan as ext_plan
-from jobwatch.models import Profile
-from jobwatch.web.routes import ext as ext_routes
 
 from tests.ext.base import ExtBase
 from tests.ext.fields import fixture_fields
@@ -52,16 +46,13 @@ class PlanBase(ExtBase):
 
 
 class Mapping(PlanBase):
-    def test_a_form_on_any_other_site_is_never_submittable_by_the_extension(self):
-        on_vendor = self.plan("ashby")
-        self.assertTrue(on_vendor["submit_allowed"])
-        for url in ("https://careers.acme.example/jobs/1/apply", "https://example.com/acme/ashby/apply",
+    def test_no_form_on_any_site_is_ever_submittable_by_the_extension(self):
+        for url in (VENDOR_PAGES["ashby"], "https://careers.acme.example/jobs/1/apply", "https://example.com/acme/ashby/apply",
                     "https://jobs.lever.co/acme/1/apply"):
             with self.subTest(url=url):
-                other = self.plan("ashby", url=url)
-                self.assertFalse(other["submit_allowed"])
-                self.assertEqual(other["verdict"], "assist")
-                self.assertIn(ext_plan.OFF_VENDOR_REASON, other["reason"])
+                b = self.plan("ashby", url=url)
+                self.assertEqual((b["verdict"], b["submit_allowed"]), ("assist", False))
+                self.assertTrue(b["fills"])
 
     def test_response_shape(self):
         b = self.plan("ashby")
@@ -85,18 +76,18 @@ class Mapping(PlanBase):
         self.assertEqual(fills["question_9000008"]["value"], ["None of the above"])
         self.assertIn("2 required question(s)", b["reason"])
 
-    def test_answering_everything_makes_greenhouse_auto(self):
+    def test_answering_everything_leaves_nothing_missing_and_still_no_submit(self):
         self.apply.answers["consent"] = True
         self.apply.answers["rules"] = [{"match": "achievements", "answer": "Shipped a payments service."}]
         b = self.plan("greenhouse")
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["missing"]), ("auto", True, []))
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["missing"]), ("assist", False, []))
         fills = by_ref(b["fills"])
         self.assertEqual(fills["question_9000010"]["source"], "answers")
         self.assertEqual(fills["question_9000004"]["action"], "select")
 
-    def test_ashby_all_answered_is_auto_and_maps_yes_no(self):
+    def test_ashby_all_answered_maps_yes_no(self):
         b = self.plan("ashby")
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", True, ""))
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("assist", False, ""))
         fills = by_ref(b["fills"])
         self.assertEqual(fills["_systemfield_name"]["value"], "Test User")
         self.assertEqual(fills["22222222-aaaa-bbbb-cccc-000000000001"]["action"], "check")
@@ -165,17 +156,17 @@ class Mapping(PlanBase):
         self.assertIn("required question", b["reason"])
         self.assertIn("CAPTCHA", b["reason"])
 
-    def test_review_mode_never_allows_submit(self):
-        self.set_mode("review")
-        b = self.plan("ashby")
-        self.assertEqual((b["verdict"], b["submit_allowed"]), ("auto", False))
-        self.assertIn("review mode", b["reason"])
+    def test_an_old_mode_setting_changes_nothing(self):
+        for mode in ("review", "auto"):
+            self.set_mode(mode)
+            b = self.plan("ashby")
+            self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("assist", False, ""), mode)
 
     def test_off_limits_page_gets_nothing(self):
         b = self.plan("ashby", url="https://www.linkedin.com/jobs/view/1/apply")
         self.assertEqual((b["verdict"], b["fills"], b["missing"], b["submit_allowed"]), ("alert", [], [], False))
 
-    def test_unsupported_source_is_assist_never_auto(self):
+    def test_unsupported_source_is_filled_too(self):
         jid = self.add_job(9, "Backend Engineer", source="remoteok")
         s, _h, b = self.ext("POST", "/api/ext/plan", {"job_id": jid, "url": "https://example.com/apply", "fields": fixture_fields("ashby")})
         self.assertEqual((s, b["verdict"], b["submit_allowed"]), (200, "assist", False))
@@ -330,128 +321,6 @@ class NotAnApplicationPage(PlanBase):
     def test_the_job_site_itself_is_not_second_guessed(self):
         b = self.plan("greenhouse", fields=self.CAREERS_FIELDS)
         self.assertNotEqual(b["reason"], ext_plan.NOT_APPLICATION_REASON)
-
-
-class SubmitGate(PlanBase):
-    """A job resumed after an Allow click is never submitted for you, and a queued job is held once the day's cap is used up."""
-    def cap(self, n):
-        p = Profile(current_title="Engineer", max_apply_per_day=n)
-        engine.set_auto_mode(p, "auto")
-        engine.save_profile(p)
-
-    def test_a_job_resumed_after_an_allow_click_is_filled_and_left_for_you(self):
-        jid = self.jobs["ashby"]
-        self.store.set_application(jid, "NEEDS_HUMAN", "Needs site access for example.com")
-        b = self.plan("ashby", resumed=True)
-        self.assertFalse(b["submit_allowed"])
-        self.assertTrue(b["fills"])
-        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
-
-    def test_a_job_you_sent_yourself_is_still_submitted_in_auto_mode(self):
-        b = self.plan("ashby")
-        self.assertEqual((b["verdict"], b["submit_allowed"]), ("auto", True))
-
-    def test_the_submit_time_check_still_runs_for_a_job_that_waits_for_you(self):
-        jid = self.jobs["ashby"]
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
-        with self.store._tx() as db:
-            db.execute("UPDATE jobs SET state='applied_manually' WHERE id=?", (jid,))
-        b = self.plan("ashby", resumed=True)
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["fills"]), ("alert", False, []))
-
-    def test_a_queued_job_is_submitted_while_the_cap_has_room(self):
-        self.cap(1)
-        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
-        b = self.plan("ashby")
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", True, ""))
-
-    def test_a_queued_job_is_not_submitted_once_other_applications_used_up_the_cap(self):
-        self.cap(1)
-        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
-        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
-        b = self.plan("ashby")
-        self.assertFalse(b["submit_allowed"])
-        self.assertTrue(b["fills"])
-        self.assertIn(ext_routes.CAP_REASON, b["reason"])
-
-    def test_a_queued_job_is_not_submitted_while_server_jobs_running_now_fill_the_cap(self):
-        self.cap(2)
-        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
-        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
-        busy = {"lanes": {"unattended": {"running": 1}}}
-        with mock.patch.object(engine.APPLY, "status", return_value=busy):
-            b = self.plan("ashby")
-        self.assertFalse(b["submit_allowed"])
-        self.assertIn(ext_routes.CAP_REASON, b["reason"])
-
-    def test_the_job_itself_does_not_count_against_the_cap(self):
-        self.cap(1)
-        jid = self.jobs["ashby"]
-        self.store.set_application(jid, "FILLED", "filled earlier today")
-        self.store.set_application(jid, "QUEUED", "waiting for the extension")
-        self.assertTrue(self.plan("ashby")["submit_allowed"])
-
-    def test_review_mode_is_unchanged_by_the_cap(self):
-        p = Profile(current_title="Engineer", max_apply_per_day=1)
-        engine.set_auto_mode(p, "review")
-        engine.save_profile(p)
-        self.store.set_application(self.add_job(9, "Backend Engineer", token="globex", company="Globex"), "SUBMITTED", "ok")
-        self.store.set_application(self.jobs["ashby"], "QUEUED", "waiting for the extension")
-        b = self.plan("ashby")
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["reason"]), ("auto", False, ext_plan.REVIEW_REASON))
-
-
-class FillOnly(PlanBase):
-    """A job auto mode would not apply to by itself, answered on Needs you and handed to the extension, is filled and left for
-    the person (ext.queue fill_only); a job the person sent with the per-job button, or one the engine queued, is not held."""
-
-    def plan_job(self, jid):
-        body = {"job_id": jid, "url": VENDOR_PAGES["ashby"], "captcha": False, "code_gate": False,
-                "fields": fixture_fields("ashby")}
-        s, _h, b = self.ext("POST", "/api/ext/plan", body)
-        self.assertEqual(s, 200, b)
-        return b
-
-    def test_a_marked_job_is_filled_and_left_for_you_where_the_same_job_sent_by_hand_is_submitted(self):
-        jid = self.jobs["ashby"]
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
-        queue.add(self.store, jid, fill_only=True)
-        b = self.plan("ashby")
-        self.assertFalse(b["submit_allowed"])
-        self.assertTrue(b["fills"])
-        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
-        queue.add(self.store, jid)
-        self.assertEqual((self.plan("ashby")["verdict"], self.plan("ashby")["submit_allowed"]), ("auto", True))
-
-    def test_a_stale_mark_never_holds_a_job_the_engine_queued(self):
-        jid = self.jobs["ashby"]
-        self.store.set_setting(queue.FILL_ONLY_KEY, [jid])
-        self.store.set_application(jid, "QUEUED", "waiting for the extension")
-        self.assertTrue(self.plan("ashby")["submit_allowed"])
-        self.store.set_application(jid, "NEEDS_HUMAN", "x")
-        self.assertEqual(engine._send_ext(self.store, self.store.get_job(jid)), "queued")
-        self.assertEqual(queue.fill_only(self.store), [])
-        self.assertTrue(self.plan("ashby")["submit_allowed"])
-
-    def test_a_job_below_the_fit_answered_on_needs_you_is_never_submitted_by_the_extension(self):
-        engine.update_profile(lambda p: setattr(p, "auto_scope", "strong"))
-        missing = mock.patch.object(engine, "browser_missing", return_value=True)   # with a browser it runs in jobwatch's own
-        missing.start()
-        self.addCleanup(missing.stop)
-        self.store.set_setting(health.SEEN_KEY, engine.clock())
-        answered = self.add_job(20, "Platform Engineer", source="ashby")
-        by_hand = self.add_job(21, "Platform Engineer", source="ashby", token="globex", company="Globex")
-        self.assertNotEqual(self.store.get_job(answered)["tier"], "strong")
-        for jid in (answered, by_hand):
-            self.store.set_application(jid, "NEEDS_HUMAN", "browser extension: Needs your answer: Night shifts?")
-        res = engine.requeue_answered(self.store, [(answered, [])])
-        self.assertEqual(res["queued"], [answered])
-        self.assertEqual((queue.fill_only(self.store), self.store.get_job(answered)["app_status"]), ([answered], "NEEDS_HUMAN"))
-        b = self.plan_job(answered)
-        self.assertFalse(b["submit_allowed"])
-        self.assertIn(ext_routes.WAITS_FOR_YOU_REASON, b["reason"])
-        queue.add(self.store, by_hand)
-        self.assertTrue(self.plan_job(by_hand)["submit_allowed"])
 
 
 class ConfidenceBands(PlanBase):

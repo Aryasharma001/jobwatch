@@ -5,12 +5,8 @@ from __future__ import annotations
 import re
 import threading
 import time
-from unittest import mock
 
 from jobwatch import applyqueue, engine
-from jobwatch.ext import queue as ext_queue
-from jobwatch.queuesets import queue_sets
-from jobwatch.web.routes import _shared
 
 from tests.web.helpers import WebBase
 from tests.web.test_applyqueue import COMPANIES, QueueBase, ago, apply_threads, wait_for
@@ -169,19 +165,6 @@ class QueueTests(QueueBase):
 
 
 class SuppressedCompanyTests(QueueBase):
-    def test_suppressed_company_not_queued(self):
-        p = self.auto_profile()
-        engine.save_profile(p)
-        skipped = self.strong(1, "Acme Corp", posted=ago(0))
-        other = self.strong(2, "Globex", posted=ago(1))
-        self.store.suppress_company("ACME  corp.")
-        self.assertEqual(engine.kick_auto_apply(self.store, p, wait=None)["queued"], 1)
-        self.assertTrue(engine.APPLY.wait_idle(10))
-        self.assertEqual(self.rec.order(), [other])
-        self.assertEqual(self.status_of(skipped), "")
-        self.assertEqual(engine._Pacer(self.store).why_not(self.store.get_job(skipped)), "suppressed")
-        self.assertNotEqual(engine._Pacer(self.store).why_not(self.store.get_job(other)), "suppressed")
-
     def test_dismissed_job_counts_as_the_same_opening_applied_elsewhere(self):
         p = self.auto_profile()
         engine.save_profile(p)
@@ -199,7 +182,7 @@ class RouteTests(QueueBase, WebBase):
         engine.save_profile(self.p)
 
     def not_interested(self, jid, **fields):
-        return self.post(f"/job/{jid}/not-interested", dict({"next": "/jobs"}, **fields))
+        return self.post(f"/job/{jid}/not-interested", dict({"next": "/"}, **fields))
 
     def test_csrf_is_required_and_a_get_cannot_change_anything(self):
         jid = self.strong(1, "Acme Corp")
@@ -215,7 +198,7 @@ class RouteTests(QueueBase, WebBase):
         self.assertEqual((s, h["Location"]), (303, "/"))
         s, h, _ = self.post(f"/job/{jid}/not-interested/undo", {"next": "https://evil.example/"})
         self.assertEqual((s, h["Location"]), (303, "/"))
-        self.assertEqual(self.not_interested(jid, next="/applications?status=QUEUED")[1]["Location"], "/applications?status=QUEUED")
+        self.assertEqual(self.not_interested(jid, next="/?family=backend")[1]["Location"], "/?family=backend")
 
     def test_unknown_job_is_a_404(self):
         self.assertEqual(self.not_interested(999)[0], 404)
@@ -230,139 +213,57 @@ class RouteTests(QueueBase, WebBase):
 
     def test_legacy_dismissed_route_is_an_alias(self):
         jid = self.strong(1, "Acme Corp")
-        s, h, _ = self.post(f"/job/{jid}/dismissed", {"next": "/jobs"})
-        self.assertEqual((s, h["Location"]), (303, "/jobs"))
+        s, h, _ = self.post(f"/job/{jid}/dismissed", {"next": "/"})
+        self.assertEqual((s, h["Location"]), (303, "/"))
         self.assertEqual(self.store.get_job(jid)["state"], "dismissed")
-        self.assertIn("Not interested: Backend Engineer", self.get("/jobs")[2])
-
-    def test_sequence_is_reject_then_extension_then_cancel_then_refill(self):
-        jid = self.strong(1, "Acme Corp")
-        calls = []
-        real_reject = self.store.reject_job
-        with mock.patch.object(self.store, "reject_job", side_effect=lambda *a: (calls.append("reject"), real_reject(*a))[1]), \
-             mock.patch.object(ext_queue, "remove", side_effect=lambda *a: calls.append("ext")), \
-             mock.patch.object(engine.APPLY, "cancel", side_effect=lambda *a: calls.append("cancel")), \
-             mock.patch.object(engine.APPLY, "request_refill", side_effect=lambda *a: calls.append("refill")):
-            self.not_interested(jid)
-        self.assertEqual(calls, ["reject", "ext", "cancel", "refill"])
+        self.assertIn("Not interested: Backend Engineer", self.get("/")[2])
 
     def test_the_flash_carries_an_undo_form_and_undo_restores_the_job(self):
         jid = self.strong(1, "Acme Corp")
         self.store.set_job_state(jid, "saved")
         self.not_interested(jid)
-        body = self.get("/jobs")[2]
+        body = self.get("/")[2]
         m = re.search(r'<div class="flash__undo"><form method="post" action="/job/%d/not-interested/undo"[^>]*>(.*?)</form>' % jid, body, re.S)
         self.assertIsNotNone(m, "the no-JS banner carries the Undo form")
         self.assertIn('name="csrf"', m.group(1))
-        self.assertIn('name="next" value="/jobs"', m.group(1))
+        self.assertIn('name="next" value="/"', m.group(1))
         self.assertNotIn("unsuppress", m.group(1))
         self.assertEqual(self.store.get_job(jid)["state"], "dismissed")
-        s, h, _ = self.post(f"/job/{jid}/not-interested/undo", {"next": "/jobs"})
-        self.assertEqual((s, h["Location"]), (303, "/jobs"))
+        s, h, _ = self.post(f"/job/{jid}/not-interested/undo", {"next": "/"})
+        self.assertEqual((s, h["Location"]), (303, "/"))
         self.assertEqual(self.store.get_job(jid)["state"], "saved")           # exactly the state it had
-        after = self.get("/jobs")[2]
+        after = self.get("/")[2]
         self.assertIn("Restored.", after)
         self.assertNotIn("flash__undo", after)
 
-    def test_undo_restores_only_that_job_and_its_queue_row(self):
-        a, b = self.strong(1, "Acme Corp"), self.strong(2, "Globex")
-        for jid in (a, b):
-            self.store.set_application(jid, "NEEDS_HUMAN", "missing: Salary [question]")
-        self.not_interested(a)
-        self.not_interested(b)
-        sets = queue_sets(self.store)
-        self.assertEqual((sets.needs_you_ids, sets.chips["NOT_INTERESTED"]), ((), 2))
-        self.post(f"/job/{a}/not-interested/undo", {"next": "/needs-you"})
-        sets = queue_sets(self.store)
-        self.assertEqual(sets.needs_you_ids, (a,))
-        self.assertEqual((self.store.get_job(a)["state"], self.store.get_job(b)["state"]), ("new", "dismissed"))
-        self.assertEqual(self.status_of(a), "NEEDS_HUMAN")
-
-    def test_badge_and_chips_drop_and_the_chip_equals_its_list(self):
-        ids = [self.strong(i, co) for i, co in enumerate(COMPANIES[:3], 1)]
-        for jid in ids:
-            self.store.set_application(jid, "NEEDS_HUMAN", "missing: Salary [question]")
-        self.assertEqual(self.app.counts()["needs_you"], 3)
-        self.not_interested(ids[0])
-        self.assertEqual(self.app.counts()["needs_you"], 2)
-        body = self.get("/applications?status=")[2]
-        chips = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', body))
-        self.assertEqual((chips["All"], chips["Needs you"], chips["Not interested"]), ("2", "2", "1"))
-        listed = self.get("/applications?status=NOT_INTERESTED")[2]
-        self.assertEqual(len(re.findall(r'<td><a href="/job/\d+"', listed)), 1)
-        self.assertEqual(len(re.findall(r'<td><a href="/job/\d+"', body)), 2)   # All leaves it out
-        self.assertRegex(body, r'data-needs-count[^>]*>2</span>')
-
-    def test_not_interested_cancels_the_queue_and_starts_the_next_job(self):
-        self.store.set_setting("apply_workers", 1)
-        self.rec.hook = lambda job: (self.gate.wait(10) if "Slow" in job["title"] else None) and None
-        slow = self.strong(1, "Acme Corp", title="Backend Engineer Slow", posted=ago(0))
-        self.auto(slow)
-        self.assertTrue(wait_for(lambda: self.rec.active == 1))
-        queued = self.strong(2, "Globex", posted=ago(1))
-        self.auto(queued)
-        later = self.strong(3, "Initech", posted=ago(2))                       # eligible, not queued yet: the refill finds it
-        self.assertNotIn(later, engine.APPLY.live_ids())
-        self.not_interested(queued)
-        self.gate.set()
-        self.assertTrue(wait_for(lambda: self.status_of(later) == "SUBMITTED"))
-        self.assertEqual(self.rec.order(), [slow, later])
-        self.assertEqual(self.status_of(queued), "NOT_INTERESTED")
-
-    def test_taken_back_from_the_extension(self):
-        jid = self.strong(1, "Acme Corp")
-        with mock.patch.object(ext_queue, "remove") as remove:
-            self.not_interested(jid)
-        remove.assert_called_once_with(self.store, jid)
-
-    def test_explicit_apply_and_the_extension_are_refused_for_a_dismissed_job(self):
-        jid = self.strong(1, "Acme Corp")
-        self.not_interested(jid)
-        self.post(f"/job/{jid}/apply", {"next": "/jobs"})
-        self.assertIn("marked this job not interested", self.get("/jobs")[2])
-        self.assertEqual((self.rec.order(), self.store.get_job(jid)["state"]), ([], "dismissed"))
-        with mock.patch.object(ext_queue, "add", return_value=True) as add, \
-             mock.patch.object(_shared, "ext_status", return_value={"paired": True}):
-            self.post(f"/job/{jid}/extension", {"next": f"/job/{jid}"})
-        add.assert_not_called()
-        self.assertIn("marked this job not interested", self.get("/jobs")[2])
-        self.assertNotIn(f'action="/job/{jid}/apply"', self.get(f"/job/{jid}")[2])
-
     def test_seen_and_saved_bring_a_dismissed_job_back(self):
         jid = self.strong(1, "Acme Corp")
-        self.store.set_application(jid, "NEEDS_HUMAN", "missing: Salary [question]")
         self.not_interested(jid)
         self.post(f"/job/{jid}/seen", {})
-        self.assertEqual((self.store.get_job(jid)["state"], self.status_of(jid)), ("seen", "NEEDS_HUMAN"))
+        self.assertEqual(self.store.get_job(jid)["state"], "seen")
 
-    def test_company_button_suppresses_rejects_the_waiting_rows_and_undo_lifts_only_its_own_suppression(self):
+    def test_company_button_hides_the_company_and_undo_lifts_only_its_own_suppression(self):
         a = self.strong(1, "Acme Corp", posted=ago(0))
         b = self.strong(2, "Acme Corp", title="Backend Developer", posted=ago(1))
-        c = self.strong(3, "Acme Corp", title="Platform Engineer", posted=ago(2))
         d = self.strong(4, "Globex", posted=ago(3))
-        self.store.set_application(b, "NEEDS_HUMAN", "missing: Salary [question]")
-        self.store.set_application(c, "QUEUED", "waiting to start")
-        self.store.set_application(d, "NEEDS_HUMAN", "missing: Salary [question]")
         self.not_interested(a, company="1", reason="company")
         self.assertEqual(self.store.suppressed_companies(), ["acme corp"])
-        self.assertEqual([self.store.get_job(i)["state"] for i in (a, b, c, d)], ["dismissed", "dismissed", "dismissed", "new"])
-        self.assertEqual((self.status_of(b), self.status_of(c), self.status_of(d)), ("NOT_INTERESTED", "NOT_INTERESTED", "NEEDS_HUMAN"))
-        body = self.get("/jobs")[2]
-        self.assertIn("Not interested in Acme Corp", body)
-        self.assertIn("2 other waiting applications cancelled", body)
+        self.assertEqual([self.store.get_job(i)["state"] for i in (a, b, d)], ["dismissed", "new", "new"])
+        body = self.get("/")[2]
+        self.assertIn("Not interested in Acme Corp. You can let it back in under Settings, Companies you skip.", body)
         self.assertIn('name="unsuppress" value="acme corp"', body)
-        self.post(f"/job/{a}/not-interested/undo", {"next": "/jobs", "unsuppress": "acme corp"})
+        self.post(f"/job/{a}/not-interested/undo", {"next": "/", "unsuppress": "acme corp"})
         self.assertEqual(self.store.suppressed_companies(), [])
-        self.assertEqual((self.store.get_job(a)["state"], self.store.get_job(b)["state"]), ("new", "dismissed"))
+        self.assertEqual((self.store.get_job(a)["state"], self.store.get_job(b)["state"]), ("new", "new"))
         self.not_interested(d)                                                 # a plain click never touches the list
-        self.post(f"/job/{d}/not-interested/undo", {"next": "/jobs"})
+        self.post(f"/job/{d}/not-interested/undo", {"next": "/"})
         self.assertEqual(self.store.suppressed_companies(), [])
 
     def test_a_second_company_click_does_not_offer_to_lift_a_suppression_it_did_not_add(self):
         a, b = self.strong(1, "Acme Corp"), self.strong(2, "Acme Corp", title="Backend Developer")
         self.not_interested(a, company="1")
         self.not_interested(b, company="1")
-        body = self.get("/jobs")[2]
+        body = self.get("/")[2]
         self.assertNotIn("unsuppress", body)
         self.assertEqual(self.store.suppressed_companies(), ["acme corp"])
 
@@ -384,72 +285,38 @@ class PageTests(QueueBase, WebBase):
     def setUp(self):
         super().setUp()
         self.ids = {}
-        for i, (co, status) in enumerate([("Acme Corp", "NEEDS_HUMAN"), ("Globex", "QUEUED"), ("Initech", "SUBMITTED"),
-                                         ("Example Labs", "UNCONFIRMED"), ("Sample Co", "ERROR")], 1):
-            jid = self.strong(i, co, title="Backend Engineer %d" % i)
-            self.store.set_application(jid, status, "note")
-            self.ids[status] = jid
+        for i, co in enumerate(("Acme Corp", "Globex", "Initech"), 1):
+            self.ids[co] = self.strong(i, co, title="Backend Engineer %d" % i)
 
-    def row(self, body, jid):
-        return re.search(r'<tr[^>]*>(?:(?!</tr>).)*?href="/job/%d"(?:(?!</tr>).)*</tr>' % jid, body, re.S).group(0)
-
-    def test_applications_rows_have_an_actions_column_with_the_menu_in_non_final_states_only(self):
-        body = self.get("/applications?status=NEEDS_HUMAN")[2]
-        self.assertRegex(body, r"<th[^>]*>Actions</th>")
-        action = 'action="/job/%d/not-interested"' % self.ids["NEEDS_HUMAN"]
-        self.assertIn(action, body)
-        self.assertIn('name="next" value="/applications?status=NEEDS_HUMAN"', self.row(body, self.ids["NEEDS_HUMAN"]))
-        everything = self.get("/applications?status=")[2]
-        for status in ("NEEDS_HUMAN", "QUEUED", "ERROR"):
-            self.assertIn('action="/job/%d/not-interested"' % self.ids[status], self.row(everything, self.ids[status]), status)
-        for status in ("SUBMITTED", "UNCONFIRMED"):
-            self.assertNotIn("not-interested", self.row(everything, self.ids[status]), status)
-
-    def test_company_button_carries_a_confirmation_on_every_text_surface(self):
-        jid = self.ids["NEEDS_HUMAN"]
-        for path in ("/applications?status=", f"/job/{jid}", "/needs-you"):
+    def test_company_button_carries_a_confirmation_on_the_job_page_and_rows(self):
+        jid = self.ids["Acme Corp"]
+        for path in (f"/job/{jid}", "/"):
             body = self.get(path)[2]
-            self.assertRegex(body, r'name="company" value="1"[^>]*>(?:(?!</form>).)*data-confirm="Stop applying to Acme Corp', msg=path)
-        wire = self.get("/jobs?tier=all")[2]
-        self.assertNotIn('name="company" value="1"', wire)                           # icon-only rows never offer it
-        self.assertNotIn('data-confirm="', wire)
+            self.assertRegex(body, r'name="company" value="1"[^>]*>(?:(?!</form>).)*'
+                                   r'data-confirm="Not interested in any job at Acme Corp\?',
+                             msg=path)
 
-    def test_wire_rows_name_their_job(self):
-        body = self.get("/jobs?tier=all")[2]
+    def test_rows_name_their_job_and_d_turns_one_down(self):
+        body = self.get("/")[2]
         self.assertIn("Not interested: Backend Engineer 1, Acme Corp", body)
         self.assertIn("Not interested: Backend Engineer 2, Globex", body)
         names = re.findall(r'<span class="visually-hidden">(Not interested: [^<]*)</span>', body)
         self.assertEqual(len(names), len(set(names)))
+        self.assertIn('data-key-action="dismiss"', body)
         self.assertNotIn("Dismiss", body)
 
-    def test_the_not_interested_chip_lists_the_row_with_a_restore_and_all_leaves_it_out(self):
-        jid = self.ids["NEEDS_HUMAN"]
-        self.post(f"/job/{jid}/not-interested", {"next": "/applications"})
-        everything = self.get("/applications?status=")[2]
-        self.assertNotIn(f'href="/job/{jid}"', everything.split('class="ledger-wrap"', 1)[1])
-        chips = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>', everything))
-        self.assertEqual((chips["All"], chips["Not interested"], chips["Needs you"]), ("4", "1", "0"))
-        listed = self.get("/applications?status=NOT_INTERESTED")[2]
+    def test_the_not_interested_view_lists_the_row_with_a_restore(self):
+        jid = self.ids["Acme Corp"]
+        self.post(f"/job/{jid}/not-interested", {"next": "/"})
+        self.assertNotIn(f'data-href="/job/{jid}"', self.get("/")[2])
+        listed = self.get("/?view=dismissed")[2]
         self.assertIn(f'action="/job/{jid}/not-interested/undo"', listed)
         self.assertIn("Restore", listed)
-        self.assertNotIn(f'action="/job/{jid}/not-interested"', listed)
-        self.assertIn('name="next" value="/applications?status=NOT_INTERESTED"', listed)
-        self.post(f"/job/{jid}/not-interested/undo", {"next": "/applications"})
-        again = dict(re.findall(r'<span>([^<]*)</span><span class="chip__count">(\d+)</span>',
-                                self.get("/applications?status=")[2]))
-        self.assertEqual((again["All"], again["Not interested"], again["Needs you"]), ("5", "0", "1"))
-
-    def test_the_dashboard_funnel_ignores_not_interested(self):
-        step = lambda body: re.search(r'<a href="/applications">Queued</a><span class="funnel__count">(\d+)</span>',
-                                      body).group(1)
-        self.assertEqual(step(self.get("/")[2]), "3")                       # needs you, submitted, not confirmed (the queued row is stalled)
-        self.post(f"/job/{self.ids['QUEUED']}/not-interested", {})
-        self.post(f"/job/{self.ids['NEEDS_HUMAN']}/not-interested", {})
-        self.assertEqual(step(self.get("/")[2]), "2")
-        self.assertEqual(queue_sets(self.store).in_pipeline, 2)
+        self.post(f"/job/{jid}/not-interested/undo", {"next": "/"})
+        self.assertIn(f'data-href="/job/{jid}"', self.get("/")[2])
 
     def test_the_detail_page_offers_the_menu_then_restore(self):
-        jid = self.ids["ERROR"]
+        jid = self.ids["Initech"]
         self.assertIn(f'action="/job/{jid}/not-interested"', self.get(f"/job/{jid}")[2])
         self.post(f"/job/{jid}/not-interested", {"next": f"/job/{jid}"})
         body = self.get(f"/job/{jid}")[2]
@@ -458,7 +325,7 @@ class PageTests(QueueBase, WebBase):
         self.assertIn("Not interested</span>", body)
 
     def test_jobs_view_chip_and_shortcut_help_say_not_interested(self):
-        body = self.get("/jobs")[2]
+        body = self.get("/")[2]
         self.assertIn("Not interested", body)
         self.assertNotIn("Dismiss", body)
         self.assertNotIn("Dismissed", body)

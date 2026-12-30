@@ -61,9 +61,9 @@ export function fakeServer(overrides = {}) {
     isPaired: record("isPaired", true),
     unpair: record("unpair", undefined),
     pair: record("pair", { version: "1.0", origin_pinned: true }),
-    ping: record("ping", { ok: true, version: "1.0", paired: true, mode: "assist" }),
-    next: record("next", null),
-    plan: record("plan", { fills: [], missing: [], verdict: "assist", reason: "", submit_allowed: false }),
+    ping: record("ping", { ok: true, version: "1.0", paired: true }),
+    job: record("job", (id) => ({ id, title: "Backend Engineer", company: "Acme Corp", url: `https://jobs.example.com/acme/${id}`, apply_url: `https://jobs.example.com/acme/${id}/apply` })),
+    plan: record("plan", { fills: [], missing: [], verdict: "assist", reason: "" }),
     resume: record("resume", { name: "resume.pdf", type: "application/pdf", size: 3, data_b64: "AAEC" }),
     result: record("result", { ok: true }),
     harvest: record("harvest", { added: 1, jobs: 1, skipped: 0 }),
@@ -75,22 +75,28 @@ export function fakeServer(overrides = {}) {
   return server;
 }
 
-export function fakeBrowser({ granted = [], frames = [] } = {}) {
+// Tabs the extension opened, with what Chrome would say about each one (tabInfo); close(tabId) makes one vanish.
+export function fakeBrowser({ granted = [], frames = [], loaded = false } = {}) {
   const calls = [];
   let nextTab = 100;
   const grantedSet = new Set(granted);
+  const tabs = new Map();
   return {
     calls,
+    tabs,
     grant: (o) => grantedSet.add(o),
+    close: (tabId) => tabs.delete(tabId),
     hasOrigins: async (origins) => {
       calls.push(["hasOrigins", origins]);
       return origins.every((o) => grantedSet.has(o));
     },
-    openTab: async () => {
-      calls.push(["openTab"]);
-      return nextTab++;
+    openTab: async (props) => {
+      calls.push(["openTab", props]);
+      const id = nextTab++;
+      tabs.set(id, { status: loaded ? "complete" : "loading", url: loaded ? props.url : "" });
+      return id;
     },
-    navigate: async (tabId, url) => calls.push(["navigate", tabId, url]),
+    tabInfo: async (tabId) => (tabs.has(tabId) ? { ...tabs.get(tabId) } : null),
     focusTab: async (tabId) => calls.push(["focusTab", tabId]),
     injectFrames: async (tabId, only = null) => {
       calls.push(["injectFrames", tabId, only]);
@@ -102,7 +108,7 @@ export function fakeBrowser({ granted = [], frames = [] } = {}) {
       calls.push(["injectTop", tabId]);
       return true;
     },
-    setBadge: async (text) => calls.push(["setBadge", text]),
+    setBadge: async (text, tabId) => calls.push(["setBadge", text, tabId]),
   };
 }
 

@@ -162,55 +162,6 @@ class PastedLater(Wiring):
         with mock.patch.object(net, "http_get", side_effect=boom), mock.patch.object(net, "get_json", side_effect=boom):
             return [engine.add_leads(self.store, engine.load_profile(), u)[0]["jobs"][0]["id"] for u in urls]
 
-    def test_pasted_links_are_queued_once_the_board_is_on_and_checked_on_their_page(self):
-        first, second = self.paste("https://www.naukri.com/job-listings-backend-acme-1",
-                                   "https://www.naukri.com/job-listings-backend-globex-2")
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 0)      # off: nothing opens
-        self.assertEqual(self.flow.calls, [])
-        sessions.accept(self.store, "naukri")
-
-        def page_says(page, kw):                # each page names its own employer
-            return kw["check_job"]({"title": "Backend Engineer", "company": "Firm %d" % len(self.flow.calls),
-                                    "location": "Bengaluru, India", "description": "Python services."}, "") or None
-
-        self.flow.before = page_says
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 2)
-        self.wait()
-        self.assertEqual(sorted(c["job_id"] for c in self.flow.calls), sorted([first, second]))
-        self.assertEqual((self.app(first)[0], self.app(second)[0]), ("FILLED", "FILLED"))
-        self.assertEqual(self.store.get_job(first)["title"], "Backend Engineer")
-        self.assertEqual(sessions.pending(self.store, asked=True, every=True), [])
-
-    def test_the_owner_s_filters_still_hold_on_the_page(self):
-        self.mode("auto", exclude_words=["blockchain"])
-        jid, = self.paste("https://www.naukri.com/job-listings-x-3")
-        sessions.accept(self.store, "naukri")
-        self.flow.details = {"title": "Blockchain Engineer", "company": "Initech", "location": "Bengaluru, India",
-                             "description": "Chains."}
-        self.flow.submit = True
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 1)
-        self.wait()
-        self.assertEqual(self.app(jid)[0], "SKIPPED")
-        self.assertEqual(self.flow.pressed, [])
-
-    def test_an_unread_pasted_link_is_nobody_s_duplicate(self):
-        first, second = self.paste("https://www.naukri.com/job-listings-x-5", "https://www.naukri.com/job-listings-x-6")
-        self.store.set_application(first, "NEEDS_HUMAN", "missing: Notice period [unknown question]")   # its page never read
-        sessions.accept(self.store, "naukri")
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 1)
-        self.wait()
-        self.assertEqual([c["job_id"] for c in self.flow.calls], [second])
-
-    def test_a_pasted_link_whose_run_was_stopped_is_tried_again(self):
-        jid, = self.paste("https://www.naukri.com/job-listings-x-4")
-        sessions.accept(self.store, "naukri")
-        from jobwatch.db import STALE_QUEUED_NOTE
-        self.store.set_application(jid, "QUEUED", "waiting")
-        self.store.set_application(jid, "ERROR", STALE_QUEUED_NOTE)
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 1)
-        self.wait()
-        self.assertEqual(self.flow.calls[-1]["job_id"], jid)
-
 
 class StuckWindow(SearchBase):
     """P0-5: a window frozen inside a page call holds its own lane, visibly, and no other site's lane."""

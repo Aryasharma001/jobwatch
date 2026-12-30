@@ -388,7 +388,7 @@ class TestStateAndDescription(StoreCase):
         j1, j2 = mk(1, "Software Engineer I"), mk(2, "Staff Engineer")
         ids = self.add([j1, j2], [score(j1, Profile(yoe=2)), score(j2, Profile(yoe=2))])
         self.s.set_job_state(ids[0], "saved")
-        self.assertEqual(self.s.get_job(ids[1])["tier"], "other")
+        self.assertEqual(self.s.get_job(ids[1])["tier"], "excluded")      # too senior for 2 years: a hard gate
         n = self.s.rescore_all(lambda j: score(j, Profile(yoe=12, families=["generic"])))
         self.assertEqual(n, 2)
         self.assertEqual(self.s.get_job(ids[1])["tier"], "strong")

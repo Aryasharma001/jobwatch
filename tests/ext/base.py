@@ -44,8 +44,10 @@ class ExtBase(WebBase):
         self.token = ""
 
     def set_mode(self, mode: str) -> None:
+        """An old profile's mode switch; the bridge ignores it, and the switch may be gone from the engine."""
         p = Profile(current_title="Engineer")
-        engine.set_auto_mode(p, mode)
+        if hasattr(engine, "set_auto_mode"):
+            engine.set_auto_mode(p, mode)
         engine.save_profile(p)
 
     def ext(self, method: str, path: str, body: Any = None, *, token: Optional[str] = None, origin: Optional[str] = EXT,

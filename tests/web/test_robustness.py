@@ -200,7 +200,7 @@ class Crawl(unittest.TestCase):
 
     def test_every_internal_link_resolves(self):
         for sc in SCENARIOS:
-            self.assertGreater(len(self.links[sc]), 20 if sc != "fresh" else 5, sc)
+            self.assertGreater(len(self.links[sc]), {"full": 20, "empty": 12}.get(sc, 5), sc)
             for target, sources in sorted(self.links[sc].items()):
                 with self.subTest(scenario=sc, target=target, linked_from=sorted(sources)[:3]):
                     self.assertFalse(target.startswith("EXTERNAL "), "a redirect left the app")

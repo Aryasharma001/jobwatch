@@ -11,7 +11,7 @@ from jobwatch.web import app as webapp
 from jobwatch.web.views._profile_fields import FACT_KEYS
 
 from tests.web.helpers import WebBase
-from tests.web.pages.test_welcome import assert_ledger_page
+from tests.web.pages.pagekit import assert_ledger_page
 
 
 class FactsSectionTest(WebBase):
@@ -35,7 +35,7 @@ class FactsSectionTest(WebBase):
                           body, re.S)
         self.assertIsNotNone(facts)
         self.assertIn("Facts about me", facts.group(1))
-        self.assertIn("never sent to an AI model", facts.group(1))
+        self.assertIn("go only into the forms you fill with Assisted apply", facts.group(1))
         self.assertIn("decline to self-identify", facts.group(1))
         form = self.form(body)
         for key in sorted(FACT_KEYS) + ["consent", "preferred_work_mode"]:

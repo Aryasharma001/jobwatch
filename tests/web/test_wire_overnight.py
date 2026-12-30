@@ -1,6 +1,7 @@
-"""The overnight pieces wired into the running app: housekeeping at start and every minute tick, the tracker CSV flushed at
-shutdown, tracebacks of broad excepts in the log file, a breaker that opens logged as a warning, new work held while too many
-runs hang, and quiet OS alerts inside the applying hours. Fake apply API, fake server, fake clock; no browser, no network."""
+"""The overnight pieces wired into the running app: the start and stop of cli._run (no part of the removed applying), the
+tracker CSV flushed at shutdown, tracebacks of broad excepts in the log file, a breaker that opens logged as a warning, new
+work held while too many runs hang, and quiet OS alerts inside the applying hours. Fake apply API, fake server, fake clock; no
+browser, no network."""
 from __future__ import annotations
 
 import io
@@ -9,7 +10,7 @@ from contextlib import redirect_stdout
 from datetime import datetime
 from unittest import mock
 
-from jobwatch import applyqueue, cli, diagnostics, engine, notify, scheduler
+from jobwatch import applyqueue, cli, diagnostics, engine, notify, power, scheduler
 from jobwatch.apply import runner
 from jobwatch.models import Profile
 
@@ -34,67 +35,61 @@ class _Server:
 
 
 class StartAndStop(Base):
-    def run_cli(self):
+    def run_cli(self, *argv):
         calls = []
         store = mock.Mock(wraps=self.store)
         store.flush_tracker.side_effect = lambda: calls.append("flush")
         sched = mock.Mock()
+        sched.start.side_effect = lambda **k: calls.append("sched_start")
         sched.stop.side_effect = lambda: calls.append("sched_stop")
         lock = mock.Mock()
+
+        def never(target, name):            # removed applying: recorded so the test sees any call
+            return mock.patch.object(target, name, side_effect=lambda *a, **k: calls.append(name))
         patches = [mock.patch.object(cli, "_open_store", return_value=store),
-                   mock.patch.object(engine, "recover_interrupted", side_effect=lambda s: calls.append("recover")),
-                   mock.patch.object(engine, "ext_startup", side_effect=lambda s: calls.append("ext_startup")),
-                   mock.patch.object(runner, "maybe_housekeeping", side_effect=lambda s=None: calls.append(("housekeeping", s))),
-                   mock.patch.object(engine.APPLY, "stop", side_effect=lambda *a: calls.append("apply_stop")),
+                   never(engine, "recover_interrupted"), never(engine, "ext_startup"), never(engine, "migrate_pacing"),
+                   never(runner, "maybe_housekeeping"), never(engine.APPLY, "stop"), never(engine.APPLY, "wait_idle"),
+                   never(power, "start"), never(power, "stop"),
                    mock.patch("jobwatch.scheduler.Scheduler", return_value=sched),
                    mock.patch("jobwatch.web.server.App", return_value=mock.Mock()),
                    mock.patch("jobwatch.web.server.make_server", return_value=_Server(calls)),
-                   mock.patch("jobwatch.net.preflight", return_value=(True, "")),
-                   mock.patch.object(cli.power, "start"), mock.patch.object(cli.power, "stop")]
+                   mock.patch("jobwatch.net.preflight", return_value=(True, ""))]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(cli._run(cli._parser().parse_args(["--no-browser"]), lock), 0)
-        return calls, store
+            code = cli._run(cli._parser().parse_args(list(argv)), lock)
+        return code, calls
 
-    def test_housekeeping_starts_after_the_release_of_interrupted_jobs_with_the_store(self):
-        calls, store = self.run_cli()
-        self.assertLess(calls.index("recover"), calls.index(("housekeeping", store)))
-        self.assertLess(calls.index(("housekeeping", store)), calls.index("serve"))
+    def test_start_and_stop_run_nothing_of_the_removed_applying(self):
+        code, calls = self.run_cli("--no-browser")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["sched_start", "serve", "sched_stop", "server_close", "flush"])
 
-    def test_the_pending_tracker_change_is_written_after_the_apply_queue_stopped(self):
-        calls, _store = self.run_cli()
-        self.assertEqual(calls.count("flush"), 1)
-        self.assertLess(calls.index("apply_stop"), calls.index("flush"))
-        self.assertLess(calls.index("server_close"), calls.index("flush"))
+    def test_once_checks_the_dream_companies_and_the_feeds_and_with_market_the_market_too(self):
+        ran = []
+
+        def lane(kind):
+            return lambda store, profile, **k: (ran.append(kind), engine.CycleResult(kind=kind))[1]
+        for name, kind in (("run_dream_scout", "watch"), ("run_feeds", "feeds"), ("run_market_sweep", "market")):
+            p = mock.patch.object(engine, name, side_effect=lane(kind))
+            p.start()
+            self.addCleanup(p.stop)
+        self.assertEqual(self.run_cli("--once"), (0, ["flush"]))
+        self.assertEqual(ran, ["watch", "feeds"])
+        self.assertEqual(self.run_cli("--once", "--market")[0], 0)
+        self.assertEqual(ran, ["watch", "feeds", "watch", "feeds", "market"])
 
 
 class SchedulerWiring(Base):
-    def test_the_minute_tick_asks_for_housekeeping_with_its_store(self):
-        s = scheduler.Scheduler(self.store)
-        with mock.patch.object(engine, "reroute_ext_jobs"), mock.patch.object(engine, "apply_tick"), \
-                mock.patch.object(scheduler.daily, "tick"), mock.patch.object(runner, "maybe_housekeeping") as hk:
-            s._heal(1000.0)
-            s._heal(1001.0)                         # within the minute: nothing again
-        hk.assert_called_once_with(self.store)
-
-    def test_housekeeping_runs_even_when_the_apply_tick_fails(self):
-        s = scheduler.Scheduler(self.store)
-        with mock.patch.object(engine, "reroute_ext_jobs"), mock.patch.object(engine, "apply_tick", side_effect=RuntimeError("x")), \
-                mock.patch.object(scheduler.daily, "tick"), mock.patch.object(runner, "maybe_housekeeping") as hk:
-            with self.assertRaises(RuntimeError):
-                s._heal(1000.0)
-        hk.assert_called_once_with(self.store)
-
     def test_a_failing_step_and_a_failing_run_leave_their_traceback_in_the_log(self):
         s = scheduler.Scheduler(self.store, watch_fn=mock.Mock(side_effect=ValueError("bad cycle")))
         boom = RuntimeError("step broke")
         with mock.patch.object(diagnostics, "log_exception") as log:
-            with mock.patch.object(s, "_step", side_effect=[boom]), mock.patch.object(s._wake, "wait",
+            with mock.patch.object(s, "_step", side_effect=[boom]), mock.patch.object(s._wake["dream"], "wait",
                                                                                      side_effect=lambda t: s._stop.set()):
-                s._loop()
-            s._run("watch")
+                s._loop("dream")
+            s._run("dream")
         self.assertEqual(log.call_args_list[0], mock.call("scheduler", boom))
         self.assertEqual(log.call_args_list[1][0][0], "scheduler")
         self.assertIsInstance(log.call_args_list[1][0][1], ValueError)
@@ -203,19 +198,6 @@ class QuietHours(Base):
             engine.save_profile(Profile())
             self.assertFalse(engine.update_quiet(self.store))
         self.assertFalse(notify.is_quiet())
-
-    def test_the_minute_tick_switches_it_and_a_quiet_alert_still_reaches_the_feed(self):
-        self.store.set_setting("apply_hours_start", 22)
-        self.store.set_setting("apply_hours_end", 7)
-        with self.at(2), mock.patch.object(engine, "setup_checklist", return_value=[]), \
-                mock.patch.object(engine, "kick_auto_apply"), mock.patch.object(engine, "unpark_answered"):
-            engine.apply_tick(self.store)
-        self.assertTrue(notify.is_quiet())
-        with mock.patch.object(notify, "OS_ENABLED", True), mock.patch.object(notify, "_os_alert") as os_alert, \
-                mock.patch.object(notify, "_spawn", side_effect=lambda fn, *a: fn(*a)):
-            notify.notify("Needs you", "A job needs you.", True)
-        os_alert.assert_not_called()
-        self.assertEqual(notify.alerts_since(0)[-1]["title"], "Needs you")
 
     def test_a_recent_check_is_reused_only_when_asked(self):
         with mock.patch.object(engine, "quiet_wanted", return_value=False) as wanted:

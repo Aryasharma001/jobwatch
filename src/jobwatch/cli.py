@@ -8,31 +8,31 @@ import threading
 import time
 import webbrowser
 
-from . import engine, fresh, instance, notify, paths, power
+from . import engine, fresh, instance, notify, paths
 from .models import FAMILIES
 
 DEFAULT_PORT = 8765
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="jobwatch", description="Finds every new software job, scores it for you, alerts you, "
-                                 "and helps fill the application in your own browser.")
+    ap = argparse.ArgumentParser(prog="jobwatch", description="Finds every new software job, ranks it for you, alerts you, "
+                                 "and types your details into the application in your own Chrome tab; you click Submit.")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="port for the local web page (default %(default)s)")
-    ap.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
+    ap.add_argument("--no-browser", action="store_true", help="do not open the jobwatch page in your browser at start")
     ap.add_argument("--insecure", action="store_true",
                     help="skip HTTPS certificate checks for the read-only public job feeds (only if your network breaks them)")
-    ap.add_argument("--once", action="store_true", help="run one check of your watchlist, print a summary and exit")
+    ap.add_argument("--once", action="store_true",
+                    help="check your dream companies and the job feeds once, print a summary and exit")
     ap.add_argument("--market", action="store_true", help="with --once: also sweep the whole market (slower)")
     ap.add_argument("--test-alert", action="store_true", help="send a test alert (sound + popup) and exit")
     ap.add_argument("--setup-cli", action="store_true", help="answer the first-run questions in the terminal instead of the browser")
     ap.add_argument("--new-profile", action="store_true",
                     help="start over with a new profile: everything in the data folder (profile, answers, job list and "
-                         "applications, settings, site sign-ins, AI keys) moves to a backup folder, then jobwatch starts "
-                         "empty with the first-run questions")
+                         "applications, settings) moves to a backup folder, then jobwatch starts empty with the first-run "
+                         "questions")
     ap.add_argument("--keep-history", action="store_true",
-                    help="with --new-profile: keep your site sign-ins, screenshots, AI keys, the companies you marked not "
-                         "interested and every job that was or may have been sent, so jobwatch never applies to them twice "
-                         "(use this when it is still you)")
+                    help="with --new-profile: keep the companies you marked not interested and every job you applied to, "
+                         "so jobwatch shows them as applied (use this when it is still you)")
     ap.add_argument("--yes", action="store_true", help="with --new-profile: do not ask first")
     return ap
 
@@ -57,8 +57,6 @@ def setup_cli() -> None:
     p.families = engine.clean_families(fams)
     p.locations = [x.strip() for x in _ask("Locations (comma separated)", ", ".join(p.locations)).split(",") if x.strip()] or ["India"]
     p.allow_remote = _ask("Include remote jobs? (y/n)", "y" if p.allow_remote else "n").lower().startswith("y")
-    mode = _ask("Auto-apply mode: off, review (fill the form, you click Submit) or auto", engine.auto_mode(p)).lower()
-    engine.set_auto_mode(p, mode if mode in ("off", "review", "auto") else "off")
     engine.save_profile(p)
     try:
         api = engine.apply_api()
@@ -150,20 +148,15 @@ def main(argv=None) -> int:
 def _run(args, lock) -> int:
     store = _open_store()
     _apply_saved_settings(store, args.insecure)
-    engine.migrate_pacing(store)
     if args.once:
-        engine.RECOVER_ORPHANS = False       # a running jobwatch may own the QUEUED rows of its own waiting jobs
         profile = engine.load_profile()
-        results = [engine.run_watch_cycle(store, profile)]
+        results = [engine.run_dream_scout(store, profile), engine.run_feeds(store, profile)]
         if args.market:
             results.append(engine.run_market_sweep(store, profile))
         for r in results:
             print(r.summary())
             for m in r.error_messages:
                 print("   problem:", m)
-        if not engine.APPLY.wait_idle(0.1):
-            print("Waiting for applications in progress to finish (Ctrl-C to stop waiting)...")
-            engine.APPLY.wait_idle(3600)
         store.flush_tracker()
         return 1 if any(r.errors and not r.fetched for r in results) else 0
 
@@ -193,12 +186,7 @@ def _run(args, lock) -> int:
         except Exception:
             pass
     threading.Thread(target=preflight, daemon=True).start()
-    engine.recover_interrupted(store)        # jobs a previous run left QUEUED were never started: release them before anything queues
-    from .apply import runner
-    runner.maybe_housekeeping(store)         # old screenshots and throwaway browser profiles now, hourly afterwards
-    engine.ext_startup(store)                # the extension gets a few minutes to show up before its jobs are rerouted
     sched.start(run_immediately=engine.profile_exists())
-    power.start(store)                       # keeps Windows awake while Auto mode applies; notices when the computer slept
     print(f"jobwatch is running at {url}   (Ctrl-C to stop)")
     print(f"Your data lives in {paths.home()}")
     if not args.no_browser:
@@ -209,8 +197,6 @@ def _run(args, lock) -> int:
         print("\nStopping...")
     finally:
         sched.stop()
-        engine.APPLY.stop()
-        power.stop()
         srv.server_close()
         store.flush_tracker()                # writes the tracker CSV change still pending
     return 0

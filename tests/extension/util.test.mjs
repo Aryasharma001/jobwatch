@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DISCLOSURE, describe, hostLabel, pendingOrigins } from "../../extension/src/ui/view.js";
+import { DISCLOSURE, IDLE_LINE, describe, hostLabel, pendingOrigins } from "../../extension/src/ui/view.js";
 import { FakeTimers } from "../web/js/support.mjs";
 import { ns } from "./_ns.mjs";
 
@@ -92,24 +92,38 @@ test("settle waits for a quiet period but never longer than the cap", async () =
   assert.equal(observe.count(), 0);
 });
 
-test("status view: unpaired, waiting, paused, permission, working, last result", () => {
+test("status view: not connected, ready, offline, several tabs, site access, last result", () => {
   assert.equal(describe(null).headline, "Starting…");
-  assert.equal(describe({ paired: false }).headline, "Not paired");
-  assert.equal(describe({ paired: true, online: true }).headline, "Waiting for the next job");
-  assert.equal(describe({ paired: true, online: false }).headline, "Jobwatch is not running");
-  assert.equal(describe({ paired: true, online: true, paused: true }).headline, "Paused");
+  assert.equal(describe({ paired: false }).headline, "Not connected");
+  const ready = describe({ paired: true, online: true });
+  assert.equal(ready.headline, "Ready");
+  assert.deepEqual(ready.lines, [IDLE_LINE]);
+  assert.match(IDLE_LINE, /Assisted apply/);
+  assert.match(IDLE_LINE, /new tab next to jobwatch/);
+  assert.equal(describe({ paired: true, online: false }).headline, "jobwatch is not running");
   const job = { title: "Backend Engineer", company: "Acme Corp", url: "https://jobs.example.com/1" };
-  const perm = describe({ paired: true, online: true, task: { phase: "permission", job, origins: ["https://jobs.example.com/*"] } });
+  const tabs = [
+    { tabId: 1, phase: "handed", job, origins: [], blocked: [], note: "Filled 5 field(s). Needs your answer: Notice period." },
+    { tabId: 2, phase: "running", job: { ...job, title: "SRE" }, origins: [], blocked: [] },
+    { tabId: 3, phase: "submitted", job: { ...job, title: "Data Engineer" }, origins: [], blocked: [] },
+  ];
+  const busy = describe({ paired: true, online: true, tasks: tabs });
+  assert.equal(busy.headline, "Filling");
+  assert.deepEqual(busy.lines, ["Filled: Backend Engineer at Acme Corp. Check it and press Submit yourself.", "Filled 5 field(s). Needs your answer: Notice period.",
+    "Filling: SRE at Acme Corp.", "You pressed Submit: Data Engineer at Acme Corp. Waiting for the site to confirm it."]);
+  assert.equal(describe({ paired: true, online: true, tasks: [tabs[0]] }).headline, "1 application(s) open");
+  const perm = describe({ paired: true, online: true, tasks: [...tabs, { tabId: 4, phase: "permission", job, origins: ["https://jobs.example.com/*"], blocked: [] }] });
   assert.equal(perm.headline, "Needs site access");
-  assert.match(perm.lines[0], /jobs\.example\.com.*Backend Engineer at Acme Corp/);
-  const last = describe({ paired: true, online: true, last: { stage: "submitted", confirmation: false, job, note: "Submitted, but the page showed no confirmation." } });
-  assert.match(last.lines[0], /Submitted \(no confirmation seen\)/);
+  assert.match(perm.lines.at(-1), /^Needs site access: Backend Engineer at Acme Corp\. Allow jobs\.example\.com/);
+  for (const [stage, text] of [["confirmed", "Confirmed by the site"], ["submitted_by_you", "You pressed Submit"], ["closed", "Tab closed"]]) {
+    assert.match(describe({ paired: true, online: true, last: { stage, job, note: "" } }).lines.at(-1), new RegExp(`^Last: ${text}: Backend Engineer`));
+  }
   assert.equal(hostLabel("https://a.example/*"), "a.example");
-  assert.deepEqual(pendingOrigins({ task: { phase: "running", blocked: ["https://b.example/*"] } }), ["https://b.example/*"]);
+  assert.deepEqual(pendingOrigins({ tasks: [{ phase: "running", blocked: ["https://b.example/*"] }] }), ["https://b.example/*"]);
   assert.deepEqual(pendingOrigins({}), []);
   const wild = ["https://*/*", "https://*.example.com/*", "https://exa*mple.com/*", "https://1.2.3.4/*", "https://a.example:8443/*", "https://localhost/*", "<all_urls>", "https://a.example/x"];
-  assert.deepEqual(pendingOrigins({ task: { phase: "permission", origins: [...wild, "https://jobs.example.com/*"] } }), ["https://jobs.example.com/*"], "the popup never offers a wildcard or non-site pattern");
-  assert.deepEqual(pendingOrigins({ task: { phase: "running", blocked: wild } }), []);
+  assert.deepEqual(pendingOrigins({ tasks: [{ phase: "permission", origins: [...wild, "https://jobs.example.com/*"] }] }), ["https://jobs.example.com/*"], "the popup never offers a wildcard or non-site pattern");
+  assert.deepEqual(pendingOrigins({ tasks: [{ phase: "running", blocked: wild }] }), []);
   assert.match(DISCLOSURE, /title, link and snippet/);
   assert.match(DISCLOSURE, /127\.0\.0\.1/);
 });

@@ -171,7 +171,8 @@ class TestUrllibPath(NetTestBase):
     def test_retry_after_header_parsing(self):
         self.assertEqual(net._retry_after({"Retry-After": "3"}), 3.0)
         self.assertEqual(net._retry_after({"Retry-After": "9999"}), net.MAX_RETRY_AFTER)
-        self.assertIsNone(net._retry_after({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}))
+        self.assertEqual(net._retry_after({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), 0.0)    # a date in the past
+        self.assertIsNone(net._retry_after({"Retry-After": "later"}))
         self.assertIsNone(net._retry_after({}))
 
     def test_connection_refused_is_retried_then_raised(self):

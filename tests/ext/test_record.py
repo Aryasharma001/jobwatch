@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-from jobwatch.ext import queue
-
 from tests.ext.base import ExtBase
 
 CITY = "SENTINEL-CITY-" + "z" * 200
@@ -23,9 +21,7 @@ class LogBase(ExtBase):
     def setUp(self):
         super().setUp()
         self.pair()
-        self.set_mode("auto")
         self.jid = self.add_job(1, "Backend Engineer", source="greenhouse")
-        queue.add(self.store, self.jid)
         self.resume = self.write("resume.pdf", RESUME_BYTES)
 
     def write(self, name: str, data: bytes) -> str:
@@ -43,8 +39,8 @@ class LogBase(ExtBase):
         self.assertEqual(s, 200, b)
         return b
 
-    def result(self, stage, note="", confirmation=False, detail=None, **extra):
-        body = {"job_id": self.jid, "stage": stage, "note": note, "confirmation": confirmation}
+    def result(self, stage, note="", detail=None, **extra):
+        body = {"job_id": self.jid, "stage": stage, "note": note}
         if detail is not None:
             body["detail"] = detail
         body.update(extra)
@@ -73,14 +69,15 @@ class Run(LogBase):
         super().setUp()
         self.apply.answers.update(resume_path=self.resume, city=CITY, expected_ctc=PAY, current_ctc=PAY)
 
-    def test_a_confirmed_run_is_logged_step_by_step(self):
+    def test_a_confirmed_application_is_logged_step_by_step(self):
         self.result("opened")
         self.plan([field("fn", "First name"), field("em", "Email")])
-        self.result("filled", "Filled 2 field(s).")
-        self.result("submitted", "Submitted and the page confirmed it.", True, {"filled": 2, "unconfirmed": 0},
-                    confirmation_text="Thank you for applying to Acme Corp!", final_url="https://jobs.example.com/acme/thanks?id=SECRET#x")
-        self.assertEqual(self.kinds(), [("extension", "opened"), ("extension", "filled"), ("extension", "answer_summary"),
-                                        ("extension", "submitted"), ("extension", "confirmation")])
+        self.result("filled", "Filled 2 field(s).", {"filled": 2, "unconfirmed": 0})
+        self.result("submitted_by_you")
+        self.result("confirmed", confirmation_text="Thank you for applying to Acme Corp!",
+                    final_url="https://jobs.example.com/acme/thanks?id=SECRET#x")
+        self.assertEqual(self.kinds(), [("extension", "opened"), ("extension", "answer_summary"), ("extension", "filled"),
+                                        ("you", "unconfirmed"), ("extension", "submitted"), ("extension", "confirmation")])
         conf = self.events()[-1]
         self.assertEqual(conf["text"], "Thank you for applying to Acme Corp!")
         self.assertEqual(conf["data"], {"url": "jobs.example.com/acme/thanks"})
@@ -93,24 +90,30 @@ class Run(LogBase):
 
     def test_confirmation_text_is_cut_to_300_and_falls_back_to_the_plan_address(self):
         self.plan([field("fn", "First name")])
-        self.result("submitted", "ok", True, {"filled": 1, "unconfirmed": 0}, confirmation_text="Thanks " * 100)
+        self.result("confirmed", "", {"filled": 1, "unconfirmed": 0}, confirmation_text="Thanks " * 100)
         conf = [e for e in self.events() if e["kind"] == "confirmation"][0]
         self.assertEqual(len(conf["text"]), 300)
         self.assertEqual(conf["data"], {"url": "job-boards.greenhouse.io/acme/jobs/1"})
 
     def test_a_confirmation_without_text_still_says_what_it_is(self):
-        self.result("submitted", "ok", True)
+        self.result("confirmed")
         conf = [e for e in self.events() if e["kind"] == "confirmation"][0]
         self.assertEqual(conf["text"], "the page confirmed the application")
 
-    def test_unconfirmed_submission_says_no_confirmation_seen_and_logs_no_confirmation(self):
+    def test_your_press_without_a_confirmation_says_no_confirmation_seen_and_logs_no_confirmation(self):
         self.plan([field("fn", "First name")])
-        self.result("submitted", "Submitted, but the page showed no confirmation.", False, {"filled": 1, "unconfirmed": 0},
-                    confirmation_text="Thanks, but not really", final_url="https://example.com/a?x=1")
-        kinds = [k for _v, k in self.kinds()]
-        self.assertEqual(kinds, ["answer_summary", "unconfirmed"])
+        self.result("submitted_by_you", "", {"filled": 1, "unconfirmed": 0}, confirmation_text="Thanks, but not really",
+                    final_url="https://example.com/a?x=1")
+        self.assertEqual(self.kinds(), [("extension", "answer_summary"), ("you", "unconfirmed")])
         self.assertTrue(self.events()[-1]["text"].startswith("no confirmation seen"))
+        self.assertIn("you pressed Submit", self.events()[-1]["text"])
         self.assertNotIn("not really", self.raw_log())
+
+    def test_a_closed_tab_is_one_event_and_no_status(self):
+        self.result("filled", "Filled 1 field(s).")
+        self.result("closed")
+        self.assertEqual(self.kinds()[-1], ("extension", "closed_unsent"))
+        self.assertEqual(self.store.get_job(self.jid)["app_status"], "FILLED")
 
     def test_needs_human_is_logged_with_the_missing_questions(self):
         self.plan([field("fn", "First name"), field("why", "Why do you want to work here?", "textarea")])
@@ -149,9 +152,9 @@ class Dismissed(LogBase):
         before = self.events()
         job = self.store.get_job(self.jid)
         for stage in ("opened", "filled", "needs_human", "failed"):
-            outcome.record(self.store, self.st, job, stage, "late", False, {"filled": 1, "unconfirmed": 0})
+            outcome.record(self.store, self.st, job, stage, "late", {"filled": 1, "unconfirmed": 0})
         self.assertEqual(self.events(), before)
-        outcome.record(self.store, self.st, job, "submitted", "it went through", True, {"filled": 1, "unconfirmed": 0})
+        outcome.record(self.store, self.st, job, "confirmed", "it went through", {"filled": 1, "unconfirmed": 0})
         self.assertEqual([e["kind"] for e in self.events()][-2:], ["submitted", "confirmation"])
 
 

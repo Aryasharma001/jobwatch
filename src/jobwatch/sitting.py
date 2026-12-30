@@ -6,7 +6,7 @@ or the job still needs you), then the next job opens. jobwatch never presses any
 jobs open at once and never opens a job whose Submit was already clicked unless the person ticked Apply again anyway.
 
 Which jobs (human_jobs): Needs you's order, best fit first, of the jobs jobwatch can fill whose site is not waiting for a
-sign-in or a security pause and that the AI model is not still answering (ai_pending). A run the person starts opens the form
+sign-in or a security pause. A run the person starts opens the form
 even with questions jobwatch cannot answer (runner.run_apply attended): they and any legal box are left for the person. Only
 LinkedIn and the signed-in sites still stop at such a question in their own flows, so those jobs are answered on their card.
 
@@ -39,81 +39,6 @@ _store: Any = None                  # the store the watcher looks at (the one of
 _applyable: Callable[[str], bool] = lambda source: False
 
 
-# ------------------------------------------------------------------------------------------------------------- AI answers
-def ai_on(store: Any) -> bool:
-    """AI answers run: jobwatch.ai.client.available(store) and Auto mode (the only mode whose minute tick runs the AI pass and
-    sends an answered job out by itself). False when that module is missing or fails."""
-    try:
-        from .ai import client
-        return bool(client.available(store)) and engine.auto_mode(engine.load_profile()) == "auto"
-    except Exception:
-        return False
-
-
-def may_answer_fn(store: Any) -> Optional[Callable[..., bool]]:
-    """fn(store, job, question) -> True when the AI model may still answer this question: jobwatch.ai.answer.may_answer when
-    that module has it, else the same test its answer pass makes (eligible, a question it can send, and not asked yet for
-    this profile fingerprint: once it came back "not in your profile" it is the person's again). None when neither can be
-    read."""
-    try:
-        from .ai import answer
-    except Exception:
-        return None
-    fn = getattr(answer, "may_answer", None)
-    if callable(fn):
-        return fn
-    try:
-        eligible, item, done = answer.eligible, answer._item, answer._done
-        asked, fp = answer._asked(store), answer.profile_fingerprint(_answers())
-    except Exception:
-        return None
-    if not fp:
-        return None
-
-    def pass_would_ask(_store: Any, job: Dict[str, Any], q: Dict[str, Any]) -> bool:
-        company = str(job.get("company") or "")
-        if not eligible(q, company):
-            return False
-        it = item(q, int(job["id"]), company, job)
-        return it is not None and not done(asked.get(it.key), fp)
-    return pass_would_ask
-
-
-def ai_waiting(store: Any, job: Dict[str, Any], answers: Dict[str, Any], fn: Optional[Callable[..., bool]],
-               cached: Any = None) -> bool:
-    """The job waits only for questions the AI model may still answer: a question job with at least one open stored question,
-    each of them one `fn` (may_answer_fn) accepts. False without `fn` or on any error: the job then needs the person."""
-    if fn is None or asked_mod.category(job.get("app_note"), job.get("apply_reason")) not in asked_mod.QUESTION_CATEGORIES:
-        return False
-    try:
-        qs = asked_mod.open_questions(store, job, answers, cached)
-        return bool(qs) and all(fn(store, job, q) is True for q in qs)
-    except Exception:
-        return False
-
-
-def ai_pending(store: Any, fallback: bool = False, cached: Any = None) -> set:
-    """The jobs in Needs you the AI pass is still answering: ai.answer.pending_ids(store) when that module has it (cheap, so
-    the live status may ask); else, only with `fallback` (pages), the jobs ai_waiting finds (cached: form plans by job id).
-    Never raises (empty set)."""
-    try:
-        from .ai import answer
-        fn = getattr(answer, "pending_ids", None)
-    except Exception:
-        return set()
-    try:
-        if callable(fn):
-            return {int(i) for i in fn(store)}
-        may = may_answer_fn(store) if fallback and ai_on(store) else None
-        if may is None:
-            return set()
-        answers = _answers()
-        return {jid for jid in engine.queue_sets(store).needs_you_ids
-                if ai_waiting(store, store.get_job(jid) or {"id": jid}, answers, may, (cached or {}).get(jid))}
-    except Exception:
-        return set()
-
-
 # ---------------------------------------------------------------------------------------------------------- which jobs
 def _answers() -> Dict[str, Any]:
     try:
@@ -138,24 +63,22 @@ def _own_lane(store: Any, job: Dict[str, Any]) -> bool:
         return True
 
 
-def human_jobs(store: Any, applyable: Callable[[str], bool], again: bool = False, skip: Any = (),
-               ai: Any = None) -> Dict[str, List[int]]:
+def human_jobs(store: Any, applyable: Callable[[str], bool], again: bool = False, skip: Any = ()) -> Dict[str, List[int]]:
     """{"open": the jobs a sitting opens, in order; "clicked": the ones left out because their Submit was already clicked
     (in "open" too when `again`); "asked": the LinkedIn and signed-in-site jobs a still open question holds; "opened": the
     ones opened for the person that closed without a confirmation (OPENED_NOTE: only their card's Reopen
-    opens them)}. `skip`: job ids to leave out; `ai`: the jobs the AI model is still answering (default ai_pending(store))."""
+    opens them)}. `skip`: job ids to leave out."""
     out: Dict[str, List[int]] = {"open": [], "clicked": [], "asked": [], "opened": []}
     try:
         ids = engine.queue_sets(store).needs_you_ids
     except Exception:
         return out
     answers = _answers()
-    ai = ai_pending(store) if ai is None else set(ai)
     prefetch = getattr(store, "prefetch_jobs", None)
     if prefetch is not None:            # inside a page: the get_job rows below from one read (Store._prefetch_parts)
-        prefetch([j for j in ids if j not in skip and j not in ai])
+        prefetch([j for j in ids if j not in skip])
     for jid in ids:
-        if jid in skip or jid in ai:
+        if jid in skip:
             continue
         job = store.get_job(jid)
         if not job or not applyable(str(job.get("source") or "")) or parked(job):

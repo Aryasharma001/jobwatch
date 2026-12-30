@@ -9,17 +9,12 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from jobwatch import applyqueue, engine, paths, proof, record
-from jobwatch.ext import guard
-from jobwatch.ext import outcome as ext_outcome
 from jobwatch.models import Profile
 
 from tests.web.helpers import Base, mk_job
-from tests.apply import linkedin_fakes as _li_fakes
-from tests.web import test_linkedin_lane as _linkedin_lane
 from tests.web import test_sessions_lane as _sessions_lane
 from tests.web.test_applyqueue import QueueBase, wait_for
 
@@ -315,21 +310,6 @@ class Screenshots(ProofBase):
         self.assertEqual(e["data"], {"url": "example.com/t", "screenshot": "20261230-a.jpg"})
 
 
-class Extension(ProofBase):
-    def test_a_result_from_the_extension_writes_the_record(self):
-        jid = self.job(1)
-        st = guard.State(store=self.store)
-        ext_outcome.record(self.store, st, self.store.get_job(jid), "submitted", "", True, {},
-                           {"text": "Thanks for applying", "url": "https://example.com/acme/thanks"})
-        r = proof.record(self.store, jid)
-        self.assertEqual((r["status"], r["via"], r["confirmation"], r["recorded"]),
-                         ("SUBMITTED", "extension", "Thanks for applying", True))
-        other = self.job(2, "Globex")
-        ext_outcome.record(self.store, guard.State(store=self.store), self.store.get_job(other), "submitted", "", False, {})
-        self.assertEqual(proof.record(self.store, other)["status"], "UNCONFIRMED")
-        self.assertTrue(proof.record(self.store, other)["recorded"])
-
-
 class ServerLane(QueueBase):
     def test_an_unconfirmed_server_run_keeps_its_small_picture(self):
         shot = "20261230-101700-aaa.jpg"
@@ -355,18 +335,6 @@ class ServerLane(QueueBase):
         self.assertEqual((r["status"], r["company"], r["via"]), ("SUBMITTED", "Acme Corp", "server"))
 
 
-class MarkedByYou(ProofBase):
-    def test_marking_a_job_applied_writes_the_record(self):
-        from jobwatch.web.routes import jobs as jobs_route
-        jid = self.job(1)
-        app = SimpleNamespace(store=self.store, flash=lambda *a, **k: None, not_found=lambda: "404")
-        req = SimpleNamespace(f=lambda k, d="": d)
-        with mock.patch.object(engine.APPLY, "request_refill", lambda store: None):
-            jobs_route.job_action(app, req, str(jid), "applied")
-        r = proof.record(self.store, jid)
-        self.assertEqual((r["status"], r["via"], r["recorded"]), ("SUBMITTED", "you", True))
-
-
 class SessionLane(_sessions_lane.LaneBase):
     def test_a_signed_in_site_run_that_ends_submitted_writes_the_record(self):
         self.on()
@@ -380,13 +348,3 @@ class SessionLane(_sessions_lane.LaneBase):
         self.assertEqual((r["status"], r["recorded"], r["company"]), ("SUBMITTED", True, "Acme Corp"))
 
 
-class LinkedInLane(_linkedin_lane.LaneBase):
-    def test_a_linkedin_run_that_ends_submitted_writes_the_record(self):
-        self.on()
-        self.use_site(lambda: _li_fakes.FakeLinkedIn(steps=[_li_fakes.CONTACT, _li_fakes.QUESTIONS, _li_fakes.REVIEW]))
-        jid = self.add()["jobs"][0]["id"]
-        self.wait()
-        self.assertEqual(self.app(jid)[0], "SUBMITTED")
-        r = proof.record(self.store, jid)
-        self.assertEqual((r["status"], r["recorded"]), ("SUBMITTED", True))
-        self.assertTrue(r["answers"], "the answers LinkedIn's form got are in the record")

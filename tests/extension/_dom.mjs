@@ -426,7 +426,13 @@ export function makeEnv(doc, { optionWaitScale = 1 } = {}) {
     log,
     setValue: (el, v) => { log.push(["set", name(el), v]); el.value = v; },
     dispatch: fire,
-    click: (el) => { log.push(["click", name(el)]); el.click(); },
+    // The browser env's own guard (gate.sendsForm) applies here too; the log keeps every press the extension tried.
+    click: (el) => {
+      log.push(["click", name(el)]);
+      if (globalThis.JobwatchHelper?.gate?.sendsForm?.(el)) return false;
+      el.click();
+      return true;
+    },
     focus: (el) => { log.push(["focus", name(el)]); el.focus(); },
     blur: (el) => { fire(el, "blur"); fire(el, "focusout"); el.blur(); },
     key: (el, key) => { fire(el, "keydown", { key }); fire(el, "keyup", { key }); },

@@ -1,5 +1,5 @@
-"""Shared form pieces for onboarding, the profile page and the start page: profile fieldsets, the answers bank, the Auto mode
-choice and the domain (industry) tools.
+"""Shared form pieces of the profile page: profile fieldsets (with the core stack words and every skill), the answers bank and
+the domain (industry) tools.
 
 Pure: view-models in, Markup out. Field names are the legacy ones; routes/profile.save_profile_form reads them.
 Hooks: input[data-check-path] + [data-check-path-status] (resume path check, forms.js); the domain add, re-detect, remove and
@@ -10,15 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
-from ...models import (AUTO_MIN_SCORE_DEFAULT, AUTO_MIN_SCORE_LIMITS, AUTO_SCOPE_DEFAULT, AUTO_SCOPES, FAMILIES,
-                       MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS)
+from ...models import FAMILIES
 from ..ui.components import (Choice, button, check, choices, csrf, domain_chips, empty, field, fieldset, form_actions, hidden,
                              path_check, post_form)
 from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 
 FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "Frontend", "fde": "Forward deployed / solutions engineer",
-                 "ml": "Machine learning / AI", "data": "Data engineering", "devops": "DevOps / SRE / platform",
+                 "ml": "Machine learning", "data": "Data engineering", "devops": "DevOps / SRE / platform",
                  "mobile": "Mobile", "security": "Security", "qa": "QA / SDET", "embedded": "Embedded / systems",
                  "generic": "Generalist software engineer"}
 
@@ -60,7 +59,7 @@ ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
      "your own country's currency. Asked for a pay range, jobwatch picks the one range that holds your number."),
     ("min_pay", "Lowest yearly pay you accept (optional)", "INR 1800000\nUSD 100000",
      "One currency code and yearly amount per line, the same way. jobwatch never answers a pay question below this, and a "
-     "posting whose pay range tops out under it is left for you on Needs you, never answered with the posting's maximum."),
+     "posting whose pay range tops out under it is left for you in the form, never answered with the posting's maximum."),
     ("field_of_study", "Field of study (optional)", "e.g. Computer Science", ""),
     ("graduation_month", "Graduation month (optional)", "", ""),
     ("languages", "Languages you can work in (optional)", "e.g. English, Hindi",
@@ -73,8 +72,7 @@ ANSWER_MORE: Sequence[Tuple[str, str, str, str]] = (
     ("about_me", "About me (optional)", "e.g. Backend engineer who builds payment systems in Go and Python.",
      "In your own words, used exactly as written only for these questions in these words: \"Tell us about yourself\", "
      "\"Describe yourself\", \"Introduce yourself\", \"About you\"; a question asking for fewer words or characters than "
-     "this text has waits for you. A text naming a company goes only to that company. Left empty, with AI answers on, "
-     "\"Tell us about yourself\" gets one plain sentence from your title, years, employer and years with each skill."),
+     "this text has waits for you. A text naming a company goes only to that company. Left empty, that question waits for you."),
     ("why_looking", "Why I am looking (optional)", "e.g. I want to build developer tools with a small product team.",
      "In your own words, used exactly as written only for \"Why are you interested in this role?\", \"Why do you want to "
      "work here?\", \"Why this company?\" and the same with the company's own name; any question asking more waits for you. "
@@ -112,28 +110,14 @@ FACT_HINTS = {
     "current_ctc": "Your whole yearly package in your own country's currency, written as forms should see it: 18 LPA or 1800000. "
                    "A box asking in lakhs gets 18. The fixed part alone is under Skill years and pay.",
     "expected_ctc": "The same way: 24 LPA or 2400000. A list of ranges gets the one range that holds it."}
-LINKEDIN_HINT = ("On your LinkedIn profile page use More, Save to PDF, then choose that file here. jobwatch reads it on this "
-                 "computer and, with AI answers on, sends your AI model its text without your contact details, like your "
-                 "resume; jobwatch's own answers never come from it.")
+LINKEDIN_HINT = ("On your LinkedIn profile page use More, Save to PDF, then choose that file here. Forms that ask for it get "
+                 "this file; jobwatch's own answers never come from it.")
 FACTS_LEDE = ("Answered once, used on every form; jobwatch never guesses these, so leave one empty and that question waits for "
-              "you on Needs you. Your work authorisation, pay, age and the other sensitive facts here are never sent to an AI "
-              "model. With AI answers on, your own texts here, your title, employers, education, languages and years with each "
-              "skill, and your resume and LinkedIn profile text without your contact details are what your AI model answers "
-              "the other questions from.")
-SENT_NOTE = "also given to your AI model as background when AI answers are on"
+              "you in the form. They stay on this computer and go only into the forms you fill with Assisted apply.")
+SENT_NOTE = "used exactly as you wrote them"
 DEMOGRAPHICS_NOTE = ('Gender, race, disability, veteran status and similar questions: always "decline to self-identify" when the '
                      "form offers it, otherwise left for you. jobwatch never answers them any other way.")
 
-MODES = ("off", "review", "auto")
-MODE_CHOICES = (
-    Choice("off", "Off", "jobwatch only alerts you. You apply yourself, with Assisted apply if you like."),
-    Choice("review", "Review", "jobwatch fills the form in your browser and stops. You read it and click Submit."),
-    Choice("auto", "Auto", "jobwatch fills and submits when every required question is answered, never on a CAPTCHA, "
-                           "and runs several applications at once."))
-# Profile.auto_scope: (value, label), in models.AUTO_SCOPES order.
-SCOPE_CHOICES = (("strong", "Strong fits only"), ("stretch", "Strong and stretch fits"),
-                 ("all", "Every software job that passes your location, level and role filters, best fit first"))
-SCOPE_TEXT = dict(SCOPE_CHOICES)
 DOMAIN_MODES = (
     Choice("prefer", "Prefer", "Jobs from your industries rank higher. Nothing is ever hidden or demoted."),
     Choice("focus", "Focus", "A strong fit from a different industry is shown as a stretch. Jobs with no clear industry are not affected."),
@@ -163,11 +147,8 @@ class ProfileForm:
     allow_remote: bool = True
     allow_intern: bool = False
     exclude_words: str = ""
-    mode: str = "off"
-    max_apply_per_day: int = 10
-    auto_min_score: int = 70
-    auto_scope: str = AUTO_SCOPE_DEFAULT
-    max_posting_age_days: int = 0
+    stack_words: str = ""
+    skills: str = ""
 
 
 @dataclass(frozen=True)
@@ -191,30 +172,14 @@ class DomainsForm:
     next_url: str = "/profile#background"
 
 
-def profile_form(profile: Any, mode: str) -> ProfileForm:
+def profile_form(profile: Any, stack: Sequence[str] = (), skills: Sequence[str] = ()) -> ProfileForm:
     """Build the form view-model from an engine Profile (attributes only, nothing is loaded here)."""
     g = lambda k, d=None: getattr(profile, k, d)   # noqa: E731
-    try:
-        cap = int(g("max_apply_per_day", 10))
-    except (TypeError, ValueError):
-        cap = 10
-    try:
-        min_score = int(g("auto_min_score", AUTO_MIN_SCORE_DEFAULT))
-    except (TypeError, ValueError):
-        min_score = AUTO_MIN_SCORE_DEFAULT
-    scope = g("auto_scope", AUTO_SCOPE_DEFAULT)
-    age = g("max_posting_age_days", 0)
-    try:
-        max_age = 0 if isinstance(age, bool) else max(POSTING_AGE_LIMITS[0], min(POSTING_AGE_LIMITS[1], int(age)))
-    except (TypeError, ValueError, OverflowError):
-        max_age = 0
     return ProfileForm(current_title=str(g("current_title", "") or ""), yoe=_num_text(g("yoe", 2.0)),
                        past_employers=_joined(g("past_employers")), families=tuple(str(f) for f in (g("families") or ())),
                        locations=_joined(g("locations")), allow_remote=bool(g("allow_remote", True)),
                        allow_intern=bool(g("allow_intern", False)), exclude_words=_joined(g("exclude_words")),
-                       mode=mode if mode in MODES else "off", max_apply_per_day=cap,
-                       auto_min_score=min_score, auto_scope=scope if scope in AUTO_SCOPES else AUTO_SCOPE_DEFAULT,
-                       max_posting_age_days=max_age)
+                       stack_words=_joined(stack), skills=_joined(skills))
 
 
 def answers_form(answers: Mapping[str, Any], resume_state: str) -> AnswersForm:
@@ -250,8 +215,7 @@ def about_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                           inputmode="decimal"),
                     field("past_employers", "Where have you worked? (comma separated, optional)", vm.past_employers,
                           placeholder="e.g. Acme Corp, Example Bank", wide=True,
-                          hint="Ranks matches from similar industries higher and never hides a job. It stays on this computer, "
-                               "except as background for the optional AI answers (sent only to the AI provider you chose)."),
+                          hint="Ranks matches from similar industries higher and never hides a job. It stays on this computer."),
                     id=id)
 
 
@@ -264,35 +228,14 @@ def looking_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
                     field("locations", "Locations (comma separated)", vm.locations, placeholder="India, Bengaluru, Pune", wide=True),
                     check("allow_remote", "Include remote jobs", vm.allow_remote),
                     check("allow_intern", "Include internships", vm.allow_intern),
+                    field("stack_words", "Your core stack: 3 to 8 words", vm.stack_words, placeholder="Go, Postgres, Kafka",
+                          wide=True, hint="The skills you want most. Jobs that name them rank higher."),
+                    field("skills", "All your skills (comma separated)", vm.skills, kind="textarea", rows=3, wide=True,
+                          placeholder="Go, Postgres, Kafka, Docker, gRPC, Redis",
+                          hint="Read from your resume in Setup. Jobs that name more of them rank higher."),
                     field("exclude_words", "Skip jobs containing these words (comma separated, optional)", vm.exclude_words,
                           wide=True, hint="For example a role type or a technology you do not want."),
                     id=id)
-
-
-def mode_choice(current: str, legend: str = "Auto mode") -> Markup:
-    return choices(legend, "auto_mode", MODE_CHOICES, current=current if current in MODES else "off",
-                   hint="Off, Review or Auto. You can change it any time.")
-
-
-def applying_fields(vm: ProfileForm, id: Optional[str] = None) -> Markup:
-    return fieldset("Applying",
-                    mode_choice(vm.mode),
-                    field("max_apply_per_day", "Most applications per day", vm.max_apply_per_day, kind="number", min="0",
-                          max=str(MAX_APPLY_PER_DAY), step="1", hint="The daily cap. Pauses, parallel applications and the hidden window are "
-                                                    "under Settings, Pacing."),
-                    field("auto_scope", "Which jobs to apply to automatically", vm.auto_scope, kind="select",
-                          choices=SCOPE_CHOICES,
-                          hint="The lowest fit score below counts only with Strong fits only; in every choice the company "
-                               "cooldown (days, under Settings, Pacing) still limits how many roles at one company are applied to."),
-                    field("auto_min_score", "Lowest fit score to apply to automatically", vm.auto_min_score, kind="number",
-                          min=str(AUTO_MIN_SCORE_LIMITS[0]), max=str(AUTO_MIN_SCORE_LIMITS[1]), step="1",
-                          hint="With Strong fits only, jobs below this score are never applied to for you. Strong fits score 70 "
-                               "and up, so a value under 70 changes nothing; raise it to apply only to the best fits."),
-                    field("max_posting_age_days", "Skip postings older than (days)", vm.max_posting_age_days, kind="number",
-                          min=str(POSTING_AGE_LIMITS[0]), max=str(POSTING_AGE_LIMITS[1]), step="1",
-                          hint="Skip postings older than this many days when applying automatically. 0 means no limit. Postings "
-                               "with no date count from the day jobwatch first saw them."),
-                    lede="Nothing is ever submitted while a required question is unanswered.", id=id)
 
 
 def _text_field(vm: AnswersForm, key: str, label: str, ph: str, hint: str = "") -> Markup:
@@ -370,7 +313,7 @@ def answers_fields(vm: AnswersForm, essentials_only: bool = False, id: Optional[
         items += [_bool_field(vm, key, label) for key, label in ANSWER_BOOL if key not in skip]
         if not facts_apart:
             items.append(_consent_field(vm))
-        items.append(el("p", "Optional details some forms ask for. Anything left empty is asked on Needs you, never guessed.",
+        items.append(el("p", "Optional details some forms ask for. Anything left empty waits for you in the form, never guessed.",
                         class_="note field--wide"))
         items += [_more_field(vm, key, label, ph, hint) for key, label, ph, hint in ANSWER_MORE if key not in skip]
         if not facts_apart:
@@ -400,11 +343,11 @@ def domain_tools(ctx: Ctx, vm: DomainsForm) -> Markup:
 def domain_mode_form(ctx: Ctx, vm: DomainsForm) -> Markup:
     return el("form", csrf(ctx), hidden("action", "mode"), hidden("auto_present", "1"), hidden("next", vm.next_url),
               choices("How should industry count?", "domain_mode", DOMAIN_MODES, current=vm.mode),
-              check("domains_auto", "Detect my industries automatically after each sweep", vm.auto),
+              check("domains_auto", "Detect my industries again after each market search", vm.auto),
               form_actions(button("Save", "primary", type_="submit")),
               method="post", action="/profile/domains", class_="form domain-mode", data_enhance=True)
 
 
 def no_rules() -> Markup:
     return empty("No remembered answers yet.",
-                 "When Needs you asks a question and you tick remember, the answer is kept here and used on every form.")
+                 "When you answer a question in a form Assisted apply filled, jobwatch keeps the answer here for the next form.")

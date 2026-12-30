@@ -1,59 +1,46 @@
-"""Jobs list (/jobs): filter bar, result count, the wire, pagination and the master-detail frame. Pure: view-model in, Markup out.
+"""Jobs (/), the dashboard: every job that fits the profile, ranked by relevance (or newest first), with multi-select Domain, Role
+and Location filters, a search box, the toggles, the coverage line and one row per job. Pure: view-model in, Markup out.
 
-Also home of the pieces the dashboard and the job detail share: JobRow (one job as plain data), job_row() (store dict -> JobRow),
-wire_job() (JobRow -> kit WireJob with its chips), url_with() and the "Add leads" box.
+Also home of the pieces the job page shares: JobRow (one job as plain data), job_row() (store dict -> JobRow), the age helpers,
+relevance_label() and assist_link() (the Assisted apply control of ASSIST interface 5).
 
-Hooks used (all from the kit, none added): ol.wire[data-keynav] with li[data-keynav-item]; title links a[data-preview="#job-detail"];
-the preview pane [data-region="detail"]; the search input [data-search]; row forms form[data-enhance][data-key-action].
+Hooks: ol.wire[data-keynav] with li[data-keynav-item]; title links a[data-preview="#job-detail"]; the preview pane
+[data-region="detail"]; the search input [data-search]; row forms form[data-enhance][data-key-action="save|dismiss"];
+a[data-assist="<job id>"] (assist.js); aside[data-assist-panel] with [data-assist-job], [data-assist-reason] and
+form[data-assist-applied] (the copy panel and I applied, shown by assist.js when the extension is not there).
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlencode
 
 from ... import posting_time
-from ... import sites
 from ...models import FAMILIES, LEVELS
-from ..ui.components import (ChipLink, WireJob, button, chip, chip_bar, csrf, empty, field as form_field, icon, link_button,
-                             notice, page_head, pager as page_nav, post_form, search_field, wire)
-from ..ui.components.stamps import VERDICT_LABELS
+from ..ui.components import (ChipLink, button, check, chip, chip_bar, csrf, empty, external_link, fit_meter, hidden, icon,
+                             is_web_url, link_button, notice, page_head, pager as page_nav, post_form, restore_button,
+                             search_field, stamp, status_stamp)
+from ..ui.components.reject import reject_menu
 from ..ui.context import Ctx
-from ..ui.html import Markup, el, join, tpl
+from ..ui.html import Markup, classes, el, join
 from ..ui.shell import document
-from ._mvp import note_text
+from ._mvp import OLD_STATUSES, copy_button, note_text
 
-FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "Frontend", "fde": "Forward deployed / solutions engineer",
-                 "ml": "Machine learning / AI", "data": "Data engineering", "devops": "DevOps / SRE / platform",
-                 "mobile": "Mobile", "security": "Security", "qa": "QA / SDET", "embedded": "Embedded / systems",
-                 "generic": "Generalist software engineer"}
-TIER_CHIPS = (("fit", "Best fits"), ("strong", "Strong (70+)"), ("stretch", "Stretch (40-69)"), ("all", "All software jobs"))
-VIEW_CHIPS = (("active", "Active"), ("saved", "Saved"), ("applied", "Applied"), ("dismissed", "Not interested"), ("all", "Everything"))
-SORT_CHIPS = (("score", "Best fit first"), ("newest", "Newest first"))
-SINCE_OPTS = (("", "any time"), ("1", "last 24 hours"), ("3", "last 3 days"), ("7", "last week"), ("30", "last month"))
-REMOTE_OPTS = (("", "remote or not"), ("1", "remote only"))
-ADVANCED = ("location", "level", "family", "company", "domain", "source", "remote", "since", "verdict")
-# statuses after which a row no longer offers "Apply" (the detail page always does, as the legacy page did)
-APPLIED_STATUSES = ("QUEUED", "FILLED", "SUBMITTED", "UNCONFIRMED")
-
-
-@dataclass(frozen=True)
-class JobFilters:
-    """The normalised /jobs query (field order is the order of shareable URLs)."""
-    q: str = ""
-    tier: str = "fit"
-    location: str = ""
-    level: str = ""
-    family: str = ""
-    company: str = ""
-    source: str = ""
-    remote: str = ""
-    since: str = ""
-    domain: str = ""
-    view: str = "active"
-    sort: str = "score"
-    verdict: str = ""
+FAMILY_LABELS = {"backend": "Backend", "fullstack": "Full stack", "frontend": "Frontend", "fde": "Forward deployed / solutions",
+                 "ml": "Machine learning", "data": "Data engineering", "devops": "DevOps / SRE / platform", "mobile": "Mobile",
+                 "security": "Security", "qa": "QA / SDET", "embedded": "Embedded / systems", "generic": "Software engineer"}
+LEVEL_LABELS = {"intern": "Intern", "entry": "Entry level", "mid": "Mid level", "senior": "Senior", "staff": "Staff and above",
+                "management": "Management"}
+SORTS = (("relevance", "Most relevant"), ("newest", "Newest"))
+VIEWS = (("active", "Active"), ("saved", "Saved"), ("dismissed", "Not interested"))
+APPLIED_STATUSES = ("SUBMITTED", "UNCONFIRMED")
+# the label a row shows, from its stored tier (matching.TIER_FLOORS cut the relevance into tiers); "excluded" is said apart
+TIER_LABELS = {"strong": ("Strong match", "strong"), "stretch": ("Good match", "stretch"), "other": ("Possible match", "other")}
+PER_PAGE = 25
+UNKNOWN_DOMAIN = "unknown"
+ASSIST_HINT = "Add the jobwatch extension to Chrome and your details are typed in for you."
+SKILLS_SHOWN = 3
 
 
 @dataclass(frozen=True)
@@ -69,37 +56,22 @@ class JobRow:
     first_seen: str = ""
     posted: str = ""
     state: str = ""
-    verdict: str = ""
-    verdict_reason: str = ""
     app_status: str = ""
     app_note: str = ""
-    url: str = ""
-    applyable: bool = False
+    url: str = ""                             # the posting
+    apply_url: str = ""                       # the application form, when the board gives one
     level: str = ""
     families: Tuple[str, ...] = ()
     remote: bool = False
     required_yoe: Optional[int] = None
     salary: str = ""
-    matched_domains: Tuple[str, ...] = ()     # labels of the job's industries that are also the user's
+    domains: Tuple[str, ...] = ()             # labels of the job's domains
     reasons: Tuple[str, ...] = ()
     posted_ts: str = ""                       # the stored posting time, UTC text "YYYY-MM-DDTHH:MM:SSZ", or ""
     posted_conf: str = ""                     # its posting_time confidence: exact, date_only, inferred, unknown or ""
-    site_level: str = ""                      # sites.for_job level, where a list shows how the job gets applied to
-
-
-@dataclass(frozen=True)
-class JobsPage:
-    filters: JobFilters
-    jobs: Tuple[JobRow, ...]
-    total: int
-    page: int
-    per_page: int
-    now: float
-    next_url: str                                        # where row actions return to (the exact list URL)
-    sources: Tuple[str, ...] = ()
-    domain_labels: Tuple[Tuple[str, str], ...] = ()      # the taxonomy; empty hides the industry filter
-    hidden_other: int = 0                                # "other" jobs left out by the default "Best fits" view
-    selected_id: Optional[int] = None
+    dream: bool = False                       # the company is one of your Dream companies
+    skills: Tuple[str, ...] = ()              # your skills the job names, core stack words first
+    needs_description: bool = False
 
 
 def _text(v: object) -> str:
@@ -110,22 +82,41 @@ def _score(v: object) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def job_row(d: Mapping[str, object], mine: Mapping[str, str], applyable: bool = False) -> JobRow:
-    """A store job dict to JobRow. mine = the user's industries {key: label}; only those are shown as matches."""
+def job_row(d: Mapping[str, object], labels: Mapping[str, str], *, dream: bool = False,
+            skills: Sequence[str] = ()) -> JobRow:
+    """A store job dict to JobRow. labels = the domain taxonomy {key: label}. A status of a lane jobwatch no longer has (a job
+    queued to be sent without you, say) reads as no application: nothing works on it now."""
     yoe = d.get("required_yoe")
+    status = _text(d.get("app_status"))
+    old = status in OLD_STATUSES
     return JobRow(id=int(d.get("id") or 0), title=_text(d.get("title")), company=_text(d.get("company")),
                   location=_text(d.get("location")), source=_text(d.get("source")), score=_score(d.get("score")),
                   tier=_text(d.get("tier")) or "other", first_seen=_text(d.get("first_seen")), posted=_text(d.get("posted")),
-                  state=_text(d.get("state")), verdict=_text(d.get("apply_verdict")), verdict_reason=_text(d.get("apply_reason")),
-                  app_status=_text(d.get("app_status")), app_note=note_text(_text(d.get("app_note"))),
-                  url=_text(d.get("url") or d.get("apply_url")), applyable=bool(applyable), level=_text(d.get("level")),
+                  state=_text(d.get("state")), app_status="" if old else status,
+                  app_note="" if old else note_text(_text(d.get("app_note"))),
+                  url=_text(d.get("url") or d.get("apply_url")), apply_url=_text(d.get("apply_url")), level=_text(d.get("level")),
                   families=tuple(_text(f) for f in (d.get("families") or ()) if f), remote=bool(d.get("remote")),
                   required_yoe=yoe if isinstance(yoe, int) and not isinstance(yoe, bool) else None, salary=_text(d.get("salary")),
-                  matched_domains=tuple(mine[k] for k in (d.get("domains") or ()) if isinstance(k, str) and k in mine),
+                  domains=tuple(labels.get(k, k) for k in (d.get("domains") or ()) if isinstance(k, str) and k),
                   reasons=tuple(_text(r) for r in (d.get("reasons") or ()) if r), posted_ts=_text(d.get("posted_ts")),
-                  posted_conf=_text(d.get("posted_conf")))
+                  posted_conf=_text(d.get("posted_conf")), dream=bool(dream), skills=tuple(skills)[:SKILLS_SHOWN],
+                  needs_description=bool(d.get("needs_description")))
 
 
+def applied(j: JobRow) -> bool:
+    return j.app_status in APPLIED_STATUSES or j.state == "applied_manually"
+
+
+def relevance_label(j: JobRow) -> Tuple[str, str]:
+    """(label, stamp variant) of the row's relevance."""
+    if j.tier == "excluded":
+        return "Outside your filters", "muted"
+    if j.score is None:
+        return "Not scored yet", "muted"
+    return TIER_LABELS.get(j.tier, TIER_LABELS["other"])
+
+
+# --------------------------------------------------------------------------------------------------------- ages
 def _short(s: float) -> str:
     if s < 3600:
         return "%dm" % max(1, int(s // 60))
@@ -161,7 +152,6 @@ def posted_at(j: JobRow) -> Optional[posting_time.PostedTime]:
 
 
 def posted_days(j: JobRow, now: float) -> Optional[int]:
-    """Whole days since the job was posted (posting_time.age_days), None when the posting date is not known."""
     pt = posted_at(j)
     days = posting_time.age_days(pt, datetime.fromtimestamp(now, timezone.utc)) if pt else None
     return None if days is None else int(days)
@@ -195,12 +185,48 @@ def posted_phrase(j: JobRow, now: float) -> str:
     return "posted %s%d %s ago" % (about, days, "day" if days == 1 else "days")
 
 
-def fact_chips(j: JobRow, families: bool = False) -> Tuple[Markup, ...]:
-    """Industry matches first, then level, areas (detail only), remote, asked experience and salary."""
-    out = [chip(lbl, "Matches your background", True) for lbl in j.matched_domains]
-    out.append(chip(j.level))
-    if families:
-        out.extend(chip(FAMILY_LABELS.get(f, f)) for f in j.families)
+# --------------------------------------------------------------------------------------------------------- facts
+def role_text(j: JobRow) -> str:
+    fams = [FAMILY_LABELS.get(f, f) for f in j.families[:2]]
+    level = LEVEL_LABELS.get(j.level, j.level)
+    return ", ".join(x for x in fams + [level] if x)
+
+
+def years_text(j: JobRow, yoe: Optional[float]) -> str:
+    """"asks 3+ yrs, you have 2"; "" when the posting asks nothing."""
+    if j.required_yoe is None:
+        return ""
+    if yoe is None:
+        return "asks %d+ yrs" % j.required_yoe
+    have = ("%g" % yoe) if yoe != int(yoe) else "%d" % int(yoe)
+    return "asks %d+ yrs, you have %s" % (j.required_yoe, have)
+
+
+def fact_line(j: JobRow, yoe: Optional[float]) -> List[Markup]:
+    """Role and level, years asked against yours, the top matched skills and the domain: one mono line of the row."""
+    out = []
+    role = role_text(j)
+    if role:
+        out.append(el("span", role, class_="wire__role"))
+    years = years_text(j, yoe)
+    if years:
+        out.append(el("span", years, class_=classes("wire__years", yoe is not None and j.required_yoe is not None
+                                                     and j.required_yoe > yoe + 1 and "is-over")))
+    if j.skills:
+        out.append(el("span", el("span", "Your skills: ", class_="visually-hidden"), ", ".join(j.skills), class_="wire__skills",
+                      title="Your skills this posting names"))
+    elif j.needs_description:
+        out.append(el("span", "description not read yet", class_="wire__skills is-missing"))
+    if j.domains:
+        out.append(el("span", " / ".join(j.domains[:2]), class_="wire__domain"))
+    return out
+
+
+def fact_chips(j: JobRow) -> Tuple[Markup, ...]:
+    """Level, areas, remote, asked experience and salary (the job page)."""
+    out = [chip(LEVEL_LABELS.get(j.level, j.level))]
+    out.extend(chip(FAMILY_LABELS.get(f, f)) for f in j.families)
+    out.extend(chip(d, "Domain") for d in j.domains)
     if j.remote:
         out.append(chip("remote"))
     if j.required_yoe is not None:
@@ -209,119 +235,331 @@ def fact_chips(j: JobRow, families: bool = False) -> Tuple[Markup, ...]:
     return tuple(c for c in out if c)
 
 
-def apply_form(ctx: Ctx, j: JobRow, next_url: str, row: bool = False) -> Markup:
-    """Assisted apply (POST /job/<id>/apply) for boards jobwatch can fill; nothing otherwise."""
-    if not j.applyable or j.state == "dismissed" or (row and (j.app_status in APPLIED_STATUSES or j.state == "applied_manually")):
+# --------------------------------------------------------------------------------------------------- assisted apply
+def assist_link(j: JobRow, size: str = "sm") -> Markup:
+    """ASSIST interface 5: a link to the application page with data-assist; assist.js hands it to the extension when it is
+    connected, else the link opens the posting in a new tab and this tab shows the copy panel. Nothing for a job you turned
+    down or one without a web address."""
+    href = j.apply_url if is_web_url(j.apply_url) else j.url
+    if not is_web_url(href) or j.state == "dismissed":
         return Markup("")
-    return post_form(ctx, "/job/%d/apply" % j.id, "Apply" if row else "Assisted apply", next_url,
-                     kind="ghost" if row else "secondary", icon_name="bolt", extra_class="wire__apply" if row else "")
+    return el("a", icon("bolt"), el("span", "Assisted apply", class_="btn__label"),
+              el("span", ": %s" % ", ".join(x for x in (j.title, j.company) if x), class_="visually-hidden"),
+              href=href, target="_blank", rel="noopener", data_assist=str(j.id), data_assist_title=j.title or None,
+              data_assist_company=j.company or None,
+              class_=classes("btn btn--primary", size == "sm" and "btn--sm", "assist"))
 
 
-SITE_MARKS = {sites.APPLIES: "auto", sites.SIGNED_IN: "Signed-in site", sites.FILLS: "you submit", sites.ALERT: "apply yourself",
-              sites.ASKS: "Sign in to apply", sites.NEVER: "apply yourself"}
+def assist_panel(ctx: Ctx, copy_text: str, job: Optional[JobRow] = None, next_url: str = "/", port_note: str = "") -> Markup:
+    """The copy panel and I applied, shown by assist.js when the extension is not there (or says it cannot fill the page).
+    On the job page the form already posts to that job; on the dashboard assist.js points it at the job that was clicked.
+    port_note: the line that says the extension works only on its port (this page is on another one)."""
+    jid = job.id if job else 0
+    who = ", ".join(x for x in (job.title, job.company) if x) if job else ""
+    form = el("form", csrf(ctx), hidden("next", next_url),
+              button("I applied", kind="primary", size="sm", type_="submit", icon_name="check"),
+              method="post", action="/job/%d/applied" % jid, class_="inline-form", data_assist_applied=True)
+    text = (copy_button(copy_text) if copy_text else
+            el("p", "Your answers are empty: fill them in Setup and they show here to copy.", class_="note"))
+    return el("aside",
+              el("h2", "Apply in the new tab", class_="assist-panel__title", id="assist-panel-t"),
+              el("p", who, class_="assist-panel__job", data_assist_job=True),
+              el("p", "", class_="assist-panel__reason", data_assist_reason=True, role="status"),
+              el("p", "Paste these into the form, press Submit there, then come back and press I applied.", class_="note"),
+              text, el("div", form, class_="actions"),
+              el("p", ASSIST_HINT, " ", el("a", "How to add it", href="/setup#extension"), class_="note assist-panel__hint"),
+              el("p", port_note, class_="note ext-port", role="note") if port_note else None,
+              class_="assist-panel", id="assist-panel", data_assist_panel=True, hidden=True, aria_labelledby="assist-panel-t")
 
 
-def wire_job(ctx: Ctx, j: JobRow, now: float, next_url: str, with_apply: bool = True) -> WireJob:
-    short, title = job_age(j, now)
-    chips = fact_chips(j) + ((apply_form(ctx, j, next_url, row=True),) if with_apply else ())
-    session = j.site_level in (sites.SIGNED_IN, sites.ASKS) and j.verdict == "alert"     # the signed-in site's mark says it
-    return WireJob(id=j.id, title=j.title, company=j.company, location=j.location, source=j.source, score=j.score, tier=j.tier,
-                   age=short, age_title=title, is_new=j.state == "new", state=j.state, verdict="" if session else j.verdict,
-                   verdict_reason="" if session else j.verdict_reason, app_status=j.app_status, app_note=j.app_note, url=j.url,
-                   chips=chips, site_mark=SITE_MARKS.get(j.site_level, ""))
+# ------------------------------------------------------------------------------------------------------- the page
+@dataclass(frozen=True)
+class Filters:
+    """The normalised dashboard query (field order is the order of shareable URLs)."""
+    q: str = ""
+    family: Tuple[str, ...] = ()
+    level: Tuple[str, ...] = ()
+    domain: Tuple[str, ...] = ()
+    place: Tuple[str, ...] = ()
+    location: str = ""
+    company: str = ""
+    source: str = ""
+    remote: bool = False
+    since: str = ""                       # "1" | "3" | "7" | "30" days, or ""
+    dream: bool = False
+    outside: bool = False
+    hide_applied: bool = True             # on unless the URL says hide_applied=0
+    view: str = "active"
+    sort: str = "relevance"
+
+    def any_set(self) -> bool:
+        return bool(self.q or self.family or self.level or self.domain or self.place or self.location or self.company
+                    or self.source or self.remote or self.since or self.dream or self.outside or not self.hide_applied
+                    or self.view != "active")
 
 
-def url_with(f: JobFilters, **over: object) -> str:
-    """Shareable /jobs URL: the current filters (empty ones dropped) with some values replaced or removed."""
-    d = {k: v for k, v in asdict(f).items() if v not in ("", None)}
-    for k, v in over.items():
-        if v in ("", None):
-            d.pop(k, None)
-        else:
-            d[k] = v
-    return "/jobs?" + urlencode(d) if d else "/jobs"
+@dataclass(frozen=True)
+class Coverage:
+    """engine.coverage (ASSIST interface 7), plain."""
+    checked: int = 0
+    total: int = 0
+    oldest_minutes: Optional[int] = None
+    failed: Tuple[Tuple[str, str, str], ...] = ()     # (company, source, why)
+    dream_minutes: Optional[int] = None
+    next_minutes: Optional[int] = None
 
 
-def leads_box(ctx: Ctx, open_: bool = False) -> Markup:
-    """Add leads (POST /leads/add) folded into a disclosure so it never crowds the page."""
-    copy = el("p", "Got jobs from an alert email or a friend? Paste one per line: ", el("code", "Cloud Developer at Acme Corp"),
-              ", a company name, or a link to the employer's own careers page. jobwatch looks for the posting on the company's "
-              "public job board and adds it to your jobs. LinkedIn, Indeed, Naukri and similar pages are never opened by jobwatch "
-              "on its own, so paste the title and company from them instead. Or turn that site on under Settings, Signed-in "
-              "sites, and sign in there once in jobwatch's own window for it: jobwatch then opens the job links you paste in that "
-              "window, and in Auto mode, during your applying hours, also searches the site for your roles.",
-              class_="leads__copy")
-    area = form_field("leads", "Leads, one per line", kind="textarea", rows=4, required=True, maxlength="20000", wide=True,
-                      placeholder="Cloud Developer at Acme Corp\nAcme Corp - Software Engineer\nhttps://example.com/careers/123")
-    form = el("form", csrf(ctx), area,
-              el("div", button("Find these jobs", "primary", type_="submit", icon_name="search"),
-                 el("span", "This can take a few seconds per line.", class_="note"), class_="leads__actions"),
-              method="post", action="/leads/add", class_="leads__form")
-    return el("details", el("summary", icon("plus"), el("span", "Add leads"), class_="leads__summary"), copy, form,
-              class_="leads", id="add-leads", open=open_)
+@dataclass(frozen=True)
+class DashVM:
+    filters: Filters
+    jobs: Tuple[JobRow, ...]
+    total: int                                           # rows matching the filters (every page)
+    fit_total: int                                       # jobs that fit your profile
+    found_total: int                                     # every job jobwatch has stored
+    page: int = 1
+    now: float = 0.0
+    next_url: str = "/"
+    yoe: Optional[float] = None
+    facets: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    counts_known: bool = True                            # the store gave facet counts (else options without numbers)
+    domain_labels: Tuple[Tuple[str, str], ...] = ()
+    coverage: Optional[Coverage] = None
+    copy_text: str = ""
+    missing: Tuple[str, ...] = ()                        # what Setup still needs
+    selected_id: Optional[int] = None
+    dream_known: bool = True                             # the Dream companies filter works in this install
+    dream_new: Tuple[JobRow, ...] = ()                   # dream-company roles first seen in the last day, newest first
+    dream_more: bool = False                             # more of them than dream_new holds
+    port_note: str = ""                                  # this page is not on the extension's port: say so
 
 
-# ------------------------------------------------------------------------------------------------- filter bar
-def _chips(f: JobFilters, key: str, pairs: Sequence[Tuple[str, str]], label: str) -> Markup:
-    cur = getattr(f, key)
-    return el("div", el("span", label, class_="filters__key", aria_hidden="true"),
-              chip_bar([ChipLink(url_with(f, **{key: v, "page": None}), text, v == cur) for v, text in pairs], label),
-              class_="filters__group")
+def url_with(f: Filters, **over: object) -> str:
+    """Shareable "/" URL: the current filters (empty ones dropped) with some values replaced or removed."""
+    d: Dict[str, object] = {"q": f.q, "family": list(f.family), "level": list(f.level), "domain": list(f.domain),
+                            "place": list(f.place), "location": f.location, "company": f.company, "source": f.source,
+                            "remote": "1" if f.remote else "", "since": f.since, "dream": "1" if f.dream else "",
+                            "outside": "1" if f.outside else "", "hide_applied": "" if f.hide_applied else "0",
+                            "view": "" if f.view == "active" else f.view, "sort": "" if f.sort == "relevance" else f.sort}
+    d.update(over)
+    pairs = []
+    for k, v in d.items():
+        for x in (v if isinstance(v, (list, tuple)) else [v]):
+            if x not in ("", None):
+                pairs.append((k, str(x)))
+    return "/?" + urlencode(pairs) if pairs else "/"
 
 
-def _advanced(vm: JobsPage) -> Markup:
+def _without(f: Filters, key: str, value: str) -> str:
+    return url_with(f, **{key: [x for x in getattr(f, key) if x != value], "page": None})
+
+
+def _options(key: str, vm: DashVM) -> List[Tuple[str, str]]:
+    """(value, label) of one filter: the store's facets in count order, plus what is selected; else the full list."""
+    counts = vm.facets.get(key) or {}
+    if key == "family":
+        labels = dict(FAMILY_LABELS)
+        order = [k for k in FAMILIES]
+    elif key == "level":
+        labels = dict(LEVEL_LABELS)
+        order = [k for k in LEVELS]
+    elif key == "domain":
+        labels = dict(vm.domain_labels)
+        labels[UNKNOWN_DOMAIN] = "Unknown"
+        order = [k for k, _l in vm.domain_labels]
+    else:
+        labels, order = {}, []
+    picked = list(getattr(vm.filters, key))
+    if counts:
+        keys = sorted((k for k in counts if k not in ("", None)), key=lambda k: (-int(counts.get(k) or 0), str(k).lower()))
+        keys += [k for k in picked if k not in keys]
+    else:
+        keys = order + [k for k in picked if k not in order]
+    return [(str(k), labels.get(k, UNKNOWN_DOMAIN.title() if k == "" else str(k))) for k in keys]
+
+
+def _facet(vm: DashVM, key: str, legend: str, extra: Optional[Markup] = None) -> Markup:
+    counts = vm.facets.get(key) or {}
+    picked = set(getattr(vm.filters, key))
+    opts = []
+    for value, label in _options(key, vm):
+        n = counts.get(value)
+        opts.append(el("label", el("input", type="checkbox", name=key, value=value, checked=value in picked),
+                       el("span", label, class_="facet__label"),
+                       el("span", str(int(n)), class_="facet__count") if n is not None else None, class_="facet__opt"))
+    on = len(picked) + (1 if key == "place" and vm.filters.location else 0)
+    summary = el("summary", el("span", legend, class_="facet__name"),
+                 el("span", "%d on" % on, class_="facet__on") if on else None, icon("chevron-down"), class_="facet__summary")
+    body = el("div", opts or el("p", "No options yet.", class_="note"), extra, class_="facet__list")
+    return el("details", summary, body, class_="facet", data_facet=key)
+
+
+SINCE = (("", "Posted any time"), ("1", "Posted in the last day"), ("3", "Posted in the last 3 days"),
+         ("7", "Posted in the last week"), ("30", "Posted in the last month"))
+
+
+def _toggles(vm: DashVM) -> Markup:
     f = vm.filters
-    sel = lambda name, label, pairs: form_field(name, label, getattr(f, name), kind="select", choices=pairs)  # noqa: E731
-    items = [form_field("location", "Location", f.location, placeholder="e.g. Bengaluru"),
-             sel("level", "Level", [("", "any level")] + [(x, x) for x in LEVELS]),
-             sel("family", "Area", [("", "any area")] + [(x, FAMILY_LABELS.get(x, x)) for x in FAMILIES]),
-             form_field("company", "Company", f.company, placeholder="exact name")]
-    if vm.domain_labels:
-        items.append(sel("domain", "Industry", [("", "any industry")] + list(vm.domain_labels)))
-    items += [sel("source", "Source", [("", "any source")] + [(s, s) for s in vm.sources]),
-              sel("remote", "Remote", list(REMOTE_OPTS)), sel("since", "Posted", list(SINCE_OPTS)),
-              sel("verdict", "How to apply", [("", "any")] + list(VERDICT_LABELS.items()))]
-    on = sum(1 for k in ADVANCED if getattr(f, k))
-    summary = el("summary", icon("filter"), el("span", "More filters"),
-                 el("span", "%d on" % on, class_="filters__on") if on else None, class_="filters__summary")
-    return el("details", summary, el("div", items, class_="filters__grid"), class_="filters__more", open=bool(on))
+    since = el("label", el("span", "Posted", class_="visually-hidden"),
+               el("select", [el("option", text, value=v, selected=v == f.since) for v, text in SINCE], name="since",
+                  class_="control control--select"), class_="dash-since")
+    items = [check("dream", "Dream companies only", f.dream) if vm.dream_known else None,
+             check("remote", "Remote only", f.remote), check("outside", "Show jobs outside my filters", f.outside),
+             join([hidden("hide_applied", "0"), check("hide_applied", "Hide applied", f.hide_applied)]), since]
+    keep = join(hidden(k, getattr(f, k)) for k in ("company", "source") if getattr(f, k))
+    return el("div", [i for i in items if i], keep, class_="dash-toggles")
 
 
-def filter_bar(vm: JobsPage) -> Markup:
+def filter_bar(vm: DashVM) -> Markup:
     f = vm.filters
-    search = el("div", search_field("q", f.q, "Search jobs"),
-                el("div", button("Apply filters", "primary", type_="submit"), link_button("/jobs", "Reset", "ghost"),
+    other = el("div", el("label", "Other place", for_="f-location", class_="field__label"),
+               el("input", type="text", name="location", id="f-location", value=f.location, class_="control",
+                  placeholder="e.g. Pune", maxlength="60"), class_="field facet__other")
+    facets = el("div", _facet(vm, "domain", "Domain"), _facet(vm, "family", "Role"), _facet(vm, "level", "Level"),
+                _facet(vm, "place", "Location", other), class_="dash-facets")
+    keep = join([hidden("sort", f.sort) if f.sort != "relevance" else None,
+                 hidden("view", f.view) if f.view != "active" else None])
+    search = el("div", search_field("q", f.q, "Search jobs", placeholder="title, company or place"),
+                el("div", button("Apply filters", "primary", type_="submit"), link_button("/", "Reset", "ghost"),
                    class_="filters__submit"), class_="filters__search")
-    keep = join(el("input", type="hidden", name=k, value=getattr(f, k)) for k in ("tier", "view", "sort"))
-    form = el("form", keep, search, _advanced(vm), method="get", action="/jobs", class_="filters__form", role="search",
-              aria_label="Filter jobs")
-    return el("div", form, _chips(f, "tier", TIER_CHIPS, "Show"), _chips(f, "view", VIEW_CHIPS, "Status"), class_="filters")
+    form = el("form", keep, search, facets, _toggles(vm), method="get", action="/", class_="filters__form", role="search",
+              aria_label="Filter jobs", data_dash_filters=True)
+    return el("div", form, _picked(vm), class_="filters")
 
 
-# --------------------------------------------------------------------------------------------- results + list
-def _summary(vm: JobsPage) -> Markup:
-    start = (vm.page - 1) * vm.per_page + 1 if vm.total else 0
-    end = min(vm.total, vm.page * vm.per_page)
-    sort = el("ul", [el("li", el("a", text, href=url_with(vm.filters, sort=v, page=None),
-                                 aria_current="true" if v == vm.filters.sort else None, class_="results__sort-link"))
-                     for v, text in SORT_CHIPS], class_="results__sort", aria_label="Sort")
-    return el("div", el("p", "Showing %d-%d of %d jobs." % (start, end, vm.total), class_="results__count", role="status"),
-              sort, class_="results")
-
-
-def pager(vm: JobsPage) -> Markup:
-    pages = max(1, (vm.total + vm.per_page - 1) // vm.per_page)
-    return page_nav(vm.page, pages, lambda n: url_with(vm.filters, page=n))
-
-
-def _empty(vm: JobsPage) -> Markup:
+def _picked(vm: DashVM) -> Optional[Markup]:
+    """The selected filter values as chips that each remove one value."""
     f = vm.filters
-    if f.q or f.view != "active" or any(getattr(f, k) for k in ADVANCED):
-        return empty("No jobs match these filters.", "Loosen a filter, or reset them to see your best fits.",
-                     link_button("/jobs", "Reset filters", "primary"))
-    return empty("No jobs match these filters yet.",
-                 "The first check stores the whole market quietly; alerts start after that. Try every software job, or press "
-                 "Check now on the dashboard.", link_button("/jobs?tier=all", "Show every software job", "primary"))
+    labels = {"family": dict(FAMILY_LABELS), "level": dict(LEVEL_LABELS),
+              "domain": dict(list(vm.domain_labels) + [(UNKNOWN_DOMAIN, "Unknown")]), "place": {}}
+    items = [ChipLink(_without(f, key, v), labels[key].get(v, v)) for key in ("domain", "family", "level", "place")
+             for v in getattr(f, key)]
+    for key, text in (("location", f.location), ("company", "Company: " + f.company if f.company else ""),
+                      ("source", "Via " + f.source if f.source else "")):
+        if text:
+            items.append(ChipLink(url_with(f, **{key: "", "page": None}), text))
+    if not items:
+        return None
+    return el("div", el("span", "Filters on:", class_="filters__key"), chip_bar(items, "Remove a filter"), class_="dash-picked")
+
+
+def coverage_line(c: Optional[Coverage]) -> Optional[Markup]:
+    """"2,918 of 2,921 companies checked, oldest check 14 min ago, 3 failed", the Dream companies' last check and the next search,
+    with the failed boards listed under it."""
+    if c is None or not c.total:
+        return None
+    parts = ["{:,} of {:,} companies checked".format(c.checked, c.total)]
+    if c.oldest_minutes is not None:
+        parts.append("oldest check %d min ago" % c.oldest_minutes)
+    if c.failed:
+        parts.append("%d failed" % len(c.failed))
+    line = [el("span", ", ".join(parts), class_="coverage__main")]
+    if c.dream_minutes is not None:
+        line.append(el("span", "Dream companies checked %d min ago" % c.dream_minutes))
+    if c.next_minutes is not None:
+        line.append(el("span", "next search in %d min" % c.next_minutes if c.next_minutes > 0 else "next search now"))
+    failed = None
+    if c.failed:
+        rows = [el("li", el("strong", company or "?"), " (%s): " % source if source else ": ", why) for company, source, why
+                in c.failed[:50]]
+        failed = el("details", el("summary", "Which failed"), el("ul", rows, class_="coverage__failed"), class_="coverage__more")
+    return el("div", el("p", line, class_="coverage__line"), failed, class_="coverage", role="status")
+
+
+def _summary(vm: DashVM) -> Markup:
+    fit = el("p", el("strong", "{:,}".format(vm.fit_total)), " jobs fit your profile ",
+             el("span", "(of {:,} found)".format(vm.found_total), class_="results__of"), class_="results__count")
+    shown = (el("p", "{:,} match these filters.".format(vm.total), class_="results__filtered", role="status")
+             if vm.filters.any_set() else
+             el("p", "{:,} shown: the jobs you applied to are hidden.".format(vm.total), class_="results__filtered",
+                role="status") if vm.total != vm.fit_total else None)
+    sort = el("ul", [el("li", el("a", text, href=url_with(vm.filters, sort="" if v == "relevance" else v, page=None),
+                                 aria_current="true" if v == vm.filters.sort else None, class_="results__sort-link"))
+                     for v, text in SORTS], class_="results__sort", aria_label="Sort")
+    views = chip_bar([ChipLink(url_with(vm.filters, view="" if v == "active" else v, page=None), text, v == vm.filters.view)
+                      for v, text in VIEWS], "Show")
+    return el("div", el("div", fit, shown, class_="results__counts"), el("div", views, sort, class_="results__tools"),
+              class_="results")
+
+
+def _reject(ctx: Ctx, j: JobRow, next_url: str) -> Markup:
+    if j.state == "dismissed":
+        return restore_button(ctx, j.id, j.title, j.company, next_url, icon_only=True)
+    return reject_menu(ctx, j.id, j.title, j.company, next_url, compact=True)
+
+
+def row(ctx: Ctx, j: JobRow, vm: DashVM, selected: bool = False) -> Markup:
+    href = "/job/%d" % j.id
+    new = j.state == "new"
+    title = el("a", el("span", "New: ", class_="visually-hidden") if new else None, j.title or "Untitled job", href=href,
+               class_="wire__title", data_preview="#job-detail", title=j.title if len(j.title) > 60 else None)
+    company = el("span", el("span", "★", class_="dream-star", title="One of your Dream companies", aria_hidden="true")
+                 if j.dream else None, el("span", "Dream company: ", class_="visually-hidden") if j.dream else None,
+                 j.company or "Company not stated", class_="wire__company")
+    place = j.location or ("Remote" if j.remote else "")
+    short, when = job_age(j, vm.now)
+    meta = [company, el("span", place or "Location not stated", class_=classes("wire__loc", not place and "is-missing")),
+            el("span", el("time", short, title=when or None), class_="wire__when") if short else None]
+    facts = fact_line(j, vm.yoe)
+    label, variant = relevance_label(j)
+    stamps = [stamp("New", "signal", title="You have not opened this job yet") if new else None, stamp(label, variant),
+              status_stamp(j.app_status, j.app_note) if j.app_status and j.app_status != "NOT_INTERESTED" else None,
+              stamp("Saved", "") if j.state == "saved" else None,
+              stamp("Applied", "ok") if j.state == "applied_manually" and not j.app_status else None]
+    saved = j.state == "saved"
+    save = post_form(ctx, "/job/%d/%s" % (j.id, "seen" if saved else "saved"), ("Unsave: " if saved else "Save: ") + j.title,
+                     vm.next_url, kind="ghost", icon_name="bookmark", icon_only=True, key_action="save",
+                     extra_class="is-on" if saved else "")
+    acts = [None if applied(j) else assist_link(j),
+            external_link(j.url, "Open posting", kind="ghost", icon_only=True, seen_url=href + "/seen" if new else ""),
+            save, _reject(ctx, j, vm.next_url)]
+    return el("li",
+              el("div", fit_meter(j.score, j.tier), class_="wire__fit"),
+              el("div", title, el("p", meta, class_="wire__meta"),
+                 el("p", facts, class_="wire__meta wire__facts") if facts else None, class_="wire__main"),
+              el("div", stamps, class_="wire__chips"),
+              el("div", acts, class_="wire__actions"),
+              class_=classes("wire__row dash-row", new and "wire__row--new", j.state == "dismissed" and "wire__row--muted"),
+              data_keynav_item=True, data_href=href, tabindex="-1", aria_current="true" if selected else None)
+
+
+def dream_strip(vm: DashVM) -> Optional[Markup]:
+    """"New at your dream companies": the roles first seen there in the last day, pinned above the ranked list (they stay in
+    it too, at their rank)."""
+    if not vm.dream_new:
+        return None
+    items = []
+    for j in vm.dream_new:
+        short, when = age(j.first_seen, vm.now)
+        place = j.location or ("Remote" if j.remote else "")
+        meta = [el("span", j.company or "Company not stated", class_="wire__company"),
+                el("span", place) if place else None,
+                el("span", el("time", "first seen %s ago" % short, title=when or None)) if short else None]
+        items.append(el("li", el("div", el("a", j.title or "Untitled job", href="/job/%d" % j.id, class_="dream-new__job",
+                                           data_preview="#job-detail"),
+                                 el("p", meta, class_="wire__meta"), class_="dream-new__main"),
+                        None if applied(j) else assist_link(j), class_="dream-new__item"))
+    more = (el("p", el("a", "All roles at your dream companies", href=url_with(Filters(dream=True))),
+               class_="dream-new__more") if vm.dream_more else None)
+    return el("section", el("h2", el("span", "★", class_="dream-star", aria_hidden="true"), " New at your dream companies",
+                            class_="dream-new__title", id="dream-new-t"),
+              el("ul", items, class_="dream-new__list"), more, class_="dream-new", aria_labelledby="dream-new-t")
+
+
+def _empty(vm: DashVM) -> Markup:
+    if vm.filters.any_set():
+        return empty("No jobs match these filters.", "Loosen a filter, or reset them to see every job that fits you.",
+                     link_button("/", "Reset filters", "primary"))
+    if not vm.found_total:
+        return empty("No jobs yet.", "The first search of the whole market takes a few minutes; jobs appear here as it goes.",
+                     link_button("/settings#run", "Search now", "primary"))
+    return empty("No job fits your profile yet.", "Widen the roles or places in your profile, or show the jobs outside your "
+                                                  "filters.", link_button(url_with(vm.filters, outside="1"),
+                                                                          "Show jobs outside my filters", "primary"))
+
+
+def pager(vm: DashVM) -> Markup:
+    pages = max(1, (vm.total + PER_PAGE - 1) // PER_PAGE)
+    return page_nav(vm.page, pages, lambda n: url_with(vm.filters, page=n if n > 1 else None))
 
 
 def detail_hint() -> Markup:
@@ -330,20 +568,18 @@ def detail_hint() -> Markup:
                  class_="jobs-md__hint-list"), class_="jobs-md__hint")
 
 
-def render(ctx: Ctx, vm: JobsPage) -> Markup:
-    f = vm.filters
-    lede = "Every software opening jobwatch has stored, ranked against your profile."
-    head = page_head("Jobs", eyebrow="The wire", lede=lede)
-    hint = None
-    if f.tier == "fit" and vm.hidden_other:
-        hint = notice(tpl("{n} more software jobs are hidden because they are not a strong or stretch fit for your profile "
-                          "(other levels or areas). {link}.", n=str(vm.hidden_other),
-                          link=el("a", "Show all software jobs", href=url_with(f, tier="all", page=1))))
-    rows = [wire_job(ctx, j, vm.now, vm.next_url) for j in vm.jobs]
-    listing = (wire(ctx, rows, vm.next_url, label="Jobs", selected_id=vm.selected_id, preview=True) if rows else _empty(vm))
+def render(ctx: Ctx, vm: DashVM) -> Markup:
+    head = page_head("Jobs", eyebrow="Ranked for you", lede="Every software job jobwatch found that fits your profile, the most "
+                                                            "relevant first. Assisted apply types your details into the form; "
+                                                            "you press Submit.")
+    setup = (notice(Markup("Setup is not finished: ") + ", ".join(vm.missing) + ". " +
+                    link_button("/setup", "Finish Setup", "primary", "sm"), "warn") if vm.missing else None)
+    rows = [row(ctx, j, vm, selected=j.id == vm.selected_id) for j in vm.jobs]
+    listing = (el("ol", rows, class_="wire dash-wire", data_keynav=True, aria_label="Jobs") if rows else _empty(vm))
     md = el("div",
-            el("div", listing, pager(vm), class_="jobs-md__list"),
+            el("div", dream_strip(vm), listing, pager(vm), class_="jobs-md__list"),
             el("aside", detail_hint(), class_="jobs-md__detail", data_region="detail", aria_label="Job preview"),
             class_="jobs-md")
-    body = join([head, hint, filter_bar(vm), _summary(vm), md, el("div", leads_box(ctx), class_="jobs-leads")])
-    return document(ctx, "Jobs", body, active="/jobs", heading=False)
+    body = join([head, setup, coverage_line(vm.coverage), filter_bar(vm), _summary(vm), md,
+                 assist_panel(ctx, vm.copy_text, next_url=vm.next_url, port_note=vm.port_note)])
+    return document(ctx, "Jobs", body, active="/", heading=False)

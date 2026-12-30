@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Jobwatch Helper",
-  "version": "0.1.0",
-  "description": "Fills job applications from your local Jobwatch app and stops for anything that needs you.",
+  "name": "jobwatch",
+  "version": "0.2.0",
+  "description": "Opens a job's application next to jobwatch and types your details in. You press Submit.",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "scripting", "alarms", "webNavigation", "sidePanel", "activeTab"],
   "host_permissions": [
@@ -10,12 +10,20 @@
     "https://*.workable.com/*"
   ],
   "optional_host_permissions": ["https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
+      "js": ["src/shared/messages.js", "src/bridge/page.js", "src/bridge/boot.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
   "background": {
     "service_worker": "src/background/index.js",
     "type": "module"
   },
   "action": {
-    "default_title": "Jobwatch Helper",
+    "default_title": "jobwatch",
     "default_popup": "src/ui/popup.html"
   },
   "side_panel": {

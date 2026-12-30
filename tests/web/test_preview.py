@@ -36,9 +36,8 @@ from jobwatch.web.server import make_server  # noqa: E402
 from tests.web.netutil import fetch  # noqa: E402
 
 ESC = "&lt;script&gt;alert(1)&lt;/script&gt;"
-PAGES = ["/", "/welcome", "/start", "/onboarding", "/jobs", "/jobs?tier=all", "/jobs?tier=all&view=all", "/jobs?q=Engineer&page=2",
-         "/needs-you", "/applications", "/applications?status=SUBMITTED", "/companies", "/profile", "/settings", "/applications.csv",
-         "/api/status", "/api/alerts", "/api/journey"]
+PAGES = ["/", "/setup", "/?outside=1", "/?view=dismissed", "/?q=Engineer&page=2", "/applications",
+         "/applications?how=confirmed", "/companies", "/profile", "/settings", "/applied.csv", "/api/status", "/api/alerts"]
 
 
 class Preview:
@@ -111,16 +110,6 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(all(i["ok"] for i in engine.setup_checklist()))
             self.assertGreaterEqual(p.store.stats()["applications_today"], 1)
 
-    def test_every_needs_you_category_is_present(self):
-        from jobwatch.web.views import needs as needs_view
-        with Preview("full") as p:
-            cats = {needs_view.needs_category(a["app_note"], (p.store.get_job(a["job_id"]) or {}).get("apply_reason"))
-                    for a in p.store.list_applications(status="NEEDS_HUMAN")}
-            self.assertEqual(cats, {"captcha", "code", "essay", "question", "other"})
-            body = p.get("/needs-you")[2]
-            for key in cats:
-                self.assertIn(f'id="needs-{key}"', body)
-
     def test_data_is_deterministic(self):
         def snap():
             at = __import__("datetime").datetime(2026, 12, 13, 12, 0)
@@ -154,8 +143,7 @@ class Scenarios(unittest.TestCase):
             self.assertFalse(engine.profile_exists())
             s, h, _ = fetch(p.port, "/")
             self.assertEqual((s, h["location"]), (303, "/setup"))
-            self.assertEqual(p.get("/welcome")[0], 200)
-            self.assertEqual(p.get("/onboarding")[0], 200)
+            self.assertEqual(p.get("/setup")[0], 200)
 
     def test_unknown_scenario_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -194,13 +182,13 @@ class FullScenarioPages(unittest.TestCase):
     def test_hostile_strings_stay_escaped_everywhere(self):
         bad = ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "<b>Engineer</b>", "<i>place</i>"]
         found_escaped = False
-        pages = list(PAGES[:-3]) + ["/jobs?tier=all&q=script", "/jobs?tier=all&q=Fish", "/settings", "/applications"]
+        pages = list(PAGES[:-3]) + ["/?q=script&outside=1", "/?q=Fish&outside=1", "/settings", "/applications"]
         job_ids = [j["id"] for j in self.p.store.list_jobs(tiers=["strong", "stretch", "other"], q="alert", limit=5)
                    + self.p.store.list_jobs(tiers=["strong", "stretch", "other"], q="img", limit=5)]
         pages += [f"/job/{i}" for i in job_ids]
         for path in pages:
             s, _, body = self.p.get(path)
-            if path == "/applications.csv":
+            if path == "/applied.csv":
                 continue
             self.assertEqual(s, 200, path)
             for b in bad:
@@ -209,7 +197,7 @@ class FullScenarioPages(unittest.TestCase):
         self.assertTrue(found_escaped, "the hostile rows were rendered somewhere, escaped")
 
     def test_no_inline_style_or_script_in_any_page(self):
-        for path in ("/", "/jobs", "/needs-you", "/applications", "/companies", "/profile", "/settings"):
+        for path in ("/", "/setup", "/applications", "/companies", "/profile", "/settings"):
             body = self.p.get(path)[2]
             self.assertIsNone(re.search(r"<style|\sstyle=|\son[a-z]+=\"", body), path)
 
@@ -224,7 +212,7 @@ class FullScenarioPages(unittest.TestCase):
 
     def test_apply_in_preview_never_opens_a_browser(self):
         from jobwatch import engine as eng
-        job = next(j for j in self.p.store.list_jobs(tiers=["strong"], limit=500) if self.p.app.applyable(j["source"]) and not j["app_status"])
+        job = next(j for j in self.p.store.list_jobs(tiers=["strong"], limit=500) if not j["app_status"])
         api = eng.apply_api()
         self.assertIsInstance(api, _mock.PreviewApply)
         self.assertEqual(api.run_apply(job, {}, auto_submit=True)[0], "SKIPPED")
@@ -286,7 +274,7 @@ class PreviewScript(unittest.TestCase):
         proc, base = ui_shots.start_preview("empty")
         try:
             self.assertRegex(base, r"^http://127\.0\.0\.1:\d+/$")
-            self.assertIn("jobwatch", ui_shots.fetch(base + "welcome"))
+            self.assertIn("jobwatch", ui_shots.fetch(base + "setup"))
             self.assertEqual(urllib.request.urlopen(base + "api/status", timeout=10).status, 200)
         finally:
             ui_shots.stop_preview(proc)
@@ -354,8 +342,7 @@ class ShotsScript(unittest.TestCase):
 
     def test_page_discovery_and_names(self):
         full = ui_shots.default_pages("full")
-        for must in ("/", "/jobs", "/job/{job}", "/needs-you", "/applications", "/companies", "/profile", "/settings", "/welcome",
-                     "/onboarding", "/start"):
+        for must in ("/", "/job/{job}", "/applications", "/companies", "/profile", "/settings", "/setup"):
             self.assertIn(must, full)
         self.assertNotIn("/job/{job}", ui_shots.default_pages("empty"))
         self.assertNotIn("/", ui_shots.default_pages("fresh"))
@@ -395,11 +382,12 @@ class ShotsScript(unittest.TestCase):
         chrome = fake_chrome(self.tmp, log, fail_new=True)
         out = self.tmp / "shots"
         with mock.patch.dict(os.environ, {"JOBWATCH_CHROME": chrome}), contextlib.redirect_stdout(io.StringIO()):
-            rc = ui_shots.main(["--out", str(out), "--scenario", "fresh", "--pages", "/welcome", "--widths", "800", "--themes", "light"])
+            rc = ui_shots.main(["--out", str(out), "--scenario", "fresh", "--pages", "/setup", "--widths", "800",
+                                "--themes", "light"])
         self.assertEqual(rc, 0)
         calls = [__import__("json").loads(x) for x in log.read_text().splitlines()]
         self.assertEqual(["--headless=new" in c for c in calls], [True, False])
-        self.assertTrue((out / "fresh_welcome_light_800.png").is_file())
+        self.assertTrue((out / "fresh_setup_light_800.png").is_file())
 
     def test_failure_is_reported_and_the_server_is_still_stopped(self):
         bad = self.tmp / "bad-chrome"
@@ -408,7 +396,7 @@ class ShotsScript(unittest.TestCase):
         with mock.patch.dict(os.environ, {"JOBWATCH_CHROME": str(bad)}), mock.patch.object(ui_shots, "stop_preview",
                                                                                             wraps=ui_shots.stop_preview) as stop, \
                 mock.patch("sys.stderr"), contextlib.redirect_stdout(io.StringIO()):
-            rc = ui_shots.main(["--out", str(self.tmp / "o"), "--scenario", "fresh", "--pages", "/welcome", "--widths", "800",
+            rc = ui_shots.main(["--out", str(self.tmp / "o"), "--scenario", "fresh", "--pages", "/setup", "--widths", "800",
                                 "--themes", "light"])
         self.assertEqual(rc, 1)
         stop.assert_called()

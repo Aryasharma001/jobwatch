@@ -863,7 +863,7 @@
       ]
     },
     "ai_data": {
-      "label": "AI & data",
+      "label": "Machine learning & data",
       "weight": 0.85,
       "terms": [
         "artificial intelligence",

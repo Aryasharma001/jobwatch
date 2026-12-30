@@ -34,12 +34,18 @@ export function createBrowser(chrome) {
 
   return {
     hasOrigins: (origins) => chrome.permissions.contains({ origins }),
-    async openTab() {
-      const tab = await chrome.tabs.create({ url: "about:blank", active: false });
+    // The new tab sits right after the jobwatch tab, in its window, opened from it and shown at once.
+    async openTab({ url, windowId, index, openerTabId }) {
+      const tab = await chrome.tabs.create({ url, windowId, index, openerTabId, active: true });
       return tab.id;
     },
-    async navigate(tabId, url) {
-      await chrome.tabs.update(tabId, { url });
+    async tabInfo(tabId) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        return { status: String(tab?.status ?? ""), url: String(tab?.url ?? "") };
+      } catch {
+        return null;
+      }
     },
     async focusTab(tabId) {
       const tab = await chrome.tabs.update(tabId, { active: true });
@@ -60,6 +66,6 @@ export function createBrowser(chrome) {
     async injectTop(tabId) {
       return (await run(tabId, [0])).length > 0;
     },
-    setBadge: (text) => chrome.action.setBadgeText({ text }),
+    setBadge: (text, tabId) => chrome.action.setBadgeText(Number.isInteger(tabId) ? { text, tabId } : { text }).catch(() => {}),
   };
 }

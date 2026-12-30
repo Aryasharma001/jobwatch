@@ -1,0 +1,2563 @@
+{
+ "version": 1,
+ "generated": "2026-12-30",
+ "companies": [
+  {
+   "name": "Airbnb",
+   "aliases": [],
+   "tier": 1,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.com/Reviews/Airbnb-Reviews-E391850.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 4.0 to 4.1; Levels.fyi salary page lists Airbnb as the top paying software engineer employer in India and Blind lists it as one to consider.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Airbnb-Reviews-E391850.htm",
+    "https://www.levels.fyi/leaderboard/Software-Engineer/All-Levels/country/India/",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "AlphaGrep Securities",
+   "aliases": [
+    "AlphaGrep"
+   ],
+   "tier": 1,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/AlphaGrep-Securities-Reviews-E2164049.htm",
+   "community": "unknown",
+   "note": "3.5 of 5 from 122 reviews; 54% recommend to a friend, 45% positive business outlook; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/AlphaGrep-Securities-Reviews-E2164049.htm",
+    "https://ambitionbox.com/reviews/alphagrep-securities-pvt-ltd-reviews",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Amazon",
+   "aliases": [
+    "Amazon Development Centre India",
+    "AWS",
+    "Amazon Web Services"
+   ],
+   "tier": 1,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Amazon-Reviews-E6036.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.5 with work-life balance 3.1; Blind's India list ranks it most desired while a 2026 thread lists it under companies to avoid.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Amazon-Reviews-E6036.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Apple",
+   "aliases": [],
+   "tier": 1,
+   "rating": 4.1,
+   "rating_source": "https://static.glassdoor.sg/Reviews/Apple-Reviews-E1138.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 4.1; ranked third in Blind's 2026 India satisfaction list and third in its median pay list.",
+   "sources": [
+    "https://static.glassdoor.sg/Reviews/Apple-Reviews-E1138.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Atlassian",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.2,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Atlassian-Reviews-E115699.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.1 to 3.2 with 45 percent recommending; Blind views are polarised, most desired in India but listed under avoid in a 2026 thread.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Atlassian-Reviews-E115699.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://www.levels.fyi/leaderboard/Software-Engineer/Staff-Engineer/country/India"
+   ]
+  },
+  {
+   "name": "Broadcom",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.3,
+   "rating_source": "https://www.glassdoor.nl/Reviews/Broadcom-Reviews-E6926.htm",
+   "community": "unknown",
+   "note": "3.3 of 5 from over 7,000 reviews, 51% recommend; compensation and benefits sub-score 4.2, culture and values 2.7.",
+   "sources": [
+    "https://www.glassdoor.nl/Reviews/Broadcom-Reviews-E6926.htm",
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE6926.htm",
+    "https://www.glassdoor.co.in/Reviews/Broadcom-R-D-Software-Engineer-Reviews-EI_IE6926.0,8_KO9,30.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Citadel Securities",
+   "aliases": [
+    "Citadel"
+   ],
+   "tier": 1,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.co.in/Overview/Working-at-EI_IE1443495.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from 194 reviews; 93% recommend to a friend, 85% approve of the CEO; Separate Citadel hedge fund page shows 3.9; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE1443495.htm",
+    "https://www.glassdoor.co.in/Reviews/Citadel-Reviews-E14937.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Coinbase",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com/Reviews/Coinbase-Reviews-E779622.htm",
+   "community": "unknown",
+   "note": "3.6 of 5 from about 1,138 ratings, 56% recommend, 67% CEO approval; software developers rate it 3.4.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Coinbase-Reviews-E779622.htm",
+    "https://www.glassdoor.co.in/Reviews/Coinbase-Reviews-E779622.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Confluent",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Confluent-Reviews-E1048428.htm",
+   "community": "unknown",
+   "note": "3.6 of 5 from about 708 reviews, 64% recommend; software developers rate it 3.2 (57 reviews); a separate E1270295 profile at 3.7 looks like a different entity and was ignored.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Confluent-Reviews-E1048428.htm",
+    "https://www.glassdoor.com/Reviews/Confluent-Reviews-E1048428.htm",
+    "https://www.glassdoor.ca/Overview/Working-at-EI_IE1048428.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Coupang",
+   "aliases": [],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "No Glassdoor rating was retrieved; a Blind thread names Coupang among employers known to exceed 2 crore rupees total pay in India.",
+   "sources": [
+    "https://www.teamblind.com/post/indiawhich-companies-are-actually-paying-2-cr-tc-0uo9l2j0"
+   ]
+  },
+  {
+   "name": "D. E. Shaw",
+   "aliases": [
+    "DE Shaw"
+   ],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Search showed no Glassdoor overall rating; TrueUp (which draws on Glassdoor and Blind) reports 81% recommend from 200+ reviews, Indeed shows 4.1; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/X-EI_IE29290.htm",
+    "https://trueup.io/co/deshaw",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Databricks",
+   "aliases": [],
+   "tier": 1,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Databricks-Reviews-E954734.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.0 to 4.1 and a 2025 Glassdoor Best Places to Work award; ranked among top payers in a Blind India pay list.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Databricks-Reviews-E954734.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on",
+    "https://www.databricks.com/en/blog/databricks-recognized-one-glassdoors-best-places-work-2025"
+   ]
+  },
+  {
+   "name": "Google",
+   "aliases": [
+    "Alphabet",
+    "Google India"
+   ],
+   "tier": 1,
+   "rating": 4.4,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Google-Reviews-E9079.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 4.4 from tens of thousands of reviews; ranked among the top employers in Blind's 2026 India satisfaction list and top tier in most community lists.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Google-Reviews-E9079.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "Graviton Research Capital",
+   "aliases": [
+    "Graviton"
+   ],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Search showed no Glassdoor overall rating; AmbitionBox shows 4.0 from only 6 reviews; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Jobs/Graviton-Research-Capital-Jobs-E1494670.htm",
+    "https://ambitionbox.com/reviews/graviton-research-capital-llp-reviews",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Hudson River Trading",
+   "aliases": [
+    "HRT"
+   ],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Search showed only Glassdoor interview pages, no overall rating; Blind shows 4.4 from 118 reviews, TrueUp 70% recommend; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Interview/Hudson-River-Trading-Interview-E470937-RVW73172650.htm",
+    "https://www.teamblind.com/company/Hudson-River-Trading/reviews?page=1",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Jane Street",
+   "aliases": [],
+   "tier": 1,
+   "rating": 4.4,
+   "rating_source": "https://www.glassdoor.ie/Overview/Working-at-EI_IE255549.htm",
+   "community": "unknown",
+   "note": "4.4 of 5 from about 418 to 429 reviews; 88% recommend to a friend, 91% approve of the CEO; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.ie/Overview/Working-at-EI_IE255549.htm",
+    "https://static.glassdoor.ch/Reviews/Jane-Street-Reviews-E255549_P2.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "LinkedIn",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.com/Reviews/LinkedIn-Reviews-E34865.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.7 to 3.8 with benefits and pay praised and layoffs and politics criticised; ranks high on Levels.fyi India staff pay.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/LinkedIn-Reviews-E34865.htm",
+    "https://www.levels.fyi/leaderboard/Software-Engineer/Staff-Engineer/country/India",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Meta",
+   "aliases": [
+    "Facebook",
+    "WhatsApp",
+    "Instagram"
+   ],
+   "tier": 1,
+   "rating": 3.4,
+   "rating_source": "https://image4.glassdoor.co.in/Reviews/Meta-Reviews-E40772.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.4 with low culture and work-life scores but compensation 4.5; highest median pay in Blind's India list.",
+   "sources": [
+    "https://image4.glassdoor.co.in/Reviews/Meta-Reviews-E40772.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Microsoft",
+   "aliases": [
+    "Microsoft AI",
+    "Microsoft India"
+   ],
+   "tier": 1,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Microsoft-Reviews-E1651.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 4.0; Blind threads in 2026 are split, citing layoffs and workload, while listing it as tier 1 to 1.5 for prestige.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Microsoft-Reviews-E1651.htm",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Nvidia",
+   "aliases": [
+    "NVIDIA"
+   ],
+   "tier": 1,
+   "rating": 4.4,
+   "rating_source": "https://www.glassdoor.com/Reviews/NVIDIA-Reviews-E7633.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 4.4 with 94 percent recommending; ranked first in Blind's 2026 India satisfaction list.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/NVIDIA-Reviews-E7633.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://blogs.nvidia.com/blog/nvidia-life-glassdoor-best-led-2025"
+   ]
+  },
+  {
+   "name": "OpenAI",
+   "aliases": [],
+   "tier": 1,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/OpenAI-Reviews-E2210885.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.1 from about 100 reviews with 74 percent recommending and work-life balance complaints.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/OpenAI-Reviews-E2210885.htm",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "Optiver",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/Optiver-Reviews-E243355.htm",
+   "community": "unknown",
+   "note": "Range 3.7 to 3.8 of 5 across cached pages (latest snapshots 3.8 from 577 reviews); 60% recommend to a friend; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Optiver-Reviews-E243355.htm",
+    "https://www.glassdoor.co.in/Reviews/Optiver-Reviews-E243355.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Quadeye",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Quadeye-Reviews-E1911352.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 from 99 reviews (page also mentions 143 submitted); 66% recommend to a friend; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Quadeye-Reviews-E1911352.htm",
+    "https://www.teamblind.com/company/Quadeye/reviews?page=2",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Qube Research & Technologies",
+   "aliases": [
+    "QRT",
+    "Qube RT"
+   ],
+   "tier": 1,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Overview/X-EI_IE3226090.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from 129 reviews; 75% recommend to a friend (144 reviews); Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/X-EI_IE3226090.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Rippling",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/Rippling-Reviews-E2521509.htm",
+   "community": "negative",
+   "note": "Glassdoor snippet shows 3.7 with work-life balance 3.0 and burnout complaints; Levels.fyi staff leaderboard for India ranks it first by pay, and Blind's 2026 India satisfaction list puts it among the lowest rated.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Rippling-Reviews-E2521509.htm",
+    "https://www.levels.fyi/leaderboard/Software-Engineer/Staff-Engineer/country/India",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/companies-prestige-ranking-india-utwobvsu"
+   ]
+  },
+  {
+   "name": "Rubrik",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.3,
+   "rating_source": "https://www.glassdoor.ie/Reviews/Rubrik-Reviews-E955861.htm",
+   "community": "unknown",
+   "note": "3.3 of 5 from about 842 reviews, 50% recommend, 74% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.ie/Reviews/Rubrik-Reviews-E955861.htm",
+    "https://www.glassdoor.com/Overview/-EI_IE955861.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on"
+   ]
+  },
+  {
+   "name": "Snowflake",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/Snowflake-Reviews-E928471.htm",
+   "community": "unknown",
+   "note": "3.7 of 5 from about 1,066 reviews, 66% recommend; compensation and benefits sub-score 4.2 per a third-party aggregator.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Snowflake-Reviews-E928471.htm",
+    "https://www.glassdoor.co.in/Reviews/Snowflake-Reviews-E928471.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on",
+    "https://www.teamblind.com/post/indiawhich-companies-are-actually-paying-2-cr-tc-0uo9l2j0"
+   ]
+  },
+  {
+   "name": "Squarepoint Capital",
+   "aliases": [
+    "Squarepoint"
+   ],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "No Glassdoor overall rating shown in search; Wellfound claims 4.2 on Glassdoor (third-party, unverified); Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Employee-Review-Squarepoint-Capital-E1442647-RVW103572878.htm",
+    "https://wellfound.com/company/squarepoint-capital/jobs?page=3",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Stripe",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Stripe-Reviews-E671932.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.7 with strong pay and weaker work-life balance; named among top payers in India in Blind and Levels.fyi based analyses.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Stripe-Reviews-E671932.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on",
+    "https://newsletter.pragmaticengineer.com/p/trimodal?open=false",
+    "https://www.levels.fyi/leaderboard/Software-Engineer/All-Levels/country/India/"
+   ]
+  },
+  {
+   "name": "Tower Research Capital",
+   "aliases": [
+    "Tower Research"
+   ],
+   "tier": 1,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Search showed no Glassdoor overall rating; a third-party aggregator lists 4.1 and Indeed shows 4.1, AmbitionBox 3.7 from 17 reviews; Blind lists HFT firms in its top India prestige tier.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/Employee-Review-Tower-Research-Capital-E143628-RVW79732425.htm",
+    "https://ambitionbox.com/overview/tower-research-capital-llc-overview",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Uber",
+   "aliases": [],
+   "tier": 1,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Uber-Reviews-E575263.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.7 but many reviews come from drivers; Blind lists Uber as a high payer and a company to consider, with some comments about layoffs.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Uber-Reviews-E575263.htm",
+    "https://www.teamblind.com/post/top-paying-tech-companies-in-india-ranked-help-complete-the-list-k43u11on",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Acko",
+   "aliases": [
+    "ACKO General Insurance"
+   ],
+   "tier": 2,
+   "rating": 3.2,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/ACKO-General-Insurance-Reviews-E1978357.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.2 on the India page with 52 percent recommending and complaints about promotion and favouritism.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/ACKO-General-Insurance-Reviews-E1978357.htm",
+    "https://www.glassdoor.com/Reviews/ACKO-General-Insurance-Reviews-E1978357.htm"
+   ]
+  },
+  {
+   "name": "Adobe",
+   "aliases": [
+    "Adobe Systems"
+   ],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Adobe-Reviews-E1090.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 4.1 with 82 to 83 percent recommending; Blind's 2026 India satisfaction list ranks it sixth.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Adobe-Reviews-E1090.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "Affirm",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Glassdoor figure not shown directly; only a third-party page (Wellfound) stated 4.1, so it is not recorded; Snippet showed 73% recommend from 624 reviews and software developers rating it 3.8 from 69 reviews.",
+   "sources": [
+    "https://static.glassdoor.be/Reviews/Affirm-Reviews-E823564.htm",
+    "https://www.glassdoor.com.au/Overview/Working-at-EI_IE823564.htm",
+    "https://wellfound.com/affirm"
+   ]
+  },
+  {
+   "name": "Agoda",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Overview/Working-at-EI_IE461386.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 from about 2,900 reviews, 76% recommend, 75% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE461386.htm",
+    "https://www.glassdoor.co.in/Reviews/Employee-Review-Agoda-E461386-RVW9861469.htm"
+   ]
+  },
+  {
+   "name": "Akamai",
+   "aliases": [
+    "Akamai Technologies"
+   ],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "positive",
+   "note": "No Glassdoor rating was retrieved; Blind's 2026 India satisfaction ranking places Akamai fourth and Great Place To Work India lists it as a 2026 Legend.",
+   "sources": [
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.greatplacetowork.in/indias-best-companies-to-work-for?linkId=475000055"
+   ]
+  },
+  {
+   "name": "AMD",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/AMD-Reviews-E15.htm",
+   "community": "unknown",
+   "note": "Snapshots show 4.0 to 4.1 from about 4,900 reviews (range, lower used), 83% recommend, 96% CEO approval; Senior Engineers rate it 2.9 from 51 reviews.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/AMD-Reviews-E15.htm",
+    "https://www.glassdoor.co.in/Reviews/AMD-Reviews-E15.htm"
+   ]
+  },
+  {
+   "name": "American Express",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.ca/Reviews/American-Express-Reviews-E35.htm",
+   "community": "unknown",
+   "note": "4.1 of 5 from 18,995 reviews; 81% recommend to a friend, 89% approve of the CEO.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/American-Express-Reviews-E35.htm",
+    "https://api.glassdoor.com/Reviews/American-Express-Reviews-E35.htm"
+   ]
+  },
+  {
+   "name": "Arcesium",
+   "aliases": [
+    "Arcesium LLC"
+   ],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Arcesium-Reviews-E1148900.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from 925 reviews; 84 to 86% recommend to a friend, 97% approve of the CEO on one page.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Arcesium-Reviews-E1148900.htm",
+    "https://www.glassdoor.co.in/Reviews/Employee-Review-Arcesium-E1148900-RVW104163692.htm"
+   ]
+  },
+  {
+   "name": "Ather Energy",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Only a single Glassdoor employee review appeared (5.0, Mar 2026), no company aggregate; AmbitionBox pages showed small-sample mixed ratings.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Employee-Review-Company-RVW103038680.htm"
+   ]
+  },
+  {
+   "name": "Atlan",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Atlan-Reviews-E1028768.htm",
+   "community": "unknown",
+   "note": "4.0 from 178 reviews, 75% recommend; positives are culture and ownership, negatives are micromanagement and hire-and-fire.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Atlan-Reviews-E1028768.htm"
+   ]
+  },
+  {
+   "name": "Autodesk",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Autodesk-Reviews-E1155.htm",
+   "community": "positive",
+   "note": "4.0 of 5 from about 4,623 reviews; an earlier snapshot showed 80% recommend; software developers rate it 3.9.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Autodesk-Reviews-E1155.htm",
+    "https://www.glassdoor.co.in/Reviews/Autodesk-Reviews-E1155.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "BlackRock",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/BlackRock-Reviews-E9331.htm",
+   "community": "unknown",
+   "note": "3.7 of 5 from 6,601 reviews; 68% recommend to a friend; Software Developers rate it 3.9 from 156 reviews.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/BlackRock-Reviews-E9331.htm",
+    "https://www.glassdoor.co.uk/Reviews/BlackRock-Software-Developer-Reviews-EI_IE9331.0,9_KO10,28.htm"
+   ]
+  },
+  {
+   "name": "Bloomberg",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Bloomberg-Reviews-E3096.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from about 8,576 reviews; 79% recommend to a friend; Software Developers rate it 4.2 from 753 reviews.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Bloomberg-Reviews-E3096.htm",
+    "https://static.glassdoor.es/Reviews/Bloomberg-Software-Developer-Reviews-EI_IE3096.0,9_KO10,28_IP12.htm"
+   ]
+  },
+  {
+   "name": "Box",
+   "aliases": [
+    "Box Inc"
+   ],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.com/Reviews/Box-Reviews-E254092.htm",
+   "community": "unknown",
+   "note": "Snippet showed 3.8 from 1,319 reviews (another snapshot 3.9; range 3.8 to 3.9, lower used), 72% recommend, 79% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Box-Reviews-E254092.htm",
+    "https://www.glassdoor.co.in/Reviews/Box-Reviews-E254092.htm"
+   ]
+  },
+  {
+   "name": "Brex",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Brex-Reviews-E2040671.htm",
+   "community": "unknown",
+   "note": "UK page shows 3.9 from 598 reviews; a third-party site quoting Glassdoor gave 4.0 from 625 with 73% recommend (range 3.9 to 4.0, lower used).",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Brex-Reviews-E2040671.htm",
+    "https://static.glassdoor.ca/Reviews/Brex-Reviews-E2040671.htm"
+   ]
+  },
+  {
+   "name": "BrowserStack",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/BrowserStack-Reviews-E894257.htm",
+   "community": "unknown",
+   "note": "3.9 from about 976 reviews; 75% recommend; software developer role rating 3.1 (104 reviews) and SDET 3.4, lower than company-wide.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/BrowserStack-Reviews-E894257.htm"
+   ]
+  },
+  {
+   "name": "Cadence",
+   "aliases": [
+    "Cadence Design Systems"
+   ],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Cadence-Design-Systems-Reviews-E1217.htm",
+   "community": "unknown",
+   "note": "4.1 from about 2,769 reviews, 83% recommend, 85% CEO approval, interview difficulty 3 of 5.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Cadence-Design-Systems-Reviews-E1217.htm",
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE1217.htm"
+   ]
+  },
+  {
+   "name": "Canva",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://static.glassdoor.com.au/Reviews/Canva-Reviews-E1013251.htm",
+   "community": "unknown",
+   "note": "3.9 from about 848 reviews, 70% recommend, 85% CEO approval, 66% positive business outlook.",
+   "sources": [
+    "https://static.glassdoor.com.au/Reviews/Canva-Reviews-E1013251.htm",
+    "https://www.glassdoor.sg/Overview/Working-at-EI_IE1013251.htm"
+   ]
+  },
+  {
+   "name": "Capillary Technologies",
+   "aliases": [
+    "Capillary"
+   ],
+   "tier": 2,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Capillary-Technologies-Reviews-E404719.htm",
+   "community": "unknown",
+   "note": "3.4 from 649 reviews, 57% recommend, 78% CEO approval; positives are ownership and global client exposure, negatives are growth and compensation revisions.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Capillary-Technologies-Reviews-E404719.htm"
+   ]
+  },
+  {
+   "name": "Cars24",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.3,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/CARS24-com-Reviews-E1316104.htm",
+   "community": "unknown",
+   "note": "Listed as CARS24.com: 4.3 from about 2,126 reviews; 79% recommend; software engineer role rating 3.4 (69 reviews); some reviews cite hire-and-fire pattern.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/CARS24-com-Reviews-E1316104.htm"
+   ]
+  },
+  {
+   "name": "Cashfree",
+   "aliases": [
+    "Cashfree Payments"
+   ],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "negative",
+   "note": "No overall Glassdoor rating appeared (Bangalore office showed 3.8, mixed reviews); Blind's 2026 India satisfaction ranking lists Cashfree among its lowest rated.",
+   "sources": [
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.glassdoor.co.in/Reviews/Cashfree-team-Reviews-EI_IE2497618.0,8_KH9,13.htm"
+   ]
+  },
+  {
+   "name": "Chargebee",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Reviews/Chargebee-Reviews-E1015683.htm",
+   "community": "unknown",
+   "note": "3.9 from about 562 reviews; 77% recommend; 91% CEO approval; some reviews cite no fixed working hours.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Chargebee-Reviews-E1015683.htm"
+   ]
+  },
+  {
+   "name": "Chime",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Chime-Reviews-E1493686.htm",
+   "community": "unknown",
+   "note": "3.9 from about 303 reviews (a third-party breakdown shows 4.0 with 82% recommend; range 3.9 to 4.0, lower used).",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Chime-Reviews-E1493686.htm",
+    "https://teamblind.com/company/Chime/reviews"
+   ]
+  },
+  {
+   "name": "Cisco",
+   "aliases": [
+    "Cisco Systems"
+   ],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www2.glassdoor.com.au/Reviews/Cisco-Reviews-E1425.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.1 with work-life balance 4.3; Blind prestige thread lists Cisco as tier 3.",
+   "sources": [
+    "https://www2.glassdoor.com.au/Reviews/Cisco-Reviews-E1425.htm",
+    "https://www.teamblind.com/post/companies-prestige-ranking-india-utwobvsu"
+   ]
+  },
+  {
+   "name": "CleverTap",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.4,
+   "rating_source": "https://www.glassdoor.com/Overview/-EI_IE1321131.htm",
+   "community": "unknown",
+   "note": "Range 4.3 to 4.4; 4.4 from 321 reviews, 91% recommend; one reviewer alleges high attrition and fake 5-star reviews (unverified).",
+   "sources": [
+    "https://www.glassdoor.com/Overview/-EI_IE1321131.htm"
+   ]
+  },
+  {
+   "name": "Cloudflare",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Glassdoor's own page showed no overall rating in the results; only third-party figures (3.9 and an undated 3.4) appeared, so no rating recorded.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/-EI_IE430862.htm",
+    "https://www.designgurus.io/answers/detail/is-cloudflare-a-good-company",
+    "https://www.indeed.com/cmp/Cloudflare-6"
+   ]
+  },
+  {
+   "name": "Cohesity",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "The Glassdoor profile in the results showed no current overall rating; only an old 2018 company post (4.4) and third-party figures appeared, so no rating recorded.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/-EI_IE1036694.htm",
+    "https://www.glassdoor.co.uk/Reviews/Employee-Review-Cohesity-E1036694-RVW89945735.htm",
+    "https://www.repvue.com/companies/Cohesity"
+   ]
+  },
+  {
+   "name": "CRED",
+   "aliases": [
+    "Dreamplug"
+   ],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "positive",
+   "note": "No overall Glassdoor rating appeared; only a career opportunities sub-rating of 3.7 from 257 reviews; AmbitionBox 3.5 from 132 reviews.",
+   "sources": [
+    "https://www.glassdoor.com/Jobs/CRED-Jobs-E3050300.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "CrowdStrike",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://static.glassdoor.com/Reviews/CrowdStrike-Reviews-E795976.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from about 1,192 reviews, 70% recommend; another snapshot showed 86% CEO approval.",
+   "sources": [
+    "https://static.glassdoor.com/Reviews/CrowdStrike-Reviews-E795976.htm",
+    "https://www.glassdoor.co.uk/Overview/Working-at-EI_IE795976.htm"
+   ]
+  },
+  {
+   "name": "Datadog",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Datadog-Reviews-E762009.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from about 1,625 reviews, 75% recommend, 91% CEO approval; senior software engineers rate it 4.4 (38 reviews).",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Datadog-Reviews-E762009.htm",
+    "https://www.glassdoor.co.in/Reviews/Datadog-Reviews-E762009.htm"
+   ]
+  },
+  {
+   "name": "Delhivery",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Only individual Glassdoor reviews appeared, no aggregate; AmbitionBox 3.9 from 6.1k reviews; TrueUp lists 79% CEO approval.",
+   "sources": [
+    "https://trueup.io/co/delhivery",
+    "https://ambitionbox.com/overview/delhivery-overview"
+   ]
+  },
+  {
+   "name": "DoorDash",
+   "aliases": [
+    "DoorDash India"
+   ],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/DoorDash-Reviews-E813073.htm",
+   "community": "unknown",
+   "note": "3.6 of 5 from about 4,791 reviews, 63% recommend, 72% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/DoorDash-Reviews-E813073.htm",
+    "https://api.glassdoor.com/Reviews/DoorDash-Reviews-E813073.htm",
+    "https://image4.glassdoor.co.in/Reviews/DoorDash-Reviews-E813073.htm"
+   ]
+  },
+  {
+   "name": "Dream11",
+   "aliases": [
+    "Dream Sports"
+   ],
+   "tier": 2,
+   "rating": 4.2,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Dream11-Reviews-E493359.htm",
+   "community": "unknown",
+   "note": "Dream11 shows 4.2 from about 439 reviews; 83% recommend (TrueUp); no separate Glassdoor rating found for parent Dream Sports; Built In snippet says pay is top-tier with crunch around IPL.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Dream11-Reviews-E493359.htm"
+   ]
+  },
+  {
+   "name": "Dropbox",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Dropbox-Reviews-E415350.htm",
+   "community": "unknown",
+   "note": "Range 3.8 to 3.9 across Glassdoor pages (India page 3.8 cited); about 1,622 reviews, 67% recommend, 52% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Dropbox-Reviews-E415350.htm",
+    "https://www.glassdoor.com/Reviews/Dropbox-Reviews-E415350.htm",
+    "https://www.glassdoor.co.uk/Reviews/Dropbox-Reviews-E415350.htm"
+   ]
+  },
+  {
+   "name": "Druva",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Reviews/Druva-Reviews-E498047.htm",
+   "community": "unknown",
+   "note": "3.9 from about 631 reviews; 77% recommend; 40% positive interview experience; individual reviews mixed.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Druva-Reviews-E498047.htm"
+   ]
+  },
+  {
+   "name": "Elastic",
+   "aliases": [
+    "Elasticsearch"
+   ],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.ca/Reviews/Elastic-Reviews-E751551.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from about 879 reviews, 70% recommend, 69% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/Elastic-Reviews-E751551.htm",
+    "https://www.glassdoor.co.in/Reviews/Elastic-Reviews-E751551.htm",
+    "https://www.glassdoor.com/Overview/X-EI_IE751551.htm"
+   ]
+  },
+  {
+   "name": "Fidelity Investments",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://api.glassdoor.com/Reviews/Fidelity-Investments-Reviews-E2786.htm",
+   "community": "unknown",
+   "note": "4.1 of 5 from about 18,388 ratings; 79% recommend to a friend, 84% approve of the CEO.",
+   "sources": [
+    "https://api.glassdoor.com/Reviews/Fidelity-Investments-Reviews-E2786.htm",
+    "https://www.glassdoor.com.au/Overview/Working-at-EI_IE2786.htm"
+   ]
+  },
+  {
+   "name": "Figma",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com/Reviews/Figma-Reviews-E1537286.htm",
+   "community": "unknown",
+   "note": "3.6 from about 216 reviews, 55 to 59% recommend; work-life balance 3.0 and career opportunities 3.1 per a secondary summary.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Figma-Reviews-E1537286.htm",
+    "https://www.glassdoor.co.in/Reviews/Figma-Reviews-E1537286.htm"
+   ]
+  },
+  {
+   "name": "Flipkart",
+   "aliases": [
+    "Flipkart Internet"
+   ],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Flipkart-Reviews-E300494.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.8 from about 6.5k reviews; listed as a tier 2 Indian unicorn in public salary articles and among Blind's most desired India employers.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Flipkart-Reviews-E300494.htm",
+    "https://onlineamrita.com/blog/top-25-product-based-companies-in-india-rankings-salaries-and-hiring-trends/",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Freshworks",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "No current overall Glassdoor rating appeared in results (only a 2020 press release citing 4.2 and Blind 3.4 from 409 reviews).",
+   "sources": [
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "GitLab",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.com/Reviews/GitLab-Reviews-E1296544.htm",
+   "community": "unknown",
+   "note": "3.5 of 5 from about 738 reviews, 54% recommend, 39% CEO approval; an older snapshot showed 3.6.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/GitLab-Reviews-E1296544.htm",
+    "https://www.glassdoor.co.in/Reviews/GitLab-Reviews-E1296544.htm"
+   ]
+  },
+  {
+   "name": "Goldman Sachs",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://static.glassdoor.be/Reviews/Goldman-Sachs-Reviews-E2800.htm",
+   "community": "unknown",
+   "note": "3.7 of 5 from 19,348 reviews; 66% recommend to a friend, 64% approve of the CEO.",
+   "sources": [
+    "https://static.glassdoor.be/Reviews/Goldman-Sachs-Reviews-E2800.htm",
+    "https://www.glassdoor.ca/Overview/Working-at-EI_IE2800.htm"
+   ]
+  },
+  {
+   "name": "Grab",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Grab-Reviews-E958580.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from about 3,977 reviews, 71% recommend, 72% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Grab-Reviews-E958580.htm",
+    "https://www.glassdoor.com.au/Reviews/Grab-Reviews-E958580.htm"
+   ]
+  },
+  {
+   "name": "Groww",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Groww-Reviews-E2549469.htm",
+   "community": "unknown",
+   "note": "3.5 from about 479 reviews (India page lists 587); 64% recommend; 88% CEO approval; career opportunities 3.6.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Groww-Reviews-E2549469.htm"
+   ]
+  },
+  {
+   "name": "Gupshup",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.2,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Gupshup-Reviews-E2228714.htm",
+   "community": "unknown",
+   "note": "3.2 from about 299 reviews, 52% recommend, 60% CEO approval; older 'SMS GupShup' listing shows 3.4.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Gupshup-Reviews-E2228714.htm",
+    "https://www.glassdoor.co.in/Reviews/SMS-GupShup-Reviews-E335341.htm"
+   ]
+  },
+  {
+   "name": "Gusto",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.1,
+   "rating_source": "https://www.glassdoor.com/Reviews/Gusto-Reviews-E1069704.htm",
+   "community": "unknown",
+   "note": "3.1 from about 1,120 reviews, 45% recommend, 50% CEO approval; software engineers rate it 3.6 from 56 reviews.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Gusto-Reviews-E1069704.htm",
+    "https://www.glassdoor.sg/Overview/Working-at-EI_IE1069704.htm"
+   ]
+  },
+  {
+   "name": "Hasura",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Glassdoor now lists the company as PromptQL; only one 5.0 review (Apr 2024) appeared, no aggregate; RepVue 3.0 and AmbitionBox 4.3 (4 reviews) are tiny samples.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Employee-Review-PromptQL-E1451757-RVW86697863.htm",
+    "https://www.repvue.com/companies/Hasura"
+   ]
+  },
+  {
+   "name": "Hevo Data",
+   "aliases": [
+    "Hevo"
+   ],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Hevo-Data-Reviews-E2022361.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.1 from about 156 reviews with recent reviews mixed on leadership; AmbitionBox 3.7 and Blind 3.5 from few reviews.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Hevo-Data-Reviews-E2022361.htm",
+    "https://www.teamblind.com/company/Hevo-Data/reviews?page=1"
+   ]
+  },
+  {
+   "name": "IBM",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Reviews/IBM-Reviews-E354.htm",
+   "community": "unknown",
+   "note": "3.9 from about 107k reviews, 78% recommend; slow raises, bureaucracy and return-to-office noted.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/IBM-Reviews-E354.htm"
+   ]
+  },
+  {
+   "name": "InMobi",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/InMobi-Reviews-E373348.htm",
+   "community": "unknown",
+   "note": "3.7 from about 1,073 reviews; 63% recommend; reviews mention good colleagues and weak job stability.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/InMobi-Reviews-E373348.htm"
+   ]
+  },
+  {
+   "name": "Innovaccer",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.1,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Innovaccer-Reviews-E721552.htm",
+   "community": "unknown",
+   "note": "3.1 from 1,027 reviews, 48% recommend; a May 2026 summary mentions layoffs and reprioritization after an AI-native shift.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Innovaccer-Reviews-E721552.htm"
+   ]
+  },
+  {
+   "name": "Instacart",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.ca/Overview/Working-at-EI_IE714486.htm",
+   "community": "unknown",
+   "note": "3.6 of 5 from about 1,870 reviews, 59% recommend; third-party summary lists compensation 3.4 and career opportunities 3.0.",
+   "sources": [
+    "https://www.glassdoor.ca/Overview/Working-at-EI_IE714486.htm",
+    "https://www.glassdoor.co.uk/Overview/Working-at-EI_IE714486.htm"
+   ]
+  },
+  {
+   "name": "Intel",
+   "aliases": [
+    "Intel Corporation"
+   ],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://static.glassdoor.sg/Reviews/Intel-Corporation-Reviews-E1519.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.9 for Intel Corporation with repeated layoff complaints; Blind lists it in tier 2 for semiconductors.",
+   "sources": [
+    "https://static.glassdoor.sg/Reviews/Intel-Corporation-Reviews-E1519.htm",
+    "https://www.teamblind.com/post/companies-prestige-ranking-india-utwobvsu"
+   ]
+  },
+  {
+   "name": "Intuit",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Intuit-Reviews-E2293.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.9, down 8 percent over 12 months; Blind India median pay list has it at $98,500 and one Blind list ranks it tier 2.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Intuit-Reviews-E2293.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://resources.instahyre.com/blog/software-engineer-salary-in-india/"
+   ]
+  },
+  {
+   "name": "JPMorgan Chase",
+   "aliases": [
+    "JPMC",
+    "J.P. Morgan"
+   ],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/J-P-Morgan-Reviews-E145.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 on both Glassdoor profiles (JPMorganChase 35,354 reviews, 75% recommend; J.P; Morgan about 24,018 ratings, 72 to 73% recommend).",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/J-P-Morgan-Reviews-E145.htm",
+    "https://clear.glassdoor.nl/Reviews/JPMorganChase-Reviews-E5224839.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Jupiter",
+   "aliases": [
+    "Jupiter Money"
+   ],
+   "tier": 2,
+   "rating": 3.3,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Jupiter-Money-Reviews-E5340046.htm",
+   "community": "unknown",
+   "note": "India page shows 3.3 from 258 reviews (UK page 3.4); 52% recommend; recent individual reviews mostly negative about leadership.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Jupiter-Money-Reviews-E5340046.htm"
+   ]
+  },
+  {
+   "name": "Juspay",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Overall star rating not shown in results; snippet showed 75% recommend, 93% CEO approval, 527 reviews on the UK page; AmbitionBox 2.9 from 12 reviews.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/JUSPAY-Reviews-E1102352.htm"
+   ]
+  },
+  {
+   "name": "Lenskart",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Lenskart-Solutions-Reviews-E742328.htm",
+   "community": "unknown",
+   "note": "Listed as Lenskart Solutions: 3.5 from about 1,843 reviews; 60% recommend; themes: learning and growth, high pressure at peak times.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Lenskart-Solutions-Reviews-E742328.htm"
+   ]
+  },
+  {
+   "name": "Lyft",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Lyft-Reviews-E700614.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from about 2,153 reviews, 72% recommend, 62% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Lyft-Reviews-E700614.htm",
+    "https://www.glassdoor.com.hk/Reviews/Lyft-Reviews-E700614.htm"
+   ]
+  },
+  {
+   "name": "Mastercard",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.com/Reviews/Mastercard-Reviews-E3677.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.1 with 82 percent recommending; one Blind list puts it in a low prestige tier.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Mastercard-Reviews-E3677.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Meesho",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.ca/Reviews/Meesho-Reviews-E1503776.htm",
+   "community": "unknown",
+   "note": "4.1 from about 1,531 reviews; 84% recommend; software developer role rating 4.1; interview difficulty 3.2.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/Meesho-Reviews-E1503776.htm"
+   ]
+  },
+  {
+   "name": "Mindtickle",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/MindTickle-Reviews-E543637.htm",
+   "community": "unknown",
+   "note": "3.1 from 543 reviews (India page); recent reviews mixed, citing reshuffling and a panic-driven environment alongside strong engineers.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/MindTickle-Reviews-E543637.htm"
+   ]
+  },
+  {
+   "name": "Miro",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.co.in/Overview/Working-at-EI_IE2106300.htm",
+   "community": "unknown",
+   "note": "3.6 from about 609 reviews, 63% recommend, 68% CEO approval, 48% positive business outlook.",
+   "sources": [
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE2106300.htm",
+    "https://static.glassdoor.at/Reviews/Miro-Reviews-E2106300_P10.htm"
+   ]
+  },
+  {
+   "name": "MoEngage",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/MoEngage-Reviews-E1344763.htm",
+   "community": "unknown",
+   "note": "3.8 from 391 reviews, 79% recommend, 90% CEO approval; was about 4.5 in 2020 on a small sample.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/MoEngage-Reviews-E1344763.htm"
+   ]
+  },
+  {
+   "name": "MongoDB",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/MongoDB-Reviews-E433703.htm",
+   "community": "unknown",
+   "note": "4.0 of 5 from about 2,540 reviews, 78% recommend, 78% CEO approval; developers rate it 4.1.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/MongoDB-Reviews-E433703.htm",
+    "https://www.glassdoor.co.in/Reviews/MongoDB-Reviews-E433703.htm"
+   ]
+  },
+  {
+   "name": "Morgan Stanley",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://glassdoor.com/Reviews/Morgan-Stanley-Reviews-E2282.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 from 19,881 reviews; 75% recommend to a friend, 80% approve of the CEO.",
+   "sources": [
+    "https://glassdoor.com/Reviews/Morgan-Stanley-Reviews-E2282.htm",
+    "https://www.glassdoor.sg/Reviews/Morgan-Stanley-Reviews-E2282.htm"
+   ]
+  },
+  {
+   "name": "Myntra",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Myntra-Reviews-E508705.htm",
+   "community": "unknown",
+   "note": "3.7 from about 1,760 reviews; 67% recommend; praise for engineering culture and learning, complaints on work-life balance and politics.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Myntra-Reviews-E508705.htm"
+   ]
+  },
+  {
+   "name": "Navi",
+   "aliases": [
+    "Navi Technologies"
+   ],
+   "tier": 2,
+   "rating": 3.0,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Navi-Reviews-E3291445.htm",
+   "community": "unknown",
+   "note": "Listed as Navi: 3.0 from about 547 reviews; 52% recommend; AmbitionBox 2.8, Blind 2.4 from 10 reviews.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Navi-Reviews-E3291445.htm"
+   ]
+  },
+  {
+   "name": "New Relic",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.com/Reviews/New-Relic-Reviews-E461657.htm",
+   "community": "unknown",
+   "note": "3.5 from about 1,454 reviews, 61% recommend, 65% CEO approval, 54% positive business outlook.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/New-Relic-Reviews-E461657.htm",
+    "https://www.glassdoor.co.in/Reviews/New-Relic-Reviews-E461657.htm"
+   ]
+  },
+  {
+   "name": "Notion",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Notion-Labs-Reviews-E3304926.htm",
+   "community": "unknown",
+   "note": "Notion Labs listing shows 4.1 from 325 reviews (a third-party site quoting Glassdoor gave 4.4 from 310, 89% recommend; range 4.1 to 4.4, lower used).",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Notion-Labs-Reviews-E3304926.htm",
+    "https://www.jobsbyculture.com/company/notion"
+   ]
+  },
+  {
+   "name": "Nutanix",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Nutanix-Reviews-E429159.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from about 2,392 reviews; recommend and CEO approval percentages not shown.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Nutanix-Reviews-E429159.htm",
+    "https://www.glassdoor.com/Overview/-EI_IE429159.htm",
+    "https://static.glassdoor.co.uk/Reviews/Nutanix-Reviews-E429159.htm"
+   ]
+  },
+  {
+   "name": "Nykaa",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.3,
+   "rating_source": "https://www.glassdoor.ie/Overview/Working-at-EI_IE3950094.htm",
+   "community": "unknown",
+   "note": "3.3 from about 775 reviews; 57% recommend; 43% positive interview experience.",
+   "sources": [
+    "https://www.glassdoor.ie/Overview/Working-at-EI_IE3950094.htm"
+   ]
+  },
+  {
+   "name": "Observe.AI",
+   "aliases": [
+    "ObserveAI"
+   ],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "2.5 from 193 reviews, 28% recommend; reviews cite layoffs, management and work-life balance, some praise ownership and pace. Rating left out: the sources disagreed.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Observe-AI-Reviews-E2091796.htm"
+   ]
+  },
+  {
+   "name": "Okta",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Okta-Reviews-E444756.htm",
+   "community": "unknown",
+   "note": "Range 3.6 to 3.7 across Glassdoor pages (lower figure taken); about 1,671 reviews, one snapshot shows 64% recommend and 72% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Okta-Reviews-E444756.htm",
+    "https://www.glassdoor.com/Reviews/Okta-Reviews-E444756.htm"
+   ]
+  },
+  {
+   "name": "Ola",
+   "aliases": [
+    "ANI Technologies",
+    "Ola Cabs"
+   ],
+   "tier": 2,
+   "rating": 2.9,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Ola-Reviews-E587383.htm",
+   "community": "negative",
+   "note": "2.9 from about 2,267 reviews; 29% recommend; software development engineer role rating 3.7; recent reviews mixed.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Ola-Reviews-E587383.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Ola Electric",
+   "aliases": [],
+   "tier": 2,
+   "rating": 2.5,
+   "rating_source": "https://www.glassdoor.com/Overview/Working-at-EI_IE3962719.htm",
+   "community": "unknown",
+   "note": "Own Glassdoor page shows 2.5 from about 679 reviews; 50% positive interview experience; Indeed 2.4.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE3962719.htm"
+   ]
+  },
+  {
+   "name": "Oracle",
+   "aliases": [
+    "Oracle India",
+    "OCI"
+   ],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Oracle-Reviews-E1737.htm",
+   "community": "mixed",
+   "note": "Glassdoor snippet shows 3.5 with 59 percent recommending and layoff complaints; a 2026 Blind thread lists Oracle under companies to avoid.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Oracle-Reviews-E1737.htm",
+    "https://www.teamblind.com/post/2026-compiling-list-of-companies-to-consider-and-avoid-in-india-53y24pr2",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "PagerDuty",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://clear.glassdoor.nl/Reviews/PagerDuty-Reviews-E704466.htm",
+   "community": "unknown",
+   "note": "3.7 from about 487 reviews, 59 to 63% recommend, culture 3.8 and work-life balance 3.8.",
+   "sources": [
+    "https://clear.glassdoor.nl/Reviews/PagerDuty-Reviews-E704466.htm",
+    "https://www.glassdoor.co.in/pagerduty"
+   ]
+  },
+  {
+   "name": "Palo Alto Networks",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "The Glassdoor page in the results showed no score; only third-party figures (AltIndex 76/100, RepVue 3.8, AmbitionBox 3.9) appeared, so no rating recorded.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/-EI_IE115142.htm",
+    "https://altindex.com/ticker/panw/employer-rating-overall",
+    "https://www.repvue.com/companies/PaloAltoNetworks/reviews/paloaltonetworks-review-cvbnpfyk"
+   ]
+  },
+  {
+   "name": "PayPal",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.ca/Reviews/PayPal-Reviews-E9848.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.5 to 3.6 with 58 percent recommending and layoff complaints.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/PayPal-Reviews-E9848.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Paytm",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.2,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Paytm-Reviews-E1159356.htm",
+   "community": "negative",
+   "note": "3.2 from about 5,638 reviews; 47% recommend; 47% positive business outlook; SDET role rating 2.9.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Paytm-Reviews-E1159356.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "PhonePe",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/PhonePe-Reviews-E2289138.htm",
+   "community": "unknown",
+   "note": "4.1 from about 1,555 reviews (company's own post cites 4.2, so range 4.1 to 4.2); 84% recommend; career opportunities 4.1.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/PhonePe-Reviews-E2289138.htm"
+   ]
+  },
+  {
+   "name": "PhysicsWallah",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.sg/Reviews/PhysicsWallah-Reviews-E4502452.htm",
+   "community": "unknown",
+   "note": "3.8 from about 1,153 reviews; 74% recommend; praise for culture and hybrid flexibility, complaints on slow growth and work-life balance.",
+   "sources": [
+    "https://www.glassdoor.sg/Reviews/PhysicsWallah-Reviews-E4502452.htm"
+   ]
+  },
+  {
+   "name": "Pine Labs",
+   "aliases": [
+    "PineLabs"
+   ],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Pine-Labs-Reviews-E243132.htm",
+   "community": "unknown",
+   "note": "3.8 from about 1,248 reviews, 77% recommend; positives are culture and learning, negatives are work-life balance and slow internal processes.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Pine-Labs-Reviews-E243132.htm"
+   ]
+  },
+  {
+   "name": "Pinterest",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.ca/Reviews/Pinterest-Reviews-E503467.htm",
+   "community": "unknown",
+   "note": "Range 3.6 to 3.7 across pages (lower taken); about 1,056 reviews, 61% recommend, 49% CEO approval; compensation sub-score 4.2.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/Pinterest-Reviews-E503467.htm",
+    "https://api.glassdoor.com/Reviews/Pinterest-Reviews-E503467.htm"
+   ]
+  },
+  {
+   "name": "Plaid",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.2,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Plaid-Reviews-E1156368.htm",
+   "community": "unknown",
+   "note": "4.2 from about 195 reviews; a third-party aggregator lists 94% CEO approval; other sites quote higher figures (4.6 to 4.9) not used.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Plaid-Reviews-E1156368.htm",
+    "https://www.glassdoor.com/Overview/-EI_IE1156368.htm"
+   ]
+  },
+  {
+   "name": "Pocket FM",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.0,
+   "rating_source": "https://static.glassdoor.ca/Reviews/Pocket-FM-Reviews-E7214648.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.0 from about 350 reviews with 40 percent recommending and polarised individual reviews.",
+   "sources": [
+    "https://static.glassdoor.ca/Reviews/Pocket-FM-Reviews-E7214648.htm"
+   ]
+  },
+  {
+   "name": "PolicyBazaar",
+   "aliases": [
+    "PB Fintech"
+   ],
+   "tier": 2,
+   "rating": 3.3,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/PolicyBazaar-Reviews-E516593.htm",
+   "community": "unknown",
+   "note": "3.3 from about 2,072 reviews, 48% recommend, 75% CEO approval; downsides are work-life balance and micromanagement, upside is brand and learning.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/PolicyBazaar-Reviews-E516593.htm"
+   ]
+  },
+  {
+   "name": "Postman",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Range: 2.6 from 334 reviews (34% recommend) on the .com page, 2.8 on the India overview; Bengaluru office 3.2 from 113 reviews; reviews polarized on leadership and career growth. Rating left out: the sources disagreed.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Postman-Reviews-E1926052.htm",
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE1926052.htm",
+    "https://www.glassdoor.com.hk/Reviews/Postman-Bengaluru-Reviews-EI_IE1926052.0,7_IL.8,17_IC2940587.htm"
+   ]
+  },
+  {
+   "name": "Pure Storage",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.sg/Overview/Working-at-EI_IE364364.htm",
+   "community": "unknown",
+   "note": "Glassdoor lists the company as Everpure (E364364): 3.5 of 5 from about 1,197 reviews, 59% recommend; Blind shows 3.8 and RepVue 4.1.",
+   "sources": [
+    "https://www.glassdoor.sg/Overview/Working-at-EI_IE364364.htm",
+    "https://www.glassdoor.com/FAQ/Everpure-Question-FAQ200098-E364364.htm"
+   ]
+  },
+  {
+   "name": "Qualcomm",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Qualcomm-Reviews-E640.htm",
+   "community": "unknown",
+   "note": "3.8 from about 11,250 reviews, 72 to 73% recommend, compensation and benefits sub-score 4.0, work-life balance 3.2.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Qualcomm-Reviews-E640.htm",
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE640.htm",
+    "https://www.glassdoor.ca/Reviews/Qualcomm-Technologies-Reviews-E4454797.htm"
+   ]
+  },
+  {
+   "name": "Ramp",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Overview/Working-at-EI_IE4211228.htm",
+   "community": "unknown",
+   "note": "Snapshot shows 3.7 from about 191 ratings, 63% recommend, 88% CEO approval on the Canada page (another page shows 3.9 from 181; range 3.7 to 3.9, lower used).",
+   "sources": [
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE4211228.htm",
+    "https://www.glassdoor.com/Reviews/Ramp-Reviews-E4211228.htm"
+   ]
+  },
+  {
+   "name": "Rapido",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "No Glassdoor page for Rapido appeared; results were other companies with similar names.",
+   "sources": [
+    "https://ambitionbox.com/reviews/rapido-reviews/quality-analyst"
+   ]
+  },
+  {
+   "name": "Razorpay",
+   "aliases": [
+    "Razorpay Software",
+    "Razorpay Software Private Limited"
+   ],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Razorpay-Reviews-E1146550.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.4 to 3.5 depending on regional page; named a tier 2 elite Indian unicorn and a mid-tier product company in salary articles.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Razorpay-Reviews-E1146550.htm",
+    "https://onlineamrita.com/blog/top-25-product-based-companies-in-india-rankings-salaries-and-hiring-trends/",
+    "https://resources.instahyre.com/blog/software-engineer-salary-in-india/"
+   ]
+  },
+  {
+   "name": "Reddit",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Reviews/Reddit-Reviews-E796358.htm",
+   "community": "unknown",
+   "note": "3.9 from about 339 reviews, 64% recommend, 64% CEO approval; software developers rate it 4.2 from 31 reviews.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Reddit-Reviews-E796358.htm",
+    "https://www.glassdoor.co.in/Reviews/Reddit-Reviews-E796358.htm"
+   ]
+  },
+  {
+   "name": "Robinhood",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://clear.glassdoor.nl/Reviews/Robinhood-Reviews-E1167765.htm",
+   "community": "unknown",
+   "note": "3.6 from 892 reviews (a later snapshot cites 1,004 reviews); an aggregator shows 56% recommend; career opportunities 3.3.",
+   "sources": [
+    "https://clear.glassdoor.nl/Reviews/Robinhood-Reviews-E1167765.htm",
+    "https://www.glassdoor.com/Overview/-EI_IE1167765.htm"
+   ]
+  },
+  {
+   "name": "Salesforce",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.1,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Salesforce-Reviews-E11159.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.0 to 4.1 with compensation 4.4; Blind's India median pay list has it at $102,000 and a developersIndia thread places it among global giants in India.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Salesforce-Reviews-E11159.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "Samsung",
+   "aliases": [
+    "Samsung R&D Institute India",
+    "Samsung Electronics"
+   ],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://static.glassdoor.co.nz/Reviews/Samsung-R-and-D-Institute-India-Bangalore-Reviews-E520007.htm",
+   "community": "negative",
+   "note": "Samsung R&D Institute India Bangalore shows 3.5 from about 3,831 reviews, 65% recommend; AmbitionBox lists 3.2 from 988 reviews (not used).",
+   "sources": [
+    "https://static.glassdoor.co.nz/Reviews/Samsung-R-and-D-Institute-India-Bangalore-Reviews-E520007.htm",
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE520007.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "SAP",
+   "aliases": [
+    "SAP Labs India"
+   ],
+   "tier": 2,
+   "rating": 4.2,
+   "rating_source": "https://www.glassdoor.com/Reviews/SAP-Reviews-E10471.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 4.2 with 86 percent recommending; Blind lists SAP in lower prestige tiers than Google or Microsoft in India.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/SAP-Reviews-E10471.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m",
+    "https://redlib.hackliberty.org/r/developersIndia/comments/1kkj6x3/job_switching_needs_a_strategy_random_switch_can"
+   ]
+  },
+  {
+   "name": "Sarvam AI",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "No Glassdoor aggregate appeared (only one interview page); AmbitionBox 'SarvM.AI' 1.9 from 16 reviews, possibly an older listing.",
+   "sources": [
+    "https://ambitionbox.com/reviews/sarvm-dot-ai-reviews",
+    "https://sarvam.ai/about-us"
+   ]
+  },
+  {
+   "name": "ServiceNow",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/ServiceNow-Reviews-E403326.htm",
+   "community": "positive",
+   "note": "Range 3.8 to 4.1 across cached Glassdoor pages; the cited India page shows 3.8 from over 6,000 reviews, 69% recommend, down 10% over 12 months (other pages show 4.1).",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/ServiceNow-Reviews-E403326.htm",
+    "https://www.glassdoor.com/Reviews/ServiceNow-Reviews-E403326.htm",
+    "https://www.glassdoor.co.in/Reviews/ServiceNow-Reviews-E403326.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "ShareChat",
+   "aliases": [
+    "Mohalla Tech"
+   ],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://static.glassdoor.co.in/Overview/Working-at-ShareChat-EI_IE1776417.11,20.htm",
+   "community": "unknown",
+   "note": "3.6 from about 762 reviews on a cached India page; 59% recommend; reviews cite huge scale and technical problems, long hours, layoffs.",
+   "sources": [
+    "https://static.glassdoor.co.in/Overview/Working-at-ShareChat-EI_IE1776417.11,20.htm"
+   ]
+  },
+  {
+   "name": "Slice",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com/Reviews/slice-Reviews-E1568346.htm",
+   "community": "unknown",
+   "note": "Indian fintech slice: 3.6 from about 516 reviews; 67% recommend; 68% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/slice-Reviews-E1568346.htm"
+   ]
+  },
+  {
+   "name": "Sprinklr",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "negative",
+   "note": "No Glassdoor rating was retrieved; Blind's 2026 India satisfaction ranking lists Sprinklr among its lowest rated employers.",
+   "sources": [
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Swiggy",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.ie/Reviews/Swiggy-Reviews-E952680.htm",
+   "community": "unknown",
+   "note": "3.6 from about 3,064 reviews; 63% recommend; 79% CEO approval; 56% positive interview experience.",
+   "sources": [
+    "https://www.glassdoor.ie/Reviews/Swiggy-Reviews-E952680.htm"
+   ]
+  },
+  {
+   "name": "Synopsys",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://www.glassdoor.com/Reviews/Synopsys-Reviews-E2143.htm",
+   "community": "unknown",
+   "note": "Main page 3.8 from 4,445 reviews (regional pages show 3.7; range 3.7 to 3.8), 67% recommend in one snapshot; R&D Engineers rate it 4.3.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Synopsys-Reviews-E2143.htm",
+    "https://www2.glassdoor.co.in/Reviews/Synopsys-Reviews-E2143.htm"
+   ]
+  },
+  {
+   "name": "Target",
+   "aliases": [
+    "Target India"
+   ],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Target-Reviews-E194.htm",
+   "community": "positive",
+   "note": "Glassdoor snippet shows 3.5 for the whole company, mostly store staff; Blind's 2026 India satisfaction list ranks Target seventh and Instahyre lists it as a top GCC.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Target-Reviews-E194.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://resources.instahyre.com/blog/software-engineer-salary-in-india/"
+   ]
+  },
+  {
+   "name": "Tekion",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.3,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Tekion-Reviews-E1501014.htm",
+   "community": "negative",
+   "note": "4.3 from 1,339 reviews, 86% recommend, 93% CEO approval; Indeed 3.1 and AmbitionBox 1.8 (5 reviews) are far lower on small samples.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Tekion-Reviews-E1501014.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Texas Instruments",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "3.8 from 5,727 reviews on the main snapshot (the India page cited here showed 4.1 from 4,126; range 3.8 to 4.1, lower used), 69% recommend, work-life balance 3.2. Rating left out: the sources disagreed.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Texas-Instruments-Reviews-E651.htm",
+    "https://static.glassdoor.de/Reviews/Texas-Instruments-Reviews-E651_P105.htm"
+   ]
+  },
+  {
+   "name": "Thomson Reuters",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Reviews/Thomson-Reuters-Reviews-E100303.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 from 14,523 reviews; 75 to 76% recommend to a friend, 83% approve of the CEO.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Thomson-Reuters-Reviews-E100303.htm"
+   ]
+  },
+  {
+   "name": "Thoughtworks",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://static.glassdoor.com.au/Reviews/Thoughtworks-Reviews-E38334.htm",
+   "community": "positive",
+   "note": "4.0 from about 4,669 ratings, 78 to 79% recommend, 76 to 78% CEO approval, 57% positive business outlook on one page.",
+   "sources": [
+    "https://static.glassdoor.com.au/Reviews/Thoughtworks-Reviews-E38334.htm",
+    "https://www.glassdoor.co.nz/Overview/Working-at-EI_IE38334.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Twilio",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.uk/Overview/Working-at-EI_IE410790.htm",
+   "community": "unknown",
+   "note": "3.9 of 5 from about 2,074 ratings, 71% recommend, 84% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Overview/Working-at-EI_IE410790.htm",
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE410790.htm"
+   ]
+  },
+  {
+   "name": "Unacademy",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.0,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Unacademy-Reviews-E1379060.htm",
+   "community": "unknown",
+   "note": "3.0 from about 2,480 reviews; 38% recommend; 40% positive business outlook; recent review cites poor work-life balance.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Unacademy-Reviews-E1379060.htm"
+   ]
+  },
+  {
+   "name": "Urban Company",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Search returned a different Glassdoor 'Urban' entity (2.5, 109 reviews, not Urban Company); no Urban Company Glassdoor aggregate shown; AmbitionBox showed 3.4 from about 1.2k reviews (not Glassdoor).",
+   "sources": [
+    "https://ambitionbox.com/reviews/urban-company-reviews"
+   ]
+  },
+  {
+   "name": "Visa",
+   "aliases": [
+    "Visa Inc"
+   ],
+   "tier": 2,
+   "rating": 3.8,
+   "rating_source": "https://static.glassdoor.com/Reviews/Visa-Inc-Reviews-E3035.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.8 with 70 percent recommending; Blind lists Visa in a low prestige tier for India despite steady pay.",
+   "sources": [
+    "https://static.glassdoor.com/Reviews/Visa-Inc-Reviews-E3035.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "VMware",
+   "aliases": [],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "mixed",
+   "note": "Only an old pre-acquisition VMware snapshot (4.4, about 10,800 reviews) appeared and no current VMware by Broadcom score; newer reviews sit under the Broadcom listing (3.3), so no rating recorded.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/VMware-Reviews-E12830.htm",
+    "https://www.glassdoor.com/Reviews/Employee-Review-Broadcom-E6926-RVW93542903.htm",
+    "https://www.glassdoor.ca/Reviews/Employee-Review-Broadcom-E6926-RVW101781486.htm"
+   ]
+  },
+  {
+   "name": "Walmart Global Tech",
+   "aliases": [
+    "Walmart Labs",
+    "Walmart"
+   ],
+   "tier": 2,
+   "rating": 3.6,
+   "rating_source": "https://static.glassdoor.co.in/Reviews/Walmart-Global-Tech-Reviews-E3293060.htm",
+   "community": "unknown",
+   "note": "Glassdoor snippet shows 3.6 for Walmart Global Tech with a five-day return to office noted in Chennai reviews; Instahyre calls Walmart Labs a top GCC.",
+   "sources": [
+    "https://static.glassdoor.co.in/Reviews/Walmart-Global-Tech-Reviews-E3293060.htm",
+    "https://resources.instahyre.com/blog/software-engineer-salary-in-india/",
+    "https://www.teamblind.com/post/companies-prestige-ranking-india-utwobvsu"
+   ]
+  },
+  {
+   "name": "Whatfix",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Whatfix-Reviews-E1016569.htm",
+   "community": "unknown",
+   "note": "3.4 from about 694 reviews; careers page shows an older 3.7; reviews mention internal processes and top-down management.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Whatfix-Reviews-E1016569.htm"
+   ]
+  },
+  {
+   "name": "Wingify",
+   "aliases": [
+    "VWO"
+   ],
+   "tier": 2,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.com/Reviews/Wingify-Reviews-E624386.htm",
+   "community": "unknown",
+   "note": "4.0 from 233 reviews on the .com page; an older NZ snapshot showed 3.9 with 75% recommend.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Wingify-Reviews-E624386.htm"
+   ]
+  },
+  {
+   "name": "Workday",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Workday-Reviews-E197851.htm",
+   "community": "unknown",
+   "note": "Range 3.5 to 3.6 across pages (lower taken); about 4,581 ratings, 59% recommend; software developers rate it 3.4.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Workday-Reviews-E197851.htm",
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE197851.htm",
+    "https://www.glassdoor.co.uk/Reviews/Workday-Reviews-E197851.htm"
+   ]
+  },
+  {
+   "name": "Zepto",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.2,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Zepto-Reviews-E4152210.htm",
+   "community": "unknown",
+   "note": "India page shows 3.2 from 55 reviews (other regional pages show 3.3); 35% recommend; themes: fast-paced learning, heavy work pressure, work-life balance 2.5.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Zepto-Reviews-E4152210.htm"
+   ]
+  },
+  {
+   "name": "Zerodha",
+   "aliases": [],
+   "tier": 2,
+   "rating": 4.4,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Zerodha-Reviews-E823908.htm",
+   "community": "unknown",
+   "note": "4.4 from about 166 reviews on the India site; reviews range widely; salary disparity noted as a drawback; AmbitionBox 4.1.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Zerodha-Reviews-E823908.htm"
+   ]
+  },
+  {
+   "name": "Zeta",
+   "aliases": [
+    "Zeta Tech"
+   ],
+   "tier": 2,
+   "rating": null,
+   "rating_source": null,
+   "community": "negative",
+   "note": "Zeta Glassdoor page (E1533308, 763 reviews) appeared but no star number in the summary; AmbitionBox 3.3 from 243 reviews; reviews mixed on work-life balance and office mandate.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Zeta-Reviews-E1533308.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Zoho",
+   "aliases": [
+    "Zoho Corporation"
+   ],
+   "tier": 2,
+   "rating": 4.2,
+   "rating_source": "https://www.glassdoor.com.au/Reviews/Zoho-Reviews-E328604.htm",
+   "community": "positive",
+   "note": "4.2 from about 5,131 reviews; 87% recommend; 94% CEO approval; praise for learning and flat hierarchy, criticism of locations and no work from home.",
+   "sources": [
+    "https://www.glassdoor.com.au/Reviews/Zoho-Reviews-E328604.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026"
+   ]
+  },
+  {
+   "name": "Zomato",
+   "aliases": [
+    "Eternal"
+   ],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.ie/Reviews/Zomato-Reviews-E515676.htm",
+   "community": "unknown",
+   "note": "Listed on Glassdoor as Zomato: 3.5 from about 3,668 reviews; 63% recommend; themes: fast-paced growth, high stress and long hours.",
+   "sources": [
+    "https://www.glassdoor.ie/Reviews/Zomato-Reviews-E515676.htm"
+   ]
+  },
+  {
+   "name": "Zoom",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.5,
+   "rating_source": "https://www.glassdoor.com/Reviews/Zoom-Communications-Reviews-E924644.htm",
+   "community": "unknown",
+   "note": "Zoom Communications on Glassdoor: 3.5 to 3.6 across snapshots (lower taken), about 2,009 reviews, 61% recommend, 75% CEO approval.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Zoom-Communications-Reviews-E924644.htm",
+    "https://www.glassdoor.co.uk/Overview/Working-at-EI_IE924644.htm"
+   ]
+  },
+  {
+   "name": "Zscaler",
+   "aliases": [],
+   "tier": 2,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Zscaler-Reviews-E359434.htm",
+   "community": "unknown",
+   "note": "Range 3.4 to 3.5 across pages (lower taken); about 2,505 reviews, 60-62% recommend, 75-78% CEO approval; was 4.4 to 4.6 in 2022.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Zscaler-Reviews-E359434.htm",
+    "https://www.glassdoor.com.hk/Reviews/Zscaler-Reviews-E359434.htm",
+    "https://www.glassdoor.com/Overview/-EI_IE359434.htm"
+   ]
+  },
+  {
+   "name": "Accenture",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Overview/Working-at-EI_IE4138.htm",
+   "community": "unknown",
+   "note": "3.7 from about 179k reviews, 72% recommend; compensation sub-rating 3.3; slow promotions and low raises noted.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE4138.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Barclays",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.co.uk/Reviews/Barclays-Reviews-E3456.htm",
+   "community": "unknown",
+   "note": "Range 3.9 to 4.0 of 5 across regional pages (about 22,085 to 22,150 reviews); 78% recommend to a friend.",
+   "sources": [
+    "https://www.glassdoor.co.uk/Reviews/Barclays-Reviews-E3456.htm",
+    "https://www.glassdoor.co.in/Reviews/Barclays-Reviews-E3456.htm"
+   ]
+  },
+  {
+   "name": "Birlasoft",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.ca/Reviews/Birlasoft-Reviews-E30748.htm",
+   "community": "unknown",
+   "note": "3.4 from about 4k reviews, 60% recommend; software engineers rate it 3.5.",
+   "sources": [
+    "https://www.glassdoor.ca/Reviews/Birlasoft-Reviews-E30748.htm"
+   ]
+  },
+  {
+   "name": "Capgemini",
+   "aliases": [],
+   "tier": 3,
+   "rating": null,
+   "rating_source": null,
+   "community": "unknown",
+   "note": "Summary said 4.2 from about 87k reviews, 86% recommend, but did not say which page; E3803 is the main listing (Capgemini Engineering is separate at 3.5); verify before use as it is high versus peers. Rating left out: the sources disagreed.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Capgemini-Reviews-E3803.htm",
+    "https://www.glassdoor.co.in/Reviews/Capgemini-Engineering-Reviews-E28187.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Coforge",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/Coforge-Reviews-E36319.htm",
+   "community": "unknown",
+   "note": "3.7 from about 7.9k reviews, 73% recommend; increments below market and strict bench policy noted.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Coforge-Reviews-E36319.htm"
+   ]
+  },
+  {
+   "name": "Cognizant",
+   "aliases": [
+    "Cognizant Technology Solutions"
+   ],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://glassdoor.com/Reviews/Cognizant-Reviews-E8014.htm",
+   "community": "unknown",
+   "note": "3.6 from about 120.8k ratings, 69% recommend; regional pages showed 3.3 to 3.9; below-market pay and billable-dependent security.",
+   "sources": [
+    "https://glassdoor.com/Reviews/Cognizant-Reviews-E8014.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Cyient",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com/Reviews/Cyient-Reviews-E145213.htm",
+   "community": "unknown",
+   "note": "Main page 3.6 (other snapshots 3.5) from about 4k reviews, 60% recommend; low hikes and limited advancement noted.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Cyient-Reviews-E145213.htm"
+   ]
+  },
+  {
+   "name": "Deloitte",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.8,
+   "rating_source": "https://glassdoor.com/Reviews/Deloitte-Reviews-E2763.htm",
+   "community": "unknown",
+   "note": "3.8 from about 114.6k reviews, 74% recommend; heavy workload and pay lower than tech companies noted.",
+   "sources": [
+    "https://glassdoor.com/Reviews/Deloitte-Reviews-E2763.htm"
+   ]
+  },
+  {
+   "name": "Deutsche Bank",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.8,
+   "rating_source": "https://static.glassdoor.de/Reviews/Deutsche-Bank-Reviews-E3150.htm",
+   "community": "unknown",
+   "note": "3.8 of 5 from 12,859 ratings; 71% recommend to a friend, 85% approve of the CEO.",
+   "sources": [
+    "https://static.glassdoor.de/Reviews/Deutsche-Bank-Reviews-E3150.htm",
+    "https://www.glassdoor.co.in/Overview/Working-at-EI_IE3150.htm"
+   ]
+  },
+  {
+   "name": "EPAM Systems",
+   "aliases": [],
+   "tier": 3,
+   "rating": 4.0,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/EPAM-Systems-Reviews-E15544.htm",
+   "community": "unknown",
+   "note": "4.0 from about 13.4k reviews (older cached 3.9), 81% recommend; utilisation pressure and bench noted.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/EPAM-Systems-Reviews-E15544.htm"
+   ]
+  },
+  {
+   "name": "EY",
+   "aliases": [
+    "Ernst & Young"
+   ],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://glassdoor.com/Reviews/EY-Reviews-E2784.htm",
+   "community": "unknown",
+   "note": "Range 3.6 to 3.7 across snapshots, about 84 to 86k reviews, 70% recommend; busy-season workload and low pay or bonuses noted.",
+   "sources": [
+    "https://glassdoor.com/Reviews/EY-Reviews-E2784.htm"
+   ]
+  },
+  {
+   "name": "Genpact",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://glassdoor.co.in/Reviews/Genpact-Reviews-E42613.htm",
+   "community": "unknown",
+   "note": "3.7 from about 28.7k reviews, 72% recommend; repetitive work and demanding metrics noted; process/BPO heavy.",
+   "sources": [
+    "https://glassdoor.co.in/Reviews/Genpact-Reviews-E42613.htm"
+   ]
+  },
+  {
+   "name": "Globant",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.com/Overview/-EI_IE150678.htm",
+   "community": "unknown",
+   "note": "3.6 from about 6.1k reviews, 70% recommend; limited long-term projects and growth noted.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/-EI_IE150678.htm"
+   ]
+  },
+  {
+   "name": "HCLTech",
+   "aliases": [
+    "HCL Technologies",
+    "HCL"
+   ],
+   "tier": 3,
+   "rating": 3.5,
+   "rating_source": "https://www2.glassdoor.co.in/Reviews/HCLTech-Reviews-E553909.htm",
+   "community": "negative",
+   "note": "3.5 from about 53.8k reviews, 64% recommend; compensation sub-rating 2.9, software engineers rate it 4.0; slower hikes than competitors.",
+   "sources": [
+    "https://www2.glassdoor.co.in/Reviews/HCLTech-Reviews-E553909.htm",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Hexaware",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Hexaware-Technologies-Reviews-E29098.htm",
+   "community": "unknown",
+   "note": "3.7 from about 7.5k reviews, 73% recommend; bench time depends on demand, pay and increments criticised by some.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Hexaware-Technologies-Reviews-E29098.htm"
+   ]
+  },
+  {
+   "name": "Infosys",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://static.glassdoor.com/Reviews/Infosys-Reviews-E7927.htm",
+   "community": "negative",
+   "note": "3.6 from about 124k reviews, 68% recommend; compensation sub-rating 2.9, praised for learning and brand, pay hikes the main complaint.",
+   "sources": [
+    "https://static.glassdoor.com/Reviews/Infosys-Reviews-E7927.htm",
+    "https://www.deccanherald.com/amp/story/business%2Fcompanies%2Funchained-slavery-techie-was-at-infosys-for-9-years-made-just-rs-35k-a-month-3358014",
+    "https://www.teamblind.com/company/Infosys/posts/infosys-culture?page=1",
+    "https://www.teamblind.com/news/best-companies-to-work-for-in-india-2026",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "KPMG",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Reviews/KPMG-Reviews-E2867.htm",
+   "community": "unknown",
+   "note": "Main site 3.7 from about 40k reviews (other regional pages 3.6 from about 57k); long hours and pay low for workload noted.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/KPMG-Reviews-E2867.htm"
+   ]
+  },
+  {
+   "name": "LTIMindtree",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.com/Overview/Working-at-EI_IE8441464.htm",
+   "community": "unknown",
+   "note": "Listed on Glassdoor as LTM Limited: 3.4 from about 11k reviews, 60% recommend; low hikes, bench periods and merger-related rivalry mentioned.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE8441464.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Mphasis",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.com/Reviews/Mphasis-Reviews-E29275.htm",
+   "community": "unknown",
+   "note": "3.4 from about 11.8k reviews, 60% recommend; good environment but salary below industry typical.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Mphasis-Reviews-E29275.htm"
+   ]
+  },
+  {
+   "name": "Nagarro",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.9,
+   "rating_source": "https://www.glassdoor.com/Overview/Working-at-EI_IE240077.htm",
+   "community": "unknown",
+   "note": "3.9 from about 6.9k ratings, 82% recommend; limited salary growth and inconsistent project allocation noted.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE240077.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Persistent Systems",
+   "aliases": [
+    "Persistent"
+   ],
+   "tier": 3,
+   "rating": 4.2,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Persistent-Systems-Reviews-E150639.htm",
+   "community": "unknown",
+   "note": "Range 4.1 to 4.2; India page shows 4.2 from about 9.6k reviews, 86 to 88% recommend; culture praised, pay scale criticised by some.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Persistent-Systems-Reviews-E150639.htm"
+   ]
+  },
+  {
+   "name": "Publicis Sapient",
+   "aliases": [
+    "Sapient"
+   ],
+   "tier": 3,
+   "rating": 3.4,
+   "rating_source": "https://static.glassdoor.co.uk/Reviews/Publicis-Sapient-Reviews-E1646026.htm",
+   "community": "unknown",
+   "note": "3.4 from about 11.4k reviews, 60% recommend; recent reviews mixed (people and perks vs no hikes, long hours).",
+   "sources": [
+    "https://static.glassdoor.co.uk/Reviews/Publicis-Sapient-Reviews-E1646026.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "PwC",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://www.glassdoor.com/Overview/Working-at-EI_IE8450.htm",
+   "community": "unknown",
+   "note": "3.7 from about 75k ratings (Netherlands page 3.6), 68% recommend; work-life balance sub-rating 2.9.",
+   "sources": [
+    "https://www.glassdoor.com/Overview/Working-at-EI_IE8450.htm"
+   ]
+  },
+  {
+   "name": "Tata Consultancy Services",
+   "aliases": [
+    "TCS"
+   ],
+   "tier": 3,
+   "rating": 3.5,
+   "rating_source": "https://glassdoor.com/Reviews/Tata-Consultancy-Services-Reviews-E13461.htm",
+   "community": "mixed",
+   "note": "3.5 from about 166k reviews, 55% would recommend; pros job security and fresher learning, cons slower pay growth than product companies.",
+   "sources": [
+    "https://glassdoor.com/Reviews/Tata-Consultancy-Services-Reviews-E13461.htm",
+    "https://www.freepressjournal.in/amp/tech/tcs-is-the-most-toxic-work-environment-ive-ever-experienced-fresher-vents-after-11-months-of-being-employed",
+    "https://www.ambitionbox.com/reviews/tcs-work-culture-reviews-42",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Tech Mahindra",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.4,
+   "rating_source": "https://www.glassdoor.com/Reviews/Tech-Mahindra-Reviews-E135932.htm",
+   "community": "unknown",
+   "note": "3.4 from about 40k reviews, 55% recommend; good entry point for freshers, low or delayed hikes and bench risk criticised.",
+   "sources": [
+    "https://www.glassdoor.com/Reviews/Tech-Mahindra-Reviews-E135932.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Wells Fargo",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.5,
+   "rating_source": "https://glassdoor.com/Reviews/Wells-Fargo-Reviews-E8876.htm",
+   "community": "unknown",
+   "note": "3.5 of 5 from 54,350 reviews; 57% recommend to a friend, 62% approve of the CEO.",
+   "sources": [
+    "https://glassdoor.com/Reviews/Wells-Fargo-Reviews-E8876.htm",
+    "https://www.glassdoor.co.in/Reviews/Wells-Fargo-Reviews-E8876.htm"
+   ]
+  },
+  {
+   "name": "Wipro",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.6,
+   "rating_source": "https://www.glassdoor.co.in/Reviews/Wipro-Reviews-E9936.htm",
+   "community": "unknown",
+   "note": "3.6 from about 68.9k reviews, 66% recommend; onsite opportunities praised, slow salary growth and promotions criticised.",
+   "sources": [
+    "https://www.glassdoor.co.in/Reviews/Wipro-Reviews-E9936.htm",
+    "https://www.teamblind.com/post/company-prestige-tier-rankings-the-indian-version-gos4l50m"
+   ]
+  },
+  {
+   "name": "Zensar",
+   "aliases": [],
+   "tier": 3,
+   "rating": 3.7,
+   "rating_source": "https://static.glassdoor.co.uk/Reviews/Zensar-Technologies-Reviews-E255019.htm",
+   "community": "unknown",
+   "note": "3.7 from about 5.5k reviews, 71% recommend.",
+   "sources": [
+    "https://static.glassdoor.co.uk/Reviews/Zensar-Technologies-Reviews-E255019.htm"
+   ]
+  }
+ ]
+}

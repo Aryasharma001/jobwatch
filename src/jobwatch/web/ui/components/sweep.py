@@ -52,21 +52,14 @@ def _last_line(sc: dict) -> str:
 def derive(status: Optional[dict], now: Optional[float] = None) -> SweepView:
     """Map an /api/status payload to what the block shows. Pure."""
     if not isinstance(status, dict):
-        return SweepView("paused", "Paused", "Automatic checking is paused", "", "Press Check now on the dashboard.",
+        return SweepView("paused", "Not checking", "Scheduled checking is not running", "", "Press Check now in Settings.",
                          "No check has finished yet.")
     sc = status.get("scheduler") if isinstance(status.get("scheduler"), dict) else {}
-    ap = status.get("applying") if isinstance(status.get("applying"), dict) else {}
     net = status.get("network") if isinstance(status.get("network"), dict) else {}
     t = float(now if now is not None else status.get("server_time") or time.time())
     last = _last_line(sc)
     offline = net.get("ok") is False
     net_big = "No connection: %s" % (net.get("message") or "network problem")
-    cur = ap.get("current")
-    if isinstance(cur, dict):
-        detail = str(ap.get("detail") or "working in your browser")
-        if ap.get("queued"):
-            detail += " (%s more waiting)" % ap.get("queued")
-        return SweepView("applying", "Applying...", "Applying: %s" % (cur.get("label") or ""), "", detail, last)
     if sc.get("state") == "checking":
         prog = sc.get("progress")
         count = "%s / %s" % (prog[0], prog[1]) if isinstance(prog, (list, tuple)) and len(prog) == 2 else ""
@@ -77,13 +70,13 @@ def derive(status: Optional[dict], now: Optional[float] = None) -> SweepView:
         count = mmss(float(sc["next_watch_at"]) - t)
         detail = "Next check at %s" % _clock(sc["next_watch_at"])
         if sc.get("next_market_at"):
-            detail += ". Whole-market sweep in %s" % mmss(float(sc["next_market_at"]) - t)
+            detail += ". Whole-market search in %s" % mmss(float(sc["next_market_at"]) - t)
         if offline:
             return SweepView("error", "No connection", net_big, "", detail, last)
         return SweepView("waiting", "Next check in " + count, "Waiting for the next check", count, detail, last)
     if offline:
         return SweepView("error", "No connection", net_big, "", "", last)
-    return SweepView("paused", "Paused", "Automatic checking is paused", "", "Press Check now on the dashboard.", last)
+    return SweepView("paused", "Not checking", "Scheduled checking is not running", "", "Press Check now in Settings.", last)
 
 
 def sweep(status: Optional[dict], variant: str = "rail", hooks: bool = True, now: Optional[float] = None,

@@ -1,15 +1,13 @@
 """One source of numbers (counts.py): the synthetic night of the second product review (17 jobs, every status) counted by every
-consumer, the morning report, the 08:00 summary, the cap ("Applied today"), the forecast, Limits and Copy diagnostics, gives the
-same number for the same bucket. Fake clock, temp home, fictional companies only."""
+consumer, the morning report, the 08:00 summary, the cap ("Applied today") and the forecast, gives the same number for the same
+bucket. Fake clock, temp home, fictional companies only."""
 from __future__ import annotations
 
-import re
 from datetime import datetime, timedelta
 from unittest import mock
 
-from jobwatch import counts, daily, diagnostics, engine, forecast, report
+from jobwatch import counts, daily, engine, forecast, report
 from jobwatch.models import Profile
-from jobwatch.web.routes import settings as settings_route
 
 from tests.web.helpers import Base
 
@@ -105,21 +103,6 @@ class EveryConsumerSaysTheSame(SyntheticNight):
             self.assertEqual(d["needs_you"], 3, "the job answered this morning waits again: it no longer needs you")
             self.assertEqual(d["queued"], 1)
 
-    def test_today_is_the_cap_day_for_the_cap_the_limits_the_forecast_and_diagnostics(self):
-        today = counts.today_counts(self.store, profile=self.profile)
-        self.assertEqual(today["since"], NIGHT.isoformat(timespec="seconds"))
-        self.assertEqual(today["applied"], 6)
-        self.assertEqual(engine.applied_today(self.store, self.profile), today["applied"])
-        vm = settings_route.limits_vm(self.store, self.profile, engine.get_pacing(self.store, self.profile))
-        self.assertEqual(vm.done, today["applied"])
-        self.assertEqual(forecast._cap_left(self.store, self.profile, self.now, self.now), today["left"])
-        bundle = diagnostics.bundle(self.store)
-        m = re.search(r"applications this cap day \(since 2026-12-27 22:00\) (\d+) of (\d+)", bundle)
-        self.assertIsNotNone(m, bundle)
-        self.assertEqual((int(m.group(1)), int(m.group(2))), (today["applied"], today["cap"]))
-        self.assertEqual(today["buckets"]["sent_confirmed"] + today["buckets"]["sent_unconfirmed"]
-                         + today["buckets"]["marked_by_you"], today["applied"])
-
     def test_practice_fills_never_count_against_the_cap_even_in_review_mode(self):
         engine.set_auto_mode(self.profile, "review")
         engine.save_profile(self.profile)
@@ -132,7 +115,8 @@ class EveryConsumerSaysTheSame(SyntheticNight):
         got = forecast.tonight(self.store, self.profile)
         # the two ERROR / NO_BROWSER jobs on greenhouse may run again; lever is not an applyable source of the test's fake sources
         self.assertEqual((got["ready"], got["retries"], got["eligible"]), (12, 2, 14))
-        rows = counts.shared_counts(engine.apply_stats(self.store), engine.coverage(self.store, self.profile), ready=got["ready"])
+        rows = counts.shared_counts(engine.apply_stats(self.store), engine.apply_coverage(self.store, self.profile),
+                                    ready=got["ready"])
         self.assertEqual([r["count"] for r in rows if r["key"] == "ready"], [got["ready"]])
         self.assertEqual(got["sentences"][0], "12 jobs are ready to apply to, and 2 jobs tried before may be tried again.")
 

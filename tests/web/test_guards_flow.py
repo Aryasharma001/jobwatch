@@ -296,19 +296,14 @@ class Refill(GuardBase):
 
 
 class SharedPredicates(GuardBase):
-    def ctx(self, profile):
-        return engine._Ctx(self.store, profile, lambda *a, **k: None, SimpleNamespace())
-
-    def test_queue_time_and_submit_time_share_the_fit_predicate(self):
+    def test_submit_time_uses_the_engines_fit_predicate(self):
         jid = self.job(1)
         row, profile = self.store.get_job(jid), mine()
-        self.assertTrue(engine._may_auto_apply(self.ctx(profile), dict(row)))
         self.assertTrue(guards.recheck(row, profile, {}, 1.0, store=self.store, auto=True, live=False).ok)
         with mock.patch.object(engine, "auto_fit_block", return_value="tier") as p:
-            self.assertFalse(engine._may_auto_apply(self.ctx(profile), dict(row)))
             v = guards.recheck(row, profile, {}, 1.0, store=self.store, auto=True, live=False)
             self.assertEqual((v.ok, v.code), (False, "tier_dropped"))
-            self.assertGreaterEqual(p.call_count, 2)
+            self.assertGreaterEqual(p.call_count, 1)
 
     def test_queue_time_and_submit_time_share_the_scorer(self):
         jid = self.job(1)
@@ -356,34 +351,16 @@ class ExtensionPlan(PlanBase):
         net.probe = lambda *a, **k: (_ for _ in ()).throw(AssertionError("the extension path never fetches"))
         self.addCleanup(setattr, net, "probe", self._probe)
 
-    def test_ok_plan_is_allowed_to_submit(self):
-        b = self.plan("greenhouse")
-        self.assertEqual((b["verdict"], b["submit_allowed"], b["missing"]), ("auto", True, []))
-
-    def test_a_profile_that_no_longer_fits_stops_the_plan(self):
+    def test_a_job_you_pressed_assisted_apply_on_is_not_held_to_the_profile_gates_and_never_submitted(self):
         p = mine(locations=["Germany"], allow_remote=False)
         engine.set_auto_mode(p, "auto")
         engine.save_profile(p)
+        b = self.plan("greenhouse")
+        self.assertEqual((b["verdict"], b["submit_allowed"], b["missing"]), ("assist", False, []))
+        self.assertTrue(b["fills"])
+
+    def test_a_job_you_marked_not_interested_gets_no_plan(self):
+        self.store.set_job_state(self.jobs["greenhouse"], "dismissed")
         b = self.plan("greenhouse")
         self.assertEqual((b["submit_allowed"], b["verdict"], b["fills"]), (False, "alert", []))
-        self.assertTrue(b["reason"].startswith("no longer matches your location filter"), b["reason"])
-
-    def test_a_company_added_to_the_not_interested_list_stops_the_plan(self):
-        self.store.suppress_company("Acme Corp")
-        b = self.plan("greenhouse")
-        self.assertEqual((b["submit_allowed"], b["reason"]), (False, "you are not interested in Acme Corp"))
-
-    def test_a_job_you_sent_yourself_is_not_held_to_the_profile_gates(self):
-        self.store.set_application(self.jobs["greenhouse"], "NEEDS_HUMAN", "sent to the extension")
-        p = mine(locations=["Germany"], allow_remote=False)
-        engine.set_auto_mode(p, "auto")
-        engine.save_profile(p)
-        b = self.plan("greenhouse")
-        self.assertEqual((b["verdict"], b["submit_allowed"]), ("auto", True))
-
-    def test_a_second_submitted_opening_of_the_company_sends_it_to_needs_you_not_to_the_form(self):
-        other = self.add_job(500, TITLE, company="Acme Corp", token="acme")
-        self.store.set_application(other, "SUBMITTED", "auto-submitted")
-        b = self.plan("greenhouse")
-        self.assertEqual((b["submit_allowed"], b["verdict"]), (False, "alert"))
-        self.assertIn("recently applied to another opening", b["reason"])
+        self.assertEqual(b["reason"], "you marked this job not interested")

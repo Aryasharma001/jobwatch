@@ -370,29 +370,6 @@ class Holds(LaneBase):
 
 
 class Checks(LaneBase):
-    def test_every_fit_tier_is_applied_to_and_the_owners_filters_still_hold(self):
-        self.on()
-        self.mode("auto", auto_scope="strong", exclude_words=["blockchain"])
-        engine.save_pacing(self.store, engine.load_profile(), company_cooldown_days=0)
-        stretch = self.job(1, "Platform Engineer", company="Firm 1")
-        other = self.job(2, "Senior Engineer", company="Firm 2")
-        word = self.job(3, "Blockchain Engineer", company="Firm 3")
-        score = self.match.score
-        hard_fit = Fit("other", 30, reasons=["location: Pune"])
-        p = mock.patch.object(self.match, "score", side_effect=lambda j, pr, *a: hard_fit if "Onsite" in j.title
-                              else score(j, pr))
-        p.start()
-        self.addCleanup(p.stop)
-        hard = self.job(4, "Onsite Software Engineer", company="Firm 4")
-        self.store.suppress_company("Firm 5")
-        turned_down = self.job(5, "Software Engineer", company="Firm 5")
-        for jid in (stretch, other, word, hard, turned_down):
-            self.send(jid)
-        self.wait()
-        self.assertEqual(sorted(c["job_id"] for c in self.flow.calls), [stretch, other])
-        for jid in (word, hard, turned_down):
-            self.assertEqual(self.app(jid)[0], "SKIPPED", jid)
-
     def test_the_same_opening_applied_to_elsewhere_is_a_duplicate(self):
         self.on()
         engine.save_pacing(self.store, engine.load_profile(), company_cooldown_days=0)

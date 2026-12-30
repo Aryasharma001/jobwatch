@@ -238,38 +238,6 @@ class ReadAgainAtTheMarker(Wiring):
 class TenantFamilies(Wiring):
     """SAFETY_REVIEW_3 P2-5: alert-only tenants of one vendor ask in one notification; each keeps its row in Settings."""
 
-    def test_every_workday_tenant_in_one_line_and_every_icims_tenant_in_another(self):
-        tenants = ["host:acme.wd5.myworkdayjobs.com", "host:globex.wd1.myworkdayjobs.com", "host:careers-initech.icims.com",
-                   "host:careers-acme.icims.com"]
-        n = 0
-        for t in tenants:
-            for _ in range(3):
-                n += 1
-                self.job(n, site=t, company="Firm %d" % n)
-        asked = engine.session_alerts(self.store, force=True)
-        self.assertEqual(sorted(asked), sorted(tenants))
-        alerts = sorted(feed(), key=lambda a: a["title"])
-        self.assertEqual([a["title"] for a in alerts], ["Sign in to Workday sites", "Sign in to iCIMS sites"])
-        self.assertTrue(alerts[0]["message"].startswith("6 jobs wait on Workday sites: acme.wd5.myworkdayjobs.com, "
-                                                        "globex.wd1.myworkdayjobs.com."), alerts[0]["message"])
-        self.assertIn("careers-initech.icims.com", alerts[1]["message"])
-        self.assertIn("careers-acme.icims.com", alerts[1]["message"])
-        self.assertEqual({sessions.get(self.store, t)["state"] for t in tenants}, {"asked"})
-        rows = {r["key"]: r for r in sessions.rows(self.store, waiting=True)}
-        self.assertTrue(all(rows[t]["waiting"] == 3 for t in tenants))
-        for i in range(3):                          # a new tenant of a vendor asked before: on the card, no new notification
-            n += 1
-            self.job(n, site="host:initech.wd3.myworkdayjobs.com", company="Firm %d" % n)
-        self.assertEqual(engine.session_alerts(self.store, force=True), ["host:initech.wd3.myworkdayjobs.com"])
-        self.assertEqual(len(feed()), 2)
-        self.assertIn("host:initech.wd3.myworkdayjobs.com", [p["key"] for p in sessions.pending(self.store, asked=True)])
-
-    def test_other_hosts_still_ask_one_by_one(self):
-        for i in range(3):
-            self.job(i + 1, site="host:big.example", company="Firm %d" % i)
-        self.assertEqual(engine.session_alerts(self.store, force=True), ["host:big.example"])
-        self.assertEqual([a["title"] for a in feed()], ["Let jobwatch apply on big.example"])     # review 5, F-10
-
 
 class Stopping(Wiring):
     """SAFETY_REVIEW_3 P2-8: no sign-in window opens while applying is stopping."""
@@ -321,33 +289,6 @@ class Invitations(Wiring):
     def setUp(self):
         super().setUp()
         self.store.set_setting(getattr(sessions, "INVITED_KEY", "session_invited"), "")
-
-    def test_each_search_board_is_invited_once_the_first_time_auto_mode_is_on(self):
-        self.mode("review")
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-        sessions.dismiss(self.store, "cutshort")
-        self.mode("auto")
-        asked = engine.session_alerts(self.store, force=True)
-        boards = [k for k, s in sessions.SITES.items() if s.search and k != "cutshort"]
-        self.assertEqual(sorted(asked), sorted(boards))
-        texts = {a["title"]: a["message"] for a in feed()}
-        self.assertEqual(texts["Sign in to Naukri"], "Naukri: sign in once and jobwatch searches it for your roles and applies to "
-                                                     "jobs that pass your filters. " + sessions.terms_note("naukri"))
-        self.assertNotIn("Sign in to Cutshort", texts)
-        self.assertEqual({sessions.get(self.store, k)["state"] for k in boards}, {"asked"})
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-        sessions.dismiss(self.store, "naukri")
-        sessions.turn_off(self.store, "naukri")
-        self.assertEqual(engine.session_alerts(self.store, force=True), [])
-        self.assertEqual(len(feed()), len(boards))
-
-    def test_a_board_whose_jobs_already_asked_is_not_invited_again(self):
-        self.job(1)
-        asked = engine.session_alerts(self.store, force=True)
-        self.assertIn("naukri", asked)
-        naukri = [a["message"] for a in feed() if a["title"] == "Sign in to Naukri"]
-        self.assertEqual(len(naukri), 1)
-        self.assertTrue(naukri[0].startswith("1 job waits on Naukri."))
 
 
 class PracticeFills(Wiring):
@@ -441,25 +382,6 @@ def F_page():
 class AnotherHost(Wiring):
     """PRODUCT_REVIEW_3 G12: an Apply button that leads to a host nobody turned on offers that host."""
 
-    def test_the_other_host_gets_the_jobs_shows_in_settings_and_asks_after_three(self):
-        self.on()
-        for i in range(1, 4):
-            self.flow.result = sessionlane.Result("SKIPPED", "", external="https://careers.initech.example/apply/%d" % i)
-            jid = self.job(i, company="Firm %d" % i)
-            self.send(jid)
-            self.wait()
-            self.assertEqual(self.app(jid)[0], "SKIPPED")
-            self.assertIn("leads to initech.example: jobwatch added it as job", self.app(jid)[1])
-        rows = {r["key"]: r for r in sessions.rows(self.store, waiting=True)}
-        self.assertEqual((rows["host:initech.example"]["state"], rows["host:initech.example"]["waiting"]), ("off", 3))
-        self.assertIn(("host:initech.example", 3), [(p["key"], p["jobs"]) for p in sessions.pending(self.store)])
-        self.assertIn("host:initech.example", engine.session_alerts(self.store, force=True))
-        sessions.accept(self.store, "host:initech.example")
-        self.flow.result = ("FILLED", "filled on the site")
-        self.assertEqual(engine._kick_sessions(self.store, engine.load_profile()), 3)     # no duplicate of the jobs it came from
-        self.wait()
-        self.assertEqual(sum(1 for c in self.flow.calls if c["url"].startswith("https://careers.initech.example/")), 3)
-
 
 class LinkedInCapDay(Wiring):
     """PRODUCT_REVIEW_3 G9: LinkedIn's daily count runs over the cap day, as every other site's."""
@@ -477,7 +399,6 @@ class LinkedInCapDay(Wiring):
             self.assertEqual(linkedinlane.linkedin_today(self.store), 3)
             self.assertEqual(sessions.today(self.store, "linkedin"), 3)
             self.assertEqual(next(r["today"] for r in sessions.rows(self.store) if r["key"] == "linkedin"), 3)
-
 
 
 class BotWall(Wiring):

@@ -49,7 +49,7 @@ class TempHome(unittest.TestCase):
         shutil.rmtree(self.home, ignore_errors=True)
 
     def fill(self) -> dict:
-        """A used data folder: profile, answers, sign-in folders, screenshots, logs and a database of seven jobs."""
+        """A used data folder: profile, answers, browser folders, screenshots, logs and a database of seven jobs."""
         (self.home / "profile.json").write_text(json.dumps({"current_title": "Software Engineer"}), encoding="utf-8")
         (self.home / "answers.json").write_text(json.dumps({"first_name": "Test", "email": "test@example.com"}),
                                                 encoding="utf-8")
@@ -151,23 +151,10 @@ class KeepHistory(TempHome):
             store.close()
         self.assertIn(str(backup), out)
         self.assertIn("Kept 4 jobs you applied to", out)
-        self.assertIn("Kept your sign-ins", out)
+        self.assertIn("Kept your screenshots", out)
+        self.assertIn("so jobwatch shows them as applied", out)
         self.assertIn("companies you marked not interested", out)
         self.assertIn("To undo: stop jobwatch", out)
-
-    def test_the_ai_keys_stay(self):
-        from jobwatch.ai import keys
-        self.fill()
-        keys.save_entry(1, {"provider": "groq", "key": "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"})
-        before = (self.home / "ai.json").read_bytes()
-        code, out = self.main(*self.FLAGS, "--yes")
-        self.assertEqual(code, 0)
-        [backup] = self.backups()
-        self.assertEqual((self.home / "ai.json").read_bytes(), before)
-        self.assertFalse((backup / "ai.json").exists())
-        self.assertEqual([e["provider"] for e in keys.load()], ["groq"])
-        self.assertIn("your AI keys", out)
-        self.assertNotIn("TESTKEY", out)
 
     def test_the_question_names_the_backup_folder(self):
         asked = []
@@ -338,9 +325,7 @@ class Default(TempHome):
     """--new-profile alone: a raw new session."""
 
     def test_everything_moves_and_jobwatch_starts_empty(self):
-        from jobwatch.ai import keys
         self.fill()
-        keys.save_entry(1, {"provider": "groq", "key": "gsk_TESTKEYAAAAaaaa1111bbbb2222cccc3333"})
         everything = listing(self.home)
         old_jobs = rows(self.home / "jobwatch.db", "SELECT * FROM jobs ORDER BY id")
         code, out = self.main("--new-profile", "--yes")
@@ -350,12 +335,11 @@ class Default(TempHome):
         [backup] = self.backups()
         self.assertEqual(listing(backup), [n for n in everything if n != instance.LOCK_NAME])
         for name in ("browser/Default/Cookies", "linkedin-browser/Default/Cookies", "site-browsers/x/Default/Cookies",
-                     "screenshots/abc123.png", "ai.json", "profile.json", "answers.json", "logs/jobwatch.log"):
+                     "screenshots/abc123.png", "profile.json", "answers.json", "logs/jobwatch.log"):
             self.assertTrue((backup / name).is_file(), name)
         self.assertEqual(rows(backup / "jobwatch.db", "SELECT * FROM jobs ORDER BY id"), old_jobs, "the old list is untouched")
         self.assertEqual(len(rows(backup / "jobwatch.db", "SELECT id FROM proofs")), 1, "the records moved with the old list")
         self.assertFalse(engine.profile_exists())
-        self.assertEqual(keys.load(), [])
         store = Store()
         try:
             self.assertEqual(store.count_jobs(), 0)
@@ -366,13 +350,12 @@ class Default(TempHome):
         finally:
             store.close()
         text = " ".join(out.split())
-        self.assertIn(f"Everything moved to {backup}: your profile, answers, job list and applications, settings, site "
-                      "sign-ins and AI keys.", text)
+        self.assertIn(f"Everything moved to {backup}: your profile, answers, job list and applications, settings and "
+                      "screenshots.", text)
         self.assertIn("does not know which jobs were applied to before", text)
         self.assertIn("--keep-history", text)
         self.assertIn("To undo: stop jobwatch", text)
         self.assertNotIn("Kept", text)
-        self.assertNotIn("TESTKEY", text)
 
     def test_the_question_says_what_moves_and_points_to_keep_history(self):
         asked = []
@@ -380,9 +363,9 @@ class Default(TempHome):
         [q] = asked
         self.assertTrue(q.startswith("Start over with a new profile? Everything moves to "
                                      + str(self.home / fresh.BACKUP_DIR)), q)
-        self.assertIn(": your profile, answers, job list and applications, settings, site sign-ins and AI keys. jobwatch "
-                      "starts empty and does not know which jobs were applied to before: if this is still you, stop and use "
-                      "--keep-history instead, or it may apply to the same jobs again.", q)
+        self.assertIn(": your profile, answers, job list and applications, settings and screenshots. jobwatch starts empty "
+                      "and does not know which jobs were applied to before: if this is still you, stop and use "
+                      "--keep-history instead, or the jobs you applied to show up as new again.", q)
         self.assertTrue(q.rstrip().endswith("[y/N]"), q)
 
     def test_the_old_database_is_never_opened(self):
@@ -429,7 +412,7 @@ class Flags(TempHome):
         self.assertIn("--new-profile", text)
         self.assertIn("start over with a new profile", text)
         self.assertIn("--keep-history", text)
-        self.assertIn("every job that was or may have been sent", text)
+        self.assertIn("every job you applied to", text)
         self.assertIn("--yes", text)
 
 

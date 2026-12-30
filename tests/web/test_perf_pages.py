@@ -20,7 +20,7 @@ class PerfPages(WebBase):
         self.jid = self.add_job(1, "Staff Engineer Zebra Project", company="Initech")
 
     def test_every_page_response_carries_server_timing(self):
-        for path in ("/", "/jobs?q=Zebra", "/needs-you", "/settings", "/job/%d" % self.jid, "/api/status", "/static/app.css",
+        for path in ("/", "/?q=Zebra", "/applications", "/settings", "/job/%d" % self.jid, "/api/status", "/static/app.css",
                      "/no-such-page"):
             with self.subTest(path=path):
                 status, headers, _ = self.get(path)
@@ -35,14 +35,14 @@ class PerfPages(WebBase):
         self.assertEqual(NO_STORE, before)
 
     def test_diagnostics_shows_slow_pages_without_anything_personal(self):
-        self.get("/jobs?q=Zebra+Project&company=Initech&tier=strong")
+        self.get("/?q=Zebra+Project&company=Initech&family=backend")
         self.get("/job/%d" % self.jid)
         _, headers, text = self.get("/diagnostics")
         self.assertTrue(headers["Content-Type"].startswith("text/plain"))
         part = text[text.index("== slow pages"):]
-        self.assertIn("/jobs?company&q&tier took ", part)
+        self.assertIn("/?company&family&q took ", part)
         self.assertIn("/job/<...> took ", part)
-        for private in ("Zebra", "Initech", "Staff Engineer", "strong took"):
+        for private in ("Zebra", "Initech", "Staff Engineer", "backend took"):
             self.assertNotIn(private, part)
         self.assertIn("== database speed", part)
         self.assertRegex(part, r"A database save takes [0-9.]+ (ms|s) on this computer")
@@ -58,7 +58,7 @@ class PerfPages(WebBase):
         t = threading.Thread(target=writer, name="jobwatch-apply-3")
         t.start()
         started.wait(5)
-        status, headers, _ = self.get("/jobs")
+        status, headers, _ = self.get("/applications")
         t.join(5)
         self.assertEqual(status, 200)
         self.assertLess(float(re.search(r"lock;dur=([0-9.]+)", headers["Server-Timing"]).group(1)), 500)
@@ -74,14 +74,14 @@ class PerfPages(WebBase):
         t = threading.Thread(target=poll, name="jobwatch-events")
         t.start()
         started.wait(5)
-        status, headers, _ = self.get("/jobs")
+        status, headers, _ = self.get("/applications")
         t.join(5)
         self.assertEqual(status, 200)
         self.assertGreater(float(re.search(r"lock;dur=([0-9.]+)", headers["Server-Timing"]).group(1)), 700)
         _, _, text = self.get("/diagnostics")
-        line = next(ln for ln in text.splitlines() if ln[9:].startswith("/jobs took"))
+        line = next(ln for ln in text.splitlines() if ln[9:].startswith("/applications took"))
         self.assertIn('while the live status updates used the database (poll: "SELECT COUNT(*) FROM jobs")', line)
-        self.assertIn("Slow pages per page in the last hour: /jobs 1 of 1", text)
+        self.assertIn("Slow pages per page in the last hour: /applications 1 of 1", text)
 
     def test_the_event_stream_has_no_timing_header(self):
         resp = self.app.handle(type("R", (), {"method": "GET", "path": "/api/events", "query": {}, "form": {}, "headers": {},

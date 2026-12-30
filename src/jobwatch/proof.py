@@ -28,7 +28,7 @@ _STATUS_KINDS = ("queued", "needs_you", "filled", "submitted", "unconfirmed", "n
                  "restored", "released")
 _SAVED = ("saved rule", "saved answer", "answers")
 _YOU = ("you", "you typed", "typed by you")
-_AI_FALLBACK = ("your AI model", "your skill years and answers", "your title, years, employer and skill years")
+_AI_SOURCES = ("your AI model", "your skill years and answers", "your title, years, employer and skill years")   # older rows
 _SHOT_RX = re.compile(r"screenshot: .+?\.(?:png|jpe?g)", re.I)
 
 
@@ -155,17 +155,9 @@ def _build(store: Any, jid: int, shot: str = "") -> Dict[str, Any]:
             "screenshot": _kept(conf_data.get("screenshot")) or _kept(shot)}
 
 
-def _ai_sources() -> tuple:
-    try:
-        from .ai import answer as ai_answer
-        return (ai_answer.SOURCE, ai_answer.SOURCE_CODE, ai_answer.SOURCE_TEMPLATE)
-    except Exception:
-        return _AI_FALLBACK
-
-
 def _source(row: Dict[str, Any]) -> str:
     s = str(row.get("source") or "")
-    if s in _ai_sources():
+    if s in _AI_SOURCES:
         return "AI"
     if s in _SAVED:
         return "saved answer"

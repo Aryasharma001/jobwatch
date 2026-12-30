@@ -3,9 +3,9 @@
 `notify()` never raises. OS part: Windows beeps + always-on-top popup, macOS afplay/osascript/say, Linux notify-send.
 Every alert goes to the feed. OS alerts are limited: at most LOUD_LIMIT loud ones (sound and popup) per LOUD_WINDOW_S, then the
 rest are counted and sent as one summary at most every SUMMARY_EVERY_S; on Windows only one popup is open at a time; quiet mode
-(set_quiet, used while the unattended pool runs in the overnight window) keeps everything in the feed only, and when it ends one
-summary ("N alerts arrived while alerts were quiet since HH:MM: ...") goes to the feed and as an OS alert. The feed keeps the
-newest FEED_MAX alerts (the oldest go first).
+(set_quiet) keeps everything in the feed only, and when it ends one summary ("N alerts arrived while alerts were quiet since
+HH:MM: ...") goes to the feed and as an OS alert. Loud alerts are new strong matches and new roles at dream companies. The feed
+keeps the newest FEED_MAX alerts (the oldest go first).
 """
 from __future__ import annotations
 
@@ -54,8 +54,8 @@ reset_limits()
 
 
 def set_quiet(on: bool) -> None:
-    """Quiet mode: no sound and no popup, alerts go to the feed only (the unattended pool inside the overnight window). When it
-    ends and alerts arrived meanwhile, one summary of them (quiet_summary_text) goes to the feed and, when OS alerts are on, as
+    """Quiet mode: no sound and no popup, alerts go to the feed only. When it ends and alerts arrived meanwhile,
+    one summary of them (quiet_summary_text) goes to the feed and, when OS alerts are on, as
     one OS alert (loud when one of them was loud)."""
     with _limits_lock:
         was = bool(_state["quiet"])
@@ -70,7 +70,7 @@ def set_quiet(on: bool) -> None:
     if due:
         try:
             text = quiet_summary_text(n, loud, since)
-            push_alert("jobwatch: alerts while quiet", text, bool(loud), "/needs-you" if loud else "", None, "quiet_summary")
+            push_alert("jobwatch: alerts while quiet", text, bool(loud), "/" if loud else "", None, "quiet_summary")
             if OS_ENABLED:                      # one alert that stands for many: not held back by the loud limit
                 with _limits_lock:
                     _state["loud_at"].append(_clock())
@@ -80,15 +80,17 @@ def set_quiet(on: bool) -> None:
 
 
 def quiet_summary_text(n: int, loud: int, since: float) -> str:
-    """The quiet-mode summary: "N alerts arrived while alerts were quiet since HH:MM: M are about jobs that need you. Every one
-    is in jobwatch's alert list and in Needs you." """
-    at = time.strftime("%H:%M", time.localtime(since)) if since else "the start of the applying hours"
+    """The quiet-mode summary: "N alerts arrived while alerts were quiet since HH:MM: M are new strong matches or dream company
+    roles. Every one is in jobwatch's alert list." """
+    at = time.strftime("%H:%M", time.localtime(since)) if since else "they were turned quiet"
     head = ("1 alert arrived" if n == 1 else f"{n} alerts arrived") + f" while alerts were quiet since {at}"
     if loud >= n:
-        about = ": it is about a job that needs you" if n == 1 else ": all are about jobs that need you"
+        about = ": it is a new strong match or dream company role" if n == 1 else (
+            ": all are new strong matches or dream company roles")
     else:
-        about = f": {loud} {'is' if loud == 1 else 'are'} about jobs that need you" if loud else ""
-    return head + about + ". Every one is in jobwatch's alert list" + (" and in Needs you." if loud else ".")
+        about = f": {loud} {'is a' if loud == 1 else 'are'} new strong match{'' if loud == 1 else 'es'} or dream company " \
+                f"role{'' if loud == 1 else 's'}" if loud else ""
+    return head + about + ". Every one is in jobwatch's alert list."
 
 
 def is_quiet() -> bool:
@@ -278,8 +280,8 @@ def _send_summary() -> None:
         _state["summaries"] += 1
     try:
         at = time.strftime("%H:%M", time.localtime(since))
-        what = "1 more job needs you" if n == 1 else f"{n} more jobs need you"
-        _spawn(_os_alert, "jobwatch: jobs need you", f"{what} since {at}. They are listed in Needs you.", True,
-               "Jobs need you.")
+        what = "1 more new job" if n == 1 else f"{n} more new jobs"
+        _spawn(_os_alert, "jobwatch: new jobs", f"{what} since {at}. They are at the top of your jobs in jobwatch.", True,
+               "New jobs.")
     except Exception:
         pass

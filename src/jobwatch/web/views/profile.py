@@ -18,10 +18,10 @@ from ..ui.context import Ctx
 from ..ui.html import Markup, el, join
 from ..ui.shell import document
 from . import _once
-from ._profile_fields import (FAMILY_LABELS, AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields, applying_fields,
+from ._profile_fields import (FAMILY_LABELS, AnswersForm, DomainsForm, ProfileForm, about_fields, answers_fields,
                               domain_mode_form, domain_tools, facts_fields, looking_fields, no_rules)
 
-TITLE = "Profile & answers"
+TITLE = "Profile"
 MAX_RULES = 50
 
 
@@ -62,6 +62,46 @@ class ProfileVM:
     places: Tuple[Place, ...] = ()
     variants: Tuple[Variant, ...] = ()
     once: Optional[_once.OnceVM] = None     # skill years and fixed pay (POST /profile/once); None leaves the section out
+    learned: Tuple["Learned", ...] = ()     # answers the extension saw you type, waiting for your OK
+
+
+@dataclass(frozen=True)
+class Learned:
+    index: int                  # position in the pending list, the POST target
+    label: str
+    answer: str
+    options: Tuple[str, ...] = ()
+    company: str = ""
+    learned: str = ""
+
+
+def learned_from(raw: Sequence[Any]) -> Tuple[Learned, ...]:
+    out = []
+    for i, c in enumerate(list(raw or [])[:MAX_RULES]):
+        if not isinstance(c, dict):
+            continue
+        a = c.get("answer")
+        out.append(Learned(i, str(c.get("label") or c.get("match") or ""), ", ".join(map(str, a)) if isinstance(a, list)
+                           else _answer_text(a), tuple(map(str, c.get("options") or ())), str(c.get("company") or ""),
+                           str(c.get("learned") or "")))
+    return tuple(out)
+
+
+def _learned(ctx: Ctx, items: Tuple[Learned, ...]) -> Optional[Markup]:
+    if not items:
+        return None
+    rows = []
+    for c in items:
+        src = " · ".join(x for x in (("from %s" % c.company) if c.company else "", c.learned) if x)
+        rows.append(el("li", el("span", c.label, class_="rules__match"), el("span", "becomes", class_="rules__arrow"),
+                       el("span", c.answer, el("span", " (%s)" % src, class_="note") if src else None, " ",
+                          post_form(ctx, "/answers/learned/%d/approve" % c.index, "Use this answer", kind="primary"), " ",
+                          post_form(ctx, "/answers/learned/%d/discard" % c.index, "Discard", kind="ghost"),
+                          class_="rules__answer"), class_="rules__item"))
+    return section("Learned from your answers (%d)" % len(items), el("ol", rows, class_="rules"), id="learned",
+                   lede="The extension saw you type these, and each would change an answer jobwatch already keeps. Nothing "
+                        "changes until you approve it. Questions about demographics, work authorisation, pay, consent or the "
+                        "employer are never learned.")
 
 
 def _answer_text(v: Any) -> str:
@@ -161,7 +201,7 @@ def _rules(ctx: Ctx, vm: ProfileVM) -> Markup:
         more = el("p", "Showing the first %d of %d." % (len(vm.rules), vm.rules_total), class_="note")
     return section("Remembered answers (%d)" % vm.rules_total, el("ol", rows, class_="rules"), more, _places(ctx, vm.places),
                    id="rules",
-                   lede="Answers you gave once on Needs you or typed on an employer's page. jobwatch uses each one for the same "
+                   lede="Answers you typed once in a form Assisted apply filled. jobwatch uses each one for the same "
                         "question on any site, also in other words for plain questions; legal, pay, consent and demographic "
                         "questions only in the same words. Forget one to be asked again.")
 
@@ -169,26 +209,24 @@ def _rules(ctx: Ctx, vm: ProfileVM) -> Markup:
 def _background(ctx: Ctx, d: DomainsForm) -> Markup:
     return section("Your background", domain_tools(ctx, d), domain_mode_form(ctx, d), id="background",
                    lede="jobwatch guesses your industries from where you have worked, your title and the jobs you save or apply "
-                        "to. It ranks matches and stays on this computer, except as background for the optional AI answers "
-                        "(sent only to the AI provider you chose).")
+                        "to. It ranks matches and stays on this computer.")
 
 
 def render(ctx: Ctx, vm: ProfileVM) -> Markup:
-    index = [("about", "About you"), ("looking", "What you look for"), ("applying", "Applying"), ("facts", "Facts about me"),
-             ("answers", "Answers")]
+    index = [("about", "About you"), ("looking", "What you look for"), ("facts", "Facts about me"), ("answers", "Answers")]
     if vm.once is not None:
         index.append((_once.ANCHOR, "Skill years and pay"))
     index.append(("resume-variants", "Resume variants"))
     if vm.domains is not None:
         index.append(("background", "Your background"))
+    if vm.learned:
+        index.append(("learned", "Learned from your answers"))
     index.append(("rules", "Remembered answers"))
     head = page_head(TITLE, eyebrow="Your profile",
-                     lede="What jobwatch looks for, how it applies, and the answers it puts into application forms. "
-                          "Everything here stays on this computer, except what application forms ask for and, with the "
-                          "optional AI answers, your facts and resume text without contact details, sent only to the AI "
-                          "provider you chose.")
+                     lede="What jobwatch looks for and the answers Assisted apply types into application forms. "
+                          "Everything here stays on this computer, except what the forms you fill ask for.")
     form = el("form", csrf(ctx),
-              about_fields(vm.form, id="about"), looking_fields(vm.form, id="looking"), applying_fields(vm.form, id="applying"),
+              about_fields(vm.form, id="about"), looking_fields(vm.form, id="looking"),
               facts_fields(vm.answers, id="facts"), answers_fields(vm.answers, id="answers", facts_apart=True),
               form_actions(button("Save", "primary", type_="submit"),
                            el("span", "Changes to what you look for re-rank every stored job.", class_="note")),
@@ -196,6 +234,6 @@ def render(ctx: Ctx, vm: ProfileVM) -> Markup:
     body = el("div", page_index(index),
               el("div", form, _once.once_section(ctx, vm.once, "/profile#" + _once.ANCHOR) if vm.once is not None else None,
                  _variants(ctx, vm), _background(ctx, vm.domains) if vm.domains is not None else None,
-                 _rules(ctx, vm), class_="indexed__body"),
+                 _learned(ctx, vm.learned), _rules(ctx, vm), class_="indexed__body"),
               class_="indexed")
     return document(ctx, TITLE, join([head, body]), heading=False)

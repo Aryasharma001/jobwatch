@@ -7,7 +7,8 @@ import { ns } from "./_ns.mjs";
 const { cleanReport } = ns.messages;
 
 const ORIGIN = "https://jobs.example.com/*";
-const job = (id) => ({ id, url: `https://jobs.example.com/acme/${id}/apply`, title: "Backend Engineer", company: "Acme Corp", source: "lever", reason: "", resume: "default" });
+const job = (id) => ({ id, url: `https://jobs.example.com/acme/${id}`, apply_url: `https://jobs.example.com/acme/${id}/apply`, title: "Backend Engineer", company: "Acme Corp" });
+const JOBWATCH = { id: 7, index: 0, windowId: 1 };
 const SHIFT = [{ label: "Preferred shift", kind: "select", options: ["Day", "Evening"], values: ["Day"] }];
 const SHIFT_2 = [{ label: "Preferred shift", kind: "select", options: ["Day", "Evening"], values: ["Evening"] }];
 const sender = (tabId) => ({ tab: { id: tabId }, frameId: 0, url: "https://jobs.example.com/acme/1/apply" });
@@ -15,17 +16,21 @@ const sender = (tabId) => ({ tab: { id: tabId }, frameId: 0, url: "https://jobs.
 function world(jobs = [job(41), job(42)], serverOverrides = {}) {
   const storage = fakeStorage();
   const queue = [...jobs];
-  const server = fakeServer({ next: () => queue.shift() ?? null, ...serverOverrides });
+  const server = fakeServer(serverOverrides);
   const browser = fakeBrowser({ granted: [ORIGIN], frames: [{ frameId: 0, origin: ORIGIN }] });
   const c = clock();
   const tasks = createTasks({ storage, server, browser, now: c.now });
-  return { storage, server, browser, c, tasks };
+  const open = async () => {
+    const next = queue.shift();
+    assert.equal((await tasks.assist(next.id, JOBWATCH)).ok, true);
+    return Number(Object.keys(storage.session.data).filter((k) => k.startsWith("task:")).map((k) => k.slice(5)).at(-1));
+  };
+  return { storage, server, browser, c, tasks, open, queue };
 }
 
 async function handBack(w) {
-  assert.equal(await w.tasks.tick(), "claimed");
-  const tabId = w.storage.session.data.task.tabId;
-  await w.tasks.onReport(sender(tabId), cleanReport({ stage: "needs_human", note: "Needs your answer: Preferred shift." }));
+  const tabId = await w.open();
+  await w.tasks.onReport(sender(tabId), cleanReport({ stage: "filled", note: "Filled 3 field(s). Needs your answer: Preferred shift." }));
   return tabId;
 }
 
@@ -98,18 +103,39 @@ test("only the newest slots are kept", async () => {
   const tabs = [];
   for (let i = 0; i < jobs.length; i++) {
     tabs.push(await handBack(w));
+    await w.tasks.onTabRemoved(tabs.at(-1));
+    w.c.advance(1000);
+  }
+  assert.ok(Object.keys(w.storage.session.data.learn ?? {}).length <= LEARN_SLOTS_MAX);
+  assert.deepEqual(await w.tasks.onLearn(sender(tabs[0]), { answers: SHIFT }), { ok: false }, "the oldest slot went");
+});
+
+test("only the newest slots are kept while their tabs stay open", async () => {
+  const jobs = Array.from({ length: LEARN_SLOTS_MAX }, (_v, i) => job(100 + i));
+  const w = world(jobs);
+  const tabs = [];
+  for (let i = 0; i < jobs.length; i++) {
+    tabs.push(await handBack(w));
     w.c.advance(1000);
   }
   assert.equal(Object.keys(w.storage.session.data.learn).length, LEARN_SLOTS_MAX);
-  assert.deepEqual(await w.tasks.onLearn(sender(tabs[0]), { answers: SHIFT }), { ok: false }, "the oldest slot went");
+  assert.deepEqual(await w.tasks.onLearn(sender(tabs[0]), { answers: SHIFT }), { ok: true, queued: 1 });
   assert.deepEqual(await w.tasks.onLearn(sender(tabs.at(-1)), { answers: SHIFT }), { ok: true, queued: 1 });
 });
 
-test("a tab closed while the helper was still filling opens no slot", async () => {
+test("a tab closed while the extension was still filling opens no slot and reports closed", async () => {
   const w = world([job(41)]);
-  assert.equal(await w.tasks.tick(), "claimed");
-  const tab = w.storage.session.data.task.tabId;
+  const tab = await w.open();
   await w.tasks.onTabRemoved(tab);
   assert.equal(w.storage.session.data.learn, undefined);
-  assert.equal(w.storage.session.data.last.stage, "needs_human");
+  assert.equal(w.storage.session.data.last.stage, "closed");
+});
+
+test("a second fill report of the same tab keeps the draft already typed", async () => {
+  const w = world([job(41)]);
+  const tab = await handBack(w);
+  await w.tasks.onLearn(sender(tab), { answers: SHIFT, draft: true });
+  await w.tasks.onReport(sender(tab), cleanReport({ stage: "filled", note: "Filled 1 field(s)." }));
+  await w.tasks.onTabRemoved(tab);
+  assert.deepEqual(w.server.callsOf("learn"), [[{ job_id: 41, answers: SHIFT }]]);
 });

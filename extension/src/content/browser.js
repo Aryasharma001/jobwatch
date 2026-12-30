@@ -1,6 +1,7 @@
 (function (ns) {
   "use strict";
   const { base64ToBytes, joinChunks } = ns.b64;
+  const { sendsForm } = ns.gate;
 
   function protoFor(win, el) {
     if (el instanceof win.HTMLTextAreaElement) return win.HTMLTextAreaElement.prototype;
@@ -36,10 +37,11 @@
     const doc = win.document;
     // Writing through the prototype setter bypasses value trackers that frameworks install on the element itself.
     const setValue = (el, value) => Object.getOwnPropertyDescriptor(protoFor(win, el), "value").set.call(el, value);
+    // A click (or a click event) on a control that sends a form would send it: those presses are the person's alone.
     return {
       setValue,
-      dispatch: (el, type, init) => el.dispatchEvent(makeEvent(win, type, init)),
-      click: (el) => el.click(),
+      dispatch: (el, type, init) => (type === "click" && sendsForm(el) ? false : el.dispatchEvent(makeEvent(win, type, init))),
+      click: (el) => (sendsForm(el) ? false : (el.click(), true)),
       focus: (el) => el.focus({ preventScroll: true }),
       blur: (el) => {
         if (doc.activeElement === el) el.blur();

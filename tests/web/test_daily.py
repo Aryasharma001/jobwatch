@@ -9,7 +9,6 @@ from unittest import mock
 
 from jobwatch import daily, engine, notify
 from jobwatch.db import Store
-from jobwatch.scheduler import Scheduler
 
 from tests.web.helpers import Base
 
@@ -188,39 +187,6 @@ class NeverRaises(DailyBase):
         b = Broken()
         self.assertEqual(daily.tick(b), [("summary", False)])
         self.assertEqual(b.logged, ["daily summary: RuntimeError"])
-
-
-class SchedulerHook(Base):
-    def make(self) -> Scheduler:
-        return Scheduler(self.store, load_profile=lambda: engine.Profile(), watch_fn=lambda *a, **k: None,
-                         market_fn=lambda *a, **k: None, jitter=0)
-
-    def test_heal_runs_the_daily_tick_after_the_apply_work(self):
-        order = []
-        with mock.patch.object(engine, "reroute_ext_jobs", lambda *a, **k: order.append("reroute")), \
-                mock.patch.object(engine, "apply_tick", lambda *a, **k: order.append("apply")), \
-                mock.patch.object(daily, "tick", lambda s: order.append("daily")):
-            s = self.make()
-            s._heal(1000.0)
-            s._heal(1001.0)
-        self.assertEqual(order, ["reroute", "apply", "daily"])
-
-    def test_a_failing_apply_tick_still_runs_the_daily_tick(self):
-        ran = []
-
-        def boom(*a, **k):
-            raise RuntimeError("x")
-        with mock.patch.object(engine, "reroute_ext_jobs", lambda *a, **k: None), \
-                mock.patch.object(engine, "apply_tick", boom), mock.patch.object(daily, "tick", lambda s: ran.append(1)):
-            with self.assertRaises(RuntimeError):
-                self.make()._heal(1000.0)
-        self.assertEqual(ran, [1])
-
-    def test_a_failing_daily_store_never_breaks_heal(self):
-        with mock.patch.object(engine, "reroute_ext_jobs", lambda *a, **k: None), \
-                mock.patch.object(engine, "apply_tick", lambda *a, **k: None), \
-                mock.patch.object(self.store, "get_setting", side_effect=RuntimeError("x")):
-            self.make()._heal(1000.0)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@
 
   .co__token { color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; }
 
+  .co__link { font-size: var(--t-s); overflow-wrap: anywhere; }
+
   .co__form { display: grid; gap: var(--s-4); max-inline-size: 40rem; }
 
   .co__panels {

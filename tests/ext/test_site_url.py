@@ -39,13 +39,6 @@ class OfferedJobs(NextBase):
         self.assertEqual(queue.list(self.store), [])
         self.assertTrue(queue.add(self.store, self.add_url_job(30, "https://jobs.example.com/apply")))
 
-    def test_next_never_hands_out_a_wildcard_host_even_if_it_is_already_queued(self):
-        bad = [self.add_url_job(10, "https://*/apply"), self.add_url_job(11, "https://user@jobs.example.com/apply")]
-        good = self.add_url_job(12, "https://jobs.example.com/apply")
-        self.store.set_setting(queue.QUEUE_KEY, bad + [good])
-        self.assertEqual(self.ext("GET", "/api/ext/next")[2]["job"]["id"], good)
-        self.assertIsNone(self.ext("GET", "/api/ext/next")[2]["job"])
-
 
 if __name__ == "__main__":
     unittest.main()

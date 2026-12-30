@@ -358,7 +358,4 @@ def build_app(scenario: str, home: Path):
     seed(store, scenario)
     app = App(store, StubScheduler(scenario))
     app.network = (True, "Preview mode: no network checks.") if scenario == "full" else None
-    if scenario == "full":
-        from jobwatch.web.routes import search
-        search.remember(app, PREVIEW_PASTE)
     return app, store

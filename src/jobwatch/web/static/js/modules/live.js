@@ -17,10 +17,10 @@
    Hooks (all optional; absent elements are skipped):
      [data-live]              status block. Gets data-state="waiting|checking|applying|paused|error" and class "sweep--<state>" (old ones removed).
        [data-live-dot]        left alone (css styles it from the block state); JS only makes sure it is aria-hidden.
-       [data-live-text]       short pill text: "Next check in 04:12", "Checking 3 / 312", "Applying...", "Paused", "Cannot reach jobwatch".
+       [data-live-text]       short pill text: "Next check in 04:12", "Checking 3 / 312", "Not checking", "Cannot reach jobwatch".
        [data-countdown]       mm:ss (h:mm:ss) until the next check while waiting; empty and hidden otherwise. Also ticks every second.
        [data-live-big]        longer headline (legacy hero text), e.g. "Waiting for the next check".
-       [data-live-detail]     one line of detail, e.g. "Next check at 14:05. Whole-market sweep in 41:00".
+       [data-live-detail]     one line of detail, e.g. "Next check at 14:05. Whole-market search in 41:00".
      [data-needs-count]       text = needs-you count, hidden when 0.
      [data-count="K"]         K in new_today | strong_total | needs_you | total | applied ("applied_today/cap").
      [data-alert-feed]        ul that new alerts are prepended to. Rows: li.alert.alert--loud|soft[data-id] > span.alert__when, strong.alert__title (a when
@@ -33,6 +33,7 @@
                                 when the fetch fails, is not same-origin HTML or has no #dash-top.
    Hook additions: [data-live-big], [data-live-detail], [data-count="K"], [data-alert-feed], [data-empty] inside the feed, [data-state] and
      class sweep--<state> on [data-live], rows classes above, #dash-top.
+   Event: every status received fires CustomEvent "jw:status" on document ({detail: status}); assist.js reads it.
    Document title gets a "(N) " prefix while N > 0 things need you. */
 
 import { api, meta } from "./dom.js";
@@ -70,12 +71,6 @@ export function deriveView(status, nowSec, { offline = false, clock = clockTime 
   }
   if (!status) return { state: "paused", text: "", big: "", count: "", detail: "" };
   const sc = status.scheduler ?? {};
-  const ap = status.applying ?? {};
-  if (ap.current) {
-    let detail = ap.detail || "working in your browser";
-    if (ap.queued) detail += ` (${ap.queued} more waiting)`;
-    return { state: "applying", text: "Applying...", big: `Applying: ${ap.current.label}`, count: "", detail };
-  }
   if (sc.state === "checking") {
     const count = Array.isArray(sc.progress) ? `${sc.progress[0]} / ${sc.progress[1]}` : "";
     return { state: "checking", text: count ? `Checking ${count}` : "Checking", big: `Checking ${sc.what || ""} now...`.replace("  ", " "),
@@ -84,7 +79,7 @@ export function deriveView(status, nowSec, { offline = false, clock = clockTime 
   if (sc.running && sc.next_watch_at) {
     const count = mmss(sc.next_watch_at - nowSec);
     let detail = `Next check at ${clock(sc.next_watch_at)}`;
-    if (sc.next_market_at) detail += `. Whole-market sweep in ${mmss(sc.next_market_at - nowSec)}`;
+    if (sc.next_market_at) detail += `. Whole-market search in ${mmss(sc.next_market_at - nowSec)}`;
     if (status.network && status.network.ok === false) {
       return { state: "error", text: "No connection", big: `No connection: ${status.network.message || "network problem"}`, count: "", detail };
     }
@@ -93,7 +88,8 @@ export function deriveView(status, nowSec, { offline = false, clock = clockTime 
   if (status.network && status.network.ok === false) {
     return { state: "error", text: "No connection", big: `No connection: ${status.network.message || "network problem"}`, count: "", detail: "" };
   }
-  return { state: "paused", text: "Paused", big: "Automatic checking is paused", count: "", detail: "Press Check now on the dashboard." };
+  return { state: "paused", text: "Not checking", big: "Scheduled checking is not running", count: "",
+           detail: "Press Check now in Settings." };
 }
 
 /** /api/status counts -> display strings keyed by [data-count] value, plus the numeric needs-you count. Pure. */
@@ -649,6 +645,7 @@ function onStatus(j) {
   if (Number.isFinite(Number(j?.server_time))) offset = Number(j.server_time) - Date.now() / 1000;
   render();
   noteJobs(j);
+  document.dispatchEvent(new CustomEvent("jw:status", { detail: j }));
 }
 
 export function initLive() {

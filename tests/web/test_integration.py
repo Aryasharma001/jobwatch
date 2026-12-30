@@ -108,27 +108,13 @@ class RealModulesSmoke(unittest.TestCase):
         self.assertEqual(res.new, 2)
         self.assertGreaterEqual(res.strong + res.stretch, 1, res.summary())
         new = self.store.list_jobs(q="Developer")[0]
-        if new["tier"] == "strong":
-            self.assertEqual(res.queued_apply, 1)
-            self.assertEqual(self.store.get_job(new["id"])["app_status"], "NEEDS_HUMAN")   # notice period unknown
-            _, _, body = self.req("/needs-you")
-            self.assertIn("Notice period (days)", body)
-            self.runs.clear()
-            s, _, _ = self.req(f"/needs-you/{new['id']}", {"n": "1", "label_0": "Notice period (days)", "kind_0": "text",
-                                                           "q_0": "30", "remember_0": "1"})
-            self.assertEqual(s, 303)
-            engine.APPLY.wait_idle(15)
-            self.assertEqual(self.store.get_job(new["id"])["app_status"], "FILLED")
-            self.assertEqual(self.runs[0][2], [])
-            saved = real_answers.load_answers()["rules"]
-            self.assertEqual([r["answer"] for r in saved], ["30"])
-        for path in ["/", "/jobs", "/jobs?tier=all", "/jobs?tier=all&location=Bengaluru&family=backend&since=7&sort=newest",
-                     "/jobs?remote=1&level=mid&source=greenhouse&company=Acme+Corp&q=backend", "/needs-you", "/applications",
-                     "/applications.csv", "/companies", "/profile", "/settings", "/onboarding", f"/job/{new['id']}", "/api/status"]:
+        self.assertEqual((res.queued_apply, self.store.get_job(new["id"])["app_status"], self.runs), (0, "", []))
+        for path in ["/", "/?outside=1", "/?location=Bengaluru&family=backend&since=7&sort=newest",
+                     "/?remote=1&level=mid&source=greenhouse&company=Acme+Corp&q=backend", "/applications",
+                     "/applied.csv", "/companies", "/profile", "/settings", "/setup", f"/job/{new['id']}", "/api/status"]:
             status, _, body = self.req(path)
             self.assertEqual(status, 200, path)
-        self.assertIn("Staff Software Engineer", self.req("/jobs?tier=all")[2])
-        self.assertNotIn("Staff Software Engineer", self.req("/jobs")[2])
+        self.assertIn("Staff Software Engineer", self.req("/?outside=1")[2])
         self.assertTrue(json.loads(self.req("/api/status")[2])["counts"]["total"] >= 3)
 
     def test_profile_change_rescores_stored_jobs_with_real_matching(self):

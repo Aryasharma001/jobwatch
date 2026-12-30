@@ -1,4 +1,6 @@
-"""POST /api/ext/plan: the fields the extension read from a page -> what to fill, through the apply resolver and preflight."""
+"""POST /api/ext/plan: the fields the extension read from a page -> what to fill, through the apply resolver and preflight.
+
+The extension only fills: the person checks the form and presses Submit, so every plan says submit_allowed False."""
 from __future__ import annotations
 
 import re
@@ -22,9 +24,6 @@ _RESUME_RE = re.compile(r"resume|résumé|curriculum vitae|(?<![a-z])cv(?![a-z])
 _COVER_RE = re.compile(r"cover", re.I)
 CAPTCHA_REASON = "the page shows a CAPTCHA: you solve it and click Submit"
 CODE_REASON = "the site asks for an emailed security code: you enter it and click Submit"
-OFF_VENDOR_REASON = "this form is not on the job site's own address: jobwatch fills it, you check and submit"
-REVIEW_REASON = "review mode is on: check the form and click Submit yourself"
-AI_DEADLINE_S = 6.0         # the extension waits 10 s for a plan: the AI step gets this much of it
 NOT_APPLICATION_REASON = "this page is not the job's application form (only search, sign-up or cookie fields): open the application yourself"
 _NOISE_RE = re.compile(r"newsletter|subscri|(?<![a-z])search|cookie|log[\s_-]?in|sign[\s_-]?(?:in|up)|password|username|promo|footer|navbar",
                        re.I)
@@ -214,15 +213,9 @@ def _file_plan(fds: List[Dict[str, Any]], answers: Dict[str, Any]):
     return fills, missing
 
 
-def _page_vendor(url: str) -> str:
-    """The form vendor whose domain serves the page (runner.VENDOR_DOMAINS), "" for any other site."""
-    h = host(url)
-    return next((src for src, ds in runner.VENDOR_DOMAINS.items() if h and any(h == d or h.endswith("." + d) for d in ds)), "")
-
-
-def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mode: str, store: Any = None) -> Dict[str, Any]:
-    """The /plan response. store: required questions the plan misses are first answered from the owner's data or by their AI
-    model (ai.answer.plan_again, within AI_DEADLINE_S). Raises BadPlan for a malformed request."""
+def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any]) -> Dict[str, Any]:
+    """The /plan response: what to type into each field, and the questions only the person can answer. Never allows a submit.
+    Raises BadPlan for a malformed request."""
     url = _s(body.get("url"), 2000)
     if not re.match(r"https?://[^/\s]+", url):
         raise BadPlan("url must be an http(s) address")
@@ -235,42 +228,23 @@ def build(job: Dict[str, Any], body: Dict[str, Any], answers: Dict[str, Any], mo
     site = off_limits_url(url) or off_limits(job)
     if site:
         return {"fills": [], "missing": [], "verdict": "alert", "submit_allowed": False,
-                "reason": f"{site} pages are never automated: apply there yourself"}
+                "reason": f"{site} pages are never filled by jobwatch: apply there yourself"}
     if not _on_job_site(job, url) and not any(_application_field(fd) for fd in fds):
         return {"fills": [], "missing": [], "verdict": "assist", "submit_allowed": False, "reason": NOT_APPLICATION_REASON}
     by_ref = {fd["ref"]: fd for fd in fds}
-    plain = [fd for fd in fds if fd["kind"] != "file"]
-    asked = [to_question(fd) for fd in plain]
+    asked = [to_question(fd) for fd in fds if fd["kind"] != "file"]
     plan = resolver.build_plan(job, answers, questions=asked)
-    if plan.missing and store is not None:
-        from ..ai import answer as _ai
-        plan, answers = _ai.plan_again(store, job, plan, answers, lambda more: resolver.build_plan(job, more, questions=asked),
-                                       AI_DEADLINE_S)
     fills = [_out_fill(f, by_ref[f.name], answers, host(url)) for f in plan.fills if f.name in by_ref]
     file_fills, file_missing = _file_plan([fd for fd in fds if fd["kind"] == "file"], answers)
     fills += file_fills
     for q, why in file_missing:
         plan.missing.append(q)
         plan.why[q.label] = why
-    verdict, reason = runner.preflight(dict(job, apply_url=url), plan)
-    if verdict == "alert":
-        verdict = "assist"
-    for src in (str(job.get("source") or ""), _page_vendor(url)):     # learned promotion is for jobwatch's own browsers only
-        if verdict == "auto" and src in runner.ASSIST_ONLY_SOURCES:
-            verdict, reason = "assist", runner.ASSIST_ONLY_SOURCES[src]
-    if verdict == "auto" and _page_vendor(url) != str(job.get("source") or ""):
-        verdict, reason = "assist", OFF_VENDOR_REASON         # a form on any other site is never submitted by the extension
+    _verdict, reason = runner.preflight(dict(job, apply_url=url), plan)
     reasons = [reason] if reason else []
-    if captcha or code_gate:
-        if verdict == "auto":
-            verdict, reasons = "assist", []
-        reasons += [r for on, r in ((captcha, CAPTCHA_REASON), (code_gate, CODE_REASON)) if on]
-    submit_allowed = verdict == "auto" and not plan.missing and not captcha and not code_gate and mode == "auto"
-    if verdict == "auto" and mode != "auto":
-        reasons.append(REVIEW_REASON)
+    reasons += [r for on, r in ((captcha, CAPTCHA_REASON), (code_gate, CODE_REASON)) if on]
     order = {fd["ref"]: i for i, fd in enumerate(fds)}
     fills.sort(key=lambda x: order.get(x["ref"], 0))
     missing = sorted(({"ref": q.name, "label": q.label[:200], "category": plan.why.get(q.label, "unknown question")}
                       for q in plan.missing), key=lambda m: order.get(m["ref"], 0))
-    return {"fills": fills, "missing": missing, "verdict": verdict, "reason": "; ".join(reasons), "submit_allowed": submit_allowed}
-
+    return {"fills": fills, "missing": missing, "verdict": "assist", "reason": "; ".join(reasons), "submit_allowed": False}

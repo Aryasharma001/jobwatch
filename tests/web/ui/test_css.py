@@ -22,7 +22,8 @@ LAYERS = "@layer reset, tokens, base, layout, components, pages, utilities;"
 JS_CLASSES = ("toast", "toast--loud", "toast--soft", "toast--ok", "toast--info", "toast--warn", "toast__title", "toast__msg",
               "toast__link", "toast__close", "toast__undo", "toast__undo-btn", "alert", "alert--loud", "alert--soft", "alert__when", "alert__title", "alert__msg",
               "palette__item", "palette__label", "palette__hint", "palette__empty", "pathcheck", "stamp--ok", "stamp--signal",
-              "stamp--muted", "sweep--waiting", "sweep--checking", "sweep--applying", "sweep--paused", "sweep--error")
+              "stamp--muted", "sweep--waiting", "sweep--checking", "sweep--applying", "sweep--paused", "sweep--error",
+              "assist-prompt__item", "assist-prompt__text", "btn--primary", "btn--ghost", "btn--sm", "inline-form", "actions")
 
 
 def manifest() -> List[str]:
@@ -234,12 +235,12 @@ class PolishRulesTest(unittest.TestCase):
         self.assertIn("@supports selector(::details-content)", text)
         self.assertIn("allow-discrete", text)
 
-    def test_wire_reflows_by_its_container_and_dash_main_is_one(self):
+    def test_wire_reflows_by_its_container_and_the_jobs_list_is_one(self):
         wire = strip_comments((CSS / "components" / "wire.css").read_text(encoding="utf-8"))
         self.assertIn("@container (max-width: 760px)", wire)
         self.assertNotIn("@container stage", wire)
-        dash = strip_comments((CSS / "pages" / "dashboard.css").read_text(encoding="utf-8"))
-        self.assertRegex(rule_body(dash, ".dash-main"), r"container-type:\s*inline-size")
+        jobs = strip_comments((CSS / "pages" / "jobs.css").read_text(encoding="utf-8"))
+        self.assertRegex(rule_body(jobs, ".jobs-md__list"), r"container:\s*joblist\s*/\s*inline-size")
 
 
 class ClassCoverageTest(unittest.TestCase):

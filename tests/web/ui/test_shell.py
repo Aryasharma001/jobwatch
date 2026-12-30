@@ -53,11 +53,13 @@ class ShellTest(unittest.TestCase):
                      'id="sound-bar"', "data-theme-toggle", "data-theme-label", "data-sound-toggle", "data-sound-label",
                      "data-sound-test", '<dialog id="palette"', "data-palette-input", "data-palette-list", 'id="palette-list"',
                      '<dialog id="shortcuts"', '<dialog id="confirm"', "data-confirm-text", "data-confirm-yes",
-                     "data-confirm-cancel", "data-live", "data-live-dot", "data-live-text", "data-countdown"):
+                     "data-confirm-cancel", "data-live", "data-live-dot", "data-live-text", "data-countdown",
+                     "data-assist-prompt"):
             self.assertIn(hook, out, hook)
         self.assertEqual(out.count("data-live "), 1, "exactly one live block per page")
         self.assertRegex(out, r'<div id="sound-bar" class="sound-bar" hidden>')
-        self.assertIn('data-needs-count>3</span>', out)
+        self.assertRegex(out, r'<section id="assist-prompt" class="assist-prompt" data-assist-prompt aria-live="polite" hidden')
+        self.assertNotIn("data-needs-count", out, "no Needs you badge any more")
 
     def test_theme_toggle_says_it_is_the_theme(self):
         out = page()
@@ -65,21 +67,19 @@ class ShellTest(unittest.TestCase):
         self.assertIn('<span class="tool__label" data-theme-label>Theme: System</span>', out)
         self.assertNotRegex(out, r'data-theme-label>Auto<', "the bare word Auto reads as the apply mode")
 
-    def test_needs_badge_hidden_at_zero(self):
-        self.assertIn('data-needs-count hidden>0</span>', page(needs_count=0))
-
     def test_active_nav(self):
-        out = page()
+        out = page(path="/applications")
         self.assertEqual(out.count('aria-current="page"'), 1)
-        self.assertIn('href="/matches" class="rail__link" title="Matches" aria-current="page"', out)
-        self.assertEqual([href for href, *_rest in shell.NAV], ["/", "/matches", "/applications", "/settings"])
-        for path, href in (("/", "/"), ("/jobs?tier=all", "/matches"), ("/job/12", "/matches"), ("/needs-you", "/applications"),
-                           ("/applications.csv", ""), ("/settings/pacing", "/settings"), ("/start", "/"), ("/nope", ""),
-                           ("/dashboard", "/"), ("/setup", "/settings"), ("/last-night", "/")):
+        self.assertIn('href="/applications" class="rail__link" title="Applied" aria-current="page"', out)
+        self.assertEqual([href for href, *_rest in shell.NAV], ["/", "/companies", "/applications", "/profile", "/settings"])
+        for path, href in (("/", "/"), ("/?family=backend", "/"), ("/job/12", "/"), ("/companies", "/companies"),
+                           ("/applications", "/applications"), ("/applied.csv", ""), ("/profile", "/profile"),
+                           ("/settings/extension/pair", "/settings"), ("/setup", "/settings"), ("/diagnostics", "/settings"),
+                           ("/nope", ""), ("/needs-you", ""), ("/last-night", "")):
             self.assertEqual(shell.active_href(path), href, path)
-        extra = shell.document(Ctx(path="/search"), "Search", Markup(""), active="/search")
-        self.assertIn('href="/matches" class="rail__link" title="Matches" aria-current="page"', extra)
-        self.assertNotIn("rail__link--more", extra, "four places, no More menu")
+        jobs = shell.document(Ctx(path="/job/3"), "Job", Markup(""))
+        self.assertIn('href="/" class="rail__link" title="Jobs" aria-current="page"', jobs)
+        self.assertNotIn("rail__link--more", jobs, "five places, no More menu")
 
     def test_heading_flag(self):
         self.assertEqual(lint(shell.document(Ctx(), "T", Markup(""), heading=False)).count("expected exactly one <h1>, found 0"), 1)
@@ -103,7 +103,7 @@ class GalleryTest(unittest.TestCase):
         assert_clean_page(out)
         self.assertEqual(out.count("data-live "), 1)
         for name in ("fit--strong", "stamp--signal", "wire__row--new", "ledger", "funnel", "briefing", "empty", "sweep--error",
-                     "flash--warn", "chip-bar", "choices--grid", "verdict--alert", "index", "dialog"):
+                     "flash--warn", "chip-bar", "choices--grid", "index", "dialog"):
             self.assertIn(name, out)
 
     def test_gallery_links_only_to_example_domains(self):

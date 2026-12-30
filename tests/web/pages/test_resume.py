@@ -13,14 +13,11 @@ from jobwatch import engine
 from jobwatch.db import Store
 from jobwatch.web.ui.context import Ctx
 from jobwatch.web.views import _resume
-from jobwatch.web.views import dashboard as dash_view
-from jobwatch.web.views import needs as needs_view
 
 from tests.web.helpers import HOSTILE, WebBase
-from tests.web.pages.test_search import assert_post_forms_carry_csrf
-from tests.web.pages.test_settings import control
-from tests.web.pages.test_welcome import assert_ledger_page, scenario_pages
-from tests.web.ui.lint import assert_clean_fragment, assert_clean_page, assert_no_injection, hostile
+from tests.web.pages.pagekit import assert_post_forms_carry_csrf
+from tests.web.pages.pagekit import assert_ledger_page, scenario_pages
+from tests.web.ui.lint import assert_clean_fragment, assert_no_injection, hostile
 
 FULL_VALUE = "FULL-VALUE-never-shown-7c1d"
 RESUME_TEXT = "Line 1 of the resume. " * 40
@@ -158,75 +155,10 @@ class ResumeSettings(WebBase):
         assert_no_injection(body)
 
 
-class ResumeElsewhere(WebBase):
-    def need(self, i, note):
-        jid = self.add_job(i, "Backend Engineer %d" % i)
-        self.store.set_application(jid, "NEEDS_HUMAN", note)
-        return jid
-
-    def test_needs_you_links_resume_waits_to_the_settings_section(self):
-        waits = self.need(1, "missing: Years of experience with Kafka [confirm resume suggestion: rule:kafka]")
-        other = self.need(2, "missing: Expected salary [unknown question]")
-        body = self.get("/needs-you")[2]
-        assert_ledger_page(self, body)
-        def card(jid):
-            return body.split('id="need-%d"' % jid, 1)[1].split("</article>", 1)[0]
-        self.assertIn('href="/settings#%s"' % _resume.ANCHOR, card(waits))
-        self.assertIn("Review suggestions", card(waits))
-        self.assertNotIn("Review suggestions", card(other))
-        self.assertIn("confirm resume suggestion", card(waits))
-        self.assertNotIn("rule:kafka", card(waits))
-
-    def test_reason_detection(self):
-        ok = needs_view.asks_resume_ok
-        self.assertTrue(ok("missing: A; B [essay / free text (never invented), confirm resume suggestion: degree]"))
-        self.assertTrue(ok("", "Confirm resume suggestion: yoe"))
-        self.assertTrue(ok("confirm resume suggestion: city"))
-        self.assertFalse(ok("missing: Kafka years [unknown question]", "please confirm resume suggestion later"))
-        self.assertFalse(ok(None, None))
-
-    def test_dashboard_shows_description_checks_only_when_pending(self):
-        with mock.patch.object(engine, "unusual_status", return_value={"pending": 3, "fetched_last_sweep": 1}, create=True):
-            body = self.get("/")[2]
-        line = body.split('id="dash-queues"', 1)[1].split("</dl>", 1)[0]
-        self.assertIn('Description checks</dt><dd class="tally__value"><strong class="fig">3</strong> jobs waiting for a '
-                      'description check, <strong class="fig">1</strong> checked in the last sweep', line)
-        self.assertNotIn("tally__item--signal\"><dt class=\"tally__label\">Description", line)
-        assert_clean_page(body)
-        for st in ({"pending": 0, "fetched_last_sweep": 9}, RuntimeError("x"), None):
-            kw = {"side_effect": st} if isinstance(st, Exception) else {"return_value": st}
-            with mock.patch.object(engine, "unusual_status", create=True, **kw):
-                s, _h, body = self.get("/")
-            self.assertEqual(s, 200)
-            self.assertNotIn("Description checks", body)
-        one = dash_view.desc_line(dash_view.QueueLine(desc_pending=1))
-        self.assertEqual(one, '<strong class="fig">1</strong> job waiting for a description check')
-
-
-class PacingTimeout(WebBase):
-    def test_timeout_field_has_its_help_and_round_trips_through_the_engine(self):
-        body = self.get("/settings")[2]
-        ctl = control(body, "apply_job_timeout_s")
-        self.assertIn('min="30" max="3600"', ctl)
-        sec = body.split('id="pacing"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("A single application that does not finish in this time is stopped and marked as an error", sec)
-        self.assertLess(sec.index('name="apply_gap_max"'), sec.index('name="apply_job_timeout_s"'))
-        s, h, _ = self.post("/settings/pacing", {"apply_job_timeout_s": "900"})
-        self.assertEqual((s, h["Location"]), (303, "/settings#pacing"))
-        self.assertEqual(self.app._flash, ("Pacing saved. It applies to the next applications.", "ok"))
-        self.assertEqual(engine.get_pacing(self.store)["apply_job_timeout_s"], 900)
-        self.assertIn('value="900"', control(self.get("/settings")[2], "apply_job_timeout_s"))
-        self.post("/settings/pacing", {"apply_job_timeout_s": "5"})                # the engine clamps this one
-        self.assertEqual(engine.get_pacing(self.store)["apply_job_timeout_s"], 30)
-        self.post("/settings/pacing", {"apply_job_timeout_s": "ten"})
-        self.assertEqual(self.app._flash, ("Pacing values must be whole numbers.", "warn"))
-        self.assertEqual(engine.get_pacing(self.store)["apply_job_timeout_s"], 30)
-
-
 class ResumePreview(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.pages = scenario_pages(["/settings", "/needs-you", "/"])
+        cls.pages = scenario_pages(["/settings"])
 
     def test_full_has_four_suggestions_escaped_and_the_links(self):
         settings = self.pages[("full", "/settings")][2]
@@ -235,15 +167,12 @@ class ResumePreview(unittest.TestCase):
         self.assertEqual(len(boxes(sec)), 4)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; years with Go", sec)
         assert_no_injection(settings, expect_amp=False)
-        self.assertIn("Review suggestions", self.pages[("full", "/needs-you")][2])
-        self.assertIn("12</strong> jobs waiting for a description check", self.pages[("full", "/")][2])
 
     def test_empty_and_fresh_have_no_resume(self):
         for sc in ("empty", "fresh"):
             sec = section_of(self.pages[(sc, "/settings")][2])
             self.assertIn('href="/profile#resume_path"', sec, sc)
             self.assertEqual(boxes(sec), [], sc)
-        self.assertNotIn("Description checks", self.pages[("empty", "/")][2])
 
     def test_preview_accept_removes_the_accepted_ones(self):
         from tests.web.test_preview import _mock      # test_preview puts scripts/ on sys.path

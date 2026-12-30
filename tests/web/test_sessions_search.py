@@ -254,19 +254,6 @@ class HowOften(SearchBase):
         self.assertTrue(sessionlane.search_reason(self.store, SITE).startswith("jobwatch searched Wellfound at "))
         self.assertEqual(sessionlane.search_reason(self.store, SITE, manual=True), "")
 
-    def test_the_minute_tick_starts_only_due_searches(self):
-        self.on()
-        self.script(anchors=links(wellfound(1)))
-        engine.apply_tick(self.store)
-        self.assertTrue(self.lanes.wait_searches(5))
-        self.assertEqual(len(self.opener.dirs), 1)
-        engine.apply_tick(self.store)
-        self.assertTrue(self.lanes.wait_searches(5))
-        self.assertEqual(len(self.opener.dirs), 1)          # not due: nothing opened
-        self.mode("review", families=["backend"], locations=["Bengaluru"])
-        with mock.patch.object(sessionlane.Lanes, "schedule_searches", side_effect=AssertionError("asked")):
-            engine.apply_tick(self.store)                    # outside Auto mode the tick does not even ask
-
     def test_the_tick_opens_nothing_for_a_site_that_is_off(self):
         with mock.patch.object(engine, "browser_missing", side_effect=AssertionError("checked")):
             self.assertEqual(engine.session_searches(self.store), [])

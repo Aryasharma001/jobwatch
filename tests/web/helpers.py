@@ -149,6 +149,12 @@ class Q:
         self.label, self.kind, self.options, self.required, self.name = label, kind, options or [], required, label
 
 
+def _wait_idle(seconds: float) -> None:
+    runner = getattr(engine, "APPLY", None)
+    if runner is not None and hasattr(runner, "wait_idle"):
+        runner.wait_idle(seconds)
+
+
 class Base(unittest.TestCase):
     """Temp JOBWATCH_HOME + real Store + fakes patched into the engine's lazy accessors."""
 
@@ -163,16 +169,18 @@ class Base(unittest.TestCase):
         self.src, self.apply, self.match = FakeSources(), FakeApply(), FakeMatching()
         self._saved = (engine.sources, engine.matching, engine.apply_api)
         engine.sources, engine.matching, engine.apply_api = (lambda: self.src), (lambda: self.match), (lambda: self.apply)
-        browser = mock.patch.object(engine, "browser_missing", return_value=False)
-        browser.start()
-        self.addCleanup(browser.stop)
-        setup = mock.patch.object(engine, "setup_gap", lambda store, profile, answers=None: [])    # Setup's gate: test_mvp_flow
-        setup.start()
-        self.addCleanup(setup.stop)
-        engine.APPLY.wait_idle(5)
+        if hasattr(engine, "browser_missing"):
+            browser = mock.patch.object(engine, "browser_missing", return_value=False)
+            browser.start()
+            self.addCleanup(browser.stop)
+        if hasattr(engine, "setup_gap"):
+            setup = mock.patch.object(engine, "setup_gap", lambda store, profile, answers=None: [])    # Setup's gate
+            setup.start()
+            self.addCleanup(setup.stop)
+        _wait_idle(5)
 
     def tearDown(self):
-        engine.APPLY.wait_idle(10)
+        _wait_idle(10)
         engine.sources, engine.matching, engine.apply_api = self._saved
         try:
             self.store.close()
@@ -185,7 +193,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def complete_setup(self):
-        """Every fact Setup asks for, so Auto mode may be switched on (web/routes/_mvp.setup_missing)."""
+        """Every fact Setup asks for (web/routes/_mvp.setup_missing is then empty)."""
         resume = os.path.join(self.tmp, "resume-test.pdf")
         with open(resume, "wb") as f:
             f.write(b"%PDF-1.4 test resume\n")

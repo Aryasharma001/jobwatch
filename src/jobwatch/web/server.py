@@ -16,19 +16,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .. import diagnostics
-from .app import App, domain_taxonomy, norm_question
+from .app import App, domain_taxonomy
 from .assets import STATIC_DIR
 from .routes import ext as ext_routes
-from .routes.companies import MAX_LEADS
-from .routes.jobs import JOB_ACTIONS, PER_PAGE, TIER_SETS, VERDICTS, VIEW_STATES
-from .routes.needs import label_regex
 from .routing import Req, Resp, Router, json_resp, redirect, safe_next
 from .ui.context import Ctx
 from .views import errors as errors_view
 
-__all__ = ["ALLOWED_HOSTS", "App", "CSP", "Handler", "JOB_ACTIONS", "MAX_BODY", "MAX_LEADS", "PER_PAGE", "Req", "Resp", "Router",
-           "STATIC_DIR", "Server", "TIER_SETS", "VERDICTS", "VIEW_STATES", "domain_taxonomy", "json_resp", "label_regex",
-           "make_server", "norm_question", "redirect", "safe_next"]
+__all__ = ["ALLOWED_HOSTS", "App", "CSP", "Handler", "MAX_BODY", "Req", "Resp", "Router", "STATIC_DIR", "Server",
+           "domain_taxonomy", "json_resp", "make_server", "redirect", "safe_next"]
 
 MAX_BODY = 1_000_000
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}

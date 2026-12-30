@@ -7,7 +7,7 @@ import { ALL_SITES, ALL_SITES_NOTE, allowState, bindAllow, renderAllow } from ".
 import { pendingOrigins } from "../../extension/src/ui/view.js";
 
 const ORIGIN = "https://jobs.example.com/*";
-const asking = { task: { phase: "permission", origins: [ORIGIN], job: { id: 1, url: "https://jobs.example.com/1" } } };
+const asking = { tasks: [{ tabId: 100, phase: "permission", origins: [ORIGIN], blocked: [], job: { id: 1, url: "https://jobs.example.com/1" } }] };
 
 function button() {
   const handlers = [];
@@ -36,7 +36,7 @@ test("the Allow button shows when the phase is permission and names the host", (
   assert.equal(els.allow.textContent, "Allow jobs.example.com");
   assert.equal(els.allowAll.hidden, false);
   assert.equal(els.note.hidden, false);
-  renderAllow(els, { task: { phase: "running", blocked: [] } });
+  renderAllow(els, { tasks: [{ phase: "running", origins: [], blocked: [] }, { phase: "handed", origins: [], blocked: [] }] });
   assert.deepEqual([els.allow.hidden, els.allowAll.hidden, els.note.hidden], [true, true, true]);
   renderAllow(els, null);
   assert.equal(allowState({}).show, false);
@@ -44,8 +44,16 @@ test("the Allow button shows when the phase is permission and names the host", (
 
 test("a form inside another site's frame offers Allow for that site", () => {
   const els = { allow: button(), allowAll: button(), note: button() };
-  renderAllow(els, { task: { phase: "running", blocked: ["https://forms.example.org/*"] } });
+  renderAllow(els, { tasks: [{ phase: "running", origins: [], blocked: ["https://forms.example.org/*"] }] });
   assert.equal(els.allow.textContent, "Allow forms.example.org");
+});
+
+test("several tabs waiting for access are allowed with one click, each site once", () => {
+  const els = { allow: button(), allowAll: button(), note: button() };
+  const status = { tasks: [{ phase: "permission", origins: [ORIGIN] }, { phase: "permission", origins: ["https://careers.example.org/*", ORIGIN] },
+    { phase: "running", blocked: ["https://forms.example.net/*"] }] };
+  assert.deepEqual(pendingOrigins(status), [ORIGIN, "https://careers.example.org/*", "https://forms.example.net/*"]);
+  assert.equal(renderAllow(els, status).label, "Allow jobs.example.com, careers.example.org, forms.example.net");
 });
 
 test("permissions.request is called only from a click, once per click, with exactly the pending site", async () => {
@@ -55,7 +63,7 @@ test("permissions.request is called only from a click, once per click, with exac
   s.els.allow.click();
   assert.deepEqual(s.requests, [{ origins: [ORIGIN] }]);
   await Promise.resolve();
-  assert.equal(s.refreshed.length, 1, "a grant refreshes the helper");
+  assert.equal(s.refreshed.length, 1, "a grant refreshes the popup and fills the waiting tabs");
   s.deny();
   s.els.allow.click();
   await Promise.resolve();
@@ -63,7 +71,7 @@ test("permissions.request is called only from a click, once per click, with exac
   assert.equal(s.refreshed.length, 1, "a refusal changes nothing");
 });
 
-test("a paired helper without access to every site offers Allow all job sites from the start, and only that", () => {
+test("a paired extension without access to every site offers Allow all job sites from the start, and only that", () => {
   const els = { allow: button(), allowAll: button(), note: button() };
   renderAllow(els, { paired: true, allSites: false });
   assert.deepEqual([els.allow.hidden, els.allowAll.hidden, els.note.hidden], [true, false, false]);
@@ -88,8 +96,8 @@ test("Allow all job sites is a separate click, asks for https://*/* only, and sa
   s.els.allowAll.click();
   assert.deepEqual(s.requests, [{ origins: [ALL_SITES] }]);
   assert.equal(ALL_SITES, "https://*/*");
-  for (const part of [/any https page/, /deny list/, /never adds anything to a page/, /only to Jobwatch on this computer/, /Site access/]) assert.match(ALL_SITES_NOTE, part);
-  assert.deepEqual(pendingOrigins({ task: { phase: "permission", origins: [ALL_SITES, ORIGIN] } }), [ORIGIN], "per site stays the default: the wildcard is never in the per-site list");
+  for (const part of [/any https page/, /Assisted apply/, /deny list/, /never presses Submit/, /never adds anything to a page/, /only to jobwatch on this computer/, /Site access/]) assert.match(ALL_SITES_NOTE, part);
+  assert.deepEqual(pendingOrigins({ tasks: [{ phase: "permission", origins: [ALL_SITES, ORIGIN] }] }), [ORIGIN], "per site stays the default: the wildcard is never in the per-site list");
 });
 
 test("permissions.request appears in one place only: the click handlers of allow.js", () => {

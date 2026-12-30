@@ -16,7 +16,7 @@ function harness(doc, { plans = [], href = "https://careers.acme.example/jobs/12
   const rpc = {
     plan: async (body) => {
       planBodies.push(structuredClone(body));
-      return { fills: [], missing: [], verdict: "auto", reason: "", submit_allowed: false, ...(queue.shift() ?? {}) };
+      return { fills: [], missing: [], verdict: "assist", reason: "", ...(queue.shift() ?? {}) };
     },
     resumeFile: async () => new FakeFile([new Uint8Array([1])], "Test_User_Resume.pdf", { type: "application/pdf" }),
     report: async (r) => reports.push(r),
@@ -31,31 +31,30 @@ const FORM = `<form id="app"><label for="email">Email *</label><input id="email"
   <button type="submit" id="send">Submit application</button></form>`;
 const FILL = [{ ref: "id:email", action: "fill", value: "test@example.com" }, { ref: "id:resume", action: "upload" }];
 
-test("a sign-in wall is handed to the person, its password field is never a field and nothing is planned", async () => {
+test("a log-in wall is handed to the person, its password field is never a field and nothing is planned", async () => {
   const doc = html(`<main><h1>Sign in to apply</h1><form><label for="u">Email</label><input id="u" type="email"><label for="p">Password</label><input id="p" type="password">
     <button type="submit">Sign in</button></form></main>`);
   assert.deepEqual(scanFields(doc, makeDom(doc)).records.map((r) => r.ref), ["id:u"]);
   const h = harness(doc);
   await h.run();
-  assert.deepEqual([h.final().stage, h.final().note], ["needs_human", "No application form was found on the page: it asks you to sign in or create an account first."]);
+  assert.deepEqual([h.final().stage, h.final().note], ["needs_human", "No application form was found on the page: it asks you to log in or create an account first."]);
   assert.equal(h.planBodies.length, 0);
   assert.deepEqual(h.env.log, []);
 });
 
-test("an application that asks for a password creates an account: inside a form it is a sign-in wall, in a bare container it is filled but never sent", async () => {
+test("an application that asks for a password creates an account: inside a form it is a log-in wall, in a bare container it is filled, never the password", async () => {
   const pw = '<label for="pw">Choose a password</label><input id="pw" type="password">';
-  const inForm = harness(html(FORM.replace("<button", `${pw}<button`)), { plans: [{ fills: FILL, submit_allowed: true }] });
+  const inForm = harness(html(FORM.replace("<button", `${pw}<button`)), { plans: [{ fills: FILL }] });
   await inForm.run();
-  assert.deepEqual([inForm.final().stage, inForm.final().note, inForm.planBodies.length], ["needs_human", "No application form was found on the page: it asks you to sign in or create an account first.", 0]);
+  assert.deepEqual([inForm.final().stage, inForm.final().note, inForm.planBodies.length], ["needs_human", "No application form was found on the page: it asks you to log in or create an account first.", 0]);
 
   const doc = html(FORM.replace("<form", "<div").replace("</form>", "").replace("<button", `${pw}<button`) + "</div>");
-  const h = harness(doc, { plans: [{ fills: FILL, submit_allowed: true }] });
+  const h = harness(doc, { plans: [{ fills: FILL }] });
   await h.run();
   assert.ok(!h.planBodies[0].fields.some((f) => f.ref === "id:pw"), "the password field is never sent");
   assert.equal(doc.getElementById("pw").value, "");
   assert.equal(doc.getElementById("email").value, "test@example.com");
-  assert.equal(h.final().stage, "needs_human");
-  assert.match(h.final().note, /Not submitted because the form asks for a password, so sending it would create an account\.$/);
+  assert.equal(h.final().stage, "filled");
   assert.ok(!h.clicks().includes("send"));
 });
 
@@ -74,11 +73,11 @@ test("an Apply button that reveals the form on the same page is clicked once and
   const doc = html(`<main><h1>Backend Engineer</h1><button type="button" id="apply-btn">Apply for this job</button><div id="wrap" hidden>${FORM}</div></main>
     <div id="ok" hidden>Thank you for applying!</div>`);
   doc.getElementById("apply-btn").addEventListener("click", () => { doc.getElementById("wrap").hidden = false; });
-  doc.getElementById("send").addEventListener("click", () => { doc.getElementById("ok").hidden = false; });
-  const h = harness(doc, { plans: [{ fills: FILL, submit_allowed: true }] });
+  const h = harness(doc, { plans: [{ fills: FILL }] });
   await h.run();
-  assert.deepEqual(h.clicks(), ["apply-btn", "send"]);
-  assert.deepEqual([h.final().stage, h.final().confirmation], ["submitted", true]);
+  assert.deepEqual(h.clicks(), ["apply-btn"], "the Apply control that shows the form, never Submit");
+  assert.equal(h.final().stage, "filled");
+  assert.equal(doc.getElementById("email").value, "test@example.com");
 });
 
 test("an Apply link to this posting's own apply page on the same site is followed; a listing's links are not", async () => {
@@ -102,7 +101,7 @@ test("an Apply link that leaves the site, opens a new tab or leads to an off-lim
   const cases = [
     ['<a href="https://boards.example-ats.com/acme/jobs/1">Apply</a>', /^No application form was found on the page\. Its Apply button leads to https:\/\/boards\.example-ats\.com\/acme\/jobs\/1: open it to apply\.$/],
     ['<a href="/jobs/123/apply" target="_blank">Apply now</a>', /opens a new tab: https:\/\/careers\.acme\.example\/jobs\/123\/apply/],
-    ['<a href="https://www.linkedin.com/jobs/view/1">Apply</a>', /leads to www\.linkedin\.com, a site the helper never acts on\./],
+    ['<a href="https://www.linkedin.com/jobs/view/1">Apply</a>', /leads to www\.linkedin\.com, a site the extension never fills\./],
   ];
   for (const [link, note] of cases) {
     const h = harness(html(`<main><h1>Backend Engineer</h1>${link}</main>`));
@@ -126,24 +125,23 @@ test("page understanding runs only in the top frame of a page without an embedde
   assert.deepEqual([embed.clicks(), embed.reports.map((r) => r.stage)], [[], ["empty"]]);
 });
 
-test("a Next that does not move the form on stops at once with an honest note instead of pressing again", async () => {
+test("a step with a Next button is filled and Next is never pressed", async () => {
   const doc = html(`<form><h2>Step 1 of 2</h2><label for="email">Email *</label><input id="email" type="email" required>
     <label for="resume">Resume</label><input id="resume" type="file"><button type="button" id="next">Next</button></form>`);
-  const h = harness(doc, { plans: [{ fills: FILL, submit_allowed: true }] });
+  const h = harness(doc, { plans: [{ fills: FILL }] });
   await h.run();
-  assert.deepEqual(h.clicks().filter((c) => c === "next"), ["next"]);
-  assert.equal(h.final().stage, "needs_human");
-  assert.match(h.final().note, /The form did not move past this step after Next\.$/);
+  assert.deepEqual(h.clicks().filter((c) => c === "next"), []);
+  assert.equal(h.final().stage, "filled");
 });
 
-test("every filled value is read back after the round: one the page cleared later counts as not filled and blocks submitting", async () => {
+test("every filled value is read back after the round: one the page cleared later counts as not filled", async () => {
   const doc = html(`<form><label for="email">Email *</label><input id="email" type="email" required><label for="phone">Phone *</label><input id="phone" type="tel" required>
     <label for="resume">Resume</label><input id="resume" type="file"><button type="submit" id="send">Submit application</button></form>`);
   doc.getElementById("phone").addEventListener("change", () => { doc.getElementById("email").value = ""; });
   const fills = [...FILL, { ref: "id:phone", action: "fill", value: "5550100" }];
-  const h = harness(doc, { plans: [{ fills, submit_allowed: true }] });
+  const h = harness(doc, { plans: [{ fills }] });
   await h.run();
-  assert.equal(h.final().stage, "needs_human");
+  assert.equal(h.final().stage, "filled");
   assert.match(h.final().note, /Did not stick: Email\./);
   assert.ok(!h.clicks().includes("send"));
 });

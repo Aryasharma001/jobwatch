@@ -26,8 +26,7 @@ class AuthMatrix(ExtBase):
     def test_valid_token_with_pinned_origin(self):
         s, h, b = self.ext("GET", "/api/ext/ping")
         self.assertEqual(s, 200)
-        self.assertEqual((b["ok"], b["version"], b["paired"]), (True, "1", True))
-        self.assertIn(b["mode"], ("auto", "review", "alert"))
+        self.assertEqual(b, {"ok": True, "version": "1", "paired": True})
         self.assertEqual(h["access-control-allow-origin"], EXT)
         self.assertEqual(h["cache-control"], "no-store")
         self.assertEqual(h["vary"], "Origin")
@@ -342,7 +341,7 @@ class Secrets(ExtBase):
                 token = b["token"]
                 self.token = token
                 bodies = []
-                for args in (("GET", "/api/ext/ping"), ("GET", "/api/ext/next"), ("GET", "/api/ext/resume"),
+                for args in (("GET", "/api/ext/ping"), ("GET", "/api/ext/job?id=1"), ("GET", "/api/ext/resume"),
                              ("POST", "/api/ext/result", {"job_id": 999, "stage": "opened"}),
                              ("GET", "/api/ext/ping", None)):
                     bodies.append(json.dumps(self.ext(*args)[2]))

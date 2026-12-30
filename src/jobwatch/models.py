@@ -92,6 +92,7 @@ class Profile:
     domain_mode: str = "prefer"          # "prefer" (boost matches) | "focus" (non-matches cannot be strong) | "off"
     domains_auto: bool = True            # re-infer domains after each sweep / profile change
     stack_words: List[str] = field(default_factory=list)   # 3-8 skills from Setup; Auto needs one in the job text (matching)
+    skills: List[str] = field(default_factory=list)        # every skill from the resume (or typed), in resume order; ranking
 
     def asdict(self):
         return asdict(self)

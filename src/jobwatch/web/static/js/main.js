@@ -4,6 +4,7 @@
    Lifecycle: DOMContentLoaded -> init; "jw:swap" (enhance.js) -> re-init the per-page bits; "pagehide" -> stop timers and the event stream;
    "pageshow" with event.persisted (back/forward cache) -> start live updates again. */
 
+import { initAssist } from "./modules/assist.js";
 import { initCopy } from "./modules/copy.js";
 import { initEnhance } from "./modules/enhance.js";
 import { initForms, stopForms } from "./modules/forms.js";
@@ -31,6 +32,7 @@ function init() {
   initProgress({ onLeave: leaveLive });
   initForms();
   initCopy();
+  initAssist();
   initUpload();
   initKeys({ onPalette: togglePalette });
   initPalette(builtins());

@@ -1,12 +1,12 @@
-"""Profile and answers: GET/POST /profile, POST /profile/domains, POST /profile/resume-variants, plus the profile-save logic
-shared with onboarding (save_profile_form) and the Auto-mode kick (kick_apply). HTTP in, HTTP out; rendering lives in views/profile.py.
+"""Profile and answers: GET/POST /profile, POST /profile/domains, POST /profile/resume-variants, POST /profile/once, and the
+remembered answers: POST /answers/rules/<i>/delete, /answers/places/<i>/delete and /answers/learned/<i>/(approve|discard)
+(answers the extension saw you type, waiting for your OK). HTTP in, HTTP out; rendering lives in views/profile.py.
 
 Privacy: answers and personal details are never logged; the resume path is only checked for existence.
 """
 from __future__ import annotations
 
 import datetime
-import math
 import os
 import re
 from typing import Any, List, Tuple
@@ -14,10 +14,9 @@ from typing import Any, List, Tuple
 from ... import engine
 from ...apply import answers as answers_mod
 from ...apply import pay, places, resolver, resume_infer, workauth
-from ...models import AUTO_MIN_SCORE_LIMITS, AUTO_SCOPES, MAX_APPLY_PER_DAY, POSTING_AGE_LIMITS
 from .. import app as webapp
 from . import _mvp, _shared
-from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list, to_float
+from ..routing import Req, Resp, clean_path, redirect, safe_next, split_list
 from ..views import _once
 from ..views import profile as profile_view
 from ..views._profile_fields import ANSWER_BOOL, ANSWER_MORE, ANSWER_TEXT, WORK_MODES, answers_form, domains_form, profile_form
@@ -95,11 +94,12 @@ def profile_get(app: Any, req: Req) -> Resp:
     labels = webapp.domain_taxonomy()[1]
     rules = list(answers.get("rules") or [])
     vm = profile_view.ProfileVM(
-        form=profile_form(profile, engine.auto_mode(profile)),
+        form=profile_form(profile, _mvp.stack_words(app.store, profile), _mvp.skills(app.store, profile)),
         answers=answers_form(answers, resume_state(answers.get("resume_path"))),
         domains=domains_form(getattr(profile, "domains", None) or [], labels, getattr(profile, "domain_mode", "prefer"),
                              getattr(profile, "domains_auto", True)),
         rules=profile_view.rules_from(rules), rules_total=len(rules), once=once_vm(app, answers),
+        learned=profile_view.learned_from(answers.get("pending_rules") or []),
         places=profile_view.places_from(answers.get("place_choices") or []),
         variants=tuple(profile_view.Variant(str(v.get("label") or ""), str(v.get("path") or ""),
                                             tuple(f for f in v.get("families") or () if isinstance(f, str)),
@@ -109,23 +109,8 @@ def profile_get(app: Any, req: Req) -> Resp:
     return Resp(200, profile_view.render(app._ctx(req.path), vm), headers=NO_STORE)
 
 
-def kick_apply(app: Any, profile: Any, reason: str) -> str:
-    """Start applying to the jobs already waiting (in the profile's scope) as soon as Auto is on. Runs after the answers are saved so the checklist
-    sees them. Returns a short sentence for the flash message, or ''. Never raises."""
-    fn = getattr(engine, "kick_auto_apply", None)
-    if fn is None or engine.auto_mode(profile) != "auto":   # Review mode waits for the Start page button, never opens forms on save
-        return ""
-    try:
-        r = fn(app.store, profile, reason=reason) or {}
-    except Exception:
-        return ""
-    if r.get("started") or int(r.get("queued", 0) or 0) > 0:
-        return " " + str(r.get("reason") or "Applying has started.")
-    return " " + str(r["reason"]) if r.get("reason") else ""
-
-
-def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -> Resp:
-    """POST /profile and POST /onboarding: validate, save profile and answers, re-score and re-detect when needed, flash."""
+def save_profile_form(app: Any, req: Req, back: str) -> Resp:
+    """POST /profile: validate, save profile and answers, re-score and re-detect when needed, flash."""
     profile = engine.load_profile()
     try:
         yoe = float(req.f("yoe", str(profile.yoe)).strip())
@@ -133,7 +118,7 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
             raise ValueError
     except ValueError:
         app.flash("Years of experience should be a number between 0 and 60.", "warn")
-        return redirect("/onboarding" if onboarding else back)
+        return redirect(back)
     profile.yoe = yoe
     profile.current_title = req.f("current_title").strip()[:120]
     profile.families = engine.clean_families(req.fl("families"))
@@ -143,27 +128,14 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
     profile.exclude_words = [w.lower() for w in split_list(req.f("exclude_words"))][:30]
     if "past_employers" in req.form:
         profile.past_employers = [x[:80] for x in split_list(req.f("past_employers"))][:20]
-    mode = req.f("auto_mode", "off")
-    refused = _mvp.auto_refused(app.store, engine.load_profile(), app._answers()) if mode == "auto" else ""
-    if refused:                         # Auto only once Setup is complete: Review instead, and say why
-        mode = "review"
-    engine.set_auto_mode(profile, mode if mode in ("off", "review", "auto") else "off")
-    profile.max_apply_per_day = int(to_float(req.f("max_apply_per_day", str(profile.max_apply_per_day)), 10, 0, MAX_APPLY_PER_DAY))
-    profile.auto_min_score = int(to_float(req.f("auto_min_score", str(profile.auto_min_score)), profile.auto_min_score,
-                                          *AUTO_MIN_SCORE_LIMITS))
-    scope = req.f("auto_scope", profile.auto_scope)
-    profile.auto_scope = scope if scope in AUTO_SCOPES else profile.auto_scope
-    try:
-        age = float(req.f("max_posting_age_days").strip())
-        if math.isfinite(age):
-            profile.max_posting_age_days = int(max(POSTING_AGE_LIMITS[0], min(POSTING_AGE_LIMITS[1], age)))
-    except ValueError:
-        pass
+    if "stack_words" in req.form:
+        _mvp.set_stack_words(app.store, profile, _mvp.split_words(req.f("stack_words")))
+    if "skills" in req.form:
+        _mvp.set_skills(app.store, profile, _mvp.split_words(req.f("skills"))[:_mvp.SKILLS_MAX])
     before = engine.load_profile()
     engine.save_profile(profile)
-    engine.APPLY.poke()
-    if any(getattr(before, k) != getattr(profile, k) for k in
-           ("yoe", "families", "locations", "allow_remote", "allow_intern", "exclude_words")):
+    if any(getattr(before, k, None) != getattr(profile, k, None) for k in
+           ("yoe", "families", "locations", "allow_remote", "allow_intern", "exclude_words", "stack_words", "skills")):
         engine.rescore_async(app.store, profile)
     if (before.past_employers, before.current_title) != (profile.past_employers, profile.current_title):
         refresh = getattr(engine, "refresh_domains", None)
@@ -216,14 +188,7 @@ def save_profile_form(app: Any, req: Req, back: str, onboarding: bool = False) -
             a["current_title"] = profile.current_title
             api.save_answers(a)
         app.plan_cache.clear()
-    if onboarding and app.scheduler:
-        app.scheduler.run_now("watch")
-        app.scheduler.run_now("market")
-    kicked = kick_apply(app, profile, "profile saved")
-    if refused:
-        warn += " " + refused
-    app.flash(("You are all set. The first market sweep has started; this page shows its progress." if onboarding else "Saved.")
-              + warn + kicked, "warn" if warn else "ok")
+    app.flash("Saved." + warn, "warn" if warn else "ok")
     return redirect(back)
 
 
@@ -245,7 +210,7 @@ def domains_post(app: Any, req: Req) -> Resp:
         profile.domains_auto = False      # a manual choice must survive the next automatic re-detection
         engine.save_profile(profile)
         engine.rescore_async(app.store, profile)
-        app.flash("%s %s. Automatic detection is now off so your choice stays; turn it back on in Profile, Your background."
+        app.flash("%s %s. Detection is now off so your choice stays; turn it back on in Profile, Your background."
                   % ("Added" if action == "add" else "Removed", labels.get(key, key)), "ok")
     elif action == "redetect":
         refresh = getattr(engine, "refresh_domains", None)
@@ -384,7 +349,45 @@ def once_post(app: Any, req: Req) -> Resp:
     return redirect(back)
 
 
+def rule_delete(app: Any, req: Req, index: str) -> Resp:
+    """POST /answers/rules/<i>/delete (match = the pattern shown there): forget one remembered answer."""
+    api = engine.apply_api()
+    if answers_mod.delete_rule(int(index), req.f("match"), api.load_answers, api.save_answers):
+        app.plan_cache.clear()
+        app.flash("Forgotten. The next form that asks this question leaves it for you.", "ok")
+    else:
+        app.flash("That remembered answer has changed or is gone. Nothing was removed.", "info")
+    return redirect(safe_next(req.f("next", "/profile#rules")))
+
+
+def place_delete(app: Any, req: Req, index: str) -> Resp:
+    """POST /answers/places/<i>/delete (host and query = the pick shown there): forget one remembered location pick."""
+    api = engine.apply_api()
+    if answers_mod.forget_place(int(index), req.f("host"), req.f("query"), api.load_answers, api.save_answers):
+        app.plan_cache.clear()
+        app.flash("Forgotten. jobwatch asks you again the next time this site shows several places for your city.", "ok")
+    else:
+        app.flash("That location pick has changed or is gone. Nothing was removed.", "info")
+    return redirect(safe_next(req.f("next", "/profile#rules")))
+
+
+def learned_post(app: Any, req: Req, index: str, action: str) -> Resp:
+    """POST /answers/learned/<i>/(approve|discard): an answer the extension saw you type, which would change a saved one."""
+    done = engine.apply_api().resolve_pending(int(index), action == "approve")
+    if not done:
+        app.flash("That learned answer is no longer waiting.", "info")
+    elif action == "approve":
+        app.plan_cache.clear()
+        app.flash("Saved. It is used for the same question on any site.", "ok")
+    else:
+        app.flash("Discarded.", "info")
+    return redirect("/profile#learned")
+
+
 ROUTES = [
+    ("POST", re.compile(r"/answers/rules/(\d+)/delete"), rule_delete),
+    ("POST", re.compile(r"/answers/places/(\d+)/delete"), place_delete),
+    ("POST", re.compile(r"/answers/learned/(\d+)/(approve|discard)"), learned_post),
     ("POST", "/profile/once", once_post),
     ("GET", "/profile", profile_get),
     ("POST", "/profile", profile_post),

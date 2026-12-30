@@ -188,12 +188,6 @@ class RulesSavedForALabelAnswerOnlyThatLabel(unittest.TestCase):
         self.assertEqual(value(q("Do you require relocation assistance? *"), rules), "No")
         self.assertIsNone(value(q("Do you require relocation assistance and visa sponsorship?"), rules))
 
-    def test_the_per_job_extra_rules_of_needs_you_are_marked_too(self):
-        from jobwatch.web.routes import needs
-        self.assertIn("exact", needs._job_rule("Age", "34", "text"))
-        self.assertIsNone(value(q("Expected wage", "text"), [needs._job_rule("Age", "34", "text")]))
-        self.assertEqual(value(q("Age *", "text"), [needs._job_rule("Age", "34", "text")]), "34")
-
     def test_an_old_multi_word_label_rule_without_the_mark_answers_its_whole_label_only(self):
         old = person("Are you willing to travel", "Yes")
         self.assertEqual(value(q("Are you willing to travel?"), [old]), "Yes")
